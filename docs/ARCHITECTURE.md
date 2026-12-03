@@ -457,10 +457,16 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   保留 Notion 上原本的分類，避免少了逐字稿的分類蓋掉好的結果。
   補讀表 `backfill` 的逐字稿不清，當作重新 `/backfill` 時的快取。
 - `messages`：Telegram chat＋message_id、原文、分享時間、種類（網址／媒體／命令／無網址）。
-- `sources`：正規化網址的 SHA-256 Key、Notion page ID。正規化只去掉廣告追蹤參數，其餘保留；例外是 Instagram 的 Reel 與貼文
-  （2026-12-03）：`/reel/`、`/reels/`、`/tv/`、`/帳號/reel/` 都統一成 `https://www.instagram.com/reel/<代碼>/`（貼文是 `/p/<代碼>/`），
-  去掉每次分享都不同的查詢參數，同一支影片才會併進同一頁與同一張卡片。這之前的 Instagram 頁面與卡片的 Key 用的是含查詢參數的網址，
-  不會自動對上（以前每次分享的參數本來就不同，也對不上）。
+- `sources`：正規化網址的 SHA-256 Key、Notion page ID。正規化只去掉確定不影響開啟的追蹤參數，不認得的參數一律保留
+  （`src/core/urls.ts`）：所有網站的 `utm_*`、`fbclid`、`gclid`、Google Discover 的 `shem` 等，加上只在特定網站去掉的參數
+  （YouTube 的 `si`、`pp`、`feature`；Facebook 的 `rdid`、`share_url`、`mibextid`）。簽章網址完整保留。
+  例外是三個平台的貼文只看代碼（2026-12-03），同一則貼文才會併進同一頁與同一張卡片：
+  - Instagram：`/reel/`、`/reels/`、`/tv/`、`/帳號/reel/` 統一成 `https://www.instagram.com/reel/<代碼>/`（貼文是 `/p/<代碼>/`）。
+  - Threads：`threads.net`／`threads.com` 的 `/@帳號/post/<代碼>` 統一成 `https://www.threads.com/@帳號/post/<代碼>`，
+    去掉查詢參數（`xmt`、`slof`、`shem`）與網址後面的標題文字。
+  - X：`twitter.com`、`mobile.twitter.com` 與 `x.com` 的 `/帳號/status/<ID>`（含 `/photo/1`）統一成 `https://x.com/帳號/status/<ID>`。
+
+  規則改變之前建立的頁面與卡片，Key 用的是含追蹤參數的網址，不會自動對上新規則的 Key（以前每次分享的參數本來就不同，也對不上）。
 - `events`：每則訊息中每個網址一筆；狀態 `pending → uncertain → done`，或 `review`／`blocked`；
   嘗試次數、下次執行時間、原因代碼。
 - `replies`：每一批一筆 Bot 回覆（`/status`、`/help` 各自一筆）；要顯示的文字、已送出的文字、已確認的 Telegram message_id；

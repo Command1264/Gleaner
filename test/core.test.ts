@@ -33,8 +33,52 @@ describe("canonicalize", () => {
     expect(canonicalize("https://www.instagram.com/p/DgSobDdBTFy/?img_index=2&igsh=x")).toBe("https://www.instagram.com/p/DgSobDdBTFy/");
     // 使用者名稱開頭的網址（/帳號/reel/代碼）也一樣。
     expect(canonicalize("https://www.instagram.com/someone/reel/DgVHBaqhRCU/?igsh=1")).toBe(reel);
-    // 其他 Instagram 頁面（個人頁、限時動態）照一般規則。
-    expect(canonicalize("https://www.instagram.com/someone/?igsh=1")).toBe("https://www.instagram.com/someone/?igsh=1");
+    // 其他 Instagram 頁面（個人頁、限時動態）照一般規則：保留路徑，只去掉追蹤參數 igsh。
+    expect(canonicalize("https://www.instagram.com/someone/?igsh=1&hl=zh-tw")).toBe("https://www.instagram.com/someone/?hl=zh-tw");
+  });
+
+  it("Threads 貼文只看帳號與代碼：去掉 xmt、slof、shem 與網址後面的標題文字（2026-12-03）", () => {
+    const post = "https://www.threads.com/@prompt_case/post/DgRHzenHDAE";
+    for (const url of [
+      "https://www.threads.com/@prompt_case/post/DgRHzenHDAE?xmt=AQG0SLiM4ehEp4FtBoGyqWG&slof=1",
+      "https://www.threads.com/@prompt_case/post/DgRHzenHDAE/%E8%A9%95-ai/?shem=dsdf,sharefoc,agadiscoversdl,,sh/x/discover/m1/4",
+      "https://threads.net/@prompt_case/post/DgRHzenHDAE/",
+      "https://www.threads.net/@prompt_case/post/DgRHzenHDAE#reply"]) {
+      expect(canonicalize(url), url).toBe(post);
+    }
+    // 其他 Threads 頁面（個人頁）照一般規則。
+    expect(canonicalize("https://www.threads.com/@prompt_case?xmt=1")).toBe("https://www.threads.com/@prompt_case?xmt=1");
+  });
+
+  it("X 的貼文只看帳號與 ID：去掉 a、s、t，twitter.com 統一成 x.com（2026-12-03）", () => {
+    const status = "https://x.com/poteto/status/2123824683862855898";
+    for (const url of [
+      "https://x.com/poteto/status/2123824683862855898?a=AT5BRQ3Ink-FcLQfZEM&s=35",
+      "https://twitter.com/poteto/status/2123824683862855898?s=20&t=abc",
+      "https://mobile.twitter.com/poteto/status/2123824683862855898",
+      "https://x.com/poteto/status/2123824683862855898/photo/1",
+      "https://www.x.com/poteto/status/2123824683862855898/"]) {
+      expect(canonicalize(url), url).toBe(status);
+    }
+    expect(canonicalize("https://x.com/i/web/status/2123824683862855898?s=35")).toBe("https://x.com/i/web/status/2123824683862855898");
+    // 其他 X 頁面照一般規則。
+    expect(canonicalize("https://x.com/search?q=gleaner&s=35")).toBe("https://x.com/search?q=gleaner&s=35");
+  });
+
+  it("各平台的分享追蹤參數：Google Discover 的 shem、YouTube 的 si、Facebook 的 rdid／share_url（2026-12-03）", () => {
+    expect(canonicalize("https://www.inside.com.tw/article/42920-lauren?shem=dsdf,sharefoc,agadiscoversdl,,sh/x/discover/m1/4"))
+      .toBe("https://www.inside.com.tw/article/42920-lauren");
+    expect(canonicalize("https://youtu.be/qjNct0TLcZA?si=AbC123")).toBe("https://youtu.be/qjNct0TLcZA");
+    expect(canonicalize("https://www.youtube.com/watch?v=-73dIyaOTzQ&si=x&pp=ygU&feature=shared&t=42"))
+      .toBe("https://www.youtube.com/watch?v=-73dIyaOTzQ&t=42");
+    expect(canonicalize("https://www.facebook.com/reel/1163302989712418/?rdid=VOmMhXJK6Bu7OITL&share_url=https%3A%2F%2Fwww.facebook.com%2Fshare%2Fr%2F1QyF7Hr88m%2F"))
+      .toBe("https://www.facebook.com/reel/1163302989712418/");
+    expect(canonicalize("https://www.facebook.com/permalink.php?story_fbid=1&id=2&mibextid=abc"))
+      .toBe("https://www.facebook.com/permalink.php?story_fbid=1&id=2");
+    expect(canonicalize("https://example.com/a?gclid=1&gbraid=2&wbraid=3&srsltid=4&igshid=5&mc_cid=6&keep=1"))
+      .toBe("https://example.com/a?keep=1");
+    // 只在 YouTube 上去掉 si：其他網站的 si 可能是內容參數。
+    expect(canonicalize("https://example.com/a?si=1")).toBe("https://example.com/a?si=1");
   });
 
   it("保守去追蹤參數，不混併內容、順序、fragment、http/https", () => {
