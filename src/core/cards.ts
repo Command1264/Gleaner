@@ -85,11 +85,7 @@ export interface Proposal {
 
 export const VAULT_ROOT = "Gleaner";
 export const CARD_DIR = `${VAULT_ROOT}/卡片`;
-export const CATEGORY_DIR = `${VAULT_ROOT}/分類`;
 export const ATTACHMENT_DIR = `${VAULT_ROOT}/附件`;
-export const ROOT_NOTE = "Gleaner 分類樹";
-export const AI_MAIN = "AI 開發工作流";
-export const AI_PREFIX = "AI開發／";
 export const MAINTAINED_NOTE = "> 本卡片由 Gleaner 維護，想法請寫在想法筆記。";
 export const LINK_STATUSES = ["正常", "失效", "未讀到"];
 export const MAX_PROPOSAL = 50;
@@ -211,6 +207,7 @@ export const linkLine = (card: Pick<Card, "linkStatus" | "updated" | "linkChecke
 export interface FrontmatterFields {
   category: string;
   adoption: string;
+  /** Obsidian 標籤（已含「分類/…」，見 vault-card.ts 的 obsidianTags）。 */
   tags?: string[];
   urls?: Array<string | null | undefined>;
   keys?: string[];
@@ -228,9 +225,10 @@ export interface FrontmatterFields {
 export function frontmatterLines(f: FrontmatterFields): string[] {
   return [
     "---",
-    `分類: ${q(`[[${f.category}]]`)}`,
+    // 分類是純文字：2026-12-04 起不再匯出分類筆記，改用 tags 的「分類/…」在 Graph view 分群。
+    `分類: ${q(f.category)}`,
     `建議: ${q(f.adoption)}`,
-    ...yamlList("標籤", f.tags ?? []),
+    ...yamlList("tags", f.tags ?? []),
     ...yamlList("來源", (f.urls ?? []).filter(Boolean)),
     ...yamlList("來源Key", f.keys ?? []),
     `建立: ${q(f.created)}`,
@@ -240,18 +238,6 @@ export function frontmatterLines(f: FrontmatterFields): string[] {
     ...(typeof f.confidence === "number" ? [`分類信心: ${f.confidence}`] : []),
     "---",
   ];
-}
-
-/** 分類筆記：總覽、AI 開發主分類，以及分類樹每個分類（待補資料除外）。 */
-export function categoryNotes(): Array<{ name: string; body: string }> {
-  const notes: Array<{ name: string; body: string }> = [{ name: ROOT_NOTE, body: "Gleaner 卡片的分類總覽。卡片連到所屬分類，分類再連到這裡。\n" }];
-  notes.push({ name: AI_MAIN, body: `AI 開發工作流的子分類。\n\n上層：[[${ROOT_NOTE}]]\n` });
-  for (const [name, hint] of CATEGORIES) {
-    if (name === UNKNOWN_CATEGORY) continue;
-    const parent = name.startsWith(AI_PREFIX) ? AI_MAIN : ROOT_NOTE;
-    notes.push({ name, body: `${hint}。\n\n上層：[[${parent}]]\n` });
-  }
-  return notes;
 }
 
 /** Notion 卡片資料庫的欄位值（notion-create-pages／update-page 的 properties）。 */

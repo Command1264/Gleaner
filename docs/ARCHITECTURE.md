@@ -648,23 +648,26 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   在提案裡提議合併，使用者同意後才合併。每張卡片記錄所含來源的 Key，同一個來源在收件匣頁面刪除後又被分享時，
   用 Key 找回原卡片，提議把新的事件加進去，不另開卡片。
 - **卡片內容**：
-  - frontmatter：分類（`[[分類]]`）、建議（採用標籤）、標籤、來源網址清單、來源 Key 清單、建立日期、更新日期、
+  - frontmatter：分類（純文字）、建議（採用標籤）、`tags`（第一個是分類的巢狀標籤 `分類/…`，子分類「AI開發／X」寫成
+    `分類/AI開發/X`；之後是卡片標籤，空白換成底線）、來源網址清單、來源 Key 清單、建立日期、更新日期、
     Notion 卡片頁 ID、連結狀態。只用字串與字串清單，Obsidian 的屬性面板才讀得懂。
   - 內文的「來源」每一筆：網址（原作者）、轉載者（不是轉載或讀不到就不寫，不猜）、補充（事件的備註與分享日期；同一個來源分享多次時每次一行）。
     媒體分享（截圖、影片檔）沒有網址，寫「Telegram 分享的媒體」，不連到之後會刪除的收件匣頁面。
-  - 內文：最上面一行提示「本卡片由 Gleaner 維護，想法請寫在想法筆記」；接著是一段摘要、3～5 個重點、來源連結、
-    連到分類筆記的 `[[...]]`。
+  - 內文：最上面一行提示「本卡片由 Gleaner 維護，想法請寫在想法筆記」；接著是一段摘要、3～5 個重點、來源連結；
+    有「可能同主題」時，最後列出那些卡片的 `[[Gleaner/卡片/…]]`（還沒匯出的不連）。
   - 逐字稿與畫面描述不放進 Obsidian 卡片，只放在 Notion 卡片頁的收合區塊。
 - **圖片與影片**：圖片重新上傳到 Notion 卡片頁（`notion-get-file-download-urls` 取得短期下載網址，交給
   `notion-create-attachment` 的 `source_url`；不經手 Notion token，2026-11-30 實測可用）；匯出時 Worker 再把圖片存到 vault 的
   `Gleaner/附件/`，卡片用 `![[...]]` 嵌入；
   收件匣頁面刪除後圖片仍然可以開啟。影片檔不複製（Notion 免費 workspace 單檔上限 5 MiB），只留逐字稿或畫面描述與原始連結。
 - **Obsidian vault**：專用 vault，與使用者其他 vault 分開；`Gleaner\` 底下的內容全部來自 R2 匯出。
-  - `Gleaner\卡片\<卡片標題>.md`、`Gleaner\分類\<分類名>.md`、`Gleaner\附件\`。
+  - `Gleaner\卡片\<卡片標題>.md`、`Gleaner\附件\`。
   - 卡片標題裡不能當檔名的字元由程式替換；同名時加上建立日期。
   - 使用者的想法筆記放在 `Gleaner\` 資料夾以外；Worker 只寫自己匯出的檔案，不修改想法筆記。
-- **分類筆記**：[分類樹](TAXONOMY.md)每個主分類與子分類各一則，只有一行簡介與連到上層分類的 `[[...]]`；
-  卡片清單交給反向連結與 Graph view。Graph view 的線只來自 `[[...]]`（平台能力 F2），所以層級是「主分類 → 子分類 → 卡片」。
+- **Graph view 的分群**（2026-12-04 使用者決定）：不再匯出分類筆記，改用 `tags`。Graph view 篩選打開「Tags」時，
+  每個標籤是一個節點，`分類/…` 標籤讓同分類的卡片聚在一起；卡片之間的線來自「可能同主題」的 `[[...]]`。
+  Groups 可以用 `tag:#分類/前端與設計`、`[建議:現在採用]` 這類搜尋上色。舊版建立的 `Gleaner/分類/` 筆記由 Worker 刪除，
+  使用者改過的（R2 上的大小和寫入時不同）保留。
 - **Notion 卡片資料庫**：欄位與 frontmatter 一致：`Name`、`分類`、`建議`、`標籤`、`來源網址`、`來源Key`（每行一個）、
   `建立日期`、`更新日期`、`Obsidian路徑`（不含 `.md`：Notion 會把「名稱.md」自動變成網址連結；ADR 0004 起是選填，
   空白時由 Worker 依標題決定路徑）、`連結狀態`。
@@ -676,13 +679,13 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - **匯出到 R2**（2026-11-30 決定並實作，ADR 0004；`src/vault-do.ts`）：Notion 卡片資料庫是唯一來源。
   - Durable Object `VaultDO`：Cron 每 15 分鐘排一次掃描；Telegram `/export` 立即掃描（使用者要求的手動同步），`/status` 顯示匯出狀態。
   - 掃描只讀卡片 ID 與最後編輯時間（`filter_properties` 只取標題）；新的或改過的卡片排入匯出，不在列表裡的（進了垃圾桶）排入刪除。
-  - 每次 alarm 只做一件事（掃描、一則分類筆記、一張卡片、一張圖片或一個刪除），讓每次執行的 CPU 與 subrequest 都很小。
+  - 每次 alarm 只做一件事（掃描、刪一則舊分類筆記、一張卡片、一張圖片或一個刪除），讓每次執行的 CPU 與 subrequest 都很小。
   - 卡片：讀頁面欄位與區塊，區塊轉 Markdown（`src/core/notion-markdown.ts`，收合區塊不匯出），frontmatter 與整理工具共用
     `frontmatterLines`（`src/core/vault-card.ts`）。分類或建議空白的卡片先不匯出。
   - 路徑：第一次匯出時決定（`Obsidian路徑` 有值就用，否則依標題，同名加日期），記在 DO；改標題不改檔名。
     卡片上拿掉的圖片、進垃圾桶的卡片，R2 上的檔案一起刪除。
   - 正式卡片寫到 `Gleaner/`，測試卡片寫到 `gleaner-test/`（`GLEANER_VAULT_BASE`，即 Remotely Save 的 Remote Base Directory）；
-    分類筆記在第一次匯出時建立，之後不覆寫。
+    卡片的寫法改變時（`RENDER_VERSION`），已匯出的卡片重新讀 Notion 並重寫一次，路徑不變。
   - 加密：RClone Crypt（`@fyears/rclone-crypt`，檔名 base64、每層資料夾各自加密，與 Remotely Save 相同；`src/vault-crypt.ts`）。
     Worker 只存推導好的金鑰 `GLEANER_VAULT_KEY`（`scripts/vault-key.ps1` 在使用者電腦推導並設定）；金鑰、bucket、卡片資料庫或
     vault 資料夾缺一項就不匯出，絕不寫明文（Remotely Save 會解不開，內容也會外洩）。

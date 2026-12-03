@@ -1,5 +1,6 @@
 // Notion 卡片頁 → Obsidian 卡片 Markdown（ADR 0004）。frontmatter 由 cards.ts 的 frontmatterLines 產生。
 import { CARD_DIR, LINK_STATUSES, MAINTAINED_NOTE, frontmatterLines } from "./cards.ts";
+import type { FrontmatterFields } from "./cards.ts";
 import { IMAGE_PLACEHOLDER } from "./notion-markdown.ts";
 import type { RichTextPart } from "./notion-markdown.ts";
 
@@ -11,6 +12,7 @@ export interface NotionProperty {
   multi_select?: Array<{ name?: string }>;
   date?: { start?: string } | null;
   number?: number | null;
+  relation?: Array<{ id?: string }>;
 }
 
 /** 卡片資料庫的欄位（欄位名稱是 Notion 上的中文名稱）。 */
@@ -26,6 +28,7 @@ export interface CardPageProperties {
   Obsidian路徑?: NotionProperty;
   連結狀態?: NotionProperty;
   分類信心?: NotionProperty;
+  可能同主題?: NotionProperty;
 }
 
 /** 匯出到 Obsidian 的卡片欄位。 */
@@ -43,6 +46,8 @@ export interface ExportCard {
   /** 分類信心（#107）；欄位沒有或空白時是 null。 */
   confidence: number | null;
   obsidianPath: string | null;
+  /** 「可能同主題」關聯的卡片頁 ID（ADR 0005）；舊版存下的卡片沒有這個欄位。 */
+  related?: string[];
 }
 
 const plain = (p: NotionProperty | undefined): string => (p?.rich_text ?? p?.title ?? []).map((r) => r.plain_text ?? r.text?.content ?? "").join("");
@@ -76,12 +81,31 @@ export function cardFromProperties(pageId: string, props: CardPageProperties | n
     linkStatus: status !== undefined && LINK_STATUSES.includes(status) ? status : "正常",
     confidence: typeof props?.分類信心?.number === "number" ? props.分類信心.number : null,
     obsidianPath: path.startsWith(`${CARD_DIR}/`) && !path.includes("..") ? `${path}.md` : null,
+    related: (props?.可能同主題?.relation ?? []).map((r) => r.id).filter((id): id is string => Boolean(id)),
   };
 }
 
-/** 卡片的完整 Markdown；body 是 Notion 內文轉出的 Markdown（圖片可能還是佔位字串）。 */
-export function cardMarkdown(card: Parameters<typeof frontmatterLines>[0] & { category: string }, body: string): string {
-  return [...frontmatterLines(card), MAINTAINED_NOTE, "", body.trim(), "", `分類：[[${card.category}]]`, ""].join("\n");
+/** Obsidian 標籤不能有空白，也只能用字母、數字、底線、連字號與斜線（斜線是巢狀標籤的層級）。 */
+const tagText = (s: string): string => s.trim().replace(/\s+/gu, "_").replace(/[^\p{L}\p{N}_\-/]/gu, "");
+
+/**
+ * 卡片的 Obsidian tags：第一個是分類（「分類/」開頭的巢狀標籤，子分類「AI開發／X」變成「分類/AI開發/X」），
+ * 之後是卡片標籤。讓 Graph view 用標籤節點分群，不需要分類筆記（2026-12-04 使用者決定）。
+ */
+export function obsidianTags(category: string, tags: string[]): string[] {
+  const out = [`分類/${tagText(category.replace(/／/gu, "/"))}`];
+  for (const tag of tags.map(tagText)) if (tag && !out.includes(tag)) out.push(tag);
+  return out;
+}
+
+/**
+ * 卡片的完整 Markdown；body 是 Notion 內文轉出的 Markdown（圖片可能還是佔位字串）。
+ * related：可能同主題的卡片在 vault 裡的路徑（不含 .md），寫成內文最後的連結，讓 Graph view 把它們連起來。
+ */
+export function cardMarkdown(card: FrontmatterFields, body: string, related: string[] = []): string {
+  const links = related.length ? ["", "可能同主題：", "", ...related.map((path) => `- [[${path}]]`)] : [];
+  return [...frontmatterLines({ ...card, tags: obsidianTags(card.category, card.tags ?? []) }), MAINTAINED_NOTE, "", body.trim(),
+    ...links, ""].join("\n");
 }
 
 /**

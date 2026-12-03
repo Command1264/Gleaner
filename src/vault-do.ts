@@ -9,7 +9,7 @@
 // - 用量保護（2026-11-30 使用者要求不要被收費；R2 沒有硬上限可設）：Worker 自己記錄本月寫入次數與寫進去的檔案大小，
 //   到上限就暫停匯出並請 InboxDO 用 Telegram 通知一次；刪除照常（免費，還會讓儲存量下降）。下個月寫入次數歸零後自動恢復。
 import { DurableObject } from "cloudflare:workers";
-import { CARD_DIR, CATEGORY_DIR, ATTACHMENT_DIR, cardFileName, cardPath, categoryNotes } from "./core/cards.ts";
+import { CARD_DIR, ATTACHMENT_DIR, cardFileName, cardPath } from "./core/cards.ts";
 import { blocksToMarkdown } from "./core/notion-markdown.ts";
 import { cardFromProperties, cardMarkdown, fillImages } from "./core/vault-card.ts";
 import type { ExportCard } from "./core/vault-card.ts";
@@ -35,6 +35,9 @@ export const MASS_DELETE_RATIO = 0.2;
 // Worker 只用 Class A 的 10%，其餘留給電腦與手機的 Remotely Save（每 5 分鐘列出一次，兩台約 2 萬次／月）；儲存用到 80% 就停。
 export const PUT_LIMIT = 100_000;
 export const STORAGE_LIMIT_BYTES = 8_000_000_000;
+// 卡片 Markdown 的格式版本：改了卡片的寫法（frontmatter、內文連結）就加一，已匯出的卡片會重新讀 Notion 並重寫一次。
+// 2：分類改純文字、分類與標籤寫進 tags、可能同主題寫成連結、不再匯出分類筆記（2026-12-04）。
+export const RENDER_VERSION = "2";
 const STEP_SECONDS = 1;
 // 已存大小（加總三張表）最多每 10 分鐘重算一次（#37）。
 const STORED_BYTES_SECONDS = 600;
@@ -447,7 +450,7 @@ export class VaultDO extends DurableObject<Env> {
   async checkConfig(): Promise<void> {
     const fingerprint = await sha256(this.fingerprintSource);
     const previous = this.meta("config");
-    if (previous === fingerprint) return;
+    if (previous === fingerprint) return this.checkRenderVersion();
     this.ctx.storage.transactionSync(() => {
       if (previous !== null) {
         // 舊設定的匯出紀錄（路徑、R2 key、狀態）對新設定都沒有意義：清空後從頭匯出目前的卡片資料庫。
@@ -464,9 +467,25 @@ export class VaultDO extends DurableObject<Env> {
       this.setMeta("config", fingerprint);
       this.setMeta("scan_due", 1);
     });
+    this.checkRenderVersion();
   }
 
-  /** 做一件事；還有事要做時回傳 true。順序：上次中止的圖片 → 掃描 → 分類筆記 → 刪除 → 卡片 → 圖片 → 重寫卡片。 */
+  /**
+   * 卡片的寫法改了（RENDER_VERSION）：已匯出的卡片排回匯出，重新讀 Notion 再重寫（路徑不變，Notion 沒改過也會重寫）。
+   * 舊版留下的分類筆記也在這時排入刪除。第一次匯出時沒有卡片與筆記，只記下版本。
+   */
+  checkRenderVersion(): void {
+    if (this.meta("render_version") === RENDER_VERSION) return;
+    this.ctx.storage.transactionSync(() => {
+      const n = this.sql.exec(`UPDATE vault_cards SET state = 'pending', next_at = 0, attempts = 0
+        WHERE state IN ('done', 'render', 'failed')`).rowsWritten;
+      if (this.sql.exec("SELECT 1 FROM vault_notes LIMIT 1").toArray().length) this.setMeta("notes_done", 0);
+      this.setMeta("render_version", RENDER_VERSION);
+      log("INFO", "vault_render_upgrade", { count: n });
+    });
+  }
+
+  /** 做一件事；還有事要做時回傳 true。順序：上次中止的圖片 → 掃描 → 刪除 → 刪舊分類筆記 → 卡片 → 圖片 → 重寫卡片。 */
   async step(): Promise<boolean> {
     const now = this.clock();
     if (this.recoverInterrupted()) return true;
@@ -485,9 +504,9 @@ export class VaultDO extends DurableObject<Env> {
     }
   }
 
-  /** 要寫 R2 的工作：分類筆記 → 卡片 → 圖片 → 重寫卡片。 */
+  /** 要寫 R2 的工作：刪舊分類筆記 → 卡片 → 圖片 → 重寫卡片。 */
   async writeStep(now: number): Promise<boolean> {
-    if (this.meta("notes_done") !== "1") { await this.writeNotes(); return true; }
+    if (this.meta("notes_done") !== "1") { await this.removeNotes(); return true; }
     const card = this.sql.exec<{ page_id: string }>(`SELECT page_id FROM vault_cards WHERE state = 'pending' AND next_at <= ?
       ORDER BY next_at LIMIT 1`, now).toArray()[0];
     if (card) { await this.exportCard(card.page_id); return true; }
@@ -631,16 +650,22 @@ export class VaultDO extends DurableObject<Env> {
     }
   }
 
-  /** 分類筆記（第一次匯出時建立一次；之後不覆寫，和 init-vault 相同）。 */
-  async writeNotes(): Promise<void> {
-    for (const note of categoryNotes()) {
-      const path = `${CATEGORY_DIR}/${note.name}.md`;
-      if (this.sql.exec("SELECT 1 FROM vault_notes WHERE path = ?", path).toArray().length) continue;
-      const { key, size } = await this.put(path, new TextEncoder().encode(note.body));
-      this.sql.exec("INSERT INTO vault_notes (path, r2_key, bytes) VALUES (?, ?, ?)", path, key, size);
-      return; // 一次一則
+  /**
+   * 刪掉舊版建立的分類筆記（2026-12-04 起改用 tags 分群，不再匯出分類筆記）。一次一則。
+   * R2 上的大小和當初寫入的不同，表示使用者在 Obsidian 改過（Remotely Save 傳回同一個位置）：保留檔案，只移除紀錄。
+   */
+  async removeNotes(): Promise<void> {
+    const note = this.sql.exec<{ path: string; r2_key: string | null; bytes: number | null }>(
+      "SELECT path, r2_key, bytes FROM vault_notes LIMIT 1").toArray()[0];
+    if (!note) { this.setMeta("notes_done", 1); return; }
+    if (note.r2_key) {
+      const { bucket } = this.target();
+      const head = await bucket.head(note.r2_key);
+      if (head && head.size === note.bytes) await bucket.delete(note.r2_key);
+      else if (head) log("INFO", "vault_note_kept", { state: "edited" });
     }
-    this.setMeta("notes_done", 1);
+    this.sql.exec("DELETE FROM vault_notes WHERE path = ?", note.path);
+    this.stored = null;
   }
 
   /** 讀一張卡片頁、轉成 Markdown、記下圖片，寫進 R2。開始前先計一次嘗試並排好下次時間，被中止也不會卡住其他卡片。 */
@@ -714,10 +739,22 @@ export class VaultDO extends DurableObject<Env> {
     for (const img of this.sql.exec<{ block_id: string; state: string; file: string }>("SELECT block_id, state, file FROM vault_images WHERE page_id = ?", pageId).toArray()) {
       images[img.block_id] = img;
     }
-    const markdown = fillImages(cardMarkdown(JSON.parse(row.card) as ExportCard, row.body), images);
+    const card = JSON.parse(row.card) as ExportCard;
+    const markdown = fillImages(cardMarkdown(card, row.body, this.relatedPaths(card.related ?? [])), images);
     const { key, size } = await this.put(row.path, new TextEncoder().encode(markdown));
     this.sql.exec(`UPDATE vault_cards SET r2_key = ?, bytes = ?, exported_at = ?, state = 'done'
       WHERE page_id = ? AND state = 'render'`, key, size, this.clock(), pageId);
+  }
+
+  /** 可能同主題的卡片在 vault 裡的路徑（不含 .md）；還沒匯出或已刪除的不連。 */
+  relatedPaths(ids: string[]): string[] {
+    const paths: string[] = [];
+    for (const id of ids) {
+      const row = this.sql.exec<{ path: string }>(
+        "SELECT path FROM vault_cards WHERE page_id = ? AND state != 'delete' AND path NOT LIKE 'pending:%'", id).toArray()[0];
+      if (row) paths.push(row.path.replace(/\.md$/u, ""));
+    }
+    return paths;
   }
 
   /** 下載一張圖片、加密、寫進 R2。開始前先記「處理中」並計一次嘗試。 */
