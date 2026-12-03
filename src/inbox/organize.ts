@@ -1,0 +1,704 @@
+// 自動整理（階段 (e) 第 4 步第 2 段，ADR 0005）：分類完成後由下一次 alarm 把收件寫成卡片。
+// 新卡片：Opus 起草 → 檢查（標題太長縮短一次）→ 建立卡片 → 讀回 → 記錄 → 刪除收件匣頁面（移到垃圾桶）。
+// 同一個來源 Key 已經有卡片：不呼叫模型，在原卡片的來源底下加分享紀錄、更新日期，再刪除收件匣頁面。
+// 內容太少（分類是「待補資料」）：收件匣頁面標「待人工補充」，不呼叫模型。
+// 任何一步失敗都退避重試，用完 ORGANIZE_MAX_ATTEMPTS 次轉 blocked，收件匣頁面留給 Claude Code 的 /gleaner-organize。
+import { UNKNOWN_CATEGORY } from "../core/classify.ts";
+import { TITLE_MAX } from "../core/card-rules.ts";
+import { OTHER_TAG, shareLine, validateCard } from "../core/cards.ts";
+import type { Card, CardShare, CardTranscript } from "../core/cards.ts";
+import { noteText } from "../core/classify.ts";
+import { failureKind } from "../core/failure.ts";
+import { buildOrganizePrompt, draftToCard, parseDraft, relatedIds } from "../core/organize.ts";
+import type { CardSummary, OrganizeInput } from "../core/organize.ts";
+import { formatLocal } from "../core/time.ts";
+import { resetAt } from "../core/usage.ts";
+import { MAX_NOTION_FILE_BYTES } from "../core/message.ts";
+import { readKind } from "../core/understand.ts";
+import type { CardImages } from "../core/card-blocks.ts";
+import { ApiError } from "../http.ts";
+import { type CacheUsage, chargedCaches } from "../llm.ts";
+import { log } from "../log.ts";
+import { STATUS_OPT_OUT } from "../notion.ts";
+import { MEDIA_WAIT_REASON } from "../reader.ts";
+import { type FetchProblem, SITE_WAIT_REASON, problemText, siteWaitText } from "../core/fetch-problem.ts";
+import type { InboxHost } from "./host.ts";
+import { type AtRow, retryDelay } from "./store.ts";
+
+export const ORGANIZE_MAX_ATTEMPTS = 5;
+/** 整理途中又有同一個來源的分享時，隔多久再整理一次（等它寫進收件匣、併進卡片，#134）。 */
+export const RESHARE_WAIT_SECONDS = 30;
+/**
+ * 建立卡片的結果不明、又查不到卡片時，等多久再查一次（Notion 的查詢可能晚幾秒才看得到新頁面，#138）。
+ * 等過這段時間仍查不到才重建。
+ */
+export const CREATE_INDEX_WAIT_SECONDS = 120;
+const CREATE_MARKER = /^create:pending@(\d+(?:\.\d+)?)$/u;
+// 每張卡片最多放幾張圖片：每張要向 Telegram 取檔、下載，再上傳 Notion（約 4 個 subrequest），每次 alarm 最多 50 個。
+export const MAX_CARD_IMAGES = 4;
+// 既有卡片清單的快照（「可能同主題」用）放在快取前綴裡：只在快取已經過期（上次呼叫超過 1 小時）
+// 或快照超過一天時重讀，避免每多一張卡片就讓快取失效。之後新增的卡片放在不快取的最後一段。
+const SNAPSHOT_IDLE_SECONDS = 3600;
+const SNAPSHOT_MAX_AGE_SECONDS = 86400;
+/** 「復原」的有效期：Notion 垃圾桶保留 30 天，超過就還原不了（ADR 0005）。 */
+export const UNDO_SECONDS = 30 * 86400;
+/** 回覆按鈕的 callback_data：undo:<organized.id>。 */
+export const UNDO_PREFIX = "undo:";
+
+/** 一批分享裡某個來源的整理結果（回覆文字用）。 */
+export type OrganizeStatus =
+  | { kind: "waiting"; ahead?: number }
+  | { kind: "queued"; ahead: number }
+  | { kind: "media_wait"; resume: string }
+  | { kind: "budget_wait"; resume: string }
+  | { kind: "credit_wait"; resume: string; auth?: boolean }
+  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean }
+  | { kind: "site_wait"; text: string }
+  | { kind: "needs_info"; reason?: string }
+  | { kind: "fallback" };
+
+/** 分類當下存下的整理素材（organize_input）；分享日期與多次分享在整理時從事件算。 */
+export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today">;
+
+/** organized.card 的內容：卡片摘要、寫卡片時用的網址，以及已經記進卡片的最後一個事件。 */
+interface OrganizedCard { title?: string; category?: string; tags?: string[]; keys?: string[]; urls?: string[]; lastSeq?: number;
+  /** 分類沒把握（#107）：回覆說明可以到 Notion 確認。 */
+  uncertain?: boolean }
+
+type SourceRow = {
+  key: string;
+  canonical: string;
+  notion_page_id: string;
+  organize_attempts: number;
+  organize_input: string | null;
+  organize_reason: string | null;
+};
+type EventRow = { seq: number; original_url: string; raw_text: string; shared_at: string; message_id: string };
+/** 圖片附件的事件欄位。 */
+type ImageRow = { attachment_kind: string | null; attachment_mime: string | null; attachment_state: string | null;
+  file_id: string | null; attachment_name: string | null };
+type OrganizedRow = { id: number; card_page_id: string; card: string; notice_state: string | null };
+
+export class Organize {
+  private readonly host: InboxHost;
+  /** 正在復原的整理紀錄 ID（途中再按一次「復原」時不重做，#93）。 */
+  private readonly undoing = new Set<number>();
+
+  constructor(host: InboxHost) {
+    this.host = host;
+  }
+
+  /** 開關打開（有寫卡片的模型與卡片資料庫）、Notion 設定完整，而且本月還沒到預算上限。 */
+  ready(): boolean {
+    const { host } = this;
+    return Boolean(host.cardWriter && host.cards) && host.writer.notionReady() && host.governor.paidAllowed();
+  }
+
+  /** 分類完成時排入（只在開關打開時）：記下整理素材。 */
+  enqueue(key: string, seed: OrganizeSeed): void {
+    const { host } = this;
+    if (!host.cardWriter) return;
+    host.sql.exec(`UPDATE sources SET organize_state = 'pending', organize_attempts = 0, organize_next_at = ?,
+      organize_reason = NULL, organize_input = ? WHERE key = ?`, host.clock(), JSON.stringify(seed), key);
+  }
+
+  /**
+   * 收件寫進收件匣頁面時呼叫：這個來源之前已經自動整理過，而目前的頁面還沒整理過（舊頁面已刪除、這是新頁面）時排入併入。
+   * 單純轉傳不會重新分類，所以由收件寫入（writer.done）排入；帶了新備註時分類完成會再排一次（含素材）。
+   */
+  enqueueReshare(key: string): void {
+    const { host } = this;
+    if (!host.cardWriter) return;
+    host.sql.exec(`UPDATE sources SET organize_state = 'pending', organize_attempts = 0, organize_next_at = ?,
+      organize_reason = NULL WHERE key = ? AND organize_state = 'done'
+        AND NOT EXISTS (SELECT 1 FROM organized o WHERE o.source_key = sources.key AND o.inbox_page_id = sources.notion_page_id)`,
+    host.clock(), key);
+  }
+
+  /** 整理一個等待中的來源；有處理（成功、略過或失敗）時回 true。分類還在等的來源先不整理。 */
+  async organizeNext(only: string | null = null): Promise<boolean> {
+    const { host } = this;
+    const now = host.clock();
+    if (!this.ready() || host.store.pausedUntil("notion_pause") > now) return false;
+    const row = host.sql.exec<SourceRow>(`SELECT key, canonical, notion_page_id, organize_attempts, organize_input, organize_reason
+      FROM sources WHERE organize_state = 'pending' AND organize_next_at <= ? AND notion_page_id IS NOT NULL
+        AND (classify_state IS NULL OR classify_state != 'pending') AND (? IS NULL OR key = ?)
+      ORDER BY organize_next_at LIMIT 1`, now, only, only).toArray()[0];
+    if (!row) return false;
+    const attempt = row.organize_attempts + 1;
+    host.sql.exec("UPDATE sources SET organize_attempts = ? WHERE key = ?", attempt, row.key);
+    const finish = (state: string, reason: string | null = null, nextAt = 0): void => {
+      // 完成或不再整理時清掉素材；還要重試時保留。
+      // 只在還是 pending 時寫：整理途中使用者按了「復原」（skipped:undone）就不覆寫（審查 ⑨）。
+      host.sql.exec(`UPDATE sources SET organize_state = ?, organize_reason = ?, organize_next_at = ?,
+        organize_input = CASE WHEN ? = 'pending' THEN organize_input ELSE NULL END WHERE key = ? AND organize_state = 'pending'`,
+      state, reason, nextAt, state, row.key);
+    };
+    let step = "inbox_page";
+    try {
+      const page = row.notion_page_id;
+      // 上一次已經寫好卡片、只差刪除收件匣頁面：直接刪。
+      const done = host.sql.exec<OrganizedRow>(`SELECT id, card_page_id, card, notice_state FROM organized
+        WHERE source_key = ? AND inbox_page_id = ? AND undone_at IS NULL`, row.key, page).toArray()[0];
+      // 寫好卡片之後又有同一個來源的分享寫進這一頁（#134）：先等它寫完、併進卡片，才能刪頁面。
+      const newer = done ? this.newerEvents(row.key) : null;
+      if (done && newer?.waiting) {
+        this.defer(row.key, finish, now);
+        return true;
+      }
+      if (done && !newer?.done) {
+        step = "trash";
+        await host.notion.trashPage(page);
+        await this.notice(done, row.key);
+        finish("done");
+        return true;
+      }
+      // 使用者已經用 Claude Code 整理掉（或刪除）這一頁：不再處理。標「不自動整理」的頁面也不處理。
+      const fields = await host.notion.pageFields(page);
+      if (fields.gone) {
+        finish("skipped", "inbox_page_gone");
+        return true;
+      }
+      if (fields.status === STATUS_OPT_OUT) {
+        finish("skipped", "opted_out");
+        return true;
+      }
+      const seed = row.organize_input ? JSON.parse(row.organize_input) as OrganizeSeed : null;
+      const events = host.sql.exec<EventRow>(`SELECT e.seq, e.original_url, m.raw_text, m.shared_at, m.id AS message_id
+        FROM events e JOIN messages m ON m.id = e.message_id WHERE e.source_key = ? AND e.state = 'done' ORDER BY e.seq`,
+      row.key).toArray();
+      if (!events.length) {
+        finish("skipped", "no_events");
+        return true;
+      }
+      step = "find_card";
+      const cards = this.cards();
+      let found = await cards.findCardsByKey(row.key);
+      if (found.length > 1) {
+        finish("blocked", "duplicate_cards");
+        return true;
+      }
+      // 上一次建立的結果不明（建立前記下的「建立中」還在：中途被中斷或回應遺失）、又查不到卡片：
+      // Notion 可能還沒索引到，先等一下再查，不立刻重建（#138，架構第 1 節 #5 不盲目重試）。
+      const marker = CREATE_MARKER.exec(row.organize_reason ?? "");
+      if (!found.length && marker && now - Number(marker[1]) < CREATE_INDEX_WAIT_SECONDS) {
+        finish("pending", row.organize_reason, Number(marker[1]) + CREATE_INDEX_WAIT_SECONDS);
+        host.sql.exec("UPDATE sources SET organize_attempts = ? WHERE key = ?", attempt - 1, row.key);
+        return true;
+      }
+      // 上一次在建立或讀回時失敗（或建立途中被中斷）：那張卡片是這裡建的、還沒記錄，先移到垃圾桶再重寫，不把它當成既有卡片併入。
+      if (found.length === 1 && /^(create|verify):/u.test(row.organize_reason ?? "")) {
+        step = "cleanup";
+        await cards.trashPage(found[0]);
+        found = [];
+      }
+      if (found.length === 1) {
+        await this.merge(row, found[0], events, (s) => { step = s; });
+      } else {
+        if (!seed) {
+          finish("skipped", "no_input");
+          return true;
+        }
+        // 內容太少：分類是「待補資料」，或什麼都沒讀到（沒有網頁內容、備註與逐字稿）。分類模型有時在沒讀到內容時
+        // 仍給出分類（2026-12-02 本機驗收），所以整理這一步也檢查，不讓模型寫出空卡片。
+        if (seed.category === UNKNOWN_CATEGORY || (!seed.content.trim() && !seed.note.trim() && !seed.transcripts.length)) {
+          step = "mark_needs_info";
+          await host.notion.markNeedsInfo(page);
+          finish("skipped", "needs_info");
+          return true;
+        }
+        await this.create(row, seed, events, (s) => { step = s; });
+      }
+      // 整理途中（等模型、建立卡片的幾十秒內）同一個網址又分享進這一頁（#134）：先不刪頁面，
+      // 下一輪把新的分享併進卡片再刪；否則新備註會跟著收件匣頁面進垃圾桶。
+      const later = this.newerEvents(row.key);
+      if (later.done || later.waiting) {
+        this.defer(row.key, finish, now);
+        return true;
+      }
+      step = "trash";
+      await host.notion.trashPage(page);
+      const recorded = host.sql.exec<OrganizedRow>(`SELECT id, card_page_id, card, notice_state FROM organized
+        WHERE source_key = ? AND inbox_page_id = ? AND undone_at IS NULL`, row.key, page).toArray()[0];
+      if (recorded) await this.notice(recorded, row.key);
+      finish("done");
+      log("INFO", "organized", { attempt });
+    } catch (error) {
+      // Claude API 額度用完（#151）：暫停付費模型，這一則等暫停到期再整理，不算失敗次數。
+      // key 失效或沒有權限（401／403，#140）也一樣：暫停付費模型，不讓每一則各失敗 5 次。
+      const paidDown = error instanceof ApiError
+        && ((error.status === 402 && error.code === "credit_exhausted") || error.status === 401 || error.status === 403);
+      if (paidDown) {
+        host.governor.creditExhausted(error.status);
+        finish("pending", "model:credit", host.store.meta("claude_credit_retry_at"));
+        host.sql.exec("UPDATE sources SET organize_attempts = ? WHERE key = ?", attempt - 1, row.key);
+        log("WARN", "organize_credit_exhausted", {});
+        return true;
+      }
+      const { state, reason, nextAt } = this.failure(error, attempt, step, now);
+      finish(state, reason, nextAt);
+    }
+    return true;
+  }
+
+  /**
+   * 已整理進卡片的最後一個事件之後，這個來源又有幾個事件：done 已寫進收件匣頁面、還沒併進卡片；
+   * waiting 還在寫入（pending）或結果不明（uncertain）。review／blocked 沒寫進頁面，不影響刪頁面（#134）。
+   */
+  private newerEvents(key: string): { done: number; waiting: number } {
+    const { sql } = this.host;
+    const covered = Math.max(-1, ...sql.exec<{ card: string }>(
+      "SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL", key).toArray()
+      .map((r) => (JSON.parse(r.card) as OrganizedCard).lastSeq ?? -1));
+    const rows = sql.exec<{ state: string; n: number }>(`SELECT state, count(*) AS n FROM events
+      WHERE source_key = ? AND seq > ? AND state IN ('done', 'pending', 'uncertain') GROUP BY state`, key, covered).toArray();
+    const count = (state: string): number => rows.find((r) => r.state === state)?.n ?? 0;
+    return { done: count("done"), waiting: count("pending") + count("uncertain") };
+  }
+
+  /** 有新的分享要先併進卡片：留在 pending、稍後再整理一次，不算失敗次數（#134）。 */
+  private defer(key: string, finish: (state: string, reason?: string | null, nextAt?: number) => void, now: number): void {
+    finish("pending", null, now + RESHARE_WAIT_SECONDS);
+    this.host.sql.exec("UPDATE sources SET organize_attempts = 0 WHERE key = ? AND organize_state = 'pending'", key);
+    log("INFO", "organize_deferred_reshare", {});
+  }
+
+  private cards(): NonNullable<InboxHost["cards"]> {
+    const { cards } = this.host;
+    if (!cards) throw new TypeError("cards_missing");
+    return cards;
+  }
+
+  private today(): string {
+    return formatLocal(this.host.clock(), this.host.timeZone).slice(0, 10);
+  }
+
+  private shareOf(event: EventRow): CardShare {
+    const seconds = Date.parse(event.shared_at) / 1000;
+    return { sharedAt: formatLocal(Number.isFinite(seconds) ? seconds : this.host.clock(), this.host.timeZone).slice(0, 10),
+      note: noteText(event.raw_text) };
+  }
+
+  /** 新卡片：起草 → 檢查（標題太長縮短一次）→ 建立 → 讀回 → 記錄。 */
+  private async create(row: SourceRow, seed: OrganizeSeed, events: EventRow[], at: (step: string) => void): Promise<void> {
+    const { host } = this;
+    const writer = host.cardWriter;
+    if (!writer) throw new TypeError("card_writer_missing");
+    const cards = this.cards();
+    const shares = events.map((e) => this.shareOf(e));
+    const latest = shares.at(-1)!;
+    const input: OrganizeInput = { ...seed, sharedAt: latest.sharedAt ?? this.today(), note: latest.note ?? seed.note,
+      ...(shares.length > 1 ? { shares } : {}), today: this.today() };
+    at("cards");
+    const list = await this.cardList();
+    at("model");
+    const prompt = buildOrganizePrompt({ input, ...(list ?? {}) });
+    const out = await writer.write({ system: prompt.system, shared: prompt.shared, page: prompt.page });
+    host.governor.claudeOk();
+    host.store.setMeta("organize_last_call", host.clock());
+    this.spend(out.costUsd, out.cache);
+    const parsed = parseDraft(out.raw);
+    if (!parsed.ok) throw new ApiError("draft_invalid", 502);
+    const card = draftToCard(parsed.draft, input);
+    const related = relatedIds(parsed.draft.related, prompt.refs);
+    if (related.length) card.related = related;
+    if (typeof input.confidence === "number" && host.store.meta("organize_confidence_column")) card.confidence = input.confidence;
+    let bad = validateCard(card);
+    if (bad.length === 1 && bad[0] === "title") {
+      // 標題太長：請模型縮短一次（ADR 0005）；還是太長就失敗，留給重試或 Claude Code。
+      at("shorten");
+      const short = await writer.shorten(card.title, TITLE_MAX);
+      this.spend(short.costUsd, short.cache);
+      const title = (() => { try { return String((JSON.parse(short.raw) as { title?: unknown }).title ?? "").trim(); } catch { return ""; } })();
+      card.title = title;
+      bad = validateCard(card);
+    }
+    if (bad.length) {
+      log("WARN", "organize_draft_invalid", { state: bad.join(",") });
+      throw new ApiError("draft_invalid", 502);
+    }
+    at("images");
+    const images = await this.images(row.key);
+    at("create");
+    // 建立前先記下「建立中」（#138）：建好卡片、還沒記錄就被中斷（重新部署、DO 被換掉）時，
+    // 下一次看得出那張卡片是這裡建的，不會當成既有卡片併入；查不到時也會先等 Notion 索引再重建。
+    host.sql.exec("UPDATE sources SET organize_reason = ? WHERE key = ?", `create:pending@${host.clock()}`, row.key);
+    const cardId = await cards.createCard(card, images);
+    at("verify");
+    const mismatch = await cards.verifyCard(cardId, card, { images: images.uploads.length });
+    if (mismatch.length) {
+      log("WARN", "organize_verify_failed", { state: mismatch.join(",") });
+      await cards.trashPage(cardId);
+      throw new ApiError("verify_failed", 502);
+    }
+    this.record(row, cardId, "new", card, events, [], seed.url, seed.uncertain === true);
+  }
+
+  /**
+   * 這個來源的圖片（照片與 image/* 檔案）重新上傳到 Notion，給卡片用：收件匣頁面之後會被刪除，圖片要有自己的一份。
+   * 從 Telegram 重新下載（file_id 仍可用）再上傳；最多 MAX_CARD_IMAGES 張。超過 5 MiB、下載或上傳失敗的圖片
+   * 不擋卡片：卡片照寫，另寫一行說明有幾張沒放進去（第 3 段，ADR 0005）。
+   */
+  private async images(key: string): Promise<CardImages> {
+    const { host } = this;
+    const rows = host.sql.exec<ImageRow>(`SELECT attachment_kind, attachment_mime, attachment_state, file_id, attachment_name
+      FROM events WHERE source_key = ? AND state = 'done' AND attachment_kind IS NOT NULL ORDER BY seq`, key).toArray()
+      .filter((e) => readKind(e) === "image");
+    const uploads: string[] = [];
+    const reasons = new Map<string, number>();
+    const skip = (reason: string): void => { reasons.set(reason, (reasons.get(reason) ?? 0) + 1); };
+    for (const e of rows) {
+      if (e.attachment_state === "too_large" || e.attachment_state === "too_large_telegram") { skip("原檔超過 5 MiB"); continue; }
+      if (e.attachment_state !== "uploaded" || !e.file_id) { skip("收件時就沒有存下來"); continue; }
+      if (uploads.length >= MAX_CARD_IMAGES) { skip(`每張卡片最多 ${MAX_CARD_IMAGES} 張`); continue; }
+      try {
+        const file = await host.files.getFile(e.file_id);
+        const bytes = await host.files.download(file.path, MAX_NOTION_FILE_BYTES);
+        uploads.push(await host.notion.upload({ name: e.attachment_name ?? "image", mime: e.attachment_mime, bytes }));
+      } catch (error) {
+        log("WARN", "organize_image_failed", { status: error instanceof ApiError ? error.status : 0 });
+        skip("下載或上傳失敗");
+      }
+    }
+    const missing = [...reasons.values()].reduce((a, b) => a + b, 0);
+    return { uploads, imageNote: missing ? `有 ${missing} 張圖片沒有放進卡片：${[...reasons.keys()].join("、")}` : null };
+  }
+
+  /**
+   * 「可能同主題」用的既有卡片清單：快照（快取段）與快照之後由這裡新建的卡片（不快取）。
+   * 卡片資料庫還沒有「可能同主題」欄位時回 null（不放清單，也不寫欄位）。
+   */
+  private async cardList(): Promise<{ cards: CardSummary[]; recent: CardSummary[] } | null> {
+    const { host } = this;
+    const cards = this.cards();
+    const { store } = host;
+    const now = host.clock();
+    const at = store.meta("organize_cards_at");
+    const stale = !at || now - store.meta("organize_last_call") > SNAPSHOT_IDLE_SECONDS || now - at > SNAPSHOT_MAX_AGE_SECONDS;
+    if (stale) {
+      const columns = await cards.columns();
+      const ready = columns.related;
+      // 「分類信心」欄位（#107）：和卡片清單一起更新，寫卡片時看這個值決定要不要寫。
+      store.setMeta("organize_confidence_column", columns.confidence ? 1 : 0);
+      const list = ready ? await cards.summaries() : [];
+      store.setMeta("organize_cards", JSON.stringify(ready ? list.map(({ id, title, tags }) => ({ id, title, tags })) : null));
+      store.setMeta("organize_cards_at", now);
+    }
+    const snapshot = JSON.parse(store.metaText("organize_cards") || "null") as Array<Pick<CardSummary, "id" | "title" | "tags">> | null;
+    if (!snapshot) return null;
+    const known = new Set(snapshot.map((c) => c.id));
+    const recent = host.sql.exec<{ card_page_id: string; card: string }>(`SELECT card_page_id, card FROM organized
+      WHERE action = 'new' AND undone_at IS NULL AND at >= ? ORDER BY id`, store.meta("organize_cards_at")).toArray()
+      .filter((r) => !known.has(r.card_page_id))
+      .map((r) => { const c = JSON.parse(r.card) as OrganizedCard; return { id: r.card_page_id, title: c.title ?? "", tags: c.tags ?? [] }; });
+    const full = (c: Pick<CardSummary, "id" | "title" | "tags">): CardSummary => ({ ...c, category: "", keys: [] });
+    return { cards: snapshot.map(full), recent: recent.map(full) };
+  }
+
+  /** 同一個來源再分享：在原卡片來源底下加分享紀錄、更新日期，記錄加了哪些區塊（復原用）。 */
+  private async merge(row: SourceRow, cardId: string, events: EventRow[], at: (step: string) => void): Promise<void> {
+    const { host } = this;
+    const cards = this.cards();
+    const previous = host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL
+      ORDER BY id`, row.key).toArray().map((r) => JSON.parse(r.card) as OrganizedCard);
+    const lastSeq = Math.max(-1, ...previous.map((c) => c.lastSeq ?? -1));
+    // 卡片由 Claude Code 寫的（沒有紀錄）時，只記最近這一次分享。
+    const fresh = lastSeq >= 0 ? events.filter((e) => e.seq > lastSeq) : events.slice(-1);
+    const urls = [...new Set([...previous.flatMap((c) => c.urls ?? []), ...events.map((e) => e.original_url), row.canonical]
+      .filter((u) => /^https?:\/\//u.test(u)))];
+    const media = !urls.length;
+    const added: string[] = [];
+    at("append");
+    // 每加一筆分享紀錄就記下區塊 ID：後面的步驟失敗重試時不再加一次（審查 ⑧，架構第 1 節 #5 不盲目重試）。
+    const progressKey = `organize_merge:${row.key}`;
+    const saved = JSON.parse(host.store.metaText(progressKey) || "null") as { card: string; blocks: Record<string, string> } | null;
+    const blocks = saved?.card === cardId ? saved.blocks : {};
+    for (const event of fresh.length ? fresh : events.slice(-1)) {
+      const seq = String(event.seq);
+      if (!blocks[seq]) {
+        blocks[seq] = await cards.appendShare(cardId, media ? null : urls, shareLine(this.shareOf(event)));
+        host.store.setMeta(progressKey, JSON.stringify({ card: cardId, blocks }));
+      }
+      added.push(blocks[seq]);
+    }
+    at("touch");
+    await cards.touchCard(cardId, this.today());
+    this.record(row, cardId, "merge", null, events, added, null);
+    host.store.setMeta(progressKey, "");
+  }
+
+  private record(row: SourceRow, cardId: string, action: "new" | "merge", card: Card | null, events: EventRow[],
+    added: string[], url: string | null, uncertain = false): void {
+    const { host } = this;
+    const summary: OrganizedCard = card
+      ? { title: card.title, category: card.category, tags: card.tags ?? [], keys: card.sources.map((s) => s.key),
+        urls: url ? [url] : [], lastSeq: events.at(-1)!.seq, ...(uncertain ? { uncertain } : {}) }
+      : { lastSeq: events.at(-1)!.seq };
+    // 標了「其他」：通知使用者（2026-12-02 使用者要求，另發一則新訊息，回覆原本的分享）。
+    const notice = card?.tags?.length === 1 && card.tags[0] === OTHER_TAG ? "pending" : null;
+    host.sql.exec(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks, at, notice_state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, row.key, cardId, row.notion_page_id, action, JSON.stringify(summary),
+    JSON.stringify(added), host.clock(), notice);
+  }
+
+  /**
+   * 「其他」的通知：另發一則新訊息，回覆最近一次分享的那則訊息。先記 sending 再送。
+   * Telegram 限流（429，確定沒送出）時留著，等限流結束由 retryNotices 再送；其他失敗或結果不明記 failed、不重送（避免重複訊息）。
+   */
+  private async notice(row: OrganizedRow, key: string): Promise<void> {
+    const { host } = this;
+    if (row.notice_state !== "pending") return;
+    if (host.store.pausedUntil("telegram_pause") > host.clock()) {
+      host.store.setMeta("notice_retry", 1);
+      return;
+    }
+    const owner = host.owner;
+    const message = host.sql.exec<{ id: string }>(`SELECT m.id FROM events e JOIN messages m ON m.id = e.message_id
+      WHERE e.source_key = ? AND e.state = 'done' ORDER BY e.seq DESC LIMIT 1`, key).toArray()[0];
+    const match = /^([1-9]\d*):([1-9]\d*)/u.exec(message?.id ?? "");
+    if (!owner || !host.telegram.token || !match || Number(match[1]) !== owner) {
+      host.sql.exec("UPDATE organized SET notice_state = 'failed' WHERE id = ?", row.id);
+      return;
+    }
+    host.sql.exec("UPDATE organized SET notice_state = 'sending' WHERE id = ?", row.id);
+    const title = (JSON.parse(row.card) as OrganizedCard).title ?? "";
+    try {
+      await host.telegram.send(owner, `這則分享找不到合適的標籤，已整理成卡片並標「${OTHER_TAG}」：${title}`, Number(match[2]));
+      host.sql.exec("UPDATE organized SET notice_state = 'sent' WHERE id = ?", row.id);
+    } catch (error) {
+      const limited = error instanceof ApiError && error.status === 429;
+      if (limited) {
+        host.store.setMeta("telegram_pause", host.clock() + (error.retryAfter ?? retryDelay(1)));
+        // 有通知等著重送：只有這時才查 organized 表（每次排 alarm 都掃整張表會耗讀取列數）。
+        host.store.setMeta("notice_retry", 1);
+      }
+      host.sql.exec("UPDATE organized SET notice_state = ? WHERE id = ?", limited ? "pending" : "failed", row.id);
+      log("WARN", "organize_notice_failed", { status: error instanceof ApiError ? error.status : 0 });
+    }
+  }
+
+  /** 整理已收尾、但「其他」的通知還沒送出（遇到 429）：限流結束後由 alarm 再送（#93）。 */
+  private pendingNotices(limit: number): Array<OrganizedRow & { source_key: string }> {
+    return this.host.sql.exec<OrganizedRow & { source_key: string }>(`SELECT o.id, o.card_page_id, o.card, o.notice_state, o.source_key
+      FROM organized o JOIN sources s ON s.key = o.source_key
+      WHERE o.notice_state = 'pending' AND o.undone_at IS NULL AND s.organize_state IS NOT 'pending' ORDER BY o.id LIMIT ?`, limit).toArray();
+  }
+
+  async retryNotices(): Promise<void> {
+    const { host } = this;
+    if (!host.store.meta("notice_retry")) return;
+    const rows = this.pendingNotices(3);
+    if (!rows.length) {
+      host.store.setMeta("notice_retry", 0);
+      return;
+    }
+    for (const row of rows) {
+      if (host.store.pausedUntil("telegram_pause") > host.clock()) return;
+      await this.notice(row, row.source_key);
+    }
+  }
+
+  /** 還有通知要重送時，限流結束就醒來。 */
+  noticeWakeAt(now: number): number[] {
+    if (!this.host.store.meta("notice_retry") || !this.host.telegram.token) return [];
+    return [Math.max(now, this.host.store.pausedUntil("telegram_pause"))];
+  }
+
+  private spend(costUsd: number, cache: CacheUsage | undefined): void {
+    this.host.governor.addSpend(costUsd, "organize");
+    this.host.governor.addCache(cache, "organize");
+  }
+
+  /** 失敗：記下已計費的花費，限流時暫停 Notion；退避重試，用完轉 blocked（收件匣頁面留給 Claude Code）。 */
+  private failure(error: unknown, attempt: number, step: string, now: number): { state: string; reason: string; nextAt: number } {
+    const { host } = this;
+    const kind = failureKind(error);
+    if (kind === "internal") log("ERROR", "organize_internal_error", { attempt, state: step });
+    const cost = error !== null && typeof error === "object" && "costUsd" in error && typeof error.costUsd === "number" ? error.costUsd : 0;
+    if (cost) host.governor.addSpend(cost, "organize");
+    for (const cache of chargedCaches(error)) host.governor.addCache(cache, "organize");
+    const status = error instanceof ApiError ? error.status : 0;
+    if (status === 429 || status === 529) {
+      const retryAfter = error instanceof ApiError ? error.retryAfter : null;
+      host.store.setMeta("notion_pause", now + (retryAfter ?? retryDelay(attempt)));
+    }
+    // 併入時找不到對應的來源：重試也一樣，直接留給 Claude Code。
+    const blocked = attempt >= ORGANIZE_MAX_ATTEMPTS || (error instanceof ApiError && error.code === "card_source_not_found");
+    log("WARN", "organize_failed", { status, attempt, state: step, kind });
+    return { state: blocked ? "blocked" : "pending", reason: `${step}:${kind}`,
+      nextAt: blocked ? 0 : now + Math.max(60, retryDelay(attempt + 4)) };
+  }
+
+  /**
+   * 一批分享（batch_id）裡每個來源的整理結果，依來源出現的順序。開關沒打開時回空陣列（回覆照舊）。
+   * 每個來源看批次裡它最後一個事件：第一筆涵蓋這個事件（lastSeq ≥ 事件 seq）的整理紀錄就是這次的結果。
+   */
+  batchStatus(batchId: string): OrganizeStatus[] {
+    const { host } = this;
+    if (!host.cardWriter) return [];
+    const now = host.clock();
+    const sources = host.sql.exec<{ key: string; seq: number; organize_state: string | null; organize_reason: string | null;
+      classify_state: string | null; classify_reason: string | null; classify_next_at: number;
+      fetch_problem: string | null; fetch_retries: number }>(`SELECT e.source_key AS key,
+      max(e.seq) AS seq, s.organize_state, s.organize_reason, s.classify_state, s.classify_reason, s.classify_next_at,
+      s.fetch_problem, s.fetch_retries
+      FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
+      WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
+    return sources.map((s): OrganizeStatus | null => {
+      const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; at: number; undone_at: number | null }>(
+        `SELECT id, action, card, card_page_id, at, undone_at FROM organized
+        WHERE source_key = ? AND json_extract(card, '$.lastSeq') >= ? ORDER BY id LIMIT 1`, s.key, s.seq).toArray()[0];
+      if (row) {
+        return { kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
+          undoable: row.undone_at === null && now - row.at < UNDO_SECONDS,
+          ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}) };
+      }
+      // 等抽畫面額度重置（#58）：說明要等到哪一天，不算進排隊。
+      if (s.classify_state === "pending" && s.classify_reason === MEDIA_WAIT_REASON) {
+        return { kind: "media_wait", resume: formatLocal(s.classify_next_at, host.timeZone).slice(5, 10).replace("-", "/") };
+      }
+      // 網頁暫時連不上、等重試（#115）：說明發生什麼事、什麼時候再讀、第幾次重試。
+      if (s.classify_state === "pending" && s.classify_reason === SITE_WAIT_REASON && s.fetch_problem) {
+        const at = formatLocal(s.classify_next_at, host.timeZone).slice(5).replace("-", "/");
+        return { kind: "site_wait", text: siteWaitText(JSON.parse(s.fetch_problem) as FetchProblem, s.fetch_retries, at) };
+      }
+      // 本月 Claude 花費到了上限（#138）：說明換月後再整理，或用 Claude Code 整理；不寫「正在整理」。
+      // Claude API 額度用完（#151）：說明暫停到什麼時候再試；儲值或額度入帳後就會繼續。
+      if (s.organize_state === "pending" && host.governor.claudePaused(now)) {
+        return { kind: "credit_wait", auth: host.store.meta("claude_auth") !== 402,
+          resume: formatLocal(host.store.meta("claude_credit_retry_at"), host.timeZone).slice(5).replace("-", "/") };
+      }
+      if (s.organize_state === "pending" && host.governor.monthSpend() >= host.budgetUsd) {
+        return { kind: "budget_wait", resume: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/") };
+      }
+      if (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending")) {
+        // 有通道時（#86 第二段）：正在通道裡跑的寫「正在整理」，其他寫「排隊中，前面還有 N 則」（N 只算還沒開始的）。
+        if (!host.laneClients?.length) return { kind: "waiting", ahead: this.waitingAhead(s.key) };
+        const running = host.lanes.runningKeys();
+        return running.has(s.key) ? { kind: "waiting" } : { kind: "queued", ahead: this.waitingAhead(s.key, running) };
+      }
+      if (s.organize_state === "skipped" && s.organize_reason === "needs_info") {
+        // 網頁讀不到（#115）：說明原因，請使用者補充。
+        return s.fetch_problem ? { kind: "needs_info", reason: problemText(JSON.parse(s.fetch_problem) as FetchProblem) }
+          : { kind: "needs_info" };
+      }
+      if (s.organize_state === "blocked") return { kind: "fallback" };
+      // 沒排整理（開關打開前的來源、人工分類過的頁面）、使用者自己整理掉或標「不自動整理」：回覆不提整理。
+      return null;
+    }).filter((status): status is OrganizeStatus => status !== null);
+  }
+
+  /**
+   * 排在這個來源前面、還在等整理的來源數（#86）：依第一次分享的順序（整理大致先分享先做）。
+   * 只看有分享事件的來源（補讀的舊頁不算）；兩個 sources 索引讓查詢只讀等待中的列。
+   */
+  waitingAhead(key: string, exclude: Set<string> = new Set()): number {
+    return this.host.sql.exec<{ n: number }>(`WITH waiting AS (
+        SELECT key FROM sources WHERE organize_state = 'pending'
+        UNION SELECT key FROM sources WHERE organize_state IS NULL AND classify_state = 'pending'
+          AND (classify_reason IS NULL OR classify_reason NOT IN ('${MEDIA_WAIT_REASON}', '${SITE_WAIT_REASON}'))),
+      first AS (SELECT w.key, (SELECT min(seq) FROM events WHERE source_key = w.key) AS seq FROM waiting w)
+      SELECT count(*) AS n FROM first
+      WHERE key != ? AND seq < (SELECT min(seq) FROM events WHERE source_key = ?)
+        AND key NOT IN (SELECT value FROM json_each(?))`, key, key, JSON.stringify([...exclude])).one().n;
+  }
+
+  /** 整理紀錄的卡片標題；併入的紀錄沒有標題時，找同一張卡片最早的紀錄。 */
+  private titleOf(row: { card: string; card_page_id: string }): string {
+    const own = (JSON.parse(row.card) as OrganizedCard).title;
+    if (own) return own;
+    const first = this.host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE card_page_id = ? AND action = 'new'
+      ORDER BY id LIMIT 1`, row.card_page_id).toArray()[0];
+    return first ? (JSON.parse(first.card) as OrganizedCard).title ?? "" : "";
+  }
+
+  /**
+   * 復原一次自動整理（使用者按了回覆下方的「復原」，ADR 0005）。回傳要顯示給使用者的一句話。
+   * 新卡片：卡片移到垃圾桶。併入：拿掉這次加的分享紀錄。兩者都把收件匣頁面從垃圾桶還原並標「不自動整理」
+   * （2026-12-02 使用者決定併入也還原頁面，分享不會消失）。每一步都可以重做，失敗時再按一次即可。
+   */
+  async undo(organizedId: number): Promise<string> {
+    const early = this.undoCheck(organizedId);
+    if (early) return early;
+    // 第一個 await 之前就記下「復原中」：途中再按一次時 undoCheck 直接回「正在復原」，不會重做到一半報錯（#93）。
+    this.undoing.add(organizedId);
+    try {
+      return await this.runUndo(organizedId);
+    } finally {
+      this.undoing.delete(organizedId);
+    }
+  }
+
+  /**
+   * 不用呼叫 Notion 就能回答的情況（找不到、已復原、過期、正在復原、整理還在收尾、Notion 限流）：回傳要顯示的一句話；
+   * 要真的去復原時回 null。按鈕先用這個回應，才不會等 Notion 做完按鈕一直轉圈（#93）。
+   */
+  undoCheck(organizedId: number): string | null {
+    const { host } = this;
+    const row = host.sql.exec<{ source_key: string; card_page_id: string; action: string; at: number; undone_at: number | null }>(
+      "SELECT source_key, card_page_id, action, at, undone_at FROM organized WHERE id = ?", organizedId).toArray()[0];
+    if (!row) return "找不到這次整理的紀錄。";
+    if (this.undoing.has(organizedId)) return "正在復原，請稍候。";
+    if (row.undone_at !== null) return "已經復原過了。";
+    if (host.clock() - row.at >= UNDO_SECONDS) return "已超過 30 天，Notion 垃圾桶已清空，無法復原。";
+    if (host.store.pausedUntil("notion_pause") > host.clock()) return "Notion 暫時限流，請過幾分鐘再按一次。";
+    const keys = [row.source_key, ...(row.action === "merge" ? [] : host.sql.exec<{ source_key: string }>(
+      "SELECT source_key FROM organized WHERE card_page_id = ? AND id > ? AND undone_at IS NULL", row.card_page_id, organizedId)
+      .toArray().map((r) => r.source_key))];
+    // 整理還沒收尾（收件匣頁面還沒移到垃圾桶）：這時復原會和 alarm 的重試互相覆寫（審查 ⑨）。
+    const busy = host.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM sources WHERE organize_state = 'pending'
+      AND key IN (SELECT value FROM json_each(?))`, JSON.stringify(keys)).one().n;
+    return busy ? "整理還在收尾，請過一下再按一次。" : null;
+  }
+
+  private async runUndo(organizedId: number): Promise<string> {
+    const { host } = this;
+    const row = host.sql.exec<{ id: number; source_key: string; card_page_id: string; inbox_page_id: string | null; action: string;
+      added_blocks: string; at: number; undone_at: number | null }>(`SELECT id, source_key, card_page_id, inbox_page_id, action,
+      added_blocks, at, undone_at FROM organized WHERE id = ?`, organizedId).toArray()[0];
+    // 新卡片之後又併入過的分享：卡片進垃圾桶時，那些分享的收件匣頁面也要一起還原，否則留在垃圾桶 30 天後消失（審查 ⑦）。
+    const later = row.action === "merge" ? [] : host.sql.exec<{ id: number; source_key: string; inbox_page_id: string | null }>(
+      `SELECT id, source_key, inbox_page_id FROM organized WHERE card_page_id = ? AND id > ? AND undone_at IS NULL ORDER BY id`,
+      row.card_page_id, row.id).toArray();
+    const all = [row, ...later];
+    const cards = this.cards();
+    if (row.action === "merge") {
+      for (const block of JSON.parse(row.added_blocks) as string[]) await cards.deleteBlock(block);
+    } else {
+      await cards.trashPage(row.card_page_id);
+    }
+    for (const r of all) {
+      if (!r.inbox_page_id) continue;
+      await host.notion.restorePage(r.inbox_page_id);
+      await host.notion.markOptOut(r.inbox_page_id);
+    }
+    for (const r of all) {
+      host.sql.exec("UPDATE organized SET undone_at = ? WHERE id = ?", host.clock(), r.id);
+      host.sql.exec(`UPDATE sources SET organize_state = 'skipped', organize_reason = 'undone'
+        WHERE key = ? AND notion_page_id = ?`, r.source_key, r.inbox_page_id);
+      // 重新打開這個來源的批次回覆：文字改成「已復原」並拿掉按鈕（refreshReplies 會比對文字，沒變的不編輯）。
+      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, r.source_key);
+    }
+    log("INFO", "organize_undone", { state: row.action });
+    return row.action === "merge" ? "已復原：拿掉這次的分享紀錄，收件匣頁面已還原。" : "已復原：卡片已移到垃圾桶，收件匣頁面已還原。";
+  }
+
+  /** 下一個等待整理的來源何時到期。 */
+  wakeAt(_now: number): number[] {
+    const { host } = this;
+    const at = host.sql.exec<AtRow>(`SELECT min(organize_next_at) AS at FROM sources WHERE organize_state = 'pending'
+      AND notion_page_id IS NOT NULL AND (classify_state IS NULL OR classify_state != 'pending')`).one().at;
+    return at === null ? [] : [Math.max(at, host.store.pausedUntil("notion_pause"))];
+  }
+}
+
+/** 附件讀到的內容 → 卡片的逐字稿與畫面描述（照原文，只放 Notion）。 */
+export function transcriptsOf(items: Array<{ read_kind?: string | null; transcript?: string | null; visual?: string | null }>): CardTranscript[] {
+  const out: CardTranscript[] = [];
+  for (const item of items) {
+    if (item.transcript) out.push({ label: "影片逐字稿", text: item.transcript });
+    if (item.visual) out.push({ label: item.read_kind === "image" ? "圖片內容" : "影片畫面", text: item.visual });
+  }
+  return out;
+}

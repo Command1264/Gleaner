@@ -1,0 +1,136 @@
+import { type AcceptanceVars, configStatus, runtimeEnv } from "./config.ts";
+import { WEBHOOK_PATH, handleWebhook, secretMatches } from "./webhook.ts";
+import { drainOverflow } from "./overflow.ts";
+import { log } from "./log.ts";
+import { vaultCipher } from "./vault-crypt.ts";
+import { DEFAULT_CLASSIFY_MODELS, ModelRouter, modelsFromSpec } from "./llm.ts";
+import { fetchMeta } from "./metadata.ts";
+import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
+import { released } from "./rpc.ts";
+
+export { InboxDO } from "./inbox-do.ts";
+export { VaultDO } from "./vault-do.ts";
+export { LaneDO } from "./lane-do.ts";
+
+/** 本機開發才有的設定（scripts/dev.ps1 以 --var 傳入；部署的 Worker 沒有）。 */
+type WorkerEnv = Env & AcceptanceVars;
+
+const json = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+
+/** 錯誤物件上的欄位（例如 message、code）；沒有時為 undefined。丟出的可能是任何值，只能當成一般物件讀欄位。 */
+const errorField = (error: unknown, field: string): unknown =>
+  (error !== null && typeof error === "object" ? (error as Record<string, unknown>)[field] : undefined);
+
+/**
+ * 部署腳本（scripts/deploy.ps1）部署或回退成功後呼叫：立刻比對版本、發部署通知（#124），不必等下一次排程。
+ * 用 Telegram webhook 的 secret 驗證（部署腳本從憑證檔讀，Agent 不經手）。比對本身冪等，重複呼叫不會重複通知。
+ * 腳本帶上剛部署的版本 ID（X-Gleaner-Expected-Version）：回應的若是還沒換掉的舊版本，回 409 不比對，
+ * 腳本再試（#137：舊版本先回應會被誤判成「版本沒變」，甚至「已回退」）。回應附 announce 的結果。
+ */
+const DEPLOYED_PATH = "/deployed";
+const DEPLOY_SECRET_HEADER = "X-Gleaner-Deploy-Secret";
+const EXPECTED_VERSION_HEADER = "X-Gleaner-Expected-Version";
+
+async function announceDeployed(request: Request, env: WorkerEnv): Promise<Response> {
+  const expected = env.TELEGRAM_WEBHOOK_SECRET;
+  if (typeof expected !== "string" || expected === ""
+    || !(await secretMatches(request.headers.get(DEPLOY_SECRET_HEADER) ?? "", expected))) {
+    log("WARN", "deployed_bad_secret");
+    return json({ ok: false, error: "unauthorized" }, 401);
+  }
+  const version = env.CF_VERSION_METADATA;
+  if (!env.INBOX || !version?.id) return json({ ok: false, error: "no_version" }, 503);
+  const wanted = request.headers.get(EXPECTED_VERSION_HEADER);
+  if (wanted && wanted !== version.id) return json({ ok: false, error: "version_mismatch", version: version.id }, 409);
+  try {
+    const result = await env.INBOX.get(env.INBOX.idFromName("inbox"))
+      .announceVersion({ id: version.id, timestamp: version.timestamp }, true);
+    return json({ ok: true, version: version.id, result });
+  } catch (error) {
+    log("ERROR", "deployed_announce_failed", { state: String(errorField(error, "name") ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "announce_failed", version: version.id }, 502);
+  }
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === WEBHOOK_PATH) {
+      return handleWebhook(request, env);
+    }
+
+    if (request.method === "GET" && url.pathname === "/health") {
+      return json({ ok: true });
+    }
+
+    if (request.method === "POST" && url.pathname === DEPLOYED_PATH) {
+      return announceDeployed(request, env);
+    }
+
+    // 只在本機啟動腳本加上 --var GLEANER_DEV_ROUTES:1 時開放；部署的 Worker 沒有這個變數。
+    if (env.GLEANER_DEV_ROUTES === "1" && request.method === "GET") {
+      if (url.pathname === "/__dev/config") {
+        // data source ID 不是秘密；顯示出來，驗收前才能確認寫入目標。
+        const acceptance = env.GLEANER_ACCEPTANCE === "1";
+        const effective = acceptance ? runtimeEnv(env) : env;
+        return json({ ...configStatus(effective), acceptance,
+          ...(acceptance ? { notionDataSource: effective.NOTION_DATA_SOURCE_ID, telegram: "off",
+            autoOrganize: effective.GLEANER_AUTO_ORGANIZE === "1", cardsDataSource: effective.GLEANER_CARDS_DATA_SOURCE_ID } : {}) });
+      }
+      if (url.pathname === "/__dev/classify-preview") {
+        // 試分類：抓網頁標題與簡介、呼叫模型，回傳結果但不寫 Notion。用來比較模型（階段 (b)）。
+        const target = url.searchParams.get("url") ?? "";
+        const model = url.searchParams.get("model") ?? "";
+        if (!/^https?:\/\//u.test(target)) return json({ ok: false, error: "bad_request" }, 400);
+        // model 可以是單一個「供應者:模型」或 @cf/ 開頭的 Workers AI 模型；沒給時照 GLEANER_CLASSIFY_MODELS 的順序。
+        const spec = model ? (model.startsWith("@cf/") ? `workers-ai:${model}` : model)
+          : env.GLEANER_CLASSIFY_MODELS || DEFAULT_CLASSIFY_MODELS;
+        const models = modelsFromSpec(spec, env);
+        if (!models.length) return json({ ok: false, error: "no_usable_model" }, 400);
+        const classifier = new ModelRouter(models);
+        const notes = noteText(url.searchParams.get("text") ?? "");
+        const tags = (url.searchParams.get("tags") ?? "").split(",").filter(Boolean);
+        const meta = await fetchMeta(target, { youtubeKey: env.YOUTUBE_API_KEY || "" });
+        const started = Date.now();
+        try {
+          const { raw, name, costUsd } = await classifier.classify(buildPrompt({ url: target, notes, meta, tags }));
+          let result = null;
+          let error: unknown = null;
+          try { result = parseResult(raw, tags); } catch (e) { error = errorField(e, "message"); }
+          return json({ ok: true, model: name, costUsd, scope: readingScope({ note: notes, meta }), meta,
+            result, error, raw, ms: Date.now() - started });
+        } catch (e) {
+          return json({ ok: false, model: classifier.name, error: errorField(e, "code") ?? "model_error", meta });
+        }
+      }
+      if (url.pathname === "/__dev/inbox") {
+        const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
+        return json({ ...released(await inbox.ping()), ...(env.GLEANER_ACCEPTANCE === "1" ? released(await inbox.devSnapshot()) : {}) });
+      }
+    }
+
+    return json({ ok: false, error: "not_found" }, 404);
+  },
+
+  // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
+  // 並把目前的版本交給 InboxDO，部署了新版本或回退時通知擁有者（#124；平常由部署腳本呼叫 /deployed 立刻通知，這裡是備援）。
+  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
+    const version = env.CF_VERSION_METADATA;
+    if (env.INBOX && version?.id) {
+      // 排程不判斷回退（可能碰到還沒換掉的舊執行個體，#137），只補送部署腳本沒送成的新版本通知。
+      ctx.waitUntil(env.INBOX.get(env.INBOX.idFromName("inbox")).announceVersion({ id: version.id, timestamp: version.timestamp }, false)
+        .then(() => undefined, () => log("ERROR", "deploy_notice_failed")));
+    }
+    if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
+    const cipher = vaultCipher(env.GLEANER_VAULT_KEY);
+    if (env.VAULT_BUCKET && cipher && env.INBOX) {
+      ctx.waitUntil(drainOverflow({ bucket: env.VAULT_BUCKET, cipher, inbox: env.INBOX.get(env.INBOX.idFromName("inbox")) })
+        .then(() => undefined, () => log("ERROR", "overflow_drain_failed")));
+    }
+  },
+};

@@ -1,0 +1,50 @@
+// 指令回覆下方的按鈕（#117）：Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出、帶不了參數
+// （平台查證 A5，2026-12-03），所以需要參數的動作做成按鈕；打字的寫法照常可用。
+// callback_data 是「<指令>:<動作>:<使用者那則指令訊息的 message_id>」：按下時把那則指令改成按鈕對應的打字寫法，
+// 重算回覆並編輯同一則訊息（Telegram 限 64 bytes，所以只放短代號與數字）。
+
+/** 有按鈕的指令（/block 的「移除」用自己的 unblock: 格式，#115）。 */
+export type ButtonCommand = "usage" | "export" | "backfill";
+/** 回覆下方的一個按鈕；sameRow 接在前一個按鈕的同一列（與 telegram.ts 的 ReplyButton 相同）。 */
+export interface CommandButton { text: string; data: string; sameRow?: boolean }
+/** 按下的指令按鈕。messageNumber 是使用者那則指令訊息的 Telegram message_id。 */
+export interface CommandPress { kind: ButtonCommand; action: string; messageNumber: number }
+
+const DATA = /^(usage|export|backfill):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
+
+export const commandData = (kind: ButtonCommand, action: string, messageNumber: number): string =>
+  `${kind}:${action}:${messageNumber}`;
+
+/** 解析指令按鈕的 callback_data；不是指令按鈕時回 null。 */
+export function parseCommandPress(data: string): CommandPress | null {
+  const m = DATA.exec(data);
+  if (!m) return null;
+  const messageNumber = Number(m[3]);
+  return Number.isSafeInteger(messageNumber) ? { kind: m[1] as ButtonCommand, action: m[2], messageNumber } : null;
+}
+
+/** 指令的參數（去掉指令本身），英文轉小寫（參數大小寫不拘，使用者 2026-12-03 決定）。 */
+export function commandArgs(text: string): string[] {
+  return text.trim().split(/\s+/u).slice(1).map((a) => a.toLowerCase());
+}
+
+/** 參數是不是某個寫法（英文為主、中文別名）。 */
+export const argIs = (text: string, ...words: string[]): boolean => words.includes(commandArgs(text)[0] ?? "");
+
+/** 「/export confirm-delete」（別名「確認刪除」）：確認被大量刪除保護擋下的刪除。 */
+export const isConfirmDelete = (text: string): boolean => argIs(text, "confirm-delete", "確認刪除");
+/** 「/backfill confirm」（別名「確認」）：不經按鈕直接開始補讀。 */
+export const isConfirmBackfill = (text: string): boolean => argIs(text, "confirm", "確認");
+
+/** /export 回覆裡刪除保護的提示（有這句才附「確認刪除」按鈕）。 */
+export const EXPORT_CONFIRM_HINT = "按下面的「確認刪除」";
+export const BACKFILL_CONFIRM_TEXT = [
+  "補讀會把收件匣所有「待整理」的頁面重新讀一次（網址影片轉逐字稿），重新判斷分類、建議、摘要與標籤。",
+  "頁面多時會花不少模型費用，確定要開始就按下面的「確認補讀」。",
+].join("\n");
+
+/** 「確認刪除」與「確認補讀」按鈕。 */
+export const exportConfirmButton = (messageNumber: number): CommandButton =>
+  ({ text: "確認刪除", data: commandData("export", "confirm-delete", messageNumber) });
+export const backfillConfirmButton = (messageNumber: number): CommandButton =>
+  ({ text: "確認補讀", data: commandData("backfill", "confirm", messageNumber) });

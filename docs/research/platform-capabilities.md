@@ -1,0 +1,719 @@
+# Gleaner 平台能力查證
+
+查證日期：2026-11-24；來源皆為官方文件，數字可能變動，實作前重新核對
+
+標記說明：「未確認」＝官方頁面讀不到或頁面未載明。每項事實後附讀取的 URL（皆於 2026-11-24 讀取）。
+注意：頁面內容由 WebFetch 的摘要模型擷取，引用數字實作前請回原頁核對。
+
+## A. Telegram Bot API
+
+### A1. setWebhook / getUpdates
+- secret_token：1–256 字元，僅允許 `A-Z a-z 0-9 _ -`；每個 webhook 請求帶標頭 `X-Telegram-Bot-Api-Secret-Token`。
+  來源：https://core.telegram.org/bots/api
+- max_connections：範圍 1–100，預設 40。來源：同上
+- 回非 2xx：官方寫「任何非 2XY 的 HTTP 狀態碼都會重試」，並「在合理次數後放棄」。
+  具體次數與間隔文件未載明（未確認：次數、退避時間）。來源：同上
+- 未確認 update 的保留：getUpdates 說明 updates「不會保留超過 24 小時」。
+  這是 getUpdates 段落的敘述；webhook 模式重試的實際保留時間文件未明示。來源：同上
+- webhook 啟用時不能用 getUpdates（"will not work if an outgoing webhook is set up"）。來源：同上
+- 設計含意：Worker 必須快速回 2xx；處理需冪等（Telegram 可能重送）。
+
+### A2. update_id
+- 正整數，依序遞增，用途是忽略重複的 webhook 更新、或在亂序時還原順序。
+- 若超過一週沒有新 update，下一個 update_id 會「隨機」選取，不再連續。→ 不可假設連號，只能用於去重與排序。
+- 來源：https://core.telegram.org/bots/api
+
+### A3. 檔案
+| 項目 | 官方說法 | 來源 |
+|---|---|---|
+| getFile 下載上限 | 「目前 bot 可下載最大 20MB 的檔案」 | https://core.telegram.org/bots/api#getfile |
+| 下載連結有效期 | 「保證至少 1 小時有效」 | 同上 |
+| file_id | 僅註明為檔案識別碼；有效期限文件未載明（未確認）。官方提醒 getFile 不一定保留原檔名與 MIME，應在收到時自行保存 | 同上 |
+| bot 上傳上限 | 「任何類型最大 50 MB」 | https://core.telegram.org/bots/faq |
+| 本地 Bot API server | 可上傳至 2000 MB、下載不限大小（需自架 server，Workers 場景不適用） | https://core.telegram.org/bots/api |
+- sendDocument 段落自身的大小描述本次未讀到（未確認，以 FAQ 的 50 MB 為準）。
+- 設計含意：超過 20 MB 的轉傳影片無法經 getFile 下載，只能存 file_id／訊息連結並標記「未下載」。
+
+### A4. Message 欄位
+- `forward_origin`：轉傳訊息的原始來源資訊。
+- `caption`（適用 photo、video、document、animation、audio、voice 等）與 `caption_entities`；純文字用 `text` 與 `entities`（URL、mention、bot_command 等）。
+- `photo`：PhotoSize 陣列（多種尺寸）；`video`：Video 物件；`document`：Document 物件。
+- 來源：https://core.telegram.org/bots/api
+- 速率提醒：同一聊天約 1 則／秒；群組 20 則／分；批量約 30 則／秒。來源：https://core.telegram.org/bots/faq
+
+### A5. 指令選單與按鈕（2026-12-03 查證）
+- 來源：<https://core.telegram.org/bots/api>（BotCommand、InlineKeyboardButton）、<https://core.telegram.org/bots/features>（Commands）。
+- 指令名稱 1～32 字元，只能用小寫英文、數字與底線；選單沒有子指令或參數的機制，官方建議指令要具體，不要靠參數。
+- 從「/」清單選一個指令會直接送出，不會放進輸入框，所以選單裡的指令帶不了參數。
+- 回覆下方的按鈕（inline keyboard）的 callback_data 是 1～64 bytes；編輯訊息時可以一併換按鈕。
+- 文件沒有寫一則訊息最多幾個按鈕（本次讀到的範圍內）。
+
+### A6. 靜音送出（2026-12-03 查證）
+- 來源：<https://core.telegram.org/bots/api#sendmessage>。
+- `sendMessage` 的 `disable_notification`（Boolean，選填）：訊息照常送達，使用者收到沒有聲音的通知。部署通知用（#124）。
+
+## B. Cloudflare Workers Free
+
+### B1. Workers Free 限制
+| 項目 | Free 值 |
+|---|---|
+| 請求 | 100,000／日（UTC 午夜重置；超過回 Error 1027） |
+| CPU time | 10 ms／HTTP 請求；10 ms／Cron Trigger |
+| Subrequests | 50／invocation（內部服務呼叫上限 1,000） |
+| Wall-clock | HTTP 請求只要 client 保持連線則無限制；Cron、DO alarm、Queue consumer 為 15 分鐘 |
+| Cron Triggers | 5／帳號 |
+| waitUntil() | response 送出（或 client 斷線）後最多再延長 30 秒 |
+| 記憶體 | 128 MB／isolate |
+| Workers 數量 | 100／帳號 |
+- 來源：https://developers.cloudflare.com/workers/platform/limits/
+- 設計含意：10 ms CPU 很緊；呼叫 LLM／Notion 為 I/O 等待不計 CPU，但 JSON 解析、圖片處理要注意。
+
+### B2. Durable Objects
+- Free 方案可用，且「只有 SQLite 儲存後端可用」；KV 後端需 Workers Paid。
+- Free 額度（SQLite）：請求 100,000／日；duration 13,000 GB-s／日；rows read 500 萬／日；rows written 10 萬／日；儲存 5 GB（總計）。
+- Alarms：每次 `setAlarm()` 算 1 row written；alarm 觸發計入請求數。超額後該類操作失敗，UTC 00:00 重置。
+- 來源：https://developers.cloudflare.com/durable-objects/platform/pricing/ （2026-11-24 另由主 Agent 抽查，與上列一致）
+- Alarm 重試：`alarm()` 丟出例外時自動重試，指數退避，從 2 秒開始，最多 6 次；只適用最近一次 `setAlarm()`。
+  6 次用盡後，要再呼叫 `setAlarm()` 才會再執行；官方建議在 `alarm()` 內自行 catch 並重新排程。
+  `alarmInfo` 提供 `retryCount` 與 `isRetry`。來源：https://developers.cloudflare.com/durable-objects/api/alarms/
+
+### B3. Queues
+- Free 方案可用（定價頁列出 Free 配額；頁面未用一句話明說「可用」，屬依頁面推論）。
+- 配額：10,000 operations／日；10,000 個 queue／帳號；每 64 KB 資料的寫入、讀取、刪除各算 1 operation。
+  來源：https://developers.cloudflare.com/queues/platform/pricing/
+- 保留：Free 固定 24 小時、不可調（Paid 最長 14 天）。
+- 單訊息 128 KB；batch 最多 100 則（sendBatch 100 則或 256 KB）；retry 最多 100 次；單 queue 5,000 msg/s。
+  來源：https://developers.cloudflare.com/queues/platform/limits/
+- Dead-letter queue：limits 頁未提及（未確認 Free 是否可用；需另讀 Queues DLQ 文件）。
+- 設計含意：一則訊息約消耗 3 operations（write／read／delete）→ 約 3,300 則／日上限（推算值）。
+
+### B4. D1（Free）
+- rows read 500 萬／日；rows written 10 萬／日；儲存 5 GB（帳號總計）；最多 10 個資料庫；UTC 00:00 重置。
+- 單 DB 大小上限：定價頁未載明（未確認，見 https://developers.cloudflare.com/d1/platform/limits/，本次未讀）。
+- 來源：https://developers.cloudflare.com/d1/platform/pricing/
+
+### B5. KV（Free）
+- 讀 100,000／日；寫 1,000／日；刪 1,000／日；list 1,000／日；儲存 1 GB。來源：https://developers.cloudflare.com/kv/platform/pricing/
+- 同一 key 寫入 1 次／秒；value 25 MiB；key 512 bytes。來源：https://developers.cloudflare.com/kv/platform/limits/
+- 一致性：最終一致；其他地點可能「最多 60 秒或更久」才看到變更；負向查詢也會被快取；cacheTtl 預設 60 秒。
+  來源：https://developers.cloudflare.com/kv/concepts/how-kv-works/
+- 設計含意：寫入 1,000／日且最終一致，不適合做去重或鎖；去重改用 DO（SQLite）或 D1。
+
+### B6. Workers AI 與 R2
+- Workers AI：每日 10,000 Neurons 免費，Workers Free 可用；超額需 Paid（$0.011／1,000 Neurons）。
+  來源：https://developers.cloudflare.com/workers-ai/platform/pricing/
+- R2 Free（Standard 儲存）：10 GB-month；Class A 100 萬／月；Class B 1,000 萬／月；egress 免費。
+  來源：https://developers.cloudflare.com/r2/pricing/
+
+- R2 啟用：get-started 頁寫「需要有 R2 subscription 的 Cloudflare 帳號」，要在 Dashboard 完成 checkout 加入訂閱；
+  是否要求付款方式、超過免費額度時是否自動停止：未載明（未確認）。定價頁的範例是超量部分按單價計費。
+  來源：https://developers.cloudflare.com/r2/get-started/ 、https://developers.cloudflare.com/r2/pricing/
+- 設計含意：程式要自己限制 R2 儲存量，不能依賴平台在免費額度用完時停止。
+
+### B6a. Wrangler 本機憑證
+- 本機開發的 secret 放在 `.dev.vars` 或 `.env`，「兩者擇一」；有 `.dev.vars` 時不讀 `.env`。
+- 檔案必須放在 Wrangler 設定檔的同一個資料夾；文件沒有提供指定其他路徑的參數（`wrangler dev` 未見 `--env-file`）。
+- 依環境的檔案：`.dev.vars.<環境名>` 或 `.env.<環境名>`；`.env` 系列的優先順序為 `.env.<環境名>.local`、`.env.local`、`.env.<環境名>`、`.env`。
+- `wrangler deploy` 與 `wrangler versions upload` 有 `--secrets-file`，接受 JSON 或 `.env` 格式，與 `wrangler secret bulk` 相同。
+- 來源：https://developers.cloudflare.com/workers/configuration/secrets/ 、https://developers.cloudflare.com/workers/configuration/environment-variables/
+- 實測補充（Wrangler 4.167.0，2026-11-24）：`wrangler dev --help` 有 `--env-file`（可指定多個），但 dev 指令文件頁沒列。
+  Wrangler 原始碼：指定 `--env-file` 時不讀 `.dev.vars`；設定檔有 `secrets.required` 時只載入列出的名稱。
+  沒有 `secrets.required` 時，`CLOUDFLARE_INCLUDE_PROCESS_ENV=true` 會把整個程序環境交給 Worker（實測啟動畫面列出所有環境變數名稱，值顯示為 hidden）。
+  遙測橫幅每個 Wrangler 版本顯示一次並寫回全域 `metrics.json`，與 `WRANGLER_SEND_METRICS` 無關。
+  來源：https://developers.cloudflare.com/workers/wrangler/commands/workers/ 、https://developers.cloudflare.com/workers/wrangler/system-environment-variables/
+- D1 limits 頁本身未列每日列數上限；每日額度與 UTC 00:00 重設見 B4 引用的定價頁。來源：https://developers.cloudflare.com/d1/platform/limits/
+
+### B7. waitUntil
+- response 後最多 30 秒（見 B1）。來源：https://developers.cloudflare.com/workers/platform/limits/
+
+### B8. Browser Rendering（官方頁面現稱 Browser Run）
+- Free：每日 10 分鐘瀏覽器時間；同時 3 個瀏覽器；每 20 秒可開 1 個新實例；REST API 約每 10 秒 1 次請求（超過回 429）；預設閒置逾時 60 秒；/crawl 每日 5 個 job、每個最多 100 頁。
+- 來源：https://developers.cloudflare.com/browser-rendering/platform/limits/
+
+### B9. 用量計量需要的其他額度（2026-11-30 查證）
+- Durable Objects 執行時間：物件在執行、或閒置但不能休眠時計費；等待中的 I/O 每次最多讓物件留在記憶體 15 分鐘並計時；以 128 MB 計。
+  alarm 觸發算請求，每次 `setAlarm()` 算 1 列寫入。來源：https://developers.cloudflare.com/durable-objects/platform/pricing/ （頁面更新 2026-11-13）
+- Workers AI（Free 每日 10,000 Neurons，UTC 00:00 重置，超過就失敗、Free 不能付費續用）：
+  `@cf/openai/whisper-large-v3-turbo` 每分鐘音訊 46.63 Neurons；`@cf/meta/llama-3.3-70b-instruct-fp8-fast` 每百萬輸入 26,668、輸出 204,805；
+  `@cf/google/gemma-4-26b-a4b-it` 每百萬輸入 9,091、輸出 27,273（頁面沒寫是否支援看圖，Gleaner 的實測見 G7）。
+  來源：https://developers.cloudflare.com/workers-ai/platform/pricing/ （頁面更新 2026-11-18）
+- Media Transformations：每月 5,000 次免費（與 Image Transformations 共用，2025-11-01 起），之後每 1,000 次 US$0.50；
+  一張畫面算 1 次，影片或音訊每輸出 1 秒算 1 次，同一個轉換每月只算一次。頁面沒有明說是否已開始計費。
+  來源：https://developers.cloudflare.com/stream/transform-videos/ （頁面更新 2026-09-01）
+- Workers Logs（2026-12-01 起，Cloudflare Observability 依資料量計價）：Free 每天 0.5 GB、保留 7 天；
+  達到每日上限時「停止收新的資料」，00:00 UTC 恢復，Free 不能加購也不會計費。計量是 Cloudflare 收到的事件未壓縮大小
+  （事件內容加上自動附加的欄位），官方沒有寫每筆的典型大小。2026-11-30 之前是 Free 每天 20 萬筆、保留 3 天。
+  Worker 本身在 log 用完時是否照常執行，頁面沒有明說；log 只是紀錄，Gleaner 的功能不依賴它（2026-12-01 查證）。
+  來源：https://developers.cloudflare.com/observability/pricing/ 、
+  https://developers.cloudflare.com/workers/observability/logs/workers-logs/ ；
+  Cloudflare 2026-11-30 寄給帳號的通知信「Cloudflare Observability 定價變更（自 2026 年 12 月 1 日起）」。
+- R2 Free：每月 10 GB-month、Class A 100 萬次、Class B 1,000 萬次；Free 超過時是停止還是計費，定價頁沒寫（未確認，見 B6）。
+  來源：https://developers.cloudflare.com/r2/pricing/ （頁面更新 2026-10-30）
+- Workers：請求 10 萬次／日（超過回 Error 1027）、CPU 每次 10 ms、subrequest 每次 50、Cron Trigger 每帳號 5 個。
+  來源：https://developers.cloudflare.com/workers/platform/limits/ （頁面更新 2026-11-25）
+
+## C. Notion API
+
+### C1. 速率與大小
+- 速率：Business／Enterprise 每連線 600 次／分（平均 10／秒）；其他方案 180 次／分（約 3／秒）；data source query 另有約 3／秒限制。
+- 超限回 HTTP 429 `rate_limited` 並帶 `Retry-After`（秒）；HTTP 529 `service_overload` 以同法重試。
+- 大小：`text.content` 2000 字元；任何 block 陣列（含 rich text）100 元素；單次 payload 最多 1000 blocks 與 500KB；URL 2000 字元；超限回 400 `validation_error`。
+- 來源：https://developers.notion.com/reference/request-limits.md （讀 .../request-limits 時第一次回 HTTP 500，改讀 .md 版成功）
+
+### C2. 建立頁面的冪等性
+- Create page 文件（https://developers.notion.com/reference/post-page）未載明 idempotency key 標頭或唯一性限制（未確認）。
+- 僅在 409 錯誤代碼列表看到 `idempotency_key_reused`，但沒說明如何送出（未確認）。
+- 設計含意：視為無冪等；自行以 Telegram chat_id＋message_id 或 update_id 去重（寫入前查 DO／D1 的已處理紀錄）。
+
+### C3. File upload API
+- 單檔：免費 workspace 5 MiB／檔；付費 workspace 5 GiB／檔；超過 20 MiB 必須 multi-part。
+  來源：https://developers.notion.com/guides/data-apis/working-with-files-and-media
+- 簡易上傳指南僅支援 20 MB 以內；流程 pending → uploaded；建立後 1 小時內須附加，否則 expired（再送回 400）。
+  來源：https://developers.notion.com/guides/data-apis/uploading-small-files
+- 可由 user API 回應的 `workspace_limits.max_file_upload_size_in_bytes` 於執行期查詢上限。
+- multipart 的分段大小與數量：未確認（未讀 "Sending larger files" 頁）。
+- 設計含意：免費 workspace 單檔 5 MiB，截圖可上傳，影片通常不行 → 影片改存外部（例如 R2）或僅記錄 metadata。
+
+### C3a. 垃圾桶與已刪除頁面（2026-11-24 查證）
+- Page object 以 `in_trash` 表示頁面在垃圾桶；`archived` 在 `2026-03-11` 版已移除。
+  來源：https://developers.notion.com/reference/page.md
+- Data source 查詢不包含垃圾桶裡的頁面。來源：https://developers.notion.com/reference/query-a-data-source.md
+- 垃圾桶預設保留 30 天，之後再保留 30 天才永久刪除（Enterprise 可調整）。
+  來源：https://www.notion.com/help/duplicate-delete-and-restore-content
+- 實測（2026-11-24，真實 Notion 驗收，Notion-Version `2026-03-11`）：用 integration token 讀取剛放進垃圾桶的頁面，
+  `GET /v1/pages/{id}` 回 **200**，`in_trash: true`，不是 404。程式仍把 404 也當成「已刪除」（例如永久刪除後）。
+- 未確認：追加內容到垃圾桶裡的頁面會回什麼錯誤。程式在追加前先檢查 `in_trash`，正常流程不會走到這一步。
+
+### C5. Cloudflare Workers 的 fetch 不支援 `redirect: "error"`（2026-11-24 實測）
+- workerd 對 `redirect: "error"` 直接丟 TypeError：「Invalid redirect value, must be one of "follow" or "manual"
+  ("error" won't be implemented since it does not make sense at the edge; use "manual" and check the response status code)」。
+- 單元測試用假 fetch 時看不出來；真實 Notion 驗收時所有請求都在送出前失敗。程式改用 `redirect: "manual"`，3xx 一律當錯誤，
+  並以 workerd 的 `Request` 驗證請求設定（`test/http.test.ts`）。
+
+### C4. 版本與 data sources
+- Notion-Version：版本頁的「最新版」欄位是未填的樣板字串；範例使用 `2026-03-11`，SDK FAQ 顯示 v5.12.0 支援該版（推論為最新，未明確確認）。
+  來源：https://developers.notion.com/reference/versioning
+- Data sources（自 2025-09-03）：一個 database 可含多個 data source，各有 schema 與頁面。建頁 parent 改用 `{"type":"data_source_id"}`；query 改走 `/v1/data_sources/:id/query`；
+  以 `GET /v1/databases/{id}`（帶 `Notion-Version: 2025-09-03` 以上）取得 `data_sources` 陣列；database ID 與 data_source ID 不可互換。
+- 來源：https://developers.notion.com/guides/get-started/upgrade-guide-2025-09-03
+
+## D. 不登入可取得的內容來源
+
+### D1. X / Twitter
+- oEmbed：`GET https://publish.x.com/oembed?url=<tweet url>`，不需認證、文件註明不限速。
+  回傳欄位：`url`、`author_name`、`author_url`、`html`（blockquote＋script，內含推文文字）、`width`、`height`（恆為 null）、`type`、`cache_age`、`provider_name`、`provider_url`、`version`。
+  參數含 `maxwidth`(220–550)、`hide_media`、`hide_thread`、`omit_script`、`lang`、`theme`、`dnt`。
+  來源：https://docs.x.com/x-for-websites/oembed-api.md
+- 讀取貼文的官方 API：目前讀到的文件只有 pay-per-usage：每筆回傳資源 $0.005；每個計費週期最多 300 萬次 Post 讀取；同一 UTC 日內重複請求同一資源只計一次（2026-11-28 更正，見 G3）；讀取自己的資料 $0.001／筆。
+  來源：https://docs.x.com/x-api/getting-started/pricing
+- 是否仍有 Free／Basic 讀取額度：該頁及 about 頁未提及（未確認）。
+- 另：讀 developer.x.com 舊網址的定價頁時回 HTTP 402，無法讀取。
+
+### D2. YouTube
+- oEmbed：Google 官方文件中未查到專屬頁面（未確認）。
+- Data API v3 `videos.list`：每次呼叫 1 單位；`part` 可含 `snippet`（channelId、title、description、tags、categoryId 等）、`contentDetails`、`statistics`、`status`、`topicDetails` 等；`fileDetails`／`processingDetails`／`suggestions` 僅限影片擁有者。
+  公開 part 是否只需 API key：頁面未明說（未確認）。來源：https://developers.google.com/youtube/v3/docs/videos/list
+- 預設每日配額 10,000 單位（search.list、videos.insert 另計）；captions.list 50 單位。
+  來源：https://developers.google.com/youtube/v3/determine_quota_cost
+- captions.download：需 scope `youtube.force-ssl` 或 `youtubepartner`，且「使用者必須有編輯該影片的權限」；200 單位。→ 第三方不能下載他人影片的字幕。
+  來源：https://developers.google.com/youtube/v3/docs/captions/download
+- 設計含意：他人影片只能拿 title／description／tags 等 metadata；字幕不可經官方 API 取得。
+
+### D3. Threads
+- oEmbed：`GET https://graph.threads.com/v1.0/oembed?url=<post or profile url>`；回傳 `html`、`provider_name`、`provider_url`、`type`、`version`、`width`（貼文與個人檔案欄位相同）。
+  來源：https://developers.secure.facebook.com/docs/threads/tools-and-resources/embed-a-threads-post 、https://developers.facebook.com/documentation/threads/reference/oembed
+- 是否需 token：Meta 2026-06-15 部落格宣告 Meta oEmbed APIs（含 Threads、Instagram、Facebook）「可不帶 access token 呼叫」，且不再需要 App Review；token 方式仍可用且「可能有較高 rate limit」。
+  來源：https://developers.facebook.com/blog/post/2026/06/15/tokenless-access-to-meta-oembed-apis/
+  該文只給 Instagram 的無 token 範例網址；Threads 參考頁亦未寫明是否需 token；2026-11-28 已由 changelog 與實測確認可不帶 token（見 G4）。
+- 讀他人公開貼文：`GET /{threads-media-id}`——未取得 `threads_basic` advanced access 時只能讀 Threads testers 的貼文；核准後可讀其他人的公開貼文。
+  `GET /profile_posts?username=`（需 `threads_profile_discovery`）：標準權限只能取 Meta 官方帳號；僅回傳 100 followers 以上的檔案；1,000 次／滾動 24 小時。
+  關鍵字搜尋：該頁未提及（未確認）。來源：https://developers.facebook.com/docs/threads/threads-media
+- 設計含意：oEmbed 沒有純文字欄位，只有 html；需要正文要自行解析 html，或請使用者轉傳截圖。
+
+### D4. Instagram
+- oEmbed（`/instagram_oembed`）：
+  - 無 token 範例：`GET https://graph.facebook.com/v25.0/instagram_oembed?url={content-url}`（2026-06-15 公告，不再需要 App Review）。
+    來源：https://developers.facebook.com/blog/post/2026/06/15/tokenless-access-to-meta-oembed-apis/
+  - 回傳欄位：`version`(1.0)、`provider_name`、`provider_url`、`html`、`width`、`type`；`maxwidth` 範圍 320–658，不支援 `maxheight`。
+    來源：https://developers.facebook.com/docs/graph-api/reference/instagram-oembed 、https://developers.facebook.com/docs/instagram-platform/oembed
+  - 2025 變更：`author_name`、`thumbnail_url`、`thumbnail_width`、`thumbnail_height` 於 Instagram 端點移除（官方說 Instagram 不再透過 oEmbed 回傳縮圖）；`oembed_read` 於 2025-11-03 自動遷移為 `meta_oembed_read`。
+    該文的總表與分端點段落對 Facebook／Instagram 受影響欄位說法不完全一致，以實測為準。
+    來源：https://developers.facebook.com/blog/post/2025/04/08/oembed-updates/
+  - caption：現行欄位列表中未出現（依欄位表視為不回傳；未另行實測）。
+  - 限制：私人、非活躍、年齡限制帳號與 Stories 不支援；停用 Embeds 的帳號不支援；限速 1,000 次／小時；官方禁止將 oEmbed 的內容或 metadata 用於嵌入以外目的（含分析）。
+    來源：https://developers.facebook.com/docs/instagram-platform/oembed
+- Graph API 讀他人內容：Business Discovery 僅對專業帳號回傳公開 metadata 與統計；官方註明對回傳的 IG Media 做 GET 會因權限不足失敗；`media_url` 在含授權音樂、版權標記或擁有者停用下載的 reels 時不回傳。
+  需以「你的 app 使用者的專業帳號」token 查詢。
+  來源：https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/business-discovery
+  → 無法用官方 API 讀取任意他人貼文的 caption 或媒體。
+- 設計含意：IG 內容以使用者轉傳的截圖／影片為準（符合原計畫）；oEmbed 內容不得拿來做分類分析（ToS），僅限嵌入。
+
+### D5. 一般網頁與 Browser Rendering
+- Browser Rendering 於 Workers Free 的限制見 B8（每日 10 分鐘）。
+
+### D6. share.google 短網址（2026-11-25 實測）
+- Google 新聞／Discover 的分享網址 `https://share.google/<代碼>` 先回 `302`，`Location` 是
+  `https://www.google.com/share.google?q=<代碼>`；再 GET 這一站（User-Agent 用 Gleaner 的 `GleanerBot/1.0`）回 `301`，
+  `Location` 才是目的頁。實測 3 筆都是 Threads 貼文，例如 `https://www.threads.com/@aiposthub/post/<代碼>/<貼文開頭文字>/?shem=…`。
+- 對第二站送 `HEAD`，或用瀏覽器 User-Agent，有時回 `200` 加一頁「301 Moved」的 HTML（連結在 `<A HREF>`）；
+  Gleaner 用 GET 與自己的 User-Agent，不處理這種情況。
+- Threads 貼文網址最後一段是貼文開頭的文字（以 `-` 連接、percent-encoded），可能被截短；不需要讀 Threads 網頁就能取得。
+- 方法：`curl -sIL`、`curl -s -A "Mozilla/5.0 (compatible; GleanerBot/1.0)"` 逐站檢查狀態碼與 `Location`。非官方文件，行為可能變動。
+- robots.txt／ToS 官方指引：本次未讀取任何官方來源（未確認）。
+
+### D7. Cloudflare 驗證頁的辨認（2026-12-03 查證）
+- 官方文件：<https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/>。
+  不論哪一種 Challenge Page，回應都帶 `cf-mitigated` 標頭，值是 `challenge`（文件稱這是唯一有效的值），content-type 是 `text/html`。
+- 文件沒有記載驗證頁的 HTTP 狀態碼，所以 Gleaner 只看這個標頭，不看狀態碼（#115）。
+- 文件沒有提到 Under Attack mode 是否也帶這個標頭。
+
+### D8. Worker 目前的版本：Version metadata binding（2026-12-03 查證）
+- 來源：<https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/>、
+  <https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/>。
+- 設定 `"version_metadata": { "binding": "CF_VERSION_METADATA" }` 後，`env.CF_VERSION_METADATA` 有 `id`（版本 ID）、`tag` 與
+  `timestamp`（版本建立的時間）。
+- 回退會建立一個新的部署，100% 流量指向選定的版本；文件沒有寫回退後讀到的是不是那個版本原本的 ID。
+  所以部署通知（#124）同時用「看過這個 ID」與「建立時間比看過的最新版本舊」判斷回退。
+- 文件沒有寫本機開發（wrangler dev、vitest）會不會提供值；Gleaner 沒有版本 ID 時不發部署通知。
+
+## E. LLM 成本（每 100 萬 tokens，美元）
+
+### E1. Cloudflare Workers AI
+來源：https://developers.cloudflare.com/workers-ai/platform/pricing/ （模型清單：https://developers.cloudflare.com/workers-ai/models/）
+| 模型 | 類型 | Input | Output |
+|---|---|---|---|
+| @cf/meta/llama-3.2-1b-instruct | 小型文字 | 0.027 | 0.201 |
+| @cf/meta/llama-3.2-3b-instruct | 小型文字 | 0.051 | 0.335 |
+| @cf/meta/llama-3.1-8b-instruct-fp8-fast | 小型文字 | 0.045 | 0.384 |
+| @cf/meta/llama-3.2-11b-vision-instruct | 圖片輸入 | 0.049 | 0.676 |
+| @cf/meta/llama-4-scout-17b-16e-instruct | 圖片輸入 | 0.270 | 0.850 |
+| @cf/google/gemma-3-12b-it | 圖片輸入（定價頁列出；模型清單頁未列 gemma-3） | 0.345 | 0.556 |
+- 免費額度每日 10,000 Neurons。模型清單頁另列 llava-1.5-7b-hf、moondream、mistral-small-3.1-24b 為視覺相關模型。
+- 「圖片輸入」欄位為模型清單頁與型號推斷，定價頁本身未標示（需再核對）。
+- 影片輸入：兩頁皆未載明（未確認），需自行抽幀。
+
+### E2. Anthropic（API）
+來源：https://platform.claude.com/docs/en/about-claude/pricing （docs.anthropic.com 同路徑 301 轉址至此）
+- 目前最便宜：Claude Haiku 5.5——提示 100,000 tokens 以內：input $0.10／output $0.50；超過：input $0.50／output $2.50。
+  Batch API 50% 折扣（100K 以內 $0.05／$0.25）。快取讀取 $0.01。
+- 對照：Haiku 4.5 $1／$5；Sonnet 5.5 $2／$10。
+- 2026-11-29 再查同頁（每百萬 tokens，input／output）：Opus 5.5 $4／$20、Sonnet 5.5 $2／$10、Haiku 5.5 $0.10／$0.50
+  （提示 100,000 tokens 以內）。`src/llm.ts` 的單價表照此填寫。官方 TypeScript SDK 1.x 以 `Authorization: Bearer` 送 API key（套件原始碼）。
+- 4.7 以後的模型使用新 tokenizer，同樣文字約多 30% tokens。
+- 圖片輸入：定價頁提及圖片 token 計費（連到 vision 頁），未逐模型列支援表（Haiku 5.5 是否支援圖片，未確認）。影片輸入：未確認。
+- 免費層：新使用者有試用額度，無常駐免費 tier。
+
+### E2a. 訂閱方案的 API 額度與額度用完的錯誤（2026-12-03 查證，#151）
+- 來源：<https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers>、
+  <https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans>、
+  <https://platform.claude.com/docs/en/api/errors>。
+- Max、Ultra、Team 方案每月附 Claude API 額度（Max US$100）；Free、Pro、Enterprise 沒有。
+- 額度在方案扣款後入帳（每個帳單週期；年繳則每月），沒有固定日期；用不完在週期結束時到期，不累積。
+  到期日顯示在 Console 帳單頁的「Promotional credits」。
+- 要先領：在 claude.ai「Settings > Billing > API credits」連結一個 Console 組織並同意條款；新訂閱 7 天後才能領，連結後自己不能改。
+  連結後每個週期自動入帳。
+- 涵蓋 Claude API、Managed Agents、Agent SDK、Playground；不含 Claude Code。先扣附贈額度，再扣自己買的；自動儲值只看自己買的額度。
+- 額度用完時 API 停止，直到下次額度入帳。官方只寫了訊息「Your credit balance is too low to access the Anthropic API…」，
+  沒寫狀態碼；錯誤頁另列 402 `billing_error`。所以 Gleaner 把 402 或訊息含 credit balance is too low 都當成額度用完（`src/llm.ts`）。
+  另外 400 也用在「到了自己設定的花費上限」，那不是額度用完。
+
+### E3. Google Gemini
+來源：https://aistudio.google.com/docs/pricing （ai.google.dev 同路徑 301 轉址）
+| 模型 | Input（文字／圖／影片） | Output | Free tier |
+|---|---|---|---|
+| Gemini 3.5 Flash-Lite | 0.30 | 2.50 | 有 |
+| Gemini 3.1 Flash-Lite | 0.25 | 1.50 | 有 |
+| Gemini 2.5 Flash-Lite | 0.10 | 0.40 | 有 |
+| Gemini 3.8／3.6 Flash | 0.75（至 2026-12-31；2027-01-01 起 1.50） | 3.75（之後 7.50） | 有 |
+- 2.5 Flash 標示棄用；2026-12-01 起請求自動導向 3.5 Flash-Lite。
+- 定價頁將文字、圖片、影片列為同一輸入單價，表示支援圖片與影片輸入計價；音訊另價。
+- 免費層的速率限制與資料使用條款：未讀（未確認）。頁面僅讀前 100,000 字元（全文約 118,000）。
+- 補充（2026-11-25 查證，來源 https://aistudio.google.com/docs/terms 「Unpaid Services」）：免費層的輸入與輸出會被
+  Google 用來改進產品，人工審查員可能讀取；付費層不會。2.5 系列只開放給以前用過的帳號，新專案建議 3.5 Flash-Lite
+  （https://aistudio.google.com/docs/models）。免費層 RPM／RPD 要登入 AI Studio 才看得到（未確認）。
+- Claude Haiku 5.5 支援圖片輸入（https://platform.claude.com/docs/en/models/haiku-5-5/overview，2026-11-25）；
+  預設開啟 adaptive thinking，要省費用需調低 effort。Anthropic 商業條款禁止用 API 內容訓練（只讀到摘要，未讀全文）。
+- Workers AI 不用客戶內容訓練模型（https://developers.cloudflare.com/workers-ai/platform/data-usage/，2026-11-25）；
+  JSON 模式以 `response_format: { type: "json_schema" }` 指定，不保證一定符合，可能回錯誤
+  （https://developers.cloudflare.com/workers-ai/features/json-mode/）。
+
+### E4. 實測：Workers AI 分類 17 筆真實樣本（2026-11-25）
+
+本機 `wrangler dev` 連真實 Workers AI，用測試收件匣的 17 筆真實分享（網址＋分享原文），經
+`/__dev/classify-preview`（只抓標題與簡介、不寫 Notion）。標籤依序累積，模擬實際使用。
+
+- `@cf/meta/llama-3.3-70b-instruct-fp8-fast`：17 筆全部回傳合格 JSON，每筆約 1.7～7 秒。
+  - 11 筆給出具體分類，抽看大致合理（例：鉅亨網 OpenAI×思科資安工具 → 安全與隱私；Codex 提示詞 → AI開發／規則與Prompt；
+    可口可樂配方短片 → 生活與其他）。
+  - 6 筆是「待補資料」：5 筆 Instagram（設計上不抓，且分享沒有備註）、1 筆 share.google 短網址沒抓到內容。
+  - 第一版提示詞會把不相關的既有標籤硬套上去（例：AI 郵報被標「MCP server」）；改成「既有標籤只有真的相關才沿用」後消失。
+  - 摘要偶爾混入簡體字（例：「辅助」「仓庫」），提示詞要求繁體後仍有少數。
+- `@cf/meta/llama-3.1-8b-instruct`：17 筆全部 `model_error`（JSON schema 模式下請求失敗，原因未細查），不採用。
+- Neurons 用量：未從回應取得，未確認；每日約 15 則分享，預期遠低於 10,000 的免費額度。
+
+### E5. 其他模型服務的免費方案（2026-11-25 查證，未串接）
+
+找「不用綁信用卡、有 OpenAI 相容 API」的服務，供第 5 步（模型比較）參考。使用者決定先不串接：
+免費額度不多、模型選擇少，且使用者的其他專案也在用這些免費額度。
+
+| 服務 | 免綁卡 | 免費額度 | JSON schema 輸出 | 資料使用 |
+|---|---|---|---|---|
+| Groq | 是 | 額度頁列 30 RPM、1K RPD、8K TPM、200K TPD（`openai/gpt-oss-120b` 等），但頁面說這是 Developer 方案的基本額度，Free 方案數字未確認 | 有，嚴格模式支援 `openai/gpt-oss-20b`／`120b`、`qwen/qwen3.8-27b` | 預設不保留推論內容；排查問題或濫用時最多保留 30 天；未寫是否用於訓練 |
+| Google Gemini | 是 | 免費層 RPM／RPD 要登入 AI Studio 才看得到（未確認） | 有 | 免費層內容會用來改進產品，可能有人工審查（見 E3） |
+| OpenRouter `:free` 模型 | 是 | 累計買過不到 10 美元 credit 時每天 50 次、每分鐘 20 次 | 依模型 | 依實際提供模型的廠商 |
+| Cerebras | 否 | 官方：目前沒有自動更新的免費方案 | 有 | 未查 |
+| Together AI | 否（使用者實測要求綁卡） | — | — | 未查 |
+| GitHub Models | — | 2026-07-30 已完全停止服務 | — | — |
+
+來源：https://console.groq.com/docs/rate-limits 、https://console.groq.com/docs/structured-outputs 、
+https://console.groq.com/docs/your-data 、https://aistudio.google.com/docs/terms 、
+https://openrouter.ai/docs/api/reference/limits 、https://inference-docs.cerebras.ai/support/rate-limits 、
+https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-models 。
+這些服務都提供 OpenAI 相容 API，之後要接時可寫一個通用串接，用設定切換網址、模型與金鑰名稱。
+
+## F. Obsidian（評估是否取代或並存 Notion）
+
+查證日期：2026-11-24。Obsidian Git 與 Remotely Save 是社群外掛，來源是外掛自己的 README，不是 Obsidian 官方文件。
+
+### F1. 寫入途徑與價格
+- 官方文件沒有讓遠端伺服器寫入 vault 的雲端 API；Obsidian Sync 的說明與安全頁也沒有公開 API 或第三方存取（未確認有）。
+  所以 Worker 只能把 Markdown 檔寫到「vault 會同步的位置」，再由使用者裝置上的外掛同步。
+  來源：https://obsidian.md/help/sync 、https://obsidian.md/help/sync/security
+- 價格：個人使用免費；Sync 每月 US$4（年付）／US$5（月付）；Publish 每站每月 US$8（年付）／US$10（月付）。
+  來源：https://obsidian.md/pricing
+
+### F2. Graph view 的線從哪裡來
+- 節點是筆記，線是筆記之間的內部連結（`[[...]]`）；被連得多的節點較大。標籤與附件預設不顯示，打開篩選才成為節點。
+  有全域圖與只看目前筆記的區域圖（可調深度），可用搜尋條件上色分組、隱藏孤立筆記。
+  來源：https://obsidian.md/help/plugins/graph
+- frontmatter 屬性裡的連結是否畫成線：未確認（屬性頁只說可在屬性中放 `"[[Link]]"`）。來源：https://obsidian.md/help/properties
+- 行動版是否有 Graph view：官方說明頁未寫（未確認）。來源：https://obsidian.md/help/mobile
+- 推論（未實測）：只有欄位沒有連結的筆記在圖上是孤立點。Worker 產生的筆記必須自己寫出連到分類、標籤或相關筆記的 `[[...]]`。
+
+### F3. Worker 把檔案送進 vault 的兩條路
+| 途徑 | Worker 端 | 裝置端 | 限制 |
+|---|---|---|---|
+| R2 + Remotely Save | R2 binding 直接寫入，不需額外憑證 | Remotely Save 免費版支援 S3 相容服務（README 列出 Cloudflare R2），支援行動版 | 只在 Obsidian 開著時同步；自動同步出錯時不提示；免費版衝突要手動選；啟用端對端加密後 Worker 要能產生相同格式（未確認） |
+| GitHub private repo + Obsidian Git | REST「Create or update file contents」，內容 Base64，更新要帶 `sha`，不可與刪除並行 | Obsidian Git 外掛 | README 標示行動版為實驗性、不建議在手機使用；內容建立類請求另有次要速率限制（約每分鐘 80 次、每小時 500 次） |
+
+- R2 免費額度：每月 10 GB、100 萬次 Class A、1,000 萬次 Class B，無出口流量費。來源：https://developers.cloudflare.com/r2/pricing/
+- 來源：https://github.com/remotely-save/remotely-save 、https://github.com/Vinzent03/obsidian-git 、
+  https://docs.github.com/en/rest/repos/contents 、https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+
+### F4. 外掛的權限
+- 社群外掛預設被「受限模式」擋下；外掛沒有沙盒，可讀電腦上的檔案、連網。官方建議處理敏感資料前先做安全稽核。
+  來源：https://obsidian.md/help/plugin-security
+- Remotely Save 的 `data.json` 存有同步用金鑰，README 提醒不可分享或放進版控。來源：https://github.com/remotely-save/remotely-save
+
+### F5. Notion 這一側
+- Notion 有反向連結（@提及產生），沒有找到原生圖譜視圖（只搜尋未發現，不是確定沒有）。來源：https://www.notion.com/help/create-links-and-backlinks
+- Obsidian 官方 Importer 可匯入 Notion（API 方式會把資料庫轉成 Bases；或用 HTML 匯出檔），所以先用 Notion 之後再搬不會被鎖死。
+  來源：https://obsidian.md/help/import/notion
+
+### F6. 卡片 vault 的手機同步：Remotely Save + R2（2026-11-30 查證，ADR 0003）
+
+只讀官方 README 與說明文件，沒有實測。
+
+| 項目 | 查證結果 |
+|---|---|
+| R2 支援 | README 列出 S3 相容服務（Cloudflare R2／Backblaze B2／MinIO），附 R2 設定教學；行動版（含 Android）可用 |
+| 免費版與 PRO | S3 同步、基本衝突偵測、端對端加密、排程同步都在免費版；PRO 只多進階衝突處理、OneDrive 根目錄等，本專案用不到 |
+| 加密 | 設定密碼才加密，不設就以明文上傳。格式有 RClone Crypt（預設、建議；scrypt 固定 salt，XSalsa20Poly1305 分塊加密，檔名也加密）與 OpenSSL enc。密碼沒有長度或字元規定，文件只寫「Always use a long password」；換格式要手動清空雲端檔案再重新上傳 |
+| 設定與憑證 | 設定（含 S3 金鑰）存在外掛的 `data.json`，README 要求不分享、不放進版控。預設不同步 `.obsidian` 設定資料夾 |
+| 搬到第二台裝置 | 設定頁「Import and Export Settings」→「Get QR Code」，第二台用相機或掃描 app 掃描後開啟 Obsidian 匯入；只含非 OAuth 的設定，QR code 等同憑證。加密密碼是否包含在內，文件沒寫（未確認，第一次同步時實測） |
+| 多裝置 | 預設設定下各裝置的 vault 名稱要相同；外掛只在 Obsidian 開著時同步 |
+| R2 免費額度 | 每月 10 GB、Class A 100 萬次、Class B 1,000 萬次，出口流量免費（只適用 Standard storage）。開通是否要先綁付款方式，定價頁沒寫（未確認，開通時看畫面） |
+| 用量估計（推論） | 卡片是幾 KB 的文字；外掛每次同步列出檔案（ListObjects 屬 Class A）。兩台裝置每 5 分鐘同步一次約每月 2 萬次，遠低於免費額度 |
+| Notion 垃圾桶 | 刪除的頁面預設保留 30 天，可從側邊欄的垃圾桶復原；自訂保留期只限 Enterprise（亦見 C3a） |
+
+- 來源：https://github.com/remotely-save/remotely-save （README、`docs/encryption/comparation.md`、`docs/encryption/rclone.md`、
+  `docs/import_export_some_settings.md`）、https://community.obsidian.md/plugins/remotely-save 、
+  https://developers.cloudflare.com/r2/pricing/ 、https://www.notion.com/help/guides/notions-data-retention-settings
+
+#### F6b. R2 能不能設花費上限（2026-11-30 查官方文件）
+
+- 沒有硬上限：支出上限（spend limit）只適用 Workers 與 Durable Objects，文件寫明不含 R2，也「不保證帳單金額上限」
+  （https://developers.cloudflare.com/billing/manage/spend-management/ ）。
+- 預算提醒（budget alerts）只寄 email，「不會暫停或限制使用」，限隨用隨付帳戶（https://developers.cloudflare.com/billing/manage/budget-alerts/ ）。
+- bucket 容量沒有上限可設：「Data storage per bucket: Unlimited」（https://developers.cloudflare.com/r2/platform/limits/ ）。
+- R2 API 權杖有帳戶權杖與使用者權杖兩種；文件沒寫建議哪一種，Cloudflare 畫面標示帳戶權杖「建議使用」（https://developers.cloudflare.com/r2/api/tokens/ ）。
+- 因此 Gleaner 在 Worker 自己做用量保護（架構 3.5「匯出到 R2」）。
+
+#### F6a. 其他工具直接寫進 bucket（2026-11-30 讀原始碼查證，沒有實測）
+
+使用者想讓整理不一定在桌機執行，需要知道「不經 Obsidian 寫進 R2 的檔案」能不能被兩台裝置的 Remotely Save 收到。
+讀的是 `remotely-save/remotely-save` master（= 0.5.25）原始碼與文件。
+
+| 項目 | 查證結果 |
+|---|---|
+| 外部新增檔案 | 0.4.1 起不在遠端存同步用的中繼資料；文件明寫使用者可以手動上傳檔案到 S3，下次同步會下載（`docs/minimal_intrusive_design.md`）。遠端狀態只來自 ListObjectsV2（Key、LastModified、Size、ETag），修改時間預設用 LastModified（`src/fsS3.ts`） |
+| 外部覆寫 | 本機自上次同步沒改過、遠端變了 → 下載遠端版本；兩邊都改過 → 衝突，依衝突設定處理（`pro/src/sync.ts`）。所以只覆寫裝置上沒被手動改過的卡片 |
+| 外部刪除 | 本機沒改過 → 本機也刪除；本機改過 → 當衝突，保留本機並重新上傳。刪除靠各裝置本機的上次同步紀錄判斷，遠端沒有刪除標記。#1196（未解決）回報行動版在「增量拉取＋刪除」模式下刪除沒套用 |
+| 大量變更保護 | 一次變更超過設定比例（預設 50%）會中止同步（`protectModifyPercentage`），第一次大量寫入時可能觸發 |
+| 加密互通 | RClone Crypt 模式與官方 rclone crypt 相容，但檔名要用 **base64**（rclone 預設 base32）：`filename_encoding = base64`、`password2` 不設、目錄名稱加密（預設開）、`remote` 指向 Remotely Save 的「Remote Base Directory」（`docs/encryption/rclone.md`）。外部工具要寫加密檔，必須用同一組密碼與這組設定；沒有實際來回測試 |
+| 實際互通（實測） | 2026-11-30：Worker 用 `@fyears/rclone-crypt` 寫進 R2 的卡片、分類筆記與圖片，電腦上的 Remotely Save 0.5.25（Obsidian 1.15.1）全部解得開。這版外掛的 S3 設定沒有 Bypass CORS 開關；「修改遠端字首路徑」預設是 bucket 根目錄，要填 vault 資料夾（例如 `gleaner-test`）並按「確認」；加密密碼在「基本設定 → 密碼」 |
+| Workers 上的加密 CPU（實測） | 2026-11-30 用拋棄式 Worker 跑 `@fyears/rclone-crypt` 0.0.7（免費方案，colo TPE），Workers Logs 的 `cpuTimeMs`：200 KB 6 ms、1 MB 10 ms、2 MB 49 ms、5 MB 71 ms、scrypt 58 ms，全部 `outcome: ok`；官方限制仍是 10 ms，超過的沒被擋不代表保證。本機 Node：3 KB 0.1 ms、檔名 0.5 ms |
+| 維護狀態 | master 最後一次提交 2024-11-10，最後版本 0.5.25（2024-10-20）；#1200（2026-10-17）詢問共同維護者，有人提到 fork `nightfall-yl/obsidian-third-party-sync`；2026 年的 issue 提到 Obsidian 1.13.4 下 WebDAV、行動版狀態列的問題，沒有 S3 相關的 |
+
+- 來源：https://github.com/remotely-save/remotely-save （`docs/minimal_intrusive_design.md`、`docs/encryption/rclone.md`、
+  `src/fsS3.ts`、`src/encryptRClone.ts`、`pro/src/sync.ts`；issue #571、#980、#1196、#1200）、https://github.com/fyears/rclone-crypt
+
+## G. 取得影片、貼文與文章內容的方式（2026-11-28 查證）
+
+使用者主要分享影片、短影音（Reels／Shorts）、貼文和文章，圖片很少。本節列出四個平台所有已知的取得方式，
+包括違反平台條款或專案規則的方式（只為比較，不代表採用）。
+
+- 實測環境：本機 curl、台灣住宅 IP、不帶 cookie 與憑證。**Cloudflare Workers 的出口 IP 是否被擋，四個平台都未確認**，
+  要在 Worker 上實測。
+- 「灰色」：不需登入、不違反專案規則「不爬取登入後內容」，但平台條款禁止未經許可的自動收集。
+- 測試貼文：YouTube `dQw4w9WgXcQ`；Instagram NASA Reel `CoLINANJtMV`；X `jack/status/20` 與影片貼文 `1585341984679469056`；
+  Threads `@zuck/post/DOMD1yDj9M4`。
+
+### G1. YouTube
+
+| 方式 | 拿得到 | 需求與費用 | 條款 | 實測 |
+|---|---|---|---|---|
+| Data API `videos.list` | 標題、說明（章節寫在說明裡）、tags、縮圖、時長、統計 | API key；1 單位，每日 10,000 | 合規；非授權資料最多保存 30 天（III.E.4.c） | 未測（沒有 key） |
+| Data API `commentThreads.list` | 留言與回覆，每頁最多 100 筆 | 1 單位；只用 API key 是否足夠未確認 | 合規 | 未測 |
+| Data API `captions.download` | 字幕 | OAuth，且要有影片編輯權限 | 合規，但他人影片不能用 | — |
+| oEmbed `youtube.com/oembed` | 標題、作者、縮圖網址 | 不需 key | 官方文件未查到 | 200；`/shorts/` 網址也可以 |
+| watch 頁內嵌 `captionTracks`、timedtext、innertube | 字幕（含自動字幕） | 不需登入；常要 PO token | **違反**：ToS 禁止爬蟲，robots.txt 擋 `/api/`、`/youtubei/` | watch 頁有 `captionTracks`；取字幕回 404 或空白；innertube `UNPLAYABLE` |
+| yt-dlp、youtube-transcript-api | 字幕、影音、留言 | 要 Python 或執行檔，Worker 不能跑 | **違反** | — |
+| Supadata（第三方） | 逐字稿 | 免費 100 點／月；逐字稿 1 點，AI 生成 2 點／分鐘 | 第三方代抓 | — |
+| Gemini API 直接讀 YouTube 網址 | 模型看完整影片，產生摘要 | 預覽期免費，免費層每日最多 8 小時影片；免費層內容會用來改進產品 | 官方功能 | — |
+
+- 影片本體與音軌：開發者政策 III.E.1.a 禁止下載或儲存影音內容，III.I.7 禁止分離音訊或影像。
+- Shorts 判斷：一般影片走 `/shorts/<id>` 會 303 轉到 `/watch`，真正的 Shorts 不會轉（非官方行為）。
+- 社群貼文：官方 API 沒查到端點（未確認）。
+- 雲端 IP：youtube-transcript-api 說明 YouTube 封鎖許多雲端供應商 IP；沒有 Cloudflare 專屬報告（未確認）。
+- 待核對：配額頁讀到 `search.list` 每日 100 次的獨立額度；Gemini 影片頁範例的模型名稱。
+- 來源：https://developers.google.com/youtube/v3/determine_quota_cost 、https://developers.google.com/youtube/v3/docs/commentThreads/list 、
+  https://developers.google.com/youtube/terms/developer-policies 、https://www.youtube.com/t/terms 、https://www.youtube.com/robots.txt 、
+  https://github.com/jdepoix/youtube-transcript-api 、https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide 、https://supadata.ai/pricing 、
+  https://aistudio.google.com/docs/video-understanding
+
+### G2. Instagram
+
+| 方式 | 拿得到 | 需求與費用 | 條款與專案規則 | 實測 |
+|---|---|---|---|---|
+| oEmbed 不帶 token | 只有嵌入碼 html | 免費，1,000 次／小時 | 只准嵌入，用於分析「strictly prohibited」 | 200；加 `fields=author_name` 回 403 |
+| Graph API（Business Discovery、hashtag、mentions） | 自己或授權專業帳號的內容 | token；讀他人要 App Review＋Business Verification | 合規，但不能依任意網址查 | — |
+| 公開頁 og 標籤，瀏覽器 UA | 沒有 | — | — | 200，只有 JS 殼 |
+| 公開頁 og 標籤，冒用 `facebookexternalhit` UA | 完整 caption、讚數、作者、縮圖；沒有影片 | 免費 | **灰色**，且冒用 Meta 爬蟲身分 | 200，og:description 約 1.4K 字 |
+| `/embed/captioned/`，冒用爬蟲 UA | caption、作者、`video_url`（mp4 簽名網址） | 免費 | **灰色**，風險更高 | 200 |
+| `?__a=1`、GraphQL | — | 通常要登入 | **違反** | 404 |
+| Apify、HikerAPI 等第三方 | caption、影片、音訊、留言 | Apify 約 $2.3～2.7／1,000 筆；HikerAPI $0.0006／次起 | 第三方代抓，Meta 不授權 | — |
+| instaloader、gallery-dl、yt-dlp | caption、影片、留言 | 匿名常被擋，常要登入 cookie；Worker 不能跑 | **違反專案規則**（登入後內容） | — |
+| 使用者轉傳影片檔 | 影片檔（Bot 最多下載 20 MB） | 使用者操作 | 符合 | 已上線（階段 (c) 第 0 步） |
+
+- IG App 分享 Reels 到 Telegram：推測送出的是連結，不是影片檔（未確認，要實機看）。
+- IG 官方下載：公開帳號的 Reels 可在 App 內下載，創作者關閉下載時不行（Help Center 搜尋摘要，步驟未確認）。
+- 來源：https://developers.facebook.com/docs/instagram-platform/oembed 、https://developers.facebook.com/docs/instagram-platform/overview 、
+  https://developers.facebook.com/docs/instagram-platform/instagram-api-with-facebook-login/business-discovery 、
+  https://www.facebook.com/apps/site_scraping_tos_terms.php 、https://apify.com/apify/instagram-scraper 、https://help.instagram.com/iphone-app/520831036611383
+
+### G3. X
+
+| 方式 | 拿得到 | 需求與費用 | 條款 | 實測 |
+|---|---|---|---|---|
+| oEmbed `publish.x.com/oembed`（已在用） | 作者、貼文文字 | 免費 | 官方公開端點 | 200 |
+| 官方 X API v2 `GET /2/tweets/:id` | `note_tweet` 長文全文、影片 `variants`、`conversation_id`、`article` 欄位 | 開發者帳號；每筆 $0.005，同一 UTC 日同資源只算一次；沒有免費額度 | 合規 | 未測（要付費） |
+| syndication `cdn.syndication.twimg.com/tweet-result?id=` | 文字、作者、互動數、圖片、影片 mp4 與 m3u8 | 免費；要帶 `token`（不帶時回 200 但內容是空物件 `{}`，2026-11-29 實測，見 G9） | **灰色**：未公開文件；開發者政策要求經 API 以外取得的內容先取得同意 | 200，影片貼文有多個 mp4 |
+| fxtwitter `api.fxtwitter.com` | 文字、長文旗標、影片 mp4、引用；文件另有 thread 與 articles 路徑 | 免費，1,000 次／分鐘／IP | **灰色**（第三方轉抓） | 200，有 mp4 |
+| 公開頁 og 標籤 | og:description（文字） | 免費 | **違反**：ToS 禁止 scraping | 200 |
+| SocialData、TwitterAPI.io、Apify | 貼文、回覆 | SocialData $0.20／1,000 筆；其他價格未確認 | 第三方代抓 | — |
+| yt-dlp、gallery-dl | 影片、圖、文字 | 常要 cookie；Worker 不能跑 | **違反** | — |
+
+- X Articles：官方 Articles API 只有建立與發布兩個端點；資料字典寫貼文的 `article` 欄位可取得文字（未實測）。
+- 回覆：只有官方 API 的 `conversation_id` 可靠；Spaces 未查。
+- 修正 D1：同資源去重的期間是 UTC 日（午夜重設），不是滾動 24 小時。
+- 來源：https://docs.x.com/x-api/getting-started/pricing 、https://docs.x.com/x-api/articles/introduction.md 、
+  https://docs.x.com/x-api/fundamentals/data-dictionary.md 、https://x.com/en/tos 、https://docs.x.com/developer-terms/agreement-and-policy 、
+  https://docs.fxembed.com/api/introduction 、https://docs.socialdata.tools/getting-started/pricing
+
+### G4. Threads
+
+| 方式 | 拿得到 | 需求與費用 | 條款 | 實測 |
+|---|---|---|---|---|
+| oEmbed 不帶 token | 只有嵌入殼，沒有全文、作者、媒體 | 免費 | 官方端點 | 200（`graph.threads.com` 與 `.net` 都可以）；假 ID 回 400 |
+| 公開頁 og 標籤 | og:title（含作者）、og:description（開頭文字）、og:image | 免費 | **灰色**：robots.txt 與 Meta 自動收集條款禁止未經許可的自動收集 | 4 種 UA（含 GleanerBot）都 200，沒有登入牆；Twitterbot UA 沒有 og:description |
+| 公開頁內嵌 JSON（`data-sjs`） | 疑似含全文；串文與媒體未確認 | 頁面約 660 KB | **灰色**，等同解析頁面 | 文字貼文看到開頭文字 |
+| Threads API `GET /{media-id}` | 全文、媒體網址、作者 | `threads_basic` advanced access（App Review，app 要公開）；個人開發者能否通過未確認 | 合規 | — |
+| `threads_keyword_search`、`profile_discovery`、`read_replies` | 搜尋、公開帳號貼文、自己貼文的回覆 | App Review；不能依網址查 | 合規 | — |
+| Apify 等第三方、開源工具 | 全文、影片、回覆 | Apify 約 $0.5～10／1,000 筆 | **違反**條款；開源工具要瀏覽器或 Python | — |
+
+- 修正 D3：Threads changelog（2026-03-03）寫明 oEmbed 可不帶 access token，實測確認。
+- og:description 是否截斷、串文是否只給第一則、影片貼文有沒有 og:video：未確認。
+- 網址只有 shortcode，換成 API 用的 media-id 的方法未確認。
+- 來源：https://developers.facebook.com/documentation/threads/changelog 、https://developers.facebook.com/docs/threads/threads-media/ 、
+  https://developers.facebook.com/docs/threads/get-started 、https://www.threads.com/robots.txt 、https://www.facebook.com/legal/automated_data_collection_terms
+
+### G5. 影片與語音的理解（Cloudflare 上）
+
+| 步驟 | 方式 | Free 可用？ | 成本 | 限制 |
+|---|---|---|---|---|
+| 語音轉文字 | Workers AI `@cf/openai/whisper-large-v3-turbo` | 可，用每日 10,000 Neurons | 46.63 Neurons／分鐘（`whisper` 41.14） | 輸入格式（能否直接吃 mp4）、大小、長度、中文品質文件未寫 |
+| 語音轉文字 | `@cf/deepgram/nova-3` | 可 | 472.73 Neurons／分鐘 | 中文未確認 |
+| 抽音軌與畫面 | Media Transformations Worker binding（`env.MEDIA`，`mode` 為 `audio`、`frame`、`spritesheet`） | 未確認（文件寫要為 zone 啟用） | 每月 5,000 次免費，之後 $0.50／1,000 次；binding beta 期間不計費；一張畫面 1 次，音訊每秒 1 次 | 輸入最多 100 MB、10 分鐘；H.264＋AAC／MP3；不支援本機模擬 |
+| 抽音軌與畫面 | Stream 自動字幕 | 否 | 儲存 $5／1,000 分鐘、播放 $1／1,000 分鐘 | 要先上傳到 Stream，不適合 |
+| 抽音軌與畫面 | Worker 內 WASM ffmpeg 或純 JS 解 mp4 | 未確認 | — | 128 MB 記憶體下沒有依據 |
+| 看畫面 | `llama-3.2-11b-vision-instruct` | 可；第一次要送 `"prompt": "agree"` 同意 Meta 授權 | 輸入 4,410、輸出 61,493 Neurons／百萬 token | 每張圖折算幾個 token、中文能力未確認 |
+| 看畫面 | `llama-4-scout`、`gemma-3-12b-it`、`mistral-small-3.1` | 可 | 輸入 24.5K～31.9K Neurons／百萬 token | 同上 |
+| 直接看影片 | Workers AI | 沒查到能吃影片的模型 | — | — |
+| 直接看影片（外部） | Gemini 2.5 Flash-Lite | 有免費層，但免費層內容會用來改進產品 | 影片約 100 token／秒；付費 $0.10／$0.40 每百萬 token | 20 MB 以下可直接附上 |
+
+- 一則 60 秒 Reels 的量級估算（每張圖 token 數是假設）：Whisper 約 47 Neurons、4 張畫面約 44、70B 彙整約 122，合計約 215。
+  每日 10,000 Neurons 約可處理 45 則；只轉錄不看畫面約 58 則。Media Transformations 一則約 64 次，5,000 次免費額度每月約 78 則。
+- 來源：https://developers.cloudflare.com/workers-ai/platform/pricing/ 、https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/ 、
+  https://developers.cloudflare.com/stream/transform-videos/ 、https://developers.cloudflare.com/stream/transform-videos/bindings/ 、
+  https://developers.cloudflare.com/stream/pricing/ 、https://developers.cloudflare.com/workers-ai/models/llama-3.2-11b-vision-instruct/ 、
+  https://aistudio.google.com/docs/pricing
+
+### G6. 文章正文
+
+- Workers AI `toMarkdown()`：支援 HTML、PDF、Office 等；「free for most format conversions」，圖片轉換會用模型計費；
+  轉整份 HTML，不會自動去掉導覽列與廣告；大小與頻率限制文件未寫。
+  來源：https://developers.cloudflare.com/workers-ai/features/markdown-conversion/
+- Browser Run `/markdown`、`/content`：Free 每天 10 分鐘、每 10 秒 1 次請求（B8），只適合要執行 JavaScript 才有內容的頁面。
+- HTMLRewriter、Readability 的 Workers 相容版本：本次未查官方來源（未確認）。
+
+### G7. 從 Cloudflare Workers 實測（2026-11-28）
+
+使用者同意後，部署一次性測試 Worker `gleaner-probe`（`tools/probe/`），測完即刪除。User-Agent 一律是
+`Mozilla/5.0 (compatible; GleanerBot/1.0)`，不帶 cookie 或 token，測試目標同 G 節開頭。
+
+| 端點 | 結果 |
+|---|---|
+| YouTube oEmbed | 200 |
+| YouTube `/shorts/<一般影片>` | 303 轉 `/watch`，與本機相同 |
+| Threads oEmbed（不帶 token） | 200 |
+| Threads 貼文頁 | 200，沒有登入牆；og:title 39 字、og:description 203 字、og:image |
+| Instagram oEmbed（不帶 token） | 200 |
+| Instagram 貼文頁 | **200，有 og:description（1,569 字）與 og:title**；本機用瀏覽器 UA 只拿到 JS 殼，用 GleanerBot UA 從 Workers 卻拿得到 caption（不必冒用 Meta 爬蟲） |
+| X oEmbed | 200 |
+| X syndication（影片貼文） | 200，貼文文字 63 字、4 個 mp4 |
+| fxtwitter（影片貼文） | 200，1 支影片 |
+| Media Transformations binding（Workers Free 帳號，沒有自有 zone） | **可用**：16.6 秒 mp4（110 KB）抽出 m4a 136 KB（1.3 秒）、抽一張畫面 6 KB（55 毫秒） |
+| `whisper-large-v3-turbo`，`audio` 給原始 mp4 的 base64 | **可直接讀 mp4**，約 1.2～5.8 秒；內容正確，但輸出簡體字 |
+| 同上，加 `initial_prompt: "以下是台灣繁體中文的影片逐字稿。"` | **輸出繁體**，1.4 秒；只錯一字（「收件匣」→「收件俠」） |
+| `whisper`（舊版），`audio` 給 mp4 的數字陣列 | 可讀，繁體，但錯字較多（「語音辨識」→「語音變式」），約 2～18 秒 |
+| turbo 讀 Media 抽出的 m4a | 與直接讀 mp4 結果相同 |
+
+- 測試影片：Windows 內建 zh-TW 語音合成的旁白，加 ffmpeg 測試畫面（H.264＋AAC），放在 `fixtures/probe.mp4`。
+  合成語音比真人錄音清楚，真人影片的品質要在第 2 步用使用者的影片再測。
+- 第二輪（同日，同一個測試 Worker，測完刪除）：
+  - `audio` 改給 `{ body: ReadableStream, contentType: "video/mp4" }`：回 `AiError: 8001: Invalid input`，只能用 base64。
+  - X 測試貼文最高畫質的 mp4（3,139,253 bytes）用 base64 送 turbo：成功，約 5 秒，沒有超過 CPU 限制。
+  - `@cf/google/gemma-3-12b-it` 已不在 Workers AI 模型清單（`wrangler ai models list`，文件頁 404）；改用
+    `@cf/google/gemma-4-26b-a4b-it`：清單標示 `vision: true`，授權連到 Gemma 4 license（不需要送 `agree`），
+    $0.10／$0.30 每百萬 token（輸入／輸出）。圖片用 `{type:"image_url", image_url:{url:"data:image/jpeg;base64,…"}}`，
+    `chat_template_kwargs: { enable_thinking: false }` 關閉推理。
+  - Gemma 4 看 3 張 480 px 畫面：3 秒，`prompt_tokens` 836、`completion_tokens` 72，回應的 `usage.neurons` 約 9.6；
+    用繁體中文正確描述色條與畫面上的數字。
+- 結論：轉文字不需要 Media Transformations，Whisper 直接吃 Telegram 下載的 mp4；Media 只在要抽畫面時才用。
+- 單次實測，不代表長期不會被擋或限流；正式程式仍要處理失敗並退回官方端點。
+
+### G9. X 貼文實測（2026-11-29，階段 (c) 第 3 步）
+
+本機驗收模式（`wrangler dev`，寫入測試收件匣），User-Agent 一律 `Mozilla/5.0 (compatible; GleanerBot/1.0)`，分類用 Claude Opus 5.5。
+
+| 案例 | 結果 |
+|---|---|
+| syndication 不帶 token | **200，但內容是 `{}`**；G3 與 G7 只看了狀態碼。帶 `token`（由 ID 計算，`((id / 1e15) × π)` 轉 36 進位去掉 0 與小數點）或 `token=a` 都拿得到全文 |
+| 影片貼文 `elonmusk/status/1585341984679469056` | 讀到全文與作者；mp4 有 4 種畫質，取最小的 480×270（256 kbps）；長度 9.3 秒 |
+| 同上，Whisper | 影片只有環境聲，加繁體提示後 Whisper 生出同一句問句重複 7 次的假逐字稿；改為偵測重複句子後丟掉逐字稿、抽 3 張畫面，Gemma 4 正確描述 Twitter 標誌與走進辦公室的畫面 |
+| 純文字貼文 `jack/status/20` | 讀到全文，閱讀範圍「網址＋分享備註＋X 貼文全文與作者」 |
+| 不存在的貼文 `nobody/status/1` | syndication 沒有內容，退回 oEmbed 也回 404，分類寫「待補資料」 |
+
+- 未實測：長文（`note_tweet`）、引用貼文、GIF、超過 10 分鐘的影片、下載超過 20 MB；程式依欄位名稱處理，`note_tweet` 的欄位名稱未經實測確認。
+- `x.com` 與 `twitter.com` 的同一則貼文目前算兩個來源（各自一頁），是既有的網址正規化行為。
+
+### G10. 平台內容實測（2026-11-29，階段 (c) 第 1、4、5、6 步）
+
+本機驗收模式（`wrangler dev` 的試分類路由，與寫入測試收件匣兩則），User-Agent `Mozilla/5.0 (compatible; GleanerBot/1.0)`，
+分類用 Workers AI Llama 3.3（測試用免費額度）。
+
+| 案例 | 結果 |
+|---|---|
+| Threads `@zuck/post/DOMD1yDj9M4` 公開頁 | 200，665 KB；og 標籤在前 3 KB。og:title「Mark Zuckerberg (@zuck) on Threads」，og:description 是貼文開頭（**跨行**，原本的 meta 解析遇到換行會漏掉，已修正） |
+| Instagram `p/CoLINANJtMV` 公開頁 | 用 curl 取得的頁面沒有 og 標籤（JS 殼）；**從本機 workerd 讀到 caption 與作者「NASA @nasa」**。兩者差在請求標頭（workerd 帶了 `Accept`），沒有冒用其他服務的 User-Agent |
+| YouTube Data API（watch、shorts 網址） | 讀到標題、頻道、說明、長度 214 秒、熱門留言 5 則；這部影片的說明沒有章節 |
+| 文章：MDN、Cloudflare 部落格、GitHub README | 正文 2,835、3,000（截斷）、1,986 字，分類正確 |
+| 文章：iThome 新聞列表頁 | 列表頁也被當成正文（1,312 字的標題清單）；分類仍合理，可接受 |
+| Vimeo oEmbed | 標題、作者、說明、長度 62 秒 |
+| Reddit oEmbed（貼文） | 標題與作者；沒有內文 |
+| Bluesky 公開 API | 作者與貼文全文 |
+| 寫入測試收件匣（YouTube、IG 各一則） | 閱讀範圍「網址＋YouTube 標題、說明與熱門留言」「網址＋IG 貼文說明與作者」，摘要依內容寫出 |
+
+- 未實測：有章節的 YouTube 影片、留言關閉的影片、Threads 讀不到時的退回、IG 被導到登入頁；這些只由自動測試涵蓋。
+- IG 從 Cloudflare 上能讀到 caption 已在 G7 實測；部署後要再用正式 Bot 轉傳一則確認。
+
+### G11. 其他主流平台（2026-11-29 查證，子代理只呼叫官方 oEmbed／公開 API，每平台至多 2 次）
+
+| 平台 | 官方免登入方式 | 可取得內容 | 狀態 |
+|---|---|---|---|
+| Facebook | Graph API `oembed_video`／`oembed_post`，2026-06-15 起免 token（[公告](https://developers.facebook.com/blog/post/2026/06/15/tokenless-access-to-meta-oembed-apis/)），每端點每小時 1,000 次 | 只有 `html`。影片的 `html` 有 `<blockquote>`：標題、說明與發佈者；一般貼文（官方文件的範例貼文）只回空的 `<div class="fb-post">`，沒有文字。不回作者欄位與縮圖。`v25.0`、`v27.0` 都可用 | ⚠️ 本機讀得到影片文字，**Cloudflare 上讀不到**（見下方 2026-11-30 實測），目前暫時當書籤。舊版 oEmbed Read 說明只允許前端呈現、分析限去識別化彙總（[說明](https://developers.facebook.com/docs/features-reference/oembed-read/)），拿來分類沒有明文允許或禁止；**2026-11-29 使用者決定視為可用** |
+| TikTok | `tiktok.com/oembed` | 實測只有 iframe，沒有標題與作者；官方寫即將棄用（[文件](https://developers.tiktok.com/doc/embed-videos)） | 讀不到內容，只當書籤 |
+| Vimeo | `vimeo.com/api/oembed.json` | 標題、作者、說明、長度、縮圖 | ✅ 已支援 |
+| Reddit | `reddit.com/oembed` | 標題、作者 | ✅ 已支援（貼文）；資料使用條款原文未能讀取 |
+| Bluesky | `public.api.bsky.app`（[API 目錄](https://bsky.network/docs/advanced-guides/api-directory)） | 作者、全文、連結卡片 | ✅ 已支援 |
+| Mastodon | 各實例的 `/api/oembed`、`/api/v1/statuses/:id` | 標題、作者或全文；實例開 authorized-fetch 時回 401 | 未支援：網域不固定，要先判斷哪些網址是 Mastodon |
+| Twitch、Tumblr | Helix API（app access token）、API v2（`api_key`） | 標題、作者等 | 未支援：要另外註冊 app 取得憑證 |
+| LinkedIn、Pinterest、小紅書、抖音 | 沒有免登入的官方讀取方式 | — | 只當書籤 |
+| Bilibili、Dcard、PTT | 沒有官方 API；只有非官方端點或網頁 | — | 只當書籤；要支援需使用者同意非官方端點 |
+
+**2026-11-30 Cloudflare 實測（Facebook）**：正式 Worker 對 `graph.facebook.com/v27.0/oembed_video`（影片 `facebook/videos/10153231379946729`）
+回 HTTP 200，但 `html` 只有 260 字元：有 `class="fb-video"` 的框，沒有 `<blockquote>`（沒有標題、說明與發佈者）。
+同一個請求（相同 User-Agent 與 Accept）在本機回約 800 字元、含 `<blockquote>`；本機換 `Accept-Language` en-US、de-DE 結果相同，
+所以差異來自連線來源（推測是 Cloudflare 的出口 IP 或地區），不是語系。紀錄來源：Workers Logs `facebook_oembed_failed`
+`status=200 state=video_no_text_bq0_if0_fv1_fp0 count=260`。使用者決定 Facebook **暫時**當書籤，之後再找其他取得內文的方式。尚未試過的候選（都要先實測，有的需使用者另外同意）：
+帶 app token 呼叫 oEmbed（要註冊 Meta app，回應是否不同未知）、`useiframe`／`omitscript` 等 oEmbed 參數、讀 Facebook 網頁（非官方，需同意，常需登入）。
+
+2026-11-29 使用者決定：TikTok、LinkedIn、Pinterest、Dcard、PTT 等平台平常不用，不支援；之後專案開源、有人提出需求再研究。
+Bilibili 使用者偶爾會看，但只有非官方端點；2026-11-29 使用者決定先不支援。
+
+### G12. IG Reels 影片實測（2026-11-29）
+
+使用者同意後（G8），以 Gleaner 的 User-Agent 讀公開 Reel `instagram.com/reel/Cc6Rir3lIvB`（樣本取自 Discourse 官方論壇的公開討論串）。
+
+| 案例 | 結果 |
+|---|---|
+| 嵌入頁 `/embed/captioned/`（curl，本機） | 200，247 KB；有 `video_url`（`*.fbcdn.net` 的簽名 mp4 網址）、`video_duration` 20.133 與 caption。不必冒用其他服務的身分 |
+| 下載 `video_url`（本機 Node 與 workerd） | 200，`video/mp4`，3,697,320 bytes |
+| 網址解析 | 頁面裡的網址除了 `\/`、`\u0026` 外還有 `\u0025`（`%`）；只解開 `\u0026` 時網址錯誤。改為解開所有 `\uXXXX`，並加回歸測試 |
+| Whisper 直接讀這個 mp4 | **失敗**：`3030: Failed to decode audio file`。改為遇到 3030 時用 Media Transformations 抽 m4a 再讀；抽不出音訊就當作沒有旁白 |
+| 寫入測試收件匣（本機驗收，Workers AI） | 閱讀範圍「網址＋IG 貼文說明與作者＋影片畫面（3 張）」；這支 Reel 以音樂為主，沒有逐字稿，Gemma 4 正確描述 3 個場景 |
+
+- 未實測：有人聲旁白的 Reel 經 m4a 轉逐字稿、從 Cloudflare 上讀嵌入頁與下載（要部署後用正式 Bot 確認）、超過 20 MB 或 10 分鐘的 Reel。
+- 影片網址有簽名與期限，Gleaner 在分類當下讀嵌入頁並立刻下載，不保存網址。
+- Threads 影片：沒有找到可測的公開影片貼文，公開頁是否有 `og:video` 未確認。Facebook 影片：oEmbed 不給影片網址，要拿影片得解析 Facebook 網頁，不在同意範圍內。
+
+### G8. 使用者已同意的官方以外端點（2026-11-28）
+
+AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner 自己的 User-Agent、低頻、有快取，失敗就退回官方端點：
+
+- X：`cdn.syndication.twimg.com/tweet-result`（貼文文字、影片 mp4、引用）；失敗時可用 `api.fxtwitter.com`。
+- Threads：貼文公開頁的 og 標籤（作者與開頭文字、縮圖）；不解析頁面內嵌的 JSON。
+- Instagram：貼文公開頁的 og 標籤（caption、作者、縮圖）。
+- Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：
+  只用 Gleaner 自己的 User-Agent，不冒用其他服務的身分；影片只從 Meta 的影片主機（`fbcdn.net`、`cdninstagram.com`）下載。實測見 G12。
+- Exa 的 `/contents`（`https://api.exa.ai/contents`，2026-12-03 使用者同意，#140）：只在網站明確拒絕 Gleaner（401、403、451、
+  Cloudflare 驗證頁）或網域在黑名單上時，改向 Exa 拿這一頁的標題與內文。Exa 是有自己索引的搜尋服務，先用自己的快取，沒有才由它自己的
+  爬蟲抓；Gleaner 不登入、不帶 cookie、不冒用身分。官方文件 <https://docs.exa.ai/reference/get-contents>、價目 <https://exa.ai/pricing>
+  （2026-12-03 查證）：每頁內文 US$0.001；免費方案每月 US$10 額度、不需要信用卡；額度用完回 402。
+  2026-12-03 實測：HKEPC 5 篇、關鍵評論網 1 篇、INSIDE 1 篇被 Cloudflare 擋下的文章，7 篇都從 Exa 快取讀到（1,130～3,000 字），共 US$0.007。
+  key 沒設定、失效或額度用完時照原本標「待人工補充」（`src/inbox/services.ts`）。
+- 評估過、沒有採用（2026-12-03，#140）：Internet Archive Wayback（同 7 篇只有 1 篇有存檔）；Brave Search API（條款禁止儲存搜尋結果）；
+  Google Custom Search JSON API（不開放新用戶，2027-01-01 停用）；Bing Search API（2025-08-11 停用）；
+  網站自己的 WordPress REST、oEmbed、AMP 頁面（一樣被 Cloudflare 擋下）。
+- 不同意：冒用 `facebookexternalhit` 等其他服務的 User-Agent；YouTube 網頁內嵌字幕、timedtext、innertube；
+  任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外。
+
+## 決策重點摘要
+1. Workers Free 可用 Durable Objects，但僅限 SQLite 後端；Queues 也可用（Free 保留 24 小時，每日 10,000 operations）。DO alarms 可用。
+2. Telegram 對非 2xx 會重試但次數文件未明；getUpdates 的未確認 update 最多留 24 小時；update_id 閒置一週後會跳號。getFile 上限 20 MB。
+3. Notion 無文件化的冪等機制，需自建去重；免費 workspace 單檔 5 MiB；速率約 3 次／秒；建頁改用 data_source_id。
+4. 免登入可得：X oEmbed（含作者與推文 html）；YouTube Data API 取 metadata，字幕無法下載；Threads／Instagram oEmbed 現已可無 token，但只回 html 與基本欄位，IG 已無 author_name／thumbnail，且禁止用於分析。
+5. 低成本 LLM：Claude Haiku 5.5（$0.10／$0.50）、Gemini 2.5 Flash-Lite（$0.10／$0.40，有免費層）、Workers AI 小模型（每日 10,000 Neurons 免費）。
+6. Obsidian 沒有可讓 Worker 直接寫入的官方 API；要走 R2（或 GitHub）加社群同步外掛。Graph view 的線只來自 `[[...]]` 內部連結，Worker 要自己產生連結圖才有意義。
+7. 影片與貼文內容（G 節，2026-11-28）：合規又免費的路徑多半只拿得到 metadata（YouTube Data API、各家 oEmbed）；影片與全文要靠灰色端點（X syndication、Threads og 標籤、冒用爬蟲 UA 讀 IG）或付費官方 API（X 每篇 $0.005）。影片理解可用 Workers AI Whisper（約 47 Neurons／分鐘）；Workers 實測（G7）：Whisper turbo 可直接讀 mp4，加繁體提示就輸出繁體；Media Transformations 在 Free 帳號可用，只在要抽畫面時才需要。

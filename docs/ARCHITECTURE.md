@@ -1,0 +1,856 @@
+# Gleaner 架構
+
+狀態：階段 (a)～(c) 已部署，階段 (d) 進行中（2026-11-30）。標示「待決定」的項目需要使用者確認後才實作。
+平台數字與能力的來源見 [平台能力查證](research/platform-capabilities.md)；這裡只寫設計與理由。
+
+## 1. 目標與不可妥協的行為
+
+目標：使用者把連結、截圖或影片轉傳給 Telegram Bot，Gleaner 可靠地把它們存進 Notion 收件匣，再整理成卡片，同時維護在 Notion 與 Obsidian，
+全程託管在 Cloudflare，不需要桌機開著。
+
+下列行為沿用舊原型已驗證的要求，任何階段都不得放寬；要改就先取得使用者同意並更新本節：
+
+| # | 行為 | 為什麼 |
+|---|---|---|
+| 1 | 收到 webhook 後，先把更新寫進持久儲存，才回 HTTP 200 | Telegram 的重試次數沒有文件保證；回 200 之後 Telegram 就不再重送 |
+| 2 | 以 `update_id` 去重；同一則 Telegram 訊息（chat＋message_id）只產生一組事件 | Telegram 可能重送同一個更新；`update_id` 閒置一週後會跳號，只能用來去重與排序，不能當連續游標 |
+| 3 | 同一個來源（正規化網址）在 Notion 收件匣只有一個頁面；每次分享追加一個事件，保留當次原文與備註。頁面整理成卡片並刪除後再被分享，就開新頁並註明既有卡片（見 3.5） | 舊原型的資料契約，也是既有 Notion 收件匣的結構；刪除後的規則經使用者同意（2026-11-24，ADR 0002） |
+| 4 | 只在 Notion 收件匣寫入讀回確認後，才回覆 Telegram「已存入」。寫入確認前可以說「還沒存入」（例如額度用完時，見第 3 節「額度用完時的回覆」），但不能說已存入 | 使用者看到「已存入」就必須真的存好（2026-11-24 起 Worker 不再寫 Obsidian，ADR 0002；「還沒存入」的說明 2026-12-01 使用者同意） |
+| 5 | Notion 寫入結果不明（逾時、連線中斷）時先查證，不盲目重寫；查不到也不立刻重建 | Notion API 沒有文件化的冪等機制或唯一約束，盲目重試會產生重複頁 |
+| 6 | 每一批分享只有一則 Bot 回覆（連續傳的訊息合併成一批），後續狀態以編輯同一則訊息更新；首次發送結果不明時不補發 | 舊原型的單一回覆行為；避免重複通知。批次合併經使用者同意（2026-11-25） |
+| 7 | 只接受指定使用者的私人聊天；其他來源不保留內容、不回覆 | 個人工具，避免收進陌生內容 |
+| 8 | 不登入、不爬取需要登入的內容；IG 以使用者轉傳的截圖／影片為主 | 平台條款與帳號安全 |
+| 9 | Log 只記事件代碼與計數，不記 token、訊息原文、網址或 chat ID；時間格式 `[YYYY-MM-DD HH:MM:SS] [INFO] ...` | 舊原型的隱私要求 |
+
+這是「持久接收、去重與保守處理不明結果」，**不是跨 Telegram、Cloudflare、Notion 的 exactly-once 保證**。
+
+## 2. 原型來源
+
+第一階段比對了三個沒有 Git 的舊資料夾（唯讀，未修改）。結論：匯入 `telegram-notion-inbox` 根目錄應用程式，
+放在 [prototype/node-inbox/](../prototype/node-inbox/IMPORT.md)。
+
+| 資料夾 | 內容 | 最新修改 | 測試 | 判斷 |
+|---|---|---|---|---|
+| `2026-11-05/task/telegram-notion-inbox` | 本機 polling Bot（Node.js 24＋內建 SQLite），另含 `workers/` 雲端實驗 | 程式 11-10；`data/` 到 11-24 仍在更新 | 108/108 通過 | **選用**：最新、可執行，而且是目前正式 Bot 實際執行的程式 |
+| `…-maintenance-20261109-single-reply` | 同一程式的較早快照 | 11-08 | 85/85 通過 | 被上一列完整涵蓋：缺 `polling.mjs`、閒置游標修正與 3 份文件 |
+| `2026-11-05/task/telegram-notion-cloud-stage-a-v9.3` | 只有可攜式 Python 執行環境（41 個檔案），沒有收件程式碼 | 11-12 | 無 | 不是原型；v9.3 的 Worker 程式碼其實在上一個資料夾的 `workers/` |
+
+`2026-11-13/task/` 有更晚的雲端候選，只作為參考，沒有匯入：
+
+- v94～v101（Workers＋D1）：D1 路線已暫停。
+- `worker-only-20261117`（無狀態 Worker＋Notion）：19 個合成測試中有 3 個重現了重複寫入：
+  (1) 兩個 Worker 同時查無 Key 各建一頁；(2) create 已提交但回應逾時，重啟後查詢暫時看不到舊頁又建一頁；
+  (3) append 已提交但回應遺失，重送時標記暫時看不到又追加一次。該資料夾自己的結論是：沒有持久狀態，
+  就不能在不降低可靠性的前提下取代現行 Bot。
+
+匯入的是「行為規格與測試」的來源：網址正規化、來源 Key、事件標記、標題命名、單一回覆、Notion 讀回驗證。
+雲端版會移植這些邏輯，不會直接部署舊程式。
+
+## 3. 目標架構（階段 a）
+
+```text
+Telegram ──webhook──▶ Worker（fetch）
+                        │ 1. 驗證 X-Telegram-Bot-Api-Secret-Token（常數時間比較）
+                        │ 2. 大小／格式／擁有者檢查
+                        ▼
+                    InboxDO（Durable Object，SQLite，單一實例）
+                        │ 3. 單一 transaction：記錄 update_id、訊息、事件 → commit
+                        │ 4. 回 200 給 Telegram
+                        │ 5. setAlarm()
+                        ▼
+                    alarm()：依序處理待辦事件
+                        ├─▶ Notion 收件匣：查 Key → 建頁或追加事件 → 讀回確認
+                        └─▶ Telegram：sendMessage／editMessageText（單一回覆）
+
+整理（階段 d，不在 Worker 裡）：Claude Code 讀 Notion 收件匣 → 寫卡片到 Notion 卡片資料庫
+                                 → 讀回確認 → 刪除收件匣頁面（每份提案經使用者同意一次，見 3.5）
+自動整理（階段 e，Worker 裡）：alarm 分類 → 整理（LaneDO 通道同時最多 3 則，ADR 0005、0006）→ Claude 寫卡片
+                                 → 讀回確認 → 刪除收件匣頁面 → 回覆附「復原」按鈕；Claude Code 整理（階段 d）保留為備援
+匯出（VaultDO，每 15 分鐘或 /export）：Notion 卡片資料庫 → 加密寫進 R2 → Remotely Save 同步到電腦與手機的 Obsidian（ADR 0004）
+```
+
+Webhook 細節（步驟 3，2026-11-24 實作）：
+
+- 路徑 `POST /telegram/webhook`。secret 不符回 401、超過 1 MiB 回 413、不是合法 update 回 400、
+  設定缺漏回 503、DO 寫入失敗回 500（Telegram 會重送）；只有 DO 交易完成才回 200。
+- 陌生人、群組、編輯與頻道訊息回 200，只記 `update_id`，不保留內容。
+- `updates` 表只保留 30 天的 `update_id`（見 3.2 資料模型的保留規則）。
+
+寫入 Notion 收件匣（步驟 4，2026-11-24 實作）：
+
+- 收件後立刻排 alarm；每次 alarm 最多處理 4 個事件（每個約 4～5 個 Notion 請求，低於 50 個 subrequest），
+  結束時依資料庫重算下一次時間，沒有待辦就刪除 alarm。Notion 請求之間間隔 400 ms。
+- 每個事件：已知頁面先檢查是否已刪除 → 沒有頁面就用 Key 查 → 頁內已有本事件的標記就直接完成 →
+  寫入前先存 `uncertain` → 建頁或追加 → 讀回標記確認才標 `done`；讀不到先記 `uncertain`，之後只查證、不重寫。
+- 4xx（408 除外）代表 Notion 明確拒絕，轉 `blocked`；429／529 依 `Retry-After` 暫停整個連線；
+  其他錯誤指數退避，最多 12 次，之後轉 `review`（結果不明）或 `blocked`。
+  程式錯誤（不是 API 錯誤）也一樣當成暫時失敗退避，記 `internal_error`，不讓之後每次 alarm 都卡在同一個事件（#93）；資料庫額度用完照舊中止 alarm。
+- 同一來源的事件依序處理，前一個沒完成就不處理後一個。
+- 收件匣頁面已刪除（`in_trash` 或 404）：清掉記住的頁面 ID、記下「曾被刪除」，開新頁並在最上方加一段提示。
+  卡片連結要等階段 (d) 定好卡片資料庫後再補上。
+- 測試一律擋下對外連線（`test/setup.ts`），Notion 用注入的假 client。
+
+單一 Bot 回覆（步驟 5，2026-11-24 實作）：
+
+- 收件時在同一個交易裡建立回覆紀錄：網址分享的文字等寫入結果出來才決定；沒有網址與 `/help` 用固定說明；
+  `/status` 用收件當下的計數。每則訊息最多一筆回覆。
+- 每次 alarm 處理完事件後更新回覆文字，再發送或編輯（最多 5 則，Telegram 請求之間間隔 1.1 秒）。
+  文字依序判斷：全部讀回確認 →「已存入」；有事件 `blocked`／`review`（含同來源前一個被擋住）→ 需要人工檢查；
+  有 `uncertain` → 待確認；有失敗後等重試的事件 → 稍後重試；其他 →「正在寫入」。
+- 收件後 15 秒內只會是「正在寫入」時先不發，多數分享就能直接收到「已存入」，少一次編輯。
+- 一律回覆在原訊息下（`allow_sending_without_reply: false`）；之後的狀態變化都編輯同一則訊息。
+- 首次發送前先存 `sending`。結果不明（網路錯誤、5xx、逾時，或 DO 在發送途中重啟）轉 `review`，絕不補發；
+  Telegram 明確拒絕轉 `blocked`；429 依 `retry_after` 暫停所有回覆。編輯可安全重試，
+  Telegram 回「內容沒變」視為成功。
+- Telegram client 只提供 `sendMessage` 與 `editMessageText`，不會呼叫 `getUpdates` 或任何 webhook 方法。
+- 排下一次 alarm 時，只算現在輪得到的事件；Notion 或 Telegram 設定缺漏時一小時後再檢查，不讓 alarm 空轉。
+
+狀態查詢與失敗通知（步驟 6，2026-11-24 實作）：
+
+- `/status` 回覆在 `/status` 訊息下，只列計數：收件匣的已存入／處理中／需要人工檢查、
+  需要人工檢查的 Bot 回覆數，以及 Notion 設定缺漏或限流暫停。不列網址或原文。
+- 失敗通知是另發給擁有者的一則新訊息，只用在分享的回覆沒辦法告訴使用者的問題：
+  Bot 回覆本身沒有確認送達或被拒絕（`review`／`blocked`），以及 Notion 設定缺漏。
+  事件被擋住時不另發通知，因為那則分享的回覆已經寫著需要人工檢查。
+- 同一批問題只通知一次；問題變多才再通知，而且兩次通知至少相隔 1 小時，時間到才補發。
+  問題解決後會被忘掉，之後再發生還會通知。
+- 通知發送前先記下；結果不明時不補發。被 Telegram 明確拒絕（含 429）才之後重送。
+- Telegram token 缺漏時無法通知，只記 log。
+- Log 只允許固定欄位（`attempt`、`status`、`state`、`events`、`count`），其他欄位一律丟掉。
+
+批次回覆、寫入失敗通知與 `/status` 的 Notion 檢查（2026-11-25 經使用者同意實作，取代上面兩段中不同的部分）：
+
+- **批次**：網址分享與沒有網址的訊息，若在同一聊天上一則訊息的 10 秒內傳來，就併入同一批
+  （滑動窗口）；一批最長 2 分鐘或 50 則，超過就另起一批。一批只有一則回覆，回在第一則訊息下。
+  只有一則訊息時，回覆文字和以前一樣；兩則以上改成計數：
+  標題（處理中／已處理完成）、「已存入 Notion：n/總數」加 10 格進度條（只算已存入）、處理中、
+  需要人工檢查（列出最多 5 個網址，過長截斷，其餘寫「另有 n 個」）、沒有網址的則數。
+- 已回覆「已存入」的批次在窗口內又併入新訊息時，重新打開並編輯同一則回覆，不另發。
+  回覆轉成 `review`／`blocked` 的批次不再併入新訊息。
+- 進度以編輯更新；每次 alarm 最多編輯一次，加上 Telegram 請求間隔 1.1 秒，實際約每數秒更新一次。
+  編輯不會跳通知。
+- `/help` 立刻回覆；`/status` 不併入批次，文字在 alarm 裡實際檢查 Notion 之後才決定。
+- **寫入失敗通知**：事件轉成 `review`／`blocked`（網址沒有寫進 Notion）時，也另發通知
+  「n 個網址沒有寫進 Notion」，因為回覆只會被編輯、不會跳通知。沿用上面的規則：同一批問題只通知一次、
+  兩次通知至少相隔 1 小時。暫時性錯誤會先重試 12 次（間隔 2、4、8…秒倍增，合計約 68 分鐘）才轉人工檢查；
+  Notion 明確拒絕（4xx，429 與 408 除外）立刻轉。
+- **`/status` 的 Notion 檢查**：收到 `/status` 時讀一次收件匣 data source 的設定（`GET /v1/data_sources/{id}`，不寫入），
+  顯示正常、權杖失效（401）、找不到收件匣（403／404）、限流中（429，並暫停 Notion 寫入）、沒有回應（其他）；
+  Notion 已在限流暫停時不再呼叫。另顯示最後一次成功寫入距今多久、最早一則等待中的分享已等多久。
+
+Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（2026-11-25 經使用者同意，來自無背景子代理審查）：
+
+- **Notion 整體不能用**：寫入時收到 401（權杖失效）、403／404（收件匣不見或沒有權限）時，問題在整個連線，
+  不是這個事件。事件留在 `pending`（寫入中的 `uncertain` 照舊查證），不消耗重試次數、不轉人工檢查；
+  整個佇列暫停 10 分鐘後自動再試，直到修好。只有一個事件會去碰 Notion，其他事件不會被拖累。
+  另發通知一次（權杖失效或找不到收件匣，各自說明要修什麼）；`/status` 檢查到 Notion 已恢復時立刻解除暫停。
+  以前這些錯誤會讓每個事件直接轉 `blocked`，修好後也不會自動繼續。
+- **`/retry`**：把 `review`／`blocked` 的事件重設為 `pending`（重試次數歸零），並解除 Notion 暫停。
+  處理時一律先以 Key 與事件標記查證，已寫入就直接完成，不會重複寫入；原本那批的回覆跟著編輯。
+  回覆「已把 n 個…重新排入佇列」或「目前沒有需要人工檢查的網址」。
+  開啟自動分類後，分類失敗（`blocked`）的來源也一併重新排入，回覆多一行「已把 n 個分類失敗的網址重新排入分類」。
+- **編輯過的訊息**：webhook 也接收 `edited_message`（要重新執行 `telegram-webhook.ps1 -Set`）。
+- **按鈕**：webhook 也接收 `callback_query`（自動整理的「復原」按鈕，2026-12-02 起；同樣要重新執行 `telegram-webhook.ps1 -Set`）。
+  只處理擁有者在私人聊天按的按鈕；處理完一律回 200，失敗時使用者再按一次（復原的每一步都可以重做）。
+  InboxDO 處理按鈕時出錯（例如額度用完），webhook 自己回應「現在無法處理，請稍後再按一次。」，按鈕不會一直轉圈（#93）。
+  編輯不會重新收件，只在原訊息下回一次「編輯不會更新收件匣，請重新傳一次」；同一則訊息再編輯不重複提醒。
+  不保存編輯後的內容。
+- **讀不到舊頁**：收件匣頁面讀取回 404 時，API 分不出「已永久刪除」與「移到 Integration 沒有權限的地方」。
+  照舊開新頁，但提示改成「已讀不到：可能已永久刪除，或移到沒有權限的地方」；放進垃圾桶（`in_trash`）的提示不變。
+  `sources.prior_page_removed`：0 沒有舊頁、1 在垃圾桶、2 讀不到。
+- **指令**：`/status`、`/usage`、`/block`、`/export`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
+  `BOT_COMMANDS` 為準，各指令的行為見本節後面各段）；從指令選單點選帶 Bot 名稱（`/status@Bot`）也接受。
+  `/help` 列出所有指令；BotFather 的指令清單見 runbook D 段，與程式的 `BOT_COMMANDS` 一起維護。
+
+自動分類（階段 (b)，2026-11-25 經使用者同意的規格）：
+
+- **開關**：`GLEANER_CLASSIFY=1` 且有 Workers AI binding（`AI`）才開啟；預設關閉，部署時以 `deploy.ps1 -Classify` 開啟。
+  寫入目標的收件匣要先有分類欄位，缺少時分類轉 `blocked`（`notion_fields_missing`），收件照常。
+- **何時分類**：事件寫入並讀回確認後，若來源從沒分類過，或這次分享帶了新備註（網址以外的文字），
+  就把來源排入分類（`sources.classify_state = pending`）；單純再轉傳不重新分類。Bot 回覆不等分類。
+  升級前就存在的來源不補分類，除非之後又被分享，或使用者傳 `/backfill`（見下面「補讀」）。
+- **補讀**（2026-11-30 使用者決定，整理正式收件匣前先做）：舊 Bot 建立的頁面 Gleaner 從沒讀過，影片讀取上線前分類的頁面
+  也沒有逐字稿。使用者決定所有「待整理」的頁面都重新讀一次、重新判斷分類與建議（舊值覆蓋），影片跟新分享一樣轉逐字稿。
+  使用者傳 `/backfill` 先收到說明與「確認補讀」按鈕（會花模型費用，#117），按下（或打字 `/backfill confirm`，別名「確認」）後，alarm 分批列出所有「待整理」的頁面（一次 50 頁，存進 `backfill` 表），再一次 alarm 處理一頁：
+  - DO 有來源的頁面（新版 Bot 建立，或舊頁後來又被分享）：重新排入一般分類，`classify_force = 1` 讓人工分類過的頁面也重新判斷。
+    附件與網址影片沒讀過的（`understand_state` 空白）在分類時補讀，讀過的不重讀。
+  - 舊 Bot 建立、DO 沒有來源的頁面：重讀頁面欄位（列出後才被整理或刪除的頁面略過），用「OriginalURL」（沒有就用「URL」）
+    抓標題與簡介；X 貼文與 IG Reels 的影片跟網址分享一樣下載、轉逐字稿（沒有旁白時看畫面），讀取結果存在 `backfill` 表、
+    寫進頁面的收合區塊，重試時不重讀；交給同一個模型分類後寫回。舊頁轉傳的檔案不讀（DO 裡沒有它們的 Telegram 檔案）。
+    沒有網址也沒有人工補充的頁面不呼叫模型。
+  一般分類與補讀都把「人工補充（工具／Skill）」原樣交給模型（保留網址，那常是工具的連結），閱讀範圍寫「人工補充」。
+  補讀排在收件與分類之後：這次 alarm 寫過事件或有新分享等著分類時先不做（subrequest 上限）。
+  失敗與一般分類一樣退避，5 次後轉 `blocked`，`/retry` 重新排入；列出頁面連續失敗 5 次就停止。進度在 `/status`；
+  完成後再傳一次會重讀所有「待整理」的頁面（2026-11-30：原本只處理新出現的頁面，改了讀取方式後舊頁補不到），
+  讀過的影片逐字稿與畫面描述沿用，不重新下載、不重複寫進頁面。
+  只看 `Status = 待整理`：`Status` 是「待人工補充」或「不自動整理」的頁面不重讀（#114 合併欄位後的預期行為；
+  要重讀待人工補充的頁面，先在「人工補充」寫內容交給 `/gleaner-organize`，或把 `Status` 改回「待整理」）。
+- **/status 排版**（2026-11-30 使用者要求）：分成「收件匣」「自動分類」（含這次補讀的進度條）「匯出到 Obsidian」「連線」幾段，
+  段落之間空一行。
+- **指令立刻回覆**（2026-11-30 使用者要求）：`/status`、`/help`、`/retry`、`/export`、`/backfill` 與編輯提醒收到就在背景
+  （`ctx.waitUntil`）準備並送出回覆，不等 alarm 那一輪的分類或補讀做完；Durable Object 在 alarm 等模型、下載影片時照樣處理這裡。
+  回覆一樣先從 `pending` 改成 `sending` 才送，只有改成功的那一邊會送，立刻回覆與 alarm 不會各送一次；
+  `/status` 與 `/export` 的準備同時只跑一個；正在跑時又進來的要求不略過，等它跑完再跑一次（2026-12-02 審查）。
+  alarm 開始前先等正在進行的立刻回覆送完（幾秒），順序才固定。失敗時交給下一次 alarm。網址分享的批次回覆照舊在 alarm 裡送。
+- **指令＋按鈕**（#117，2026-12-03 使用者決定）：Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出、帶不了參數
+  （查證文件 A5），所以需要參數的動作做成回覆下方的按鈕，打字的寫法照常可用。參數以英文為主、大小寫不拘，中文保留為別名
+  （`/usage history`／「歷史」、`/export confirm-delete`／「確認刪除」、`/backfill confirm`／「確認」；分享時的標題行
+  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/block`、`/export`、`/retry`、`/backfill`、`/help`
+  （`BOT_COMMANDS`，BotFather 由使用者設定）。
+  - 按鈕的 callback_data 是「指令:動作:使用者那則指令訊息的 message_id」（`src/core/command-buttons.ts`，64 bytes 以內）。
+    按下時 `Replies.pressCommand` 把那則指令的 `messages.raw_text` 改成按鈕對應的打字寫法、回覆清空，再立刻重算並編輯同一則訊息
+    （和打字的寫法走同一條路，結果一致）。回覆正在送出時請使用者再按一次；找不到那則指令（超過 30 天保留期）時說明重新傳指令。
+  - `/usage`：切換摘要、Cloudflare 明細、Claude 明細、歷史與最近 3 個月（不列目前的畫面）。`/export`：照常立即匯出，只有大量刪除保護擋下時附「確認刪除」，
+    按下等於 `/export confirm-delete`（回覆文字還有提示時才有效，不重複確認）。`/backfill`：先回覆說明並附「確認補讀」，
+    按下才開始，同一則訊息改成進度條；已在進行中或沒開自動分類時照實說明、不附按鈕。`/retry` 不加確認。
+- **回覆的送出順序**（2026-12-02 審查）：每次最多送 5 則，第一次發送優先於編輯，排隊數更新等編輯不會擠掉新分享的「已存入」。
+  `/export` 讀不到進度時 30 分鐘照樣收尾；連傳兩次 `/export` 時，前一則改成「改由後面那則顯示」並收尾。
+  VaultDO 掃描途中（列卡片時）又收到 `/export`，那次掃描結束時保留要求（`scan_gen`），下一步再掃一次。
+- **進度回覆**（2026-11-30 使用者要求）：`/backfill` 與 `/export` 的回覆是一則持續編輯的進度條（「██████░░░░ 6/10（60%）」），
+  不必一直傳 `/status`。補讀算這次補讀的頁數（交給一般分類的頁面等分類完成才算完成）；匯出先顯示「正在掃描」，
+  掃描後算這次匯出完成的卡片數與還在等的卡片，圖片另列。最多每 20 秒編輯一次、完成時立刻編輯，追蹤期間 alarm 每 20 秒跑一次；
+  匯出 30 分鐘還沒完成就收尾、留在背景處理；VaultDO 用量熔斷或連續失敗 3 次時立刻回報並收尾，說明暫停或在背景重試（#93）。
+  有失敗的卡片時不說「卡片都已經是最新的」。完成的那一版送出後回覆轉 `done`；回覆被拒絕或結果不明時不再追蹤。
+  同時傳的多則 `/export` 只有最後一則變成進度條；補讀進行中再傳 `/backfill` 只回一次「補讀已在進行中」。
+- **不讓進度回覆排在模型呼叫後面**（#86，2026-12-02）：InboxDO 的 alarm 依序做分類、整理（讀影片、Opus 可能各要幾十秒），
+  `/export` 的進度原本要等這些做完才更新。改成 `/export` 之後 30 分鐘內，VaultDO 每 20 秒、以及做完時呼叫
+  InboxDO `reportExportProgress`，InboxDO 立刻重算並送出（完成的那一版不受 20 秒限制）；回報失敗時 alarm 照舊每 20 秒更新。
+  平常每 15 分鐘的定時匯出不回報。
+  進度的起點用 VaultDO `exportNow` 回傳的 `startedAt`（VaultDO 的時鐘）：掃描在 `exportNow` 回傳前就會開始，
+  用 InboxDO 收到回應的時間當起點時，這次掃描會被當成「還沒掃」，回覆停在「正在掃描」直到下一次定時掃描
+  （2026-12-02 正式環境 log 查到，6:54 與 8:26 那兩次 `/export` 慢 5～7 分鐘都是這個原因）。這次沒有要更新的卡片時，不顯示「0/0」，改說「上次匯出是 MM/DD HH:mm，匯出了 N 張卡片、M 張圖片」
+  （VaultDO 在每一輪有匯出東西時記下 `last_export`）。
+- **收到分享立刻寫入**（#86 第二段，2026-12-02）：分享（不是指令）收進 SQLite 後，同一次請求在背景（`ctx.waitUntil`）
+  寫進收件匣並送出回覆，不等 alarm；alarm 正在等分類或整理的模型時，「已存入」也不會被拖延。寫入與 alarm 共用
+  `Writer.locked()`，同一時間只有一個寫入在跑，事件不會被寫兩次；背景寫入有自己的 subrequest 額度（每次請求 50 個）。
+- **多則分享同時處理**（#86 第二段，[ADR 0006](adr/0006-lanes-for-parallel-processing.md)）：分類與整理交給 3 條通道（`LaneDO`），
+  alarm 只負責分派；通道回呼 `InboxDO.runJob` 在 InboxDO 裡處理一個來源。快取冷的時候先只跑 1 則。
+  一次回呼只做一步（#138，2026-12-03）：還沒分類就只分類，分類完的整理由下一次分派另外交給通道，
+  避免相簿（多個附件）加上分類與整理在同一次執行裡超過 50 個 subrequest（每次 RPC 的額度見 ADR 0006，未查證）。
+  通道已關掉（回退到 `GLEANER_LANES=0`）或同一個來源正在別的通道跑時，遲到的回呼不做事並收回租約。
+  正在跑的回覆寫「正在整理成卡片…」，還沒輪到的寫「排隊中，前面還有 N 則」。`GLEANER_LANES=0` 時沿用下一段的排隊說明。
+  通道數：`wrangler.jsonc` 預設 3、`deploy.ps1 -Lanes` 每次部署都會設定；變數完全沒設定時（例如測試）程式當成 0（`src/inbox-do.ts`）。
+- **排隊說明**（#86）：自動整理還在等的分享回覆寫「正在整理成卡片…（前面還有 N 則）」，N 是第一次分享比它早、還在等分類或整理的來源數；
+  不估計時間（讀影片與模型時間差很多）。
+- **讀什麼**：網址、所有分享的備註（去重、最多 1,500 字），以及公開的標題與簡介：一般網頁讀 `og:title`／
+  `og:description`／`<title>`（最多讀 512 KB、8 秒逾時），YouTube 與 X 讀 oEmbed。各平台另外讀的內容見下面
+  「平台內容」。抓不到不算失敗，只寫進「閱讀範圍」。
+- **平台內容**（2026-11-29，階段 (c) 第 1、4、5、6 步與其他平台；實測見查證文件 G10）：一律用 Gleaner 的 User-Agent、
+  不登入、不帶 cookie。
+  - 文章正文：一般網頁從同一份 HTML 擷取正文。優先取最長的 `<article>`，其次 `<main>`、`<body>`；去掉 script、style、
+    nav、header、footer、aside、form 等，只留標題、段落、清單、引言與表格文字，最多 3,000 字；少於 200 字（多半是只有
+    JS 的空殼頁）就不用。提示詞標成「網頁正文（節錄，自動擷取）」，閱讀範圍寫「網頁標題、簡介與正文」。
+    不用 Browser Rendering。
+  - Threads：讀貼文公開頁的 `og:title`（作者）與 `og:description`（貼文開頭，可能被截斷）。讀不到時退回網址裡的貼文文字。
+  - Instagram：讀貼文公開頁的 og 標籤，取出 caption 與作者；貼文、Reels、IGTV 網址另外讀嵌入頁 `/embed/captioned/`，
+    取影片網址與長度（og 讀不到時也用嵌入頁的 caption；兩頁都不跟跳轉）。影片見下面「網址分享的影片」。
+    什麼都讀不到時，閱讀範圍寫「IG 讀不到內容；想讓 Gleaner 理解影片，可改轉傳影片檔」（ROADMAP 原本寫在 Bot 回覆裡提示，
+    改寫在閱讀範圍，因為分類在回覆之後才做）。
+  - YouTube：有 `YOUTUBE_API_KEY` 時讀 Data API `videos.list`（標題、頻道、說明最多 1,500 字、長度）與
+    `commentThreads.list`（熱門留言 5 則），各用 1 單位額度；說明裡以時間戳開頭的行（至少 2 行）當章節。
+    影片不存在、API 失敗或沒有 key 時退回 oEmbed；留言關閉時照樣用影片資料。API key 只放在請求網址，不寫進 log 或頁面。
+  - Vimeo、Reddit 貼文：官方 oEmbed（免 token）。Vimeo 另外有說明與長度。
+  - Bluesky：官方公開 API `public.api.bsky.app`（免 token），帳號名稱先換成 DID，再讀貼文全文與連結卡片。
+  - Facebook（2026-11-29 使用者決定用，查證文件 G11）：官方 Graph API oEmbed（`v27.0`，免 token，每端點每小時 1,000 次）。
+    影片、Reels、watch 網址用 `oembed_video`，從嵌入 HTML 取標題、說明與發佈者；其他用 `oembed_post`，實測只回空的嵌入框，
+    沒有文字時當書籤，閱讀範圍寫「Facebook 沒有提供文字」。`fb.watch` 與 `/share/` 分享連結先展開：只讀跳轉的 `Location`，
+    不讀 Facebook 網頁；被導到登入頁就不跟，直接用分享網址問 oEmbed。
+    **已知限制（2026-11-30 實測）**：從 Cloudflare 呼叫時，影片的 `oembed_video` 也只回空的 `fb-video` 框（沒有 `<blockquote>`），
+    本機同一個請求才有文字，所以正式環境的 Facebook 連結目前都當書籤。這是暫時解法，之後再找其他取得內文的方式（ROADMAP 階段 (c) 第 7 步）。讀不到時 log 記
+    `facebook_oembed_failed`（狀態碼、Meta 錯誤代碼或嵌入碼的結構與長度，不記網址與內容）。
+  - TikTok、LinkedIn、Pinterest、Bilibili、Dcard、PTT 等其他平台：見查證文件 G11，不支援，只當書籤。
+- **X 貼文**（2026-11-29，階段 (c) 第 3 步）：`x.com`／`twitter.com` 的 `/<帳號>/status/<ID>` 先讀 syndication
+  `cdn.syndication.twimg.com/tweet-result?id=<ID>&token=<由 ID 計算>`（使用者已同意的端點，查證文件 G8），取作者、全文
+  （去掉結尾的媒體短網址，t.co 換回原網址；有 `note_tweet` 時用長文全文，最多 2,000 字）、引用的貼文與第一支影片。
+  閱讀範圍寫「X 貼文全文與作者」。讀不到（非 200、回空物件、沒有文字也沒有影片）就退回 oEmbed。
+  影片見下面「讀取附件內容」。
+- **跳轉**：Gleaner 自己一站一站跟 HTTP 跳轉（最多 5 次，只跟 http／https），每一站都重新套用「不抓」與 oEmbed
+  規則，所以 share.google 這類短網址跳到 Threads、Instagram 時不會讀那些網頁。Threads 貼文網址的最後一段是
+  貼文開頭的文字，Gleaner 只取這段（不讀 Threads 網頁），閱讀範圍標成「網址內的貼文文字」。
+  跳轉後的網址寫進「實際網址」（超過 2,000 字不寫）；原本的網址與去重複用的 Key 不變。
+- **讀網頁失敗與網域黑名單**（#115，2026-12-03 使用者同意的規則，`src/core/fetch-problem.ts`、`src/inbox/domains.ts`）：
+  `fetchMeta` 讀不到內容時回報失敗種類（`problem`）。
+  - 明確拒絕（401、403、451，或 Cloudflare 驗證頁：回應帶 `cf-mitigated: challenge`，不論狀態碼，查證文件 D7）：轉人工，計入網域黑名單。
+  - 頁面不存在（404、410）：轉人工，卡片的連結狀態寫「失效」，不計入黑名單。其他 4xx：轉人工，不計入黑名單。
+  - 暫時性錯誤（429、5xx、逾時、連不上）：這次不分類、不算一次分類嘗試，約 10 分鐘、1 小時、6 小時後重讀（`sources.fetch_retries`），
+    回覆說明發生什麼事、什麼時候再讀、第幾次重試；3 次都失敗才轉人工。不計入黑名單。
+  - 「轉人工」：沒有分享備註、人工補充、也沒讀到附件內容時不呼叫分類模型，直接寫「待補資料」（分類模型寫 `gleaner:網站讀不到`，
+    摘要寫原因），整理時標「待人工補充」，回覆說明原因並請使用者在「人工補充」寫標題或重點。有備註或人工補充時照常交給模型。
+  - 網域黑名單（`domains` 表，網域去掉開頭的 `www.` 與結尾的點）：同一個網域連續 3 次明確拒絕（中間讀成功一次就歸零）就列入，
+    30 天內這個網域的分享不讀網頁、直接轉人工；30 天後下一次分享試讀一次，成功就移出，再被拒絕就續期。
+    只有真的讀到內容才算「讀成功」：不是 HTML、轉到登入頁、只剩網址文字（Threads）不算，也不清掉計數；還在 30 天內的網域
+    （例如讀取途中剛用 `/block` 加入）讀成功也不移出。平台官方端點（oEmbed）拒絕單則內容（私人、不開放嵌入）只算這一則讀不到，
+    不計入網域（`problem.item`）。分享的網址轉址到黑名單裡的網域（例如短網址）時當成黑名單處理，不再計一次、不續期；
+    但轉址前那一次讀取已經發生（`fetchMeta` 逐次跟隨轉址，目前不在每一次轉址前檢查）。以上 #136，2026-12-03。
+    `/status` 列出黑名單；`/block` 列出清單，每個網站一個「移除」按鈕（callback_data `unblock:<domains.rowid>:<列入時間整數秒>`，
+    附列入時間是因為 SQLite 會重用刪掉的 rowid，舊按鈕不會刪到別的網域；按下後清單訊息改成新的清單），
+    「/block 網域」手動加入、「/block remove 網域」手動移除（指令參數以英文為主、大小寫不拘，中文「移除」是別名，
+    使用者 2026-12-03 決定：打字時不必切輸入法）。Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出
+    （查證文件 A5），所以常用的動作做成按鈕。舊頁面不回頭套用；`/backfill` 補讀不經過這些規則。
+  - 網域白名單（#143，2026-12-03 使用者決定，schema v15 `allowed_domains`）：白名單上的網域（含子網域，例如 `m.facebook.com`）
+    被拒絕幾次都不計入黑名單，也不看舊的黑名單紀錄；回覆照常說明讀不到並標「待人工補充」（沒有備註時不呼叫模型，所以不花 token）。
+    預設是有專門讀法的平台（`DEFAULT_ALLOWED`：YouTube、X、Threads、Instagram、Facebook、Bluesky 的網域），寫在程式裡；
+    表裡只記使用者的增減：`/block allow 網域`（別名「允許」）加入並移出黑名單，`/block unallow 網域`（別名「取消允許」）移出，
+    預設的平台被移出時記成 `removed = 1`，之後部署不會加回來。`/block` 清單同時列出白名單，每個網域一個「移出白名單」按鈕
+    （`unallow:<網域>`）。`/block 網域` 遇到白名單上的網域時先不封鎖，回覆說明並附「確定封鎖」按鈕（`forceblock:<網域>`），
+    按下才移出白名單並加入黑名單，提示訊息註明「已確定封鎖」並拿掉按鈕。超過 64 bytes 的網域不附按鈕，改用指令。
+  - 讀不到的網站改向 Exa 拿內容（#140，2026-12-03 使用者同意，查證文件 G8）：網站明確拒絕（401、403、451、Cloudflare 驗證頁）
+    或網域在黑名單上時，分類前先呼叫 Exa 的 `/contents`（`src/platforms/exa.ts`，內文最多 8,000 字）。讀到就照常分類與整理，
+    不標「待人工補充」；網域照樣記一次拒絕（黑名單仍可避免之後直接讀）。每次呼叫記進用量歷史 `exa_pages`，`/usage` 的 Claude 明細列出本月篇數。
+  - 外部服務降級（#140，`src/inbox/services.ts`，meta `service:<名稱>`）：API key 沒設定、失效或額度用完時不卡住。
+    Exa：沒設定 `EXA_API_KEY`（選用 secret，`deploy.ps1` 有寫才上傳）時不呼叫；401／403／402 時暫停 6 小時並通知一次，
+    期間照原本標「待人工補充」，到期再試；其他錯誤（限流、伺服器錯誤、這一頁讀不到）只這一則改標待人工補充。
+    YouTube Data API：失敗時本來就改用 oEmbed（只有標題與作者），現在記下狀態碼並通知一次。
+    Claude：key 失效（401／403）和額度用完（402，#151）一樣暫停付費模型 6 小時，分類改用免費模型、自動整理暫停且不算失敗次數。
+    Notion 不能用時本來就暫停佇列並通知（第 3 節）；Workers AI 與 Media Transformations 是 binding，不用 key，失敗照退避重試與熔斷。
+  - 網域的處理方式（`src/platforms/domains.ts`）：一般讀取、黑名單、指定處理器。`DOMAIN_HANDLERS` 是擴充點，目前沒有任何網域；
+    新增前先查證官方管道，經使用者同意寫進查證文件 G8（不登入、不偽造 User-Agent）。
+- **模型**（2026-11-29 使用者決定）：依 `GLEANER_CLASSIFY_MODELS`（`wrangler.jsonc` 的 `vars`）的順序呼叫，
+  逗號分隔的「供應者:模型」，前一個失敗（API 錯誤、逾時、拒答、輸出被截斷）就改用下一個。預設
+  `anthropic:claude-sonnet-5-5,workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast`（2026-12-01 使用者決定由 Opus 改為 Sonnet：
+  12 頁兩階段比較中兩者差距小，Sonnet 費用約一半；收件匣摘要之後會被卡片取代。卡片用 Opus，見 ADR 0005）。
+  - `anthropic:`：`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
+    用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 系列的思考不能關），
+    不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
+    開 prompt caching（ADR 0005，2026-12-01 起；2026-12-02 改成 1 小時）：系統提示與「既有標籤」各標一個快取點放在前面，這筆素材的內容放最後；
+    費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 是 0.05 倍，定價頁 2026-12-01 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
+  - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。
+  - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。
+  - 本機測試（`scripts/dev.ps1 -Classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `-UseClaude`（2026-11-29 使用者決定）。
+  - Claude API key 被拒（401 失效或過期、403 沒有權限）時，Bot 另發一則失敗通知，說明改用哪個模型與換 key 的步驟；
+    同一個狀態只提醒一次，Claude 再次成功後清除，之後又被拒會再提醒（`meta.claude_auth`、`alert_claude`）。
+    程式不查 key 的到期日：一般 API key 查不到，要另一把 Admin API key；到期前的提醒交給 Anthropic 寄給建立者的信
+    （有效期 14 天以上的 key 在到期前 7 天寄，https://platform.claude.com/docs/en/manage-claude/authentication ，2026-11-29 查證）。
+- **寫進 Notion**：既有欄位「分類」「建議」，新增欄位「摘要」「標籤」「信心」「閱讀範圍」「分類模型」「分類時間」
+  「實際網址」（url）。
+  網址讀到的內容（標題、作者、簡介或貼文內容、影片說明、章節、熱門留言、網頁正文節錄）另外追加一個收合區塊
+  （標題 `inbox-reading:link:<來源 Key>`，補讀用頁面 ID），先查標記，重試與重新分類不重複寫（2026-11-30）：
+  原本這些只交給模型，頁面只剩摘要，整理成卡片時讀不到內容。
+  「分類模型」有值代表這頁由 Gleaner 分類；**人工分類過的頁面（分類模型空白、但分類或建議有值）不動**
+  （狀態 `skipped`）。使用者幾乎不手動編輯，所以 Gleaner 直接管理這兩個既有欄位（取代舊規則「Bot 不覆寫人工欄位」）。
+  `Status` 只在收件時、標待人工補充與復原時寫（見 3.4）。
+- **輸出驗證**：分類與建議必須是清單裡的名稱；信心低於 0.6 時，沒讀到內容或低於 0.3 改成「待補資料」，讀到內容的保留分類並標「分類沒把握」（#107）；標籤最多 5 個、新標籤最多 1 個，
+  逗號換成空白（Notion 選項不能含逗號）；摘要 2～4 句、300 字以內（2026-11-30 使用者決定由 80 字放寬）。不合格就重試。
+  籠統標籤（AI、LLM、工具、開源等，清單在 `src/core/classify.ts`）一律丟掉、不佔新標籤名額，也不放進給模型看的既有標籤：
+  2026-11-25 正式環境第一筆分類時收件匣還沒有標籤，新標籤只能 1 個，結果只留下「AI」。
+- **失敗**：模型錯誤、輸出不合格、Notion 錯誤都退避重試（至少 60 秒），5 次用完轉 `blocked`；Notion 429 暫停整個 Notion 連線。
+  失敗原因記成「步驟:錯誤碼」（例：`notion_write:remote_error`），log 的 `state` 欄位也記步驟。`/retry` 會重新排入。
+- **Notion 權限**：寫回分類要改頁面欄位，Integration 需要「Update content」權限（建頁與追加事件只需要「Insert content」）。
+  2026-11-25 本機驗收時寫回被拒（403），原因推定是這個權限沒開。
+- **費用**：每月上限預設 US$100（2026-11-29 使用者決定，配合每月的 Claude API 額度；之前是新台幣 500 元），
+  可用 `GLEANER_MONTHLY_BUDGET_USD` 改。DO 依 API 回報的 token 數與官方單價累計當期花費，拒答等失敗的呼叫也計入。
+  預算週期每月 `GLEANER_BUDGET_RESET_DAY` 日（1～28，預設 1，UTC 00:00）換，設成 API 額度的入帳日就和實際能用的額度對齊（#151）。
+  本期花費（與快取次數）在換期或換月日改了的時候，從每天的用量紀錄（`usage` 表，保留 400 天）重新加總，從本期第一天到今天；
+  平常沿用 meta 的累計值，不每次讀紀錄。週期標記 `spend_month` 是「週期@換月日」。每日的 Claude 紀錄從 2026-12-02 起才有，
+  更早的花費算不回來（2026-12-03 使用者決定）。
+  用到 80% 提醒一次；到上限後跳過付費模型，只用免費模型分類（順序裡沒有免費模型時停止分類），換期後自動恢復；收件照常。
+- **API 額度用完**（#151，2026-12-03）：Claude 回 402，或錯誤訊息含 credit balance is too low（官方沒寫狀態碼，查證文件 E2a）時，
+  記成 `claude_auth = 402`，暫停付費模型 `CREDIT_RETRY_SECONDS`（6 小時，`claude_credit_retry_at`）：分類改用免費模型，
+  自動整理暫停（這一則留在 pending，不算失敗次數；回覆說明何時再試），失敗通知送一次（儲值或等下次入帳）。
+  到期時再試一次付費模型，成功就恢復（`claude_auth` 回 0），還是用完就再暫停 6 小時。
+  Workers AI 免費額度內記為 0。
+- **`/status`**：開啟時多兩行：各分類狀態的筆數，以及本月分類費用與上限。
+- **試分類**：本機開發路由 `GET /__dev/classify-preview?url=…&text=…&model=…&tags=…` 只抓標題、呼叫模型，
+  不寫 Notion；用來比較模型。`model` 是一個「供應者:模型」或 `@cf/…`，沒給時照 `GLEANER_CLASSIFY_MODELS`。
+  回傳實際回答的模型與這次的費用。結果見查證文件 E4。
+
+已知限制（尚未處理）：
+
+- **超過 5 MiB 的附件沒有存進 Notion**：R2 已開（卡片匯出用），但大型附件存 R2 還沒實作（見下面「媒體保存」）。Telegram 的 `file_id` 已保存，
+  但官方文件沒寫它能保留多久，太晚補存可能下載失敗。
+
+媒體保存（2026-11-25 經使用者同意，階段 (c) 前置）：
+
+- **收哪些**：照片、影片、檔案（document）、GIF 動圖（Telegram 的 animation）存檔。語音、音樂、貼圖、圓形影片不存檔，
+  有網址時在事件內容記一行「附件：語音（未保存）」；沒有網址時只在回覆說明，不寫 Notion。
+  每則 Telegram 訊息最多一個附件；照片取最大的尺寸。
+- **放在哪一頁**：說明文字有網址時，附件放進**第一個網址**的事件；同一則的其他網址事件寫一行「附件在〈第一個網址〉的頁面」
+  （上傳一次，不重複佔空間）。沒有網址時是「媒體分享」，自成一個來源：單張用 Telegram 的 `file_unique_id`
+  （同一檔案重傳不變）算 Key，重傳時追加到原頁；相簿用 `media_group_id` 算 Key，同一組相簿的訊息都進同一頁。
+  整組相簿重傳會拿到新的 `media_group_id`，因此開新頁（使用者接受）。相簿第一則有網址時，整組跟著那個網址的頁面。
+- **大小分級**：5 MiB 以下下載後上傳 Notion（免費 workspace 單檔上限，查證文件 C3）；超過 5 MiB 不下載，
+  頁面寫一行「未下載：檔名、大小、原因」，`file_id` 留著等 R2；超過 20 MB 是 Telegram Bot 無法下載的大小，也只記 metadata。
+  R2 開好後再處理 5 MiB～20 MB 的檔案。Telegram 明確拒絕下載（400／404）、Telegram 連續失敗 6 次，
+  或 Notion 拒絕這個檔案（上傳或寫入時的 4xx，連線問題與限流除外）時，也只寫一行原因，分享照常存入，
+  不讓附件卡住整則分享；其他錯誤（逾時、限流、5xx）照舊退避重試。
+- **頁面排版**：每個事件仍是一個收合區塊（內容加一行「附件：…」）；圖片（照片與 `image/*` 檔案）放在區塊下方直接顯示，
+  影片、GIF、其他檔案放成可下載的檔案區塊。媒體分享的頁面標題是「截圖／影片／檔案／相簿 · 台北時間」，
+  說明文字有「標題：…」時照舊優先；URL 欄留空。
+- **流程與可靠性**：附件跟著事件走同一條佇列。寫入事件前才下載與上傳（Telegram `getFile` → 下載 → Notion
+  `file_uploads` 建立與傳送），上傳結果存進事件；Notion 規定上傳後 1 小時內要附加，超過 50 分鐘沒寫成就重新上傳。
+  上傳不是寫入收件匣，失敗或中斷都可以重試；之後的建頁／追加照舊先存 `uncertain`、讀回事件標記確認。
+  回覆「已存入」照舊等全部事件確認，並附上「（1 張圖）」這類附件數量；有沒存的附件時另寫一行說明。
+  每次 alarm 的事件數量照舊，有附件的事件算兩個名額（多出約 4 個請求，維持在 50 個 subrequest 以內）。
+- **分類**：媒體分享沒有說明文字時不呼叫模型，直接寫「待補資料」、閱讀範圍依種類寫「只有截圖／相簿，尚未讀圖」或「只有影片／GIF／檔案，尚未讀取內容」、
+  分類模型 `gleaner:未讀圖`；有說明文字時照常用文字分類。讀圖屬於階段 (c)。
+- **驗收**：自動測試用假 Telegram 與假 Notion；本機驗收的附件由驗收模式內建的測試檔提供（不連 Telegram），
+  真的上傳到測試收件匣；部署後使用者用正式 Bot 傳截圖、相簿、短影片各一驗收。
+
+讀取附件內容（2026-11-28 經使用者同意，階段 (c) 第 2 步；查證文件 G5、G7）：
+
+- **讀什麼**：來源裡已寫進 Notion 的影片、GIF、圖片（照片與 `image/*` 檔案；`video/*` 檔案當影片）。PDF 等其他檔案不讀。
+  每個來源最多讀 4 個（相簿取前 4 張，閱讀範圍註明「另有 N 個附件未讀」）。超過 Telegram Bot 20 MB 下載上限或
+  Telegram 拿不到的檔案不讀；5 MiB～20 MB（沒存進 Notion）的檔案照樣從 Telegram 下載來讀。
+- **影片**：Workers AI `@cf/openai/whisper-large-v3-turbo` 直接讀 mp4（不必先抽音訊），`initial_prompt` 給「以下是台灣繁體中文的影片逐字稿。」
+  讓中文輸出繁體，並開 `vad_filter`。Telegram 給的長度超過 10 分鐘就不轉寫（每分鐘約 47 Neurons，每日免費 10,000）。
+  逐字稿少於 30 字視為沒有旁白，改用 Media Transformations（`MEDIA` binding）在 1/4、1/2、3/4 處抽 3 張畫面看圖。
+  切成句子後至少 4 句、不重複的句子不到一半時，也視為沒有旁白（Whisper 對只有環境聲的影片會生出重複句子，2026-11-29 實測）。
+  GIF 直接抽畫面。
+- **網址分享的影片**（X 貼文 2026-11-29；IG Reels 同日，查證文件 G12）：X 取 syndication 位元率最低的 mp4
+  （各畫質音訊相同、檔案最小）；IG 取嵌入頁的 `video_url`。只接受平台自己的影片主機（`video.twimg.com`、`*.fbcdn.net`、
+  `*.cdninstagram.com`）的 https 網址，用 Gleaner 的 User-Agent 下載，最多 20 MB、60 秒逾時；平台給的長度超過
+  10 分鐘就不下載。Whisper 讀不了 mp4 的音訊（錯誤 3030，IG Reels 實測）時，先用 Media Transformations 抽 m4a 再讀；
+  抽不出音訊（沒有音軌）就當作沒有旁白，改抽畫面。之後同轉傳的影片。結果存在該來源第一個網址事件上（`events` 既有欄位，schema 不變），重新分類時不重讀；
+  收合區塊標記用那個事件的 ID。下載回 400／403／404／410／413 記為讀取失敗，其他錯誤交給分類重試。
+- **圖片**：Workers AI `@cf/google/gemma-4-26b-a4b-it`（可看圖，不需另外同意授權；關閉推理以省 token）描述主題與畫面上的文字。
+  3 張畫面約 10 Neurons（G7）。
+- **寫進 Notion**：每個附件一個收合區塊（標題 `inbox-reading:<事件 ID>`），放逐字稿全文與畫面描述，追加在頁面最後。
+  先寫這個區塊再寫分類；分類重試時先查標記，不重複寫入。
+- **分類**：逐字稿（合計最多 3,000 字）與描述放進提示詞；提示詞提醒逐字稿可能有同音錯字。
+  閱讀範圍寫成「影片逐字稿（1 分 05 秒）」「影片畫面（3 張）」「圖片內容（2 張）」，前面接「分享備註」或網址的閱讀範圍；
+  沒讀到的附件接在括號裡（「1 支影片超過 10 分鐘未讀」「1 個附件讀取失敗」）。
+  分類模型欄寫實際用到的模型，例如 `workers-ai:meta/llama-3.3-70b-instruct-fp8-fast＋whisper-large-v3-turbo`。
+  只有附件、沒有說明文字，也沒讀到任何內容時，照舊不呼叫模型、寫「待補資料」。
+- **失敗**：讀取結果存在事件上，重試不重讀。Telegram 下載或模型錯誤交給分類重試；同一個附件連續 3 次失敗就記為讀取失敗，
+  用其他資料照常分類（讀不到不擋分類）。
+- **請求數**：讀附件每個約 2 個 Telegram 請求加 1～5 次模型或 Media 呼叫。這次 alarm 已經寫過事件時，需要讀附件的分類留到下一次
+  alarm，維持在 Workers Free 50 個 subrequest 以內。
+- **CPU**：Whisper 與看圖模型只收 base64，檔案要在 Worker 內編碼。Workers 實測 3 MB 影片可以（G7）；接近 20 MB 時
+  Durable Object 的 CPU 上限是否夠用未確認，超過時那次分類失敗、照常退避，5 次後轉 `blocked`。
+- **驗收**：本機驗收模式多一個測試影片（`fixtures/probe.mp4`，`send-update.mjs --video mp4`）；2026-11-28 在測試收件匣以真實
+  Workers AI 驗收：影片寫出逐字稿與分類、圖片寫出描述與分類。2026-11-29 X 貼文實測見查證文件 G9。
+
+### 3.1 儲存：Durable Object 內建的 SQLite
+
+**已決定（2026-11-24）**：使用者希望上雲後用 SQLite／SQL 儲存，需要時也可以用 D1。
+Durable Object 的儲存後端本身就是 SQLite，用 SQL 查詢與 transaction，符合這個要求，所以階段 (a) 採用它。
+D1 保留為備案：例如之後需要從 Worker 以外的地方直接查詢資料時。
+
+D1 先前停用是因為每日額度用完。依官方定價頁，D1 Free 的額度是每日計算，UTC 00:00（台灣時間 08:00）重設；
+11-17 的 Dashboard 紀錄已顯示當日用量歸零。Durable Object 的 SQLite 額度與 D1 分開計算。
+當時額度用完的主因是大量合成測試，因此開發測試一律在本機 workerd 執行，不消耗雲端額度。
+
+| 選項 | 優點 | 缺點 |
+|---|---|---|
+| **Durable Object（SQLite）單一實例**（採用） | Workers Free 可用；強一致、有 transaction；單一實例天然串行，消除「兩個 Worker 同時建頁」的競爭；alarm 可做重試排程 | 單一實例是吞吐瓶頸（個人使用量遠低於上限）；alarm 只自動重試 6 次，需自行重新排程 |
+| D1（備案） | SQL 與舊原型相近；已有大量 v9x 實驗；可從外部查詢 | 不能串行化多個 Worker 的並發寫入，仍要另做鎖 |
+| Queues | 內建重試 | Free 只保留 24 小時、每日 10,000 operations；仍需另一個儲存做去重與狀態 |
+| KV | 簡單 | 最終一致（可能 60 秒以上）、Free 每日只能寫 1,000 次，不能做去重或鎖 |
+| 無狀態 Worker | 最簡單 | 已實測重現 3 種重複寫入；故障超過 Telegram 的保留時間就會漏件 |
+
+單一 DO 能解決並發造成的重複（反例 1）。反例 2、3（寫入已提交但結果不明）無法完全消除，處理方式是：
+把事件標成 `uncertain`，延遲一段時間後以 Key 與事件標記查證，查到就標 `done`，查不到也不重建，
+而是轉 `review` 交給人工；不明的期間不回覆「已存入」。
+
+### 3.2 資料模型
+
+沿用舊原型 SQLite schema v2 的概念（`prototype/node-inbox/src/store.mjs`），實作時以 migration 版本管理。
+migration 必須只增不改（新表、索引、可為 NULL 或有預設值的欄位），程式碼遇到較新的 schema 只記警告、照常運作，
+這樣才能隨時回退到舊版本（[回退](runbooks/rollback.md)）：
+
+- `updates`：`update_id` 主鍵，收件時間。只做去重，不存原文；保留 30 天（Telegram 最多重送 24 小時內的更新），
+  alarm 一天最多清一次。
+- 資料保留（2026-11-30 使用者決定，issue #56）：和 `updates` 一起清。狀態 `done` 的回覆在最後一則訊息 30 天後刪除
+  （`review`／`blocked`、還沒送完，或整批還有事件沒完成的不動，/retry 之後才能更新原回覆）；事件的 `transcript`、`visual` 在逐字稿區塊寫進 Notion（`reading_written = 1`）
+  且訊息超過 30 天後清空，之後以 Notion 頁面上的收合區塊為準。訊息與事件本身不刪。
+  清空的事件 `understand_state` 記為 `pruned`；之後這個來源再被分享、`/retry` 或 `/backfill` 時不重新分類（`classify_reason = reading_pruned`），
+  保留 Notion 上原本的分類，避免少了逐字稿的分類蓋掉好的結果。
+  補讀表 `backfill` 的逐字稿不清，當作重新 `/backfill` 時的快取。
+- `messages`：Telegram chat＋message_id、原文、分享時間、種類（網址／媒體／命令／無網址）。
+- `sources`：正規化網址的 SHA-256 Key、Notion page ID。正規化只去掉廣告追蹤參數，其餘保留；例外是 Instagram 的 Reel 與貼文
+  （2026-12-03）：`/reel/`、`/reels/`、`/tv/`、`/帳號/reel/` 都統一成 `https://www.instagram.com/reel/<代碼>/`（貼文是 `/p/<代碼>/`），
+  去掉每次分享都不同的查詢參數，同一支影片才會併進同一頁與同一張卡片。這之前的 Instagram 頁面與卡片的 Key 用的是含查詢參數的網址，
+  不會自動對上（以前每次分享的參數本來就不同，也對不上）。
+- `events`：每則訊息中每個網址一筆；狀態 `pending → uncertain → done`，或 `review`／`blocked`；
+  嘗試次數、下次執行時間、原因代碼。
+- `replies`：每一批一筆 Bot 回覆（`/status`、`/help` 各自一筆）；要顯示的文字、已送出的文字、已確認的 Telegram message_id；
+  批次開始與最後一則的時間；
+  狀態 `pending → sending → sent`（之後還可能編輯）`→ done`，或 `review`（首次發送結果不明）／`blocked`。
+- schema v4（2026-11-25）：`messages.batch_id`（該批第一則訊息的 ID）、`replies.started_at`／`last_at`，
+  以及 `events(message_id)`、`events(source_key, seq)`、`messages(batch_id)` 索引，避免每次 alarm 的查詢隨歷史資料線性變慢。
+  升級前的回覆 `last_at` 為 0，不會被新訊息併入。
+- schema v6（媒體保存）：`events` 加上附件欄位（種類、`file_id`、`file_unique_id`、檔名、MIME、大小、
+  附件狀態：NULL 沒有附件；`pending → uploaded`，或沒存的 `too_large`／`too_large_telegram`／`unavailable`／`rejected`；
+  Notion 上傳 ID 與上傳時間）；
+  `sources.media`（1 = 媒體分享）；`messages.attachment`（沒存檔的附件種類，例如語音）；
+  `albums`：`media_group_id` → 來源 Key。媒體分享的 `sources.canonical` 是 `telegram:<Key>`（欄位必須唯一），
+  `events.original_url` 是空字串。
+- schema v7（讀取附件內容）：`events.attachment_seconds`（Telegram 給的影片長度）、`understand_state`
+  （NULL 還沒讀；`done`／`too_long`／`unavailable`／`failed`）、`transcript`、`transcript_seconds`、`visual`、`visual_images`、
+  `reading_written`（1 = 已寫進 Notion 頁面）。
+- schema v8（補讀）：`backfill` 表，每頁一列：Notion page ID、狀態（`pending`／`done`（`requeued` 代表交給一般分類）／
+  `skipped` 附原因／`blocked`）、嘗試次數、下次執行時間，以及網址影片的讀取結果（同 `events` 的欄位）；
+  `sources.classify_force`（1 = 補讀排入，人工分類過的也重新判斷）；列出頁面的進度（是否還在列、cursor、失敗次數）記在 `meta`。
+- schema v9：索引 `sources(notion_page_id)`。補讀進度依 Notion 頁面找來源；沒有索引時每次 alarm 讀「頁數 × 來源數」列
+  （300 × 300 約 27 萬列），2026-11-30 正式環境補讀時用完 Workers 免費方案 SQLite Durable Object 每天 500 萬列的讀取上限
+  （https://developers.cloudflare.com/durable-objects/platform/pricing/ ，2026-11-30 查證；00:00 UTC 重置），
+  收件與回覆全部失敗。`test/backfill.test.ts` 的「Durable Object 讀取列數」量測一次 alarm 的讀取列數。
+- schema v10：`usage` 表（見 3.3「用量與熔斷」）。
+- schema v11：索引 `replies(chat_id, last_at)`（收件時找同一批）與 `events(attachment_state)`（`/status`）。
+  找同一批的查詢不寫 `last_at > 0`：SQLite 會拿它當索引範圍，變成掃過所有回覆（issue #38）。
+- VaultDO 的資料表用 `CREATE INDEX IF NOT EXISTS` 補上 `vault_images(page_id)`、`vault_images(state)`、`vault_cards(state, next_at)`；
+  已存大小最多每 10 分鐘加總一次、中間的寫入直接累加；新卡片決定路徑時只查同一個檔名開頭的路徑（issue #37）。
+- **回滾與 schema**：2026-11-30 夜間重構之前的程式（含目前回退點 7266e3f4 之前的版本）看到比自己新的 schema 版本會停止（`unsupported_schema_version`），
+  整個收件匣會無法使用，所以不能回到比資料庫 schema 舊的那些版本。之後的版本遇到較新的 schema 只記警告、照常運作（migration 必須只增不改），
+  可以用 [回退](runbooks/rollback.md) 回到上一版。
+
+### 3.3 限額與預算
+
+Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO 每日寫入 10 萬列；Notion 約每秒 3 次。
+因此每次 alarm 只處理有上限的一批事件，Notion 遇到 429 依 `Retry-After` 重新排程整個佇列。
+個人使用量（每日數十則）遠低於這些上限，但上限要寫進程式並有測試，不靠「應該用不完」。
+
+**用量與熔斷（2026-11-30）**：起因是補讀時用完 Durable Object 每天 500 萬列的讀取上限，收件與回覆整晚失敗（schema v9）。
+- 計量（`src/usage-meter.ts`）：兩個 Durable Object 都包住 SQL，累加每次查詢的 `rowsRead`／`rowsWritten`；每次 `setAlarm` 加 1 列寫入；
+  每次 alarm 與 RPC 算 1 次 Durable Object 請求，執行時間以 128 MB × 經過時間估算；每則 Telegram 更新與每次 Cron 算 1 次 Worker 請求；
+  Workers AI 的 Neurons 依 Whisper 音訊長度與模型回應的 token 數估算；抽畫面與抽音訊各算 1 次 Media Transformations；Workers Logs 以每行 log 與每次請求各約 1.5 KB 估資料量（`LOG_EVENT_MB`）。
+  累積在記憶體，每次收件與 alarm 結束時寫進 `usage` 表（每個週期、每個項目一列；舊週期保留 400 天，見下方「用量歷史」）。
+- 上限與週期（`src/core/usage.ts`，查證文件 B1、B2、B6、B9）：資料庫讀取 500 萬列／日、寫入 10 萬列／日、Durable Object 請求 10 萬次／日、
+  執行時間 13,000 GB-s／日、Worker 請求 10 萬次／日、Workers Logs 0.5 GB／日（2026-12-01 起；用 500 MB 估）、Workers AI 10,000 Neurons／日、抽畫面 5,000 次／月。
+  Log 用完只是暫停記錄、不收費也不影響功能，所以這一項只在 80% 提醒、不熔斷（`warnOnly`）。
+  每日在 UTC 00:00（台灣 08:00）重置。R2 沿用 VaultDO 自訂的上限（寫入 10 萬次／月、儲存 8 GB），讀取次數 Gleaner 看不到。
+- InboxDO 每次 alarm 開始時合計兩個 Durable Object 的用量（VaultDO 的部分最多每 10 分鐘問一次），各項目到 80% 用 Telegram 提醒一次、
+  到 95% 進入緊急模式並通知一次，週期重置後通知恢復（meta `usage_note:<項目>` 記週期與已通知的等級）。
+- 緊急模式只保留收件、寫 Notion 與 Bot 回覆。資料庫與請求類（core）：暫停補讀、自動分類（含讀附件）、進度條更新，並請 VaultDO 暫停匯出到重置時間；
+  Workers AI（ai）：暫停補讀與自動分類；抽畫面（media）：只停抽畫面。抽畫面熔斷時，需要抽畫面才讀得到的內容
+  （Whisper 讀不了音訊、要抽 m4a 的影片，例如部分 IG Reels；GIF；沒有旁白的影片）不記成讀取失敗，那個來源的分類延到下個月 1 日
+  額度重置後再讀再分類，也不算一次嘗試；收件回覆說明「重置後再整理成卡片」（#58，2026-12-02 使用者決定：等重置，不先做缺內容的卡片）。熔斷中分類與補讀不排 alarm，改在重置時間醒來重新判斷。
+- **額度用完時的回覆（2026-12-01 使用者決定，`src/quota-fallback.ts`）**：Gleaner 的熔斷在 95% 就停掉非必要工作，但額度仍可能用完
+  （例如 2026-11-30 那次）。Durable Object 的免費額度用完時，InboxDO 的查詢都會丟錯
+  （正式環境的訊息是「Exceeded allowed rows read in Durable Objects free tier.」），webhook 改由 Worker 直接回覆 Telegram：
+  指令說明暫時無法執行與恢復時間、回 200（不保留，恢復後請使用者再傳；`/help` 與編輯提醒照常回固定文字；
+  涵蓋 `COMMAND_KINDS` 的每一個指令，新增指令不必另外登記，#135）；
+  分享先加密暫存到 R2（`src/overflow.ts`，見下一點）、回覆「已收到並暫存…恢復後會自動存入」、回 200。
+  2026-12-01 正式環境實測：回 500 時 Telegram 會一直重送同一則、後面的訊息全部卡住（指令也收不到），所以不能靠 Telegram 重送。
+  暫存不了（沒有 R2 或 vault 金鑰、或寫入失敗）時才回 500 讓 Telegram 重送（Telegram 保留未送達的更新 24 小時），
+  這時只在訊息送出後 3 分鐘內通知（之後的重送都超過時限，不需要資料庫），並記下同一個 Worker 實例通知過的更新。
+  指令回 200、不會重送，所以一律回覆。
+- **額度用完時的分享暫存（2026-12-01 使用者選擇 R2，`src/overflow.ts`）**：暫存在現有的 `gleaner-vault` bucket 的
+  `_gleaner-overflow/` 資料夾（Remotely Save 的遠端資料夾設成 `GLEANER_VAULT_BASE`，所以不會同步這裡；vault 資料夾也不准設成這個名字），內容是 Telegram 解析後的分享
+  （含原文與網址），用 `GLEANER_VAULT_KEY` 加密；key 是補零的 update_id，補存時照原本的順序。每 15 分鐘的排程
+  （`index.ts` 的 `scheduled`）一次最多補存 10 筆：交給 `InboxDO.ingest`（用原本的 update_id，重複的只記一次），
+  成功才刪暫存；額度還沒恢復或存入後才出錯就停下，下次再試；其他錯誤記下次數、繼續下一筆，失敗 5 次或讀不出來的
+  移到 `_gleaner-overflow-failed/`（保留給人工檢查，記 ERROR log），不擋後面的暫存。同一次補存的幾筆會併成一則批次回覆。
+  不是擁有者的訊息（陌生人、群組）在額度用完時直接回 200（本來就不保存內容）。
+  補存後照一般流程寫 Notion，並以回覆原訊息的方式通知「已存入」。R2 用量：每則暫存 1 次寫入，每次排程 1 次列出
+  （每月約 2,900 次），補存時讀取與刪除；這些不算進 VaultDO 的 R2 自訂上限（額度用完時 VaultDO 也不能用），
+  和免費額度每月 100 萬次寫入相比可以忽略。
+  （Cache API 在 `workers.dev` 上不一定有作用，所以不用。）已經存進資料庫之後才出錯時（排 alarm 或記用量時），
+  InboxDO 在錯誤加上 `ingest_committed`，webhook 不回「請再傳一次」、照舊回 500，恢復後重送只補排工作。其他錯誤照舊回 500、不回覆。
+  Worker 每天 10 萬次請求的上限用完時 Cloudflare 直接回錯誤 1027，程式不會執行，無法回覆。
+- **時區（2026-12-01 使用者決定，`src/core/time.ts`）**：使用者看得到的時間（重置時間、媒體頁面的名稱、額度用完的回覆）
+  依部署設定 `GLEANER_TIMEZONE`（IANA 名稱，預設 `Asia/Taipei`，不合法時用預設）顯示，重置時間寫成「12/01 08:00（UTC+8）」。
+  Telegram 不提供使用者的時區、Cloudflare 看到的是 Telegram 伺服器的位置，所以不自動偵測；設定放在部署設定而不是資料庫，
+  資料庫不能用時也讀得到。Notion 的日期欄位存 UTC，由 Notion 依使用者自己的設定顯示。
+- `/usage` 逐項列出用量，以及 R2 與 Claude 分類費用的 Gleaner 自訂上限；`/status` 最後只有一行摘要（最高的一項，或緊急模式暫停了什麼）。R2 的數字也從 `/status` 搬到 `/usage`。
+- **用量歷史（2026-12-02 使用者要求）**：`/usage` 列出的項目都留下每天的紀錄，沿用 `usage` 表（不新增 schema），保留 400 天（約 13 個月；
+  以月為單位刪，`HISTORY_RETENTION_DAYS`）。熔斷項目本來就每天一列；另外加只給歷史用的項目（`core/usage.ts` 的 `HISTORY_KEYS`，不參與熔斷）：
+  InboxDO 記 Claude 花費（分類、整理分開）與提示快取（每種用途的呼叫、命中次數、讀取與寫入的 tokens、省下的金額）；
+  VaultDO 記每天寫進 R2 的次數，以及已存大小的快照（`UsageMeter.set`：寫最後的值、不累加）。
+  快取數字是 Claude 每次回應的 `cache_read_input_tokens`／`cache_creation_input_tokens`（精確值）；省下的金額照官方單價算：
+  命中省「輸入 − 命中」，1 小時快取寫入多付 1 倍輸入，所以可能是負的（多花）。拒答、截斷等已計費的失敗呼叫也記（`chargedCaches`）。
+  meta 的本月合計（`spend_usd`、`cache_*`）照舊，回退到舊版也讀得懂。寫入量：只有呼叫 Claude 的那一輪多寫幾列，遠低於每天 10 萬列。
+  `/usage` 第一頁是摘要（#116，2026-12-03 使用者決定）：一行整體狀態（正常、注意、緊急模式暫停了什麼與何時恢復）；
+  永遠列出用量最高的 3 項（Cloudflare 各項與 R2 的自訂上限，加 10 格文字進度條「████░░░░░░ 41%」），其餘寫「其餘 N 項最高 X%」；
+  一行本月 Claude（「本月 Claude █░░░░░░░░░ 12%（$12.3／$100，12/20 換月）」）。進度條 2026-12-03 改版（#148）：
+  之前只列 50% 以上，平常看不到；字元統一成 `/backfill`、`/export` 與批次回覆用的「█░」。
+  明細在回覆下方的按鈕：「Cloudflare 明細」（每日、每月的每一項與 R2，行首一條進度條，數字用「萬」縮短）、
+  「Claude 明細」（總預算進度條、費用與提示快取）、「歷史」與最近 3 個月；打字是 `/usage cloudflare`、`/usage claude`。
+  有開匯出、但這次沒取到 VaultDO 的用量時，摘要寫「這次沒取到匯出服務的用量，R2 沒有列入」，Cloudflare 明細寫
+  「R2：暫時取不到匯出服務的用量」，和「R2：沒有開啟匯出」分開（#148）。
+  `/usage history`（別名「歷史」）列最近 7 天與最近 12 個月的摘要；`/usage 2026-11`（某個月：合計與最高單日）、`/usage 2026-11-30`（某一天）看明細。
+  日期是 UTC，和免費額度同時換日。InboxDO 用 RPC `usageHistory` 取 VaultDO 的部分再相加；取不到時只用自己的，回覆註明可能偏少。
+  2026-12-02 之前只有 62 天內的熔斷項目，Claude 花費與快取的每日紀錄從部署後開始。回退到更早的版本時，舊程式仍會刪掉 62 天以前的列。
+- 熔斷判斷是 `core/usage.ts` 的純函式 `breakState`，InboxDO 與 VaultDO 共用；兩邊用 RPC `exchangeUsage` 交換用量（issue #51）。
+- 給擁有者的通知只有一條路：InboxDO 的 `notifyOwner`（`src/inbox/alerts.ts`；失敗通知 `alert` 與用量通知 `usageNotices` 共用）。先記下再送，結果不明不補發；
+  被明確拒絕（4xx）才還原、之後重送：429 依 Retry-After 暫停 Telegram，其他拒絕等滿 `ALERT_INTERVAL_SECONDS` 再送（重送規則都在 `notifyOwner`，2026-12-02）。
+  R2 暫停的原因與恢復方式只有一份（`core/usage.ts` 的 `R2_PAUSE`），通知與 `/status`、`/export` 共用。VaultDO 到 R2 自訂上限時不直接發 Telegram，
+  改呼叫 InboxDO 的 `reportVaultPause`（「月份:原因」），由下一次 alarm 通知一次（meta `usage_note:r2`，issue #51）。
+- **部署通知（#124，2026-12-03）**：`scripts/deploy.ps1` 部署或回退成功後呼叫 `POST /deployed`（標頭 `X-Gleaner-Deploy-Secret`，
+  值是 Telegram webhook 的 secret，由腳本從憑證檔讀），Worker 立刻把 Version metadata 的版本 ID 與建立時間交給 InboxDO 的 RPC
+  `announceVersion`（平台查證 D8）。腳本帶上剛部署的版本 ID（標頭 `X-Gleaner-Expected-Version`，部署取自 wrangler 輸出的
+  「Current Version ID」，回退用 `-Version`）；回應的是還沒換掉的舊版本時，沒有 `/deployed` 的舊版本回 404、有的回 409
+  （不比對），腳本每 5 秒再試，最多 12 次（約 1 分鐘）。回應附 announce 的結果（sent、same、paused、unconfigured、rejected），
+  腳本照實顯示（#137）。每 15 分鐘的排程也做同樣的比對當作備援，但只補送新版本：排程可能碰到還沒換掉的舊執行個體，
+  看到較舊的版本不一定是回退，所以回退與換回只由部署腳本判斷（#137）。比對是冪等的，兩邊都呼叫也只通知一次。
+  `src/inbox/releases.ts` 和看過的版本（meta `deploy_versions`，最近 30 個）比較：新版本送出打包時 `CHANGELOG.md`
+  「未發布」的新功能與修正；變更說明和上一次通知的新版本相同（只改設定的重新部署，meta `deploy_notes`）時改寫「只更新設定」；
+  回到比最新版本舊的版本送「已回退」；回退後再換回最新版本送「已換回」，後兩種不列變更。超過 4000 字時截斷，
+  最後一行寫「還有 N 項，完整內容見 CHANGELOG.md」（Telegram 一則最多 4096 字，#137）。
+  一律靜音送出（`disable_notification`，平台查證 A6），走 `notifyOwner` 的同一套重送規則（被拒絕的重送時間記在 `deploy_notice_retry_at`）。
+  通常部署後幾秒內收到；腳本沒打成功時新版本最晚 15 分鐘，回退則沒有通知（腳本會顯示警告）。
+  `CHANGELOG.md` 由 `wrangler.jsonc` 的 `rules` 當成文字模組打包（`src/release-notes.ts`）。
+- 進度條（`/backfill`、`/export`）只在到了編輯時間（每 20 秒）才重算，不是每次 alarm 都算。
+  補讀進度 30 分鐘沒動就收尾回覆（補讀在背景照常繼續）；分類熔斷時不為補讀進度醒來（issue #40）。
+- VaultDO 每一步也自己判斷：這邊的用量加上 InboxDO 最近一次回報的用量（每 10 分鐘），資料庫類到 95% 就停到重置時間，
+  不必等 InboxDO 的 alarm（issue #39）。用量在每次收件後也立刻寫入；通知先記下再送，結果不明不補發（issue #44、#45）。
+
+**alarm 的順序與保護（2026-11-30，egm 審查 issue #41～#43）**：寫入確認後的回覆在分類之前就送出（分類可能等模型幾十秒）；
+Workers AI 與 Media Transformations 的呼叫有逾時（轉逐字稿 2 分鐘、看圖與抽畫面 1 分鐘、分類 1 分鐘），逾時當暫時性錯誤重試；
+分類與補讀遇到未知錯誤時照退避重試，用完 `CLASSIFY_MAX_ATTEMPTS` 次才轉 `blocked`（`/retry` 可重新排入）；原因記 `<步驟>:internal`（程式錯誤：TypeError、ReferenceError、RangeError，另記 ERROR log）或 `<步驟>:transient`（其他未知錯誤，#50），alarm 結束前一定記用量並排下一次。
+只剩需要人工檢查的批次回覆會收尾（`done`），`/retry` 時重新打開；送出途中同一批又併入訊息時不收尾，之後再編輯（issue #46、#47）。
+
+**程式結構（2026-11-30，issue #53）**：`src/inbox-do.ts` 的 `InboxDO` 只接上依賴（Notion、Telegram、模型、VaultDO 等欄位）、
+提供 RPC（`ingest`、`writeNow`（收到分享立刻寫入，#86）、`pressButton`（按鈕）、`runJob`（通道回呼，ADR 0006）、`reportVaultPause`、
+`reportExportProgress`（VaultDO 回報匯出進度）、`announceVersion`、`ping`、`devSnapshot`）並排 `alarm` 的順序；實際工作在 `src/inbox/` 的模組，
+每個模組透過 `InboxHost`（`host.ts`）在呼叫時才讀這些欄位，測試可以換掉欄位或給假的 host：
+`store`（meta 與共用 SQL）、`ingest`（收件交易、批次、`/retry`、資料保留 `pruneOldData`）、`writer`（寫 Notion、附件、`/status` 的 Notion 檢查）、
+`reading`（讀附件與網址影片）、`classify`（自動分類；失敗原因的判斷是 `core/failure.ts` 的純函式）、`backfill`（補讀）、
+`replies`（回覆、`/status`、`/usage`、`/export` 與進度條）、`governor`（用量、熔斷、分類預算）、`alerts`（失敗與用量通知）、`releases`（部署通知）、
+`organize`（自動整理成卡片，ADR 0005）、`lanes`（同時分類與整理的通道，ADR 0006）、`domains`（網域黑名單與 `/block`，#115）、
+`schedule`（合併各模組 `wakeAt` 的候選時間排下一次 alarm）。查詢函式不寫入：`monthSpend` 與 `alertLines` 只讀，
+換月歸零由 `rolloverMonth`（alarm 開始時、加上花費前、寫入費用提醒前）做，「忘掉已解決的問題」由 `alert` 與 alarm 結尾的
+`forgetResolvedAlerts` 寫入（alarm 中途出錯、沒跑到 `alert` 時也要做）。
+模組只往下呼叫、不形成循環：`schedule` 在最上層（讀各模組的 `wakeAt`）；`alerts`、`replies` → `governor`、`writer`、`backfill`；
+`releases` → `alerts`；`ingest` → `backfill`；`backfill` → `classify`、`reading`；全部 → `store`（最底層）。需要排 alarm 的 RPC（例如 `reportVaultPause`）放在 `InboxDO`。
+2026-12-02 收尾（#53）：熔斷狀態只在 `governor` 裡，其他模組用 `governor.paused(組別)` 讀；模組的建構子只記下 host、不讀欄位（有測試保護）。
+InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等 20 秒，逾時丟 `vault_timeout`）。
+讀網址內容的程式依平台放在 `src/platforms/`（`text`、`html`、`threads`、`instagram`、`facebook`、`bluesky`、`youtube`、`x`、`video`、`oembed`），
+`src/metadata.ts` 只留 `fetchMeta`（依網址選平台、跟跳轉）並照舊匯出各平台的函式；InboxDO 判斷網址會不會帶影片只用 `mayHaveLinkVideo`。
+
+### 3.4 Notion 資料契約
+
+沿用既有收件匣欄位：`Name`（title）、`Key`、`OriginalURL`、`URL`、`ReceivedAt`、`Status`
+（見 `prototype/node-inbox/docs/notion-schema.json`）。收件時 Bot 只寫這些欄位，`Status` 寫「待整理」。
+`Status` 只有三個選項（#114，2026-12-03 使用者決定，把舊欄位「人工審查」併進來）：「待整理」（灰色，Agent 或自動整理會處理）、
+「待人工補充」（紅色，自動整理遇到內容太少時標，需要使用者在「人工補充」寫內容）、「不自動整理」（棕色，使用者按了「復原」或自己標的）。
+舊欄位「人工審查」的「已收錄」「重複」「待複核」沒有頁面在用，一起拿掉。Worker 只讀寫 `Status`，不再讀「人工審查」
+（過渡期曾兩欄都讀，值搬到 `Status` 後移除）；Notion 上的舊欄位先隱藏觀察一週，刪除前再問使用者。
+「分類」「建議」從階段 (b) 起由自動分類填寫，但人工分類過的頁面不動（見第 3 節「自動分類」）。
+2026-11-24 唯讀核對正式收件匣「Telegram 素材收件匣」：除上述欄位外，還有使用者與整理流程用的
+`分類`、`建議`、`人工審查`（#114 併進 `Status`）、`人工補充（工具／Skill）` 與公式欄 `原始網址（可點）`。同一個資料庫裡另有一個
+舊測試 data source「TEST Cloudflare 遷移驗收 20261113（暫時）」，只有 Bot 的基本欄位。
+階段 (b) 新增「摘要」「標籤」「信心」「閱讀範圍」「分類模型」「分類時間」「實際網址」：2026-11-25 已加進測試收件匣；
+2026-11-25 經使用者同意也加進正式收件匣。Notion API 版本與 `data_source_id` 用法以官方文件為準。
+
+### 3.5 卡片：同時維護在 Notion 與 Obsidian（2026-11-24 決定，ADR 0002；細節 2026-11-30 定案，ADR 0003、0004）
+
+收件與整理分開：Worker 只負責可靠地收進 Notion 收件匣；整理由 Claude Code 在階段 (d) 進行。
+這樣 Obsidian 只出現整理過、有分類與連結的內容，Graph view 不會混進未整理的收件。
+
+- **兩邊的用途**：Notion 給 Agent 讀取，也讓使用者在線上登入後快速查看；Obsidian 給使用者閱讀與看 Graph view。
+  兩邊都長期保留卡片。
+- **執行方式**：repository 裡的 Claude Code Skill `/gleaner-organize`（`.claude/skills/gleaner-organize/`），由使用者手動啟動；
+  流程穩定後再改成每週排程。**ADR 0004**：整理只寫 Notion 卡片資料庫，Obsidian 的檔案由 Worker 從 Notion 匯出到 R2
+  （見下方「匯出到 R2」），所以整理在哪台機器上執行都可以。卡片格式的純函式在 `src/core/cards.ts`（檔名、frontmatter、
+  卡片內文、Notion 欄位與內文、提案文字），整理工具與 Worker 共用；`tools/organize/cli.ts` 只剩檢查連結、印提案、
+  產生 Notion 卡片欄位三個指令。
+  操作步驟見 [整理收件匣](runbooks/organize.md)。
+  讀寫 Notion 用使用者已連上的 Notion 連接器，不需要 token，也不讀 `secrets\gleaner.env`。
+  判斷哪些收件屬於同一個主題由模型負責；卡片的檔名、frontmatter 與內文格式由有測試的程式產生。
+- **卡片**：一張卡片談一個主題，可以包含好幾個來源。第一版一個來源一張卡片；Agent 看到同主題的來源或既有卡片時，
+  在提案裡提議合併，使用者同意後才合併。每張卡片記錄所含來源的 Key，同一個來源在收件匣頁面刪除後又被分享時，
+  用 Key 找回原卡片，提議把新的事件加進去，不另開卡片。
+- **卡片內容**：
+  - frontmatter：分類（`[[分類]]`）、建議（採用標籤）、標籤、來源網址清單、來源 Key 清單、建立日期、更新日期、
+    Notion 卡片頁 ID、連結狀態。只用字串與字串清單，Obsidian 的屬性面板才讀得懂。
+  - 內文的「來源」每一筆：網址（原作者）、轉載者（不是轉載或讀不到就不寫，不猜）、補充（事件的備註與分享日期；同一個來源分享多次時每次一行）。
+    媒體分享（截圖、影片檔）沒有網址，寫「Telegram 分享的媒體」，不連到之後會刪除的收件匣頁面。
+  - 內文：最上面一行提示「本卡片由 Gleaner 維護，想法請寫在想法筆記」；接著是一段摘要、3～5 個重點、來源連結、
+    連到分類筆記的 `[[...]]`。
+  - 逐字稿與畫面描述不放進 Obsidian 卡片，只放在 Notion 卡片頁的收合區塊。
+- **圖片與影片**：圖片重新上傳到 Notion 卡片頁（`notion-get-file-download-urls` 取得短期下載網址，交給
+  `notion-create-attachment` 的 `source_url`；不經手 Notion token，2026-11-30 實測可用）；匯出時 Worker 再把圖片存到 vault 的
+  `Gleaner/附件/`，卡片用 `![[...]]` 嵌入；
+  收件匣頁面刪除後圖片仍然可以開啟。影片檔不複製（Notion 免費 workspace 單檔上限 5 MiB），只留逐字稿或畫面描述與原始連結。
+- **Obsidian vault**：專用 vault，與使用者其他 vault 分開；`Gleaner\` 底下的內容全部來自 R2 匯出。
+  - `Gleaner\卡片\<卡片標題>.md`、`Gleaner\分類\<分類名>.md`、`Gleaner\附件\`。
+  - 卡片標題裡不能當檔名的字元由程式替換；同名時加上建立日期。
+  - 使用者的想法筆記放在 `Gleaner\` 資料夾以外；Worker 只寫自己匯出的檔案，不修改想法筆記。
+- **分類筆記**：[分類樹](TAXONOMY.md)每個主分類與子分類各一則，只有一行簡介與連到上層分類的 `[[...]]`；
+  卡片清單交給反向連結與 Graph view。Graph view 的線只來自 `[[...]]`（平台能力 F2），所以層級是「主分類 → 子分類 → 卡片」。
+- **Notion 卡片資料庫**：欄位與 frontmatter 一致：`Name`、`分類`、`建議`、`標籤`、`來源網址`、`來源Key`（每行一個）、
+  `建立日期`、`更新日期`、`Obsidian路徑`（不含 `.md`：Notion 會把「名稱.md」自動變成網址連結；ADR 0004 起是選填，
+  空白時由 Worker 依標題決定路徑）、`連結狀態`。
+  「Gleaner 測試卡片」2026-11-30 經使用者同意建立在 workspace 最上層（和測試收件匣同一層），
+  data source ID 寫在擁有者本機的測試設定檔 `gleaner.config.test.json`；正式資料庫等驗收通過後再建，建立前先取得同意。
+  Notion 連接器不會自動新增多選選項，寫入前要先把新標籤加進 `標籤` 欄（列出全部既有選項，漏列會被刪除）。
+- **手機同步**（ADR 0003）：電腦與 Android 的 Obsidian 都用社群外掛 Remotely Save，經 R2 bucket `gleaner-vault` 同步，
+  每 5 分鐘與開啟時同步。bucket 與給外掛用的 token 由使用者在 Cloudflare 畫面上建立，token 與加密密碼只輸入到外掛（平台能力 F6）。
+- **匯出到 R2**（2026-11-30 決定並實作，ADR 0004；`src/vault-do.ts`）：Notion 卡片資料庫是唯一來源。
+  - Durable Object `VaultDO`：Cron 每 15 分鐘排一次掃描；Telegram `/export` 立即掃描（使用者要求的手動同步），`/status` 顯示匯出狀態。
+  - 掃描只讀卡片 ID 與最後編輯時間（`filter_properties` 只取標題）；新的或改過的卡片排入匯出，不在列表裡的（進了垃圾桶）排入刪除。
+  - 每次 alarm 只做一件事（掃描、一則分類筆記、一張卡片、一張圖片或一個刪除），讓每次執行的 CPU 與 subrequest 都很小。
+  - 卡片：讀頁面欄位與區塊，區塊轉 Markdown（`src/core/notion-markdown.ts`，收合區塊不匯出），frontmatter 與整理工具共用
+    `frontmatterLines`（`src/core/vault-card.ts`）。分類或建議空白的卡片先不匯出。
+  - 路徑：第一次匯出時決定（`Obsidian路徑` 有值就用，否則依標題，同名加日期），記在 DO；改標題不改檔名。
+    卡片上拿掉的圖片、進垃圾桶的卡片，R2 上的檔案一起刪除。
+  - 正式卡片寫到 `Gleaner/`，測試卡片寫到 `gleaner-test/`（`GLEANER_VAULT_BASE`，即 Remotely Save 的 Remote Base Directory）；
+    分類筆記在第一次匯出時建立，之後不覆寫。
+  - 加密：RClone Crypt（`@fyears/rclone-crypt`，檔名 base64、每層資料夾各自加密，與 Remotely Save 相同；`src/vault-crypt.ts`）。
+    Worker 只存推導好的金鑰 `GLEANER_VAULT_KEY`（`scripts/vault-key.ps1` 在使用者電腦推導並設定）；金鑰、bucket、卡片資料庫或
+    vault 資料夾缺一項就不匯出，絕不寫明文（Remotely Save 會解不開，內容也會外洩）。
+  - 圖片：每次重新讀圖片區塊取得 Notion 的短期網址，只收 https 的 png／jpeg／gif／webp、5 MiB 以內。開始前先記「處理中」並計一次嘗試，
+    CPU 超限被中止時下一次執行看到還在處理中就算失敗；3 次後降級成只在 Notion 卡片頁，每天重試一次，`/export` 立即重試；
+    Notion 上的原圖已刪除就標成「原圖已刪除」，不再重試。圖片檔名用每張卡片的流水號（不重用號碼），拿掉圖片後新加的圖不會和舊檔同名。
+  - 可靠性（2026-11-30 程式審查後補上）：卡片也先計一次嘗試再做，被中止不會卡住其他卡片，5 次後轉 failed（`/export` 重新排入）；
+    出錯時指數退避（5 秒起、最長 1 小時，遵守 Retry-After）；Notion 的編輯時間只到分鐘，匯出那一分鐘內又編輯的卡片下次掃描再匯出；
+    一張卡片最多讀 40 次區塊（subrequest 上限 50），超過就截斷並註明完整內容在 Notion；設定（vault 資料夾、卡片資料庫、金鑰的雜湊）
+    改了就清空匯出紀錄、從頭匯出目前的卡片資料庫（舊位置的檔案不自動刪除，舊資料庫的卡片也不會觸發大量刪除保護）；一次掃描要刪 5 張以上且超過兩成時先不刪，等「/export 確認刪除」。
+    用量保護（2026-11-30 使用者要求不要被收費；R2 沒有可設的硬上限，平台能力 F6b）：Worker 記錄本月寫入 R2 的次數與寫進去的檔案大小，
+    寫入到 10 萬次（Class A 免費額度的 10%，其餘留給 Remotely Save）或儲存到 8 GB（免費額度的 80%）就暫停匯出，請 InboxDO 用 Telegram 通知一次，
+    `/usage` 顯示用量；刪除照常，下個月寫入次數歸零後自動恢復。電腦與手機的操作 Worker 看不到，只靠預留的額度。
+    已知上限：掃描每 100 張卡片要一次 Notion 呼叫，約 4,000 張以上會超過一次執行的 subrequest 上限，到時再改成分段掃描。
+- **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
+  403、要求登入、逾時只記「這次沒讀到」。連結失效不刪卡片，也不刪內容。
+- **提案與刪除收件匣頁面**（2026-11-30 使用者決定，取代 2026-11-24 的兩段同意）：
+  1. 每份提案最多 50 筆收件匣頁面（2026-11-30 由 20 放寬），列出每張要新建或更新的卡片（更新時列出要改的段落），以及整理完要刪除的頁面；超過 50 筆時寫出還有幾頁下次再處理。
+     `/gleaner-organize all` 每 50 頁一輪，每輪一份提案、各自同意，寫完自動開始下一輪。
+     使用者可以整份同意，也可以逐筆排除。同一次同意涵蓋寫卡片與刪頁面。
+  2. 每一筆：寫 Notion 卡片頁 → 讀回，確認欄位、內文與圖片區塊都在 → 才把收件匣頁面放進 Notion 垃圾桶
+     （預設保留 30 天，平台能力 C3a）。Obsidian 的檔案由「匯出到 R2」負責（ADR 0004）。收件匣不留「已收錄」狀態，也不搬到封存資料庫。
+  3. 任何一步失敗：該頁留在收件匣，維持「待整理」，已寫的部分復原，停止這一份提案並回報。
+  4. 已刪除頁面的網址再被分享：Worker 照常開新頁並註明舊頁已移除；下次整理用 Key 找回原卡片（見「卡片」）。
+  5. Obsidian 與 Notion 的卡片不因收件匣清理而刪除。
+  6. 正式收件匣「Telegram 素材收件匣」現有的「已收錄」與「重複」頁面，等流程在「Gleaner 測試收件匣」驗證通過後，
+     依同一個流程分批整理並刪除。
+
+## 4. 後續階段的架構要點
+
+- **(b) LLM 分類**：同一個 DO 在事件 `done` 後排入分類工作；用便宜模型讀取已取得的內容，回填摘要、
+  [分類樹](TAXONOMY.md) 主分類、標籤、信心與「實際閱讀範圍」。DO 記錄每月累計費用，達到上限就停止分類、
+  只照常收件。模型順序可設定：預設 Claude Opus 5.5，失敗或到每月上限時改用免費的 Workers AI，每月上限見第 5 節
+  （2026-11-24 曾評估 Gemini Flash-Lite 免費層，未採用）。
+- **(c) 內容理解**：依平台能力分別處理，詳見查證文件。重點限制：
+  - X：官方 oEmbed 不需認證，可取得作者與貼文 HTML。
+  - YouTube：Data API 可取得標題、說明、標籤；他人影片的字幕無法經官方 API 下載。
+  - Threads、Instagram：oEmbed 只回嵌入用 HTML，IG 已不回作者與縮圖，且條款禁止把 oEmbed 內容用於分析。
+    因此 IG 以使用者轉傳的截圖／影片為主。
+  - Telegram 檔案：Bot 只能下載 20 MB 以內的檔案；使用者的 Notion 是免費 workspace，單檔上限 5 MiB。
+    5 MiB～20 MB 的檔案存 R2，Notion 頁面放連結；超過 20 MB 的檔案 Bot 無法下載，只記 metadata。
+    R2 官方文件沒有寫明超過免費額度時會自動停止，只寫明超量計費，所以程式要自己設儲存上限。
+- **(d) 定期整理**：見 3.5。Claude Code 讀 Notion 收件匣，把內容整理成卡片寫進 Notion 卡片資料庫，
+  Worker 再匯出到 R2 給 Obsidian（ADR 0004）；每份提案（寫卡片與刪除收件匣頁面）都要使用者同意。刪除只用可復原的垃圾桶，刪除前讀回確認卡片、分類連結與圖片仍可開啟。
+  2026-12-01 起改為備援（ADR 0005）。
+- **(e) 收件後自動整理**（ADR 0005，已上線，見 ROADMAP 階段 (e)）：分類成功後 Worker 立刻用 Claude API（開 prompt caching）把分享寫成卡片、
+  讀回後刪除收件匣頁面，不逐則同意；Bot 回覆附「復原」按鈕。只有同一個來源 Key 自動併入，主題相同只標「可能同主題」。
+  失敗、內容太少或到每月上限時頁面留在收件匣，由 Claude Code 的 `/gleaner-organize` 備援。開關 `GLEANER_AUTO_ORGANIZE`。
+  流程（2026-12-02 第 2 段，`src/inbox/organize.ts`）：
+  - 分類成功後記下整理素材（網址讀到的內容、逐字稿、分類結果）到 `sources.organize_input`，下一次 alarm 整理；
+    這次 alarm 有寫事件或還有分類要做時不整理（每次 alarm 最多 50 個 subrequest），整理過就不補讀舊頁。
+  - 依來源 Key 查卡片資料庫：已有卡片就併入（不呼叫模型，在原卡片的來源底下加分享紀錄、更新日期）；
+    沒有就寫新卡片。單純轉傳不會重新分類，所以收件寫進新的收件匣頁面時也會排入併入。
+  - 分類是「待補資料」時不呼叫模型，收件匣頁面的 `Status` 標「待人工補充」。
+  - 新卡片：Opus 5.5 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。
+    讀回不符時卡片移到垃圾桶；建立或讀回中途失敗時，下一次先把那張卡片移到垃圾桶再重寫，不當成既有卡片併入。
+    建立前先在 `sources.organize_reason` 記下 `create:pending@<時間>`（#138）：建好卡片、還沒記錄就被中斷（重新部署、DO 被換掉）時，
+    下一次照樣認得那張卡片是這裡建的；結果不明又查不到卡片時，先等 `CREATE_INDEX_WAIT_SECONDS`（2 分鐘，Notion 查詢可能晚幾秒才看得到）
+    再查，仍查不到才重建，不算失敗次數。
+  - 本月 Claude 花費到上限時（#138）：不整理，回覆寫「本月 Claude 花費到了上限，MM/DD 換月後再整理成卡片；急的話可以用
+    Claude Code 的 /gleaner-organize 整理」，回覆不收尾。三條通道同時跑時，到上限前最多可能多花約 3 次寫卡片的費用（已知限制）。
+  - 已知限制（#138 決定不修）：`appendShare` 的回應遺失時，重試可能在卡片上多加一行同樣的分享紀錄（區塊 ID 在回應後才記下）；
+    Anthropic 額度用完時逐則失敗 5 次才轉 blocked，沒有像 `notion_pause` 的全域暫停。
+  - 整理途中又分享（#134，2026-12-03）：刪收件匣頁面前檢查已整理進卡片的最後一個事件之後，這個來源有沒有新的事件。
+    還在寫入就等，已寫進收件匣頁面就留在 pending，`RESHARE_WAIT_SECONDS`（30 秒）後併進卡片再刪頁面，不算失敗次數；
+    否則新備註會跟著收件匣頁面進垃圾桶（回覆已經說了「已存入」，違反第 1 節 #4）。
+  - 失敗退避重試 5 次，用完轉 blocked，收件匣頁面留給 Claude Code。到每月上限時不整理。
+  - 圖片（第 3 段）：照片與 image/* 檔案從 Telegram 重新下載（file_id 仍可用）、上傳 Notion，放進卡片的圖片區塊，
+    位置和 Claude Code 備援相同（來源與連結狀態之後）；每張卡片最多 4 張（subrequest 上限）。超過 5 MiB、收件時沒存、
+    下載或上傳失敗的圖片不擋卡片，另寫一行「有 N 張圖片沒有放進卡片：原因」。讀回時檢查圖片區塊的張數。影片不複製。
+  - 可能同主題（第 4 段）：卡片資料庫有「可能同主題」關聯欄位時，提示附既有卡片清單（編號、標題、標籤）。清單是快照，
+    放在 1 小時快取段；上次呼叫超過 1 小時或快照超過一天才從 Notion 重讀，之後新建的卡片放在不快取的最後一段。
+    模型回答編號，程式換回卡片 ID（只收清單裡有的、最多 3 張），寫進單向關聯欄位。沒有這個欄位時不放清單也不寫。
+  - 分類信心（#107）：卡片資料庫有「分類信心」數字欄位時，新卡片寫入分類模型的信心（併入不改既有值），Obsidian frontmatter 多一行 `分類信心`。
+    分類沒把握（讀到內容、信心 0.3～0.6）的卡片照常整理，回覆加「分類沒有把握，可以到 Notion 確認」；在 Notion 用「分類信心 < 0.6」的檢視找出來。
+  - 收件匣 `Status` 是「不自動整理」的頁面：自動整理跳過（`opted_out`），`/gleaner-organize` 也跳過。
+  - 標「其他」的卡片：Bot 另發一則回覆原分享的訊息（只送一次）。Telegram 限流（429，確定沒送出）時留著，
+    限流結束後由 alarm 再送；其他失敗或發送途中實例結束（`sending`）都記 `failed`、不補發（#93）。
+  - 回覆（第 5 步）：收件全部確認後，同一則回覆加上整理結果；還在整理時回覆不收尾，整理完再編輯。
+    整理成卡片或併入時附「復原」按鈕（callback_data `undo:<organized.id>`，30 天內有效，Notion 垃圾桶的保留期）。
+    復原新卡片時，之後併入同一張卡片的分享也一起還原收件匣頁面並記為已復原；整理還沒收尾（收件匣頁面還沒移到垃圾桶）時
+    不能復原，請使用者稍後再按（避免和 alarm 的重試互相覆寫）。併入時每加一筆分享紀錄就記下區塊 ID，後續步驟失敗重試不再加一次（2026-12-02 審查）。
+    復原：新卡片移到垃圾桶、併入刪掉這次加的分享紀錄區塊；兩者都把收件匣頁面從垃圾桶還原並把 `Status` 標「不自動整理」，
+    `organized.undone_at` 記下時間、來源的整理狀態改成 `skipped:undone`，回覆改成「已復原」並拿掉按鈕。
+    按下按鈕時先回應（不用呼叫 Notion 就能回答的情況直接說明，例如已復原、過期、整理收尾中、Notion 限流；要復原時回「正在復原…」），
+    再做 Notion 的步驟，結果顯示在回覆的編輯；途中再按一次回「正在復原，請稍候。」；失敗時另發一則訊息請使用者再按一次（#93）。第 5 步之前 Bot 的收件回覆仍是「已存入」。
+  - 本機驗收：`scripts/dev.ps1 -Acceptance -Classify -AutoOrganize -AcceptanceCardsDataSource <測試卡片>`；
+    驗收模式沒有指定測試卡片資料庫時不自動整理，絕不寫正式卡片資料庫。
+  零件（第 1 段）：
+  - 分工：模型只寫標題、標籤、摘要、重點、原作者與轉載者（結構化輸出，標籤只能從清單選）；分類與建議沿用分類結果；
+    來源、備註、分享日期與逐字稿由程式從收件資料填入（`src/core/organize.ts`）。
+  - 提示：卡片寫法（`card-rules.ts`）與既有卡片清單快照在前，各標 1 小時快取；這筆收件放最後。
+  - 卡片內文用 Notion 區塊 API 寫（`src/core/card-blocks.ts`），和 Claude Code 備援的 `notionContent` 共用防自動連結與來源行，
+    測試比對兩者匯出後的 Markdown 相同。讀回檢查標題、分類、來源 Key 與「重點」「來源」段落。
+  - 既有卡片清單（`cardList`）讀 Notion 卡片資料庫（`NotionCards.summaries`），存成快照放在快取段，
+    一小時沒用或超過上限才重讀；快照之後新建的卡片從 `organized` 表補上（ADR 0005，#139 修正舊說法）。
+  - InboxDO schema v12：`sources` 加整理狀態（意義同分類狀態；既有來源是 NULL，舊頁不自動整理），`organized` 表記每次整理（復原用）。
+
+## 5. 決定紀錄與待確認事項
+
+2026-11-24 使用者的決定：
+
+| # | 事項 | 決定 | 還要確認 |
+|---|---|---|---|
+| 1 | 階段 (a) 儲存 | Durable Object 內建 SQLite；D1 為備案（見 3.1） | — |
+| 2 | 憑證 | 放在 repo 外的 `<專案資料夾>\secrets\gleaner.env`，由使用者自己填寫（見第 6 節） | 測試用 Notion 資料庫「Gleaner 測試收件匣」已於 2026-11-24 建立（workspace 最上層私人頁面，欄位同正式收件匣、不含公式欄）；data source ID 由使用者填進憑證檔，並在 Notion 把它連到 Gleaner 用的 integration。舊的「TEST Cloudflare 遷移驗收 20261113（暫時）」保留不動 |
+| 3 | Telegram Bot | 沿用正式 Bot，不另建新 Bot | 切換計畫（見第 7 節） |
+| 4 | LLM 費用 | 分類預設用 Claude Opus 5.5，失敗時用免費的 Workers AI；每月上限 US$100，到上限只用免費模型（2026-11-29） | — |
+| 5 | Notion／大型媒體 | Notion 是免費 workspace；大型檔案存 R2；使用者同意啟用 R2 subscription | 實際啟用在階段 (c) 由使用者在 Dashboard 操作；儲存上限由程式控制 |
+| 6 | Obsidian | 整理好的卡片由 Claude Code 寫進 Notion，Worker 匯出到 R2、Obsidian 經 Remotely Save 同步（見 3.5；ADR 0002 取代 ADR 0001，ADR 0004 改為由 Worker 匯出） | 2026-11-30 定案：卡片格式、Notion 卡片資料庫欄位、Remotely Save 經 R2 同步到手機（見 3.5，ADR 0003） |
+
+## 6. 憑證放置位置
+
+**已決定（2026-11-24）：本機憑證放在 repository 外。**
+
+- 位置：`<專案資料夾>\secrets\gleaner.env`，與 `repo\`、`worktrees\` 同一層，不屬於任何 Git repository。
+  由使用者自己建立與填寫；變數名稱見 [.env.example](../.env.example)。
+- 理由：`.gitignore` 只能擋一般的 `git add`。放在 repo 外，`git add -f`、打包或複製 repo、掃描 repo 的工具都碰不到；
+  所有 worktree 也共用同一個路徑。
+- Agent 不讀取、不輸出、不複製這個檔案；只由啟動腳本在執行時載入成環境變數。
+- repo 與 worktree 內都不放 `.env`／`.dev.vars`。`.gitignore` 仍保留這些規則作為第二道防線
+  （`git check-ignore` 與 `git add -A --dry-run` 已確認會被忽略）。
+- 不要把 Cloudflare 帳號的 API token 放進這個檔案；Wrangler 以 `wrangler login` 登入。
+
+本機 `wrangler dev` 的做法（2026-11-24 以 Wrangler 4.167.0 確認）：
+
+- `scripts/dev.ps1` 檢查憑證檔在 repo 外、repo 根目錄沒有 `.dev.vars`／`.env`，只列出已填與缺少的**變數名稱**，
+  再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
+  Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
+- `wrangler.jsonc` 的 `secrets.required` 列出 8 個變數（2026-11-29 加上 `ANTHROPIC_API_KEY`，之後加上 `YOUTUBE_API_KEY` 與 `GLEANER_VAULT_KEY`）。依 Wrangler 原始碼，有這個設定時只載入列出的名稱，
+  其餘環境變數不會進入 Worker 的 `env`。
+- 腳本把 Wrangler 的全域設定（`XDG_CONFIG_HOME`）、dev registry（`WRANGLER_REGISTRY_PATH`）與 log
+  （`WRANGLER_LOG_PATH`）導到專案內被 Git 忽略的 `.wrangler\`，並設 `WRANGLER_SEND_METRICS=false`，
+  避免寫入使用者設定資料夾。這些只設定在腳本的程序，不改使用者或系統環境變數。
+- 只檢查名稱：`pwsh -NoProfile -File scripts/dev.ps1 -CheckOnly`。
+- 注意：有 `secrets.required` 時 Wrangler 也會讀程序環境中同名的變數（啟動畫面顯示 `Using secrets defined in process.env`）。
+  不要在使用者或系統環境變數設定這些名稱，以免和憑證檔衝突（兩者誰優先未確認）。
+
+本機驗收模式（2026-11-24）：`scripts/dev.ps1 -Acceptance -AcceptanceDataSource <測試 data source ID>`。
+
+- 關掉 Telegram（不發回覆與通知）；Notion 只寫入參數指定的測試 data source，不使用憑證檔裡的 `NOTION_DATA_SOURCE_ID`；
+  憑證檔裡只會用到 `NOTION_TOKEN`。設定不完整時 Worker 拒絕啟動，不退回正式設定（`src/config.ts` 的 `runtimeEnv`）。
+- 合成更新用 `node scripts/send-update.mjs --port <埠> --update <n> --text "<文字>"` 送進本機 Worker，
+  使用本機專用的假擁有者 ID 與假 webhook secret；`--snapshot` 讀 `/__dev/config` 與 `/__dev/inbox` 的狀態。
+  在 Git Bash 送 `/status` 這類以 `/` 開頭的文字時要設 `MSYS_NO_PATHCONV=1`，否則會被轉成 Windows 路徑。
+- 部署的 Worker 沒有 `GLEANER_DEV_ROUTES` 與 `GLEANER_ACCEPTANCE`，所以不會進入這個模式。
+
+部署時設定 Cloudflare secret：`wrangler deploy --secrets-file <外部檔案路徑>` 或 `wrangler secret bulk`，
+兩者接受 `.env` 格式；部署需要使用者授權。
+
+**驗證紀錄**：第一版腳本改用 `CLOUDFLARE_INCLUDE_PROCESS_ENV=true`，以假值檔實測可讓 Worker 讀到變數、
+輸出與 log 沒有出現假值；但它把整個程序環境（例如 PATH、其他工具的變數）都交給 Worker，
+而且 Wrangler 寫入了使用者設定資料夾（`metrics.json` 的 `bannerLastShown`、dev registry 檔），因此改成上述做法。
+改版腳本已以假值檔實測（2026-11-24）：Worker 只拿到 5 個變數與 `GLEANER_DEV_ROUTES`，輸出與 log 沒有假值，
+使用者設定資料夾 `%APPDATA%\xdg.config\.wrangler` 前後沒有變動。開發測試一律使用假的 Telegram／Notion，不需要真憑證。
+
+## 7. 沿用正式 Bot 的切換方式
+
+沿用正式 Bot 代表一個限制：Telegram 設定 webhook 後，舊 Bot 的 `getUpdates` 輪詢就會失效，兩者不能同時運作。
+使用者已同意（2026-11-24）：測試與切換期間，Bot 可以暫時無法使用。所以正式 Bot 的真實測試改在
+「測試視窗」裡做，不必等到最後才第一次用真的 Telegram。驗證分成三層：
+
+1. 本機 workerd＋假的 Telegram／Notion：涵蓋第 1 節所有行為與故障情境。
+2. 真實 Notion 測試 data source：Worker 以 Telegram 更新的合成資料寫入，驗證建頁、追加與讀回。
+3. 測試視窗（每次都要使用者事先同意並在場）：確認舊 Bot 沒有待處理項目 → 停止舊 Bot →
+   `setWebhook`（帶 secret token，Worker 只寫測試 data source）→ 使用者轉傳測試分享（含重複轉傳）→
+   讀回 Notion 與回覆 → 回滾：`deleteWebhook`（`drop_pending_updates=false`，保留未處理的更新）→
+   重新啟動舊 Bot。視窗期間 Bot 不收正式素材；使用者轉傳的內容會留在 Telegram，視窗結束後再轉傳一次即可。
+4. 正式切換：測試視窗全部通過後，同樣步驟改指向正式收件匣，不再回滾到舊 Bot（舊 Bot 保留為回滾手段，
+   直到使用者確認新系統穩定）。
+
+測試視窗的逐步做法、誰執行哪一步與回滾方式見 [正式 Bot 測試視窗](runbooks/bot-test-window.md)。
+部署用 `scripts/deploy.ps1`（從憑證檔上傳 6 個變數，`NOTION_DATA_SOURCE_ID` 由參數指定；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ps1` 設定；回退用 `-Rollback`，見 [回退](runbooks/rollback.md)），webhook 用 `scripts/telegram-webhook.ps1`
+（只由使用者執行），webhook secret 用 `scripts/new-webhook-secret.ps1` 產生。
+
+舊 SQLite 的資料不搬移：新系統以 Notion 頁面上的 `Key` 找到既有頁面並繼續追加，舊的完成紀錄留在舊資料庫。
+切換的每一步都需要使用者明確授權。

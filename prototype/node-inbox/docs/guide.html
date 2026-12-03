@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Telegram → Notion｜第一版試用導覽</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23145f99' d='M3 5h26v22H3z'/%3E%3Cpath fill='none' stroke='white' stroke-width='2' d='m7 12 9 8 9-8'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:light dark;--bg:#f2f6fa;--surface:#fff;--border:#d6e0ea;--border-bright:#818f9e;--text:#0f1a26;--text-dim:#4d6074;--accent:#145f99;--ok:#1c7443;--warn:#776300;--risk:#b0341e;--info:#145f99;--t-label:.75rem;--t-small:.875rem;--t-body:1rem;--t-lead:1.25rem;--t-h2:1.625rem;--t-h1:clamp(2.25rem,5.5vw,4rem);--s-1:.25rem;--s-2:.5rem;--s-3:.75rem;--s-4:1rem;--s-5:1.5rem;--s-6:2rem;--s-7:3rem;--s-8:4.5rem;--r-1:4px;--r-2:10px}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1520;--surface:#132031;--border:#22324a;--border-bright:#596b87;--text:#e3ecf5;--text-dim:#92a6bb;--accent:#7cc0f0;--ok:#6fd3a0;--warn:#e8d36a;--risk:#ff7b6b;--info:#7cc0f0}}
+*{box-sizing:border-box}html{font-size:17px;scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--text);font-family:'IBM Plex Sans','Microsoft JhengHei','PingFang TC',sans-serif;line-height:1.6;font-kerning:normal}main,nav{max-width:64rem;margin:auto;padding:var(--s-5)}main{padding-top:var(--s-7);padding-bottom:var(--s-8)}nav{display:flex;flex-wrap:wrap;gap:var(--s-4);padding-top:var(--s-3);padding-bottom:var(--s-3)}.nav-wrap{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--border);z-index:2}a{color:var(--accent);text-underline-offset:.2em}a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:4px}h1,h2,p,figure{margin:0}h1{font-size:var(--t-h1);line-height:1.15;letter-spacing:-.03em;max-width:20ch;margin:var(--s-4) 0;text-wrap:balance}h2{font-size:var(--t-h2);line-height:1.3;margin-bottom:var(--s-5);letter-spacing:-.01em}p{max-width:65ch;margin-bottom:var(--s-4);text-wrap:pretty}.lead{font-size:var(--t-lead);color:var(--text-dim);max-width:45ch}.mono,code,button{font-family:'IBM Plex Mono',Consolas,monospace}.label{font-size:var(--t-label);color:var(--text-dim)}section{margin-top:var(--s-8);padding-top:var(--s-6);border-top:1px solid var(--border);scroll-margin-top:var(--s-8)}.chip{display:inline-block;border:1px solid currentColor;border-radius:var(--r-1);padding:var(--s-1) var(--s-2);font-size:var(--t-label);font-weight:600}.ok{color:var(--ok)}.warn{color:var(--warn)}.info{color:var(--info)}.stage{padding:var(--s-5);border:1px solid var(--border-bright);border-radius:var(--r-1);background:var(--surface);margin-top:var(--s-5)}.flow{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:var(--s-4);align-items:center}.node{min-width:0;border:1px solid var(--border-bright);padding:var(--s-4);border-radius:var(--r-1)}.node strong{display:block}.node small{display:block;color:var(--text-dim);font-size:var(--t-small)}.focal{border:2px solid var(--accent)}.arrow{color:var(--accent);text-align:center;font-size:var(--t-small)}figcaption{color:var(--text-dim);margin-top:var(--s-3)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14.5rem),1fr));gap:var(--s-5)}.grid>*{min-width:0}.scenario{padding:var(--s-5) 0;border-top:1px solid var(--border-bright)}.scenario h3{font-size:var(--t-lead);margin:var(--s-3) 0}.trace{font-family:Consolas,monospace;color:var(--text-dim);margin-bottom:var(--s-4)}button{background:var(--surface);color:var(--text);font-size:var(--t-small);border:1px solid var(--border-bright);border-radius:var(--r-1);padding:var(--s-2) var(--s-3);cursor:pointer}button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 -2px var(--accent)}.controls{display:flex;flex-wrap:wrap;gap:var(--s-2);margin-bottom:var(--s-5)}#scenario-title{font-size:var(--t-lead);margin-bottom:var(--s-3)}.metrics{display:flex;flex-wrap:wrap;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}.metric{flex:1 1 13rem;padding:var(--s-5);border-right:1px solid var(--border)}.metric:last-child{border-right:0}.metric strong{font-size:var(--t-h2);display:block}.bar{height:var(--s-2);background:var(--border);margin-top:var(--s-3)}.bar span{display:block;height:100%;background:var(--ok)}pre{background:var(--surface);border:1px solid var(--border);padding:var(--s-4);border-radius:var(--r-1);overflow-x:auto;font-size:var(--t-small)}code{font-size:var(--t-small)}ol,ul{padding-left:var(--s-5);max-width:65ch}li{margin-bottom:var(--s-3)}.callout{background:var(--surface);padding:var(--s-5);border:1px solid var(--border-bright);border-radius:var(--r-1);margin-top:var(--s-5)}.callout p:last-child{margin:0}.links{display:flex;flex-wrap:wrap;gap:var(--s-4)}details{margin-top:var(--s-5);border-top:1px solid var(--border);padding-top:var(--s-4)}summary{cursor:pointer}footer{margin-top:var(--s-8);color:var(--text-dim)}[hidden]{display:none}::selection{background:var(--border)}
+@media(max-width:680px){main,nav{padding-left:var(--s-4);padding-right:var(--s-4)}.flow{grid-template-columns:minmax(0,1fr)}.arrow{transform:rotate(90deg);justify-self:center}.metric{border-right:0;border-bottom:1px solid var(--border)}.stage{padding:var(--s-4)}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}@media print{.nav-wrap,.controls{display:none}body{background:white;color:#0f1a26}section{break-inside:avoid}a{color:#145f99}.stage,.callout,pre{background:white}}
+</style>
+</head>
+<body>
+<div class="nav-wrap"><nav aria-label="章節導覽"><a href="#overview">目前成果</a><a href="#try">離線試用</a><a href="#failure">故障處理</a><a href="#connect">接上服務</a><a href="#evidence">驗證證據</a></nav></div>
+<main>
+<header id="overview"><span class="chip ok">● Agent 離線驗證完成</span> <span class="chip warn">▲ 待使用者線上驗收</span>
+<h1>分享素材，先收好，再寫入 Notion。</h1>
+<p class="lead">私人 Telegram 收件匣第一版已備妥。你可以先跑離線範例；真實 Bot、測試資料庫與部署都尚未連接。</p>
+<figure><div class="stage flow" role="img" aria-label="Android 分享至私人 Telegram Bot，程式先存 SQLite，再同步指定的 Notion 測試收件匣">
+<div class="node"><strong>手機分享</strong><small>網址＋你的備註<br>指定帳號的私人聊天</small></div>
+<div class="arrow">先保存 →</div>
+<div class="node focal"><strong>本機持久佇列</strong><small>SQLite 保存原文與時間<br>重新啟動後繼續處理</small></div>
+<div class="arrow">再同步 →</div>
+<div class="node"><strong>Notion 收件匣</strong><small>新網址建立一頁<br>重複分享追加原文</small></div>
+</div><figcaption><span class="mono">Fig. 1</span> 正常只回覆一次 Notion 完成；若先顯示本機備援，恢復後會編輯同一則回覆。</figcaption></figure>
+<div class="callout"><span class="chip warn">▲ 使用界線</span><p>Bot 沒有常駐時，尚未收下的訊息只靠 Telegram 暫存，官方最多保留 24 小時。已存入 SQLite 的資料仍需私人備份。</p></div>
+</header>
+
+<section id="try"><p class="label mono">LOCAL DEMO</p><h2>現在可試，不需要 token。</h2>
+<p>在專案資料夾開啟 PowerShell，執行範例。所有 Telegram 與 Notion 請求均由本機假服務回應，不使用網路，也不呼叫模型。</p>
+<pre><code>npm run demo</code></pre>
+<figure><div class="stage"><div class="controls" aria-label="切換模擬情境">
+<button type="button" data-case="new" aria-pressed="true">首次分享</button><button type="button" data-case="again" aria-pressed="false">同網址新備註</button><button type="button" data-case="none" aria-pressed="false">沒有網址</button><button type="button" data-case="stranger" aria-pressed="false">陌生人</button></div>
+<div aria-live="polite"><h3 id="scenario-title">網址＋備註 A</h3><p id="scenario-flow" class="trace">私訊 → 本機保存 → Notion 新頁面</p><p id="scenario-text">保存完整分享文字、原始網址與時間，初始狀態為「待整理」。</p></div>
+</div><figcaption><span class="mono">Fig. 2</span> 情境按鈕解釋程式行為；真正的離線執行結果在 <a href="demo-result.json">demo-result.json</a>。</figcaption></figure>
+<p style="margin-top:var(--s-5)">終端機會顯示模擬 Bot 回覆。範例會建立三個假頁面、保留四次網址分享；再次傳送同一更新不增加資料。原始結果含假頁面與每次分享的正文，方便檢查。</p>
+</section>
+
+<section id="failure"><p class="label mono">RECOVERY</p><h2>遇到故障，保留資料並區分結果。</h2>
+<div class="grid">
+<figure class="scenario"><span class="chip info">◆ pending</span><h3>Notion 暫時無法讀取</h3><div class="trace" role="img" aria-label="保存後等待，下次重試">保存 → 等待 → 重試</div><figcaption><span class="mono">Fig. 3</span> 依退避時間與 Retry-After 重試，不影響已保存的原文。</figcaption></figure>
+<figure class="scenario"><span class="chip warn">▲ uncertain</span><h3>寫入可能已成功</h3><div class="trace" role="img" aria-label="可能寫入成功，先查核 marker，不重新寫入">寫入？ → 查 Key／分享標記</div><figcaption><span class="mono">Fig. 4</span> 查到本次分享才標完成；未確認時不自動重建。</figcaption></figure>
+<figure class="scenario"><span class="chip warn">▲ blocked／review</span><h3>需要桌機處理</h3><div class="trace" role="img" aria-label="保留資料後，人工檢查並明確重試">保留 → 檢查 → 明確重試</div><figcaption><span class="mono">Fig. 5</span> 權限錯誤或嘗試達上限會停止該項目，同網址後續分享等候處理。</figcaption></figure>
+</div>
+<p>資料庫和分享標記是去重依據，請勿清空或修改。Telegram 首次回覆若結果不明，不自動重送，需本機檢查；已知訊息 ID 的回覆原地編輯。不宣稱跨服務 exactly-once。</p>
+<details><summary>查看本機狀態與復原操作</summary><p>先正常停止 Bot，再執行：</p><pre><code>npm run status
+node --env-file-if-exists=.env src/cli.mjs export ./my-private-export.json
+node --env-file-if-exists=.env src/cli.mjs retry 42:123:1</code></pre><p>uncertain／review 項目需要人工確認 Notion 確實沒有該次分享，才使用 <code>--confirm-absent</code>。匯出檔含原文，應私下保存。詳見 <a href="../README.zh-TW.md">完整操作說明</a>。</p></details>
+</section>
+
+<section id="connect"><p class="label mono">NEXT STEP · NOT EXECUTED</p><h2>真實試用只接新 Bot 與新測試庫。</h2>
+<p>已同意使用 Windows 桌機手動執行＋獨立測試庫，現在先完成不需操作電腦的準備。程式尚未連線；未建立憑證或設定持續存取。</p>
+<ol><li><strong>先準備新測試資料庫。</strong>使用 <a href="notion-schema.sql">精確欄位 DDL</a> 或 <a href="notion-schema.json">API 欄位參考</a>；Status 必須是 Select 型別，選項含「待整理」。建立後保留 data source ID。</li><li><strong>手機可以準備 Bot。</strong>在官方 BotFather 送 /newbot，建立與產生 token 的動作需相應確認。token 只保存在你既有的私人密碼管理器。</li><li><strong>手機瀏覽器可以嘗試 Developer portal。</strong>選 Internal connections；只需要 Read content、Insert content 和 No user information。確認後僅授權新測試庫；手機頁面的控制項未實機驗證。</li><li><strong>等能安全配置 Windows 時再測。</strong>由你把 token 填進本機 .env，再經相應確認執行預檢與啟動。不透過聊天或 Bot 傳遞 token，也不新增遠端控制管道。</li></ol>
+<div class="callout"><span class="chip warn">▲ 憑證留在本機</span><p>不要在聊天貼 token、API key 或密碼。本版沒有讀取 IG 影片、產生摘要，或把訊息送進既有 ChatGPT 對話的能力。Docker 設定僅預備，尚未建置或執行。</p></div>
+<p style="margin-top:var(--s-5)"><a href="../README.zh-TW.md">開啟完整設定、欄位、驗收與安全說明 →</a></p>
+</section>
+
+<section id="evidence"><p class="label mono">OFFLINE EVIDENCE · v0.1.0</p><h2>模擬通過；線上服務仍待驗收。</h2>
+<figure><div class="metrics"><div class="metric"><span class="label">離線測試</span><strong>30／30 通過</strong><div class="bar" role="img" aria-label="30 個離線測試全部通過"><span style="width:100%"></span></div></div><div class="metric"><span class="label">原始程式行覆蓋率</span><strong>96.99%</strong><div class="bar" role="img" aria-label="程式行覆蓋率 96.99%，門檻 80%"><span style="width:96.99%"></span></div></div><div class="metric"><span class="label">真實服務驗收</span><strong>尚未執行</strong><div class="bar" role="img" aria-label="尚未執行真實服務驗收"><span style="width:0%"></span></div></div></div><figcaption><span class="mono">Fig. 6</span> Node.js v24.22.1 於 Windows 執行；包含 CLI 的離線覆蓋率，真實啟動與服務端相容性未驗證。</figcaption></figure>
+<ul><li>涵蓋多網址、UTF-16 連結解析、保守正規化、重送與重複分享。</li><li>涵蓋陌生人／群組拒收、SQLite transaction rollback、重新開啟資料庫與恢復。</li><li>涵蓋 Notion 寫入回應丟失、529 不重建、分頁查核、Telegram 限流與回覆重試。</li><li>涵蓋停止訊號、單程序鎖、目標綁定、設定缺漏與憑證不進錯誤輸出。</li></ul>
+<div class="links"><a href="validation.txt">測試紀錄</a><a href="demo-result.json">模擬資料</a><a href="../README.zh-TW.md">中文操作說明</a><a href="../src/inbox.mjs">核心程式</a></div>
+<details><summary>架構與適用限制</summary><p>Node.js 24＋內建 SQLite，無外部 npm 依賴。單程序、長輪詢、先保存再同步。只移除明確的通用追蹤參數；不展開短網址，不自動合併 IG／X 的不同 URL。SQLite 與備份未加密，Telegram Bot 私訊不是 Secret Chat。Notion marker 被人修改、遠端延遲可見或磁碟損毀時，需要人工查核與備份復原。</p></details>
+<p style="margin-top:var(--s-5)">官方依據：<a href="https://core.telegram.org/bots/api#getupdates">Telegram 更新確認</a>、<a href="https://developers.notion.com/reference/query-a-data-source">Notion data source</a>、<a href="https://developers.notion.com/reference/request-limits">Notion 重試限制</a>、<a href="https://developers.notion.com/reference/versioning">Notion API 版本</a>。</p>
+</section>
+<footer><p>第一版交付：Agent 離線驗證完成，待使用者線上驗收。本文件不會連線 Bot、讀取憑證或部署服務。</p></footer>
+</main>
+<script>
+const cases={new:['網址＋備註 A','私訊 → 本機保存 → Notion 新頁面','保存完整分享文字、原始網址與時間，初始狀態為「待整理」。'],again:['同網址＋新的備註 B','私訊 → 同一網址 → 原頁追加分享','不新增來源頁；A 與 B 各自保留原文、原始 URL 與時間。'],none:['只有備註，沒有網址','私訊 → 僅保存在本機 → 提示重新分享','不建立 Notion 頁面；原文仍能由桌機匯出。'],stranger:['非指定帳號或群組訊息','訊息 → 拒收','不保存訊息內容、不回覆，也不建立 Notion 頁面。']};
+document.querySelectorAll('[data-case]').forEach(button=>button.addEventListener('click',()=>{const data=cases[button.dataset.case];document.getElementById('scenario-title').textContent=data[0];document.getElementById('scenario-flow').textContent=data[1];document.getElementById('scenario-text').textContent=data[2];document.querySelectorAll('[data-case]').forEach(item=>item.setAttribute('aria-pressed',String(item===button)));}));
+</script>
+</body></html>

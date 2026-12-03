@@ -1,0 +1,309 @@
+// 用量、熔斷與分類預算（架構第 3 節「用量與熔斷」、「自動分類」；issue #53 從 InboxDO 拆出）。
+import type { CacheKindStats, CacheStats, ClaudeKind, UsageHistoryRow } from "../core/usage.ts";
+import { CLAUDE_KINDS, HISTORY_KEYS, breakState, mergeHistory, periodId, resetAt } from "../core/usage.ts";
+import { log } from "../log.ts";
+import { addTotals } from "../usage-meter.ts";
+import type { InboxHost } from "./host.ts";
+import { statusOf } from "./store.ts";
+import { released } from "../rpc.ts";
+
+// 自動分類：每月花費上限預設 US$100（2026-11-29 使用者決定，配合每月的 Claude API 額度），可用 GLEANER_MONTHLY_BUDGET_USD 改。
+// 用到 80% 先提醒；到上限後跳過付費模型，只用免費模型分類；沒有免費模型時停止分類（收件照常）。
+export const MONTHLY_BUDGET_USD = 100;
+// VaultDO 的用量最多每 10 分鐘問一次（記在記憶體）；熔斷判斷用兩個 Durable Object 的合計。
+const VAULT_USAGE_SECONDS = 600;
+
+/** Claude API 額度用完時，隔多久再試一次付費模型（#151）。 */
+export const CREDIT_RETRY_SECONDS = 6 * 3600;
+
+/** 每月花費上限（美元）：GLEANER_MONTHLY_BUDGET_USD 是正數時用它，否則用預設值。 */
+export function budgetFromEnv(env: { GLEANER_MONTHLY_BUDGET_USD?: unknown } | null | undefined): number {
+  const value = Number(env?.GLEANER_MONTHLY_BUDGET_USD);
+  return Number.isFinite(value) && value > 0 ? value : MONTHLY_BUDGET_USD;
+}
+
+/**
+ * 每月 Claude 預算的換月日（#151）：GLEANER_BUDGET_RESET_DAY 是 1～28 的整數時用它，否則每月 1 日。
+ * 設成 API 額度的入帳日，預算週期就和實際能用的額度對齊（29～31 日不是每個月都有，所以不接受）。
+ */
+export function budgetResetDayFromEnv(env: { GLEANER_BUDGET_RESET_DAY?: unknown } | null | undefined): number {
+  const raw = String(env?.GLEANER_BUDGET_RESET_DAY ?? "").trim();
+  const day = /^\d{1,2}$/u.test(raw) ? Number(raw) : NaN;
+  return day >= 1 && day <= 28 ? day : 1;
+}
+
+/** 這個時間所在的預算週期：每月 day 日 00:00（UTC）開始，回傳開始那個月，例如 202611。 */
+export function budgetPeriod(nowSeconds: number, day: number): number {
+  const d = new Date(nowSeconds * 1000);
+  let year = d.getUTCFullYear();
+  let month = d.getUTCMonth() + 1;
+  if (d.getUTCDate() < day) {
+    month -= 1;
+    if (month === 0) { month = 12; year -= 1; }
+  }
+  return year * 100 + month;
+}
+
+/** 這個時間所在的預算週期從什麼時候開始（epoch 秒，UTC 的 day 日 00:00）。 */
+export function budgetPeriodStart(nowSeconds: number, day: number): number {
+  const period = budgetPeriod(nowSeconds, day);
+  return Date.UTC(Math.floor(period / 100), period % 100 - 1, day) / 1000;
+}
+
+/** 下一次換月的時間（epoch 秒，UTC 的 day 日 00:00）。 */
+export function budgetResetAt(nowSeconds: number, day: number): number {
+  const period = budgetPeriod(nowSeconds, day);
+  return Date.UTC(Math.floor(period / 100), period % 100, day) / 1000;
+}
+
+export class Governor {
+  private readonly host: InboxHost;
+  /** VaultDO 最近一次回報的用量與時間（記憶體，最多 10 分鐘問一次）。 */
+  private vaultUsage: { at: number; totals: Record<string, number> } | null = null;
+  /** 目前熔斷的組別（alarm 開始時 updateBreaks 依用量重算）；只有 governor 能改，其他模組用 paused() 讀（#53）。 */
+  private breaks = new Set<string>();
+
+  constructor(host: InboxHost) {
+    this.host = host;
+  }
+
+  /** 這個組別目前是否熔斷（core：資料庫類；ai：Workers AI；media：抽畫面）。 */
+  paused(group: string): boolean {
+    return this.breaks.has(group);
+  }
+
+  /** 自動分類、補讀與讀附件是否暫停（資料庫類或 Workers AI 熔斷）。 */
+  aiPaused(): boolean {
+    return this.breaks.has("core") || this.breaks.has("ai");
+  }
+
+  /** 取走模型呼叫的用量估算（Workers AI 的 Neurons、抽畫面次數）。 */
+  recordModelUsage(): void {
+    const read = this.host.reader?.takeUsage?.() ?? { neurons: 0, media: 0 };
+    const models = this.host.classifier?.models ?? [];
+    const classify = models.reduce((sum, m) => sum + (m.takeNeurons?.() ?? 0), 0);
+    this.host.meter.add("ai_neurons", read.neurons + classify);
+    this.host.meter.add("media", read.media);
+  }
+
+  /** 兩個 Durable Object 本週期的用量合計（VaultDO 的部分最多 10 分鐘問一次）。 */
+  async usageTotals(): Promise<Record<string, number>> {
+    const { host } = this;
+    const now = host.clock();
+    if (host.vault && (!this.vaultUsage || now - this.vaultUsage.at >= VAULT_USAGE_SECONDS)) {
+      let totals: Record<string, number>;
+      try {
+        totals = released(await host.vault.exchangeUsage(host.meter.totals(now)));
+      } catch (error) {
+        log("WARN", "vault_usage_failed", { status: statusOf(error) });
+        totals = this.vaultUsage?.totals ?? {};
+      }
+      this.vaultUsage = { at: now, totals };
+    }
+    return addTotals(host.meter.totals(now), this.vaultUsage?.totals);
+  }
+
+  /** 依用量重算熔斷的組別；資料庫類熔斷時也請 VaultDO 暫停匯出，到重置時間。 */
+  async updateBreaks(): Promise<unknown> {
+    const { host } = this;
+    const { rows, groups, coreUntil: until } = breakState(await this.usageTotals(), host.clock());
+    this.breaks = new Set(groups);
+    if (host.reader) host.reader.framesPaused = this.breaks.has("media");
+    if (host.vault && until !== host.store.meta("usage_vault_break")) {
+      try {
+        await host.vault.setUsageBreak(until);
+        host.store.setMeta("usage_vault_break", until);
+      } catch (error) {
+        log("WARN", "vault_usage_break_failed", { status: statusOf(error) });
+      }
+    }
+    return rows;
+  }
+
+  /** 記下付費模型的金鑰狀態（meta.claude_auth：0 正常、401／403 被拒、402 額度用完），給失敗通知用。 */
+  recordModelAuth(): void {
+    const status = this.host.classifier?.authStatus;
+    if (!Number.isInteger(status)) return;
+    if (status === 401 || status === 402 || status === 403) this.creditExhausted(Number(status));
+    else this.host.store.setMeta("claude_auth", Number(status));
+  }
+
+  /**
+   * Claude API 額度用完（#151）：暫停付費模型 CREDIT_RETRY_SECONDS，期間分類改用免費模型、自動整理暫停；
+   * 失敗通知由 alerts 送一次。暫停中又記到 402 不延長（到期才會再試一次）。
+   */
+  creditExhausted(status = 402): void {
+    const { store } = this.host;
+    store.setMeta("claude_auth", status);
+    const now = this.host.clock();
+    if (store.meta("claude_credit_retry_at") <= now) store.setMeta("claude_credit_retry_at", now + CREDIT_RETRY_SECONDS);
+  }
+
+  /** 付費模型呼叫成功：額度用完的狀態解除（金鑰問題由 recordModelAuth 處理）。 */
+  claudeOk(): void {
+    if (this.host.store.meta("claude_auth")) this.host.store.setMeta("claude_auth", 0);
+  }
+
+  /** 額度用完或 key 失效（401／403，#140），還在暫停中（到 claude_credit_retry_at 再試一次）。 */
+  claudePaused(now = this.host.clock()): boolean {
+    const { store } = this.host;
+    return [401, 402, 403].includes(store.meta("claude_auth")) && store.meta("claude_credit_retry_at") > now;
+  }
+
+  /** 本月還能用付費模型：沒到預算上限，也不在額度用完的暫停中。 */
+  paidAllowed(): boolean {
+    return this.monthSpend() < this.host.budgetUsd && !this.claudePaused();
+  }
+
+  /** 目前的預算週期，例如 202611（換月日見 budgetResetDayFromEnv，#151）。 */
+  private month(): number {
+    return budgetPeriod(this.host.clock(), this.host.budgetResetDay);
+  }
+
+  /** 下一次預算換月的時間（epoch 秒）。 */
+  budgetResetAt(): number {
+    return budgetResetAt(this.host.clock(), this.host.budgetResetDay);
+  }
+
+  /** 記下花費時的週期標記：「週期@換月日」，換月日改了也算換期（要重新計算，#151 後續）。 */
+  private periodKey(): string {
+    return `${this.month()}@${this.host.budgetResetDay}`;
+  }
+
+  /** 記下的花費是不是別的週期的（換期，或換月日改了）：是的話本期花費要從每天的紀錄重算、費用提醒視為 0。 */
+  private monthChanged(): boolean {
+    return this.host.store.metaText("spend_month") !== this.periodKey();
+  }
+
+  /**
+   * 本期的花費與快取次數，從每天的用量紀錄（usage 表，保留 400 天）加總，從本期第一天到今天（#151 後續）。
+   * 換月日改了也能馬上算出新週期用了多少；每日的 Claude 紀錄從 2026-12-02 起才有。
+   */
+  private periodHistory(): { spend: number; organize: number; calls: number; hits: number; readTokens: number } {
+    const { host } = this;
+    const now = host.clock();
+    const from = periodId("day", budgetPeriodStart(now, host.budgetResetDay));
+    const totals: Record<string, number> = {};
+    for (const r of host.meter.history(from, periodId("day", now), now)) {
+      if (r.period.length === 10) totals[r.metric] = (totals[r.metric] ?? 0) + r.amount;
+    }
+    const sum = (key: (k: ClaudeKind) => string) => CLAUDE_KINDS.reduce((n, k) => n + (totals[key(k)] ?? 0), 0);
+    return { spend: sum(HISTORY_KEYS.spend), organize: totals[HISTORY_KEYS.spend("organize")] ?? 0,
+      calls: sum(HISTORY_KEYS.calls), hits: sum(HISTORY_KEYS.hits), readTokens: sum(HISTORY_KEYS.read) };
+  }
+
+  /** 本期花費（美元）。只讀不寫：換期時從每天的紀錄算，實際寫回由 rolloverMonth 做（issue #53）。 */
+  monthSpend(): number {
+    return this.monthChanged() ? this.periodHistory().spend : this.host.store.meta("spend_usd");
+  }
+
+  /** 本月已提醒過的費用等級（0、80、100）；換月時視為 0。只讀不寫。 */
+  alertBudget(): number {
+    return this.host.classifier && this.monthChanged() ? 0 : this.host.store.meta("alert_budget");
+  }
+
+  /**
+   * 換期（或換月日改了）時，從每天的紀錄重算本期花費與快取次數，並清掉費用提醒。
+   * alarm 開始時、加上花費之前與寫入費用提醒之前呼叫。只在分類開啟時做（分類關閉時從不記花費）。
+   */
+  rolloverMonth(): void {
+    const { host } = this;
+    if (!host.classifier || !this.monthChanged()) return;
+    const h = this.periodHistory();
+    host.store.setMeta("spend_month", this.periodKey());
+    host.store.setMeta("spend_usd", h.spend);
+    host.store.setMeta("organize_spend_usd", h.organize);
+    host.store.setMeta("alert_budget", 0);
+    host.store.setMeta("cache_calls", h.calls);
+    host.store.setMeta("cache_hits", h.hits);
+    host.store.setMeta("cache_read_tokens", h.readTokens);
+  }
+
+  /**
+   * 加上這次的花費（含拒答等已計費的失敗）。分類與自動整理共用每月上限（ADR 0005）；
+   * 整理的部分另外記一份，/usage 分開列出。
+   */
+  addSpend(costUsd: number, kind: ClaudeKind = "classify"): void {
+    // 先換期（從紀錄重算）再記這一筆，不然這一筆會被重算與加上各算一次。
+    this.rolloverMonth();
+    this.host.meter.add(HISTORY_KEYS.spend(kind), costUsd);
+    this.host.store.setMeta("spend_usd", this.monthSpend() + costUsd);
+    if (kind === "organize") this.host.store.setMeta("organize_spend_usd", this.organizeSpend() + costUsd);
+  }
+
+  /** 本月自動整理的花費（包含在 monthSpend 裡）。只讀不寫。 */
+  organizeSpend(): number {
+    return this.monthChanged() ? this.periodHistory().organize : this.host.store.meta("organize_spend_usd");
+  }
+
+  /**
+   * 記下一次 Claude 呼叫的快取用量；Workers AI 沒有快取（cache 為 undefined）時不算。
+   * 本月合計記在 meta；用量歷史另外分開記分類與整理，含寫入的 tokens 與省下的金額（2026-12-02）。
+   */
+  addCache(cache: { read: number; write: number; savedUsd?: number } | undefined, kind: ClaudeKind = "classify"): void {
+    if (!cache) return;
+    this.rolloverMonth();
+    const { meter } = this.host;
+    meter.add(HISTORY_KEYS.calls(kind), 1);
+    if (cache.read > 0) meter.add(HISTORY_KEYS.hits(kind), 1);
+    meter.add(HISTORY_KEYS.read(kind), cache.read);
+    meter.add(HISTORY_KEYS.write(kind), cache.write);
+    meter.add(HISTORY_KEYS.saved(kind), cache.savedUsd ?? 0);
+    const { store } = this.host;
+    store.setMeta("cache_calls", store.meta("cache_calls") + 1);
+    if (cache.read > 0) store.setMeta("cache_hits", store.meta("cache_hits") + 1);
+    store.setMeta("cache_read_tokens", store.meta("cache_read_tokens") + cache.read);
+  }
+
+  /** 本月 Claude 呼叫的快取命中情況（/usage 用）；換月時回 0。只讀不寫。 */
+  cacheStats(): CacheStats {
+    if (this.monthChanged()) {
+      const h = this.periodHistory();
+      return { calls: h.calls, hits: h.hits, readTokens: h.readTokens };
+    }
+    const { store } = this.host;
+    return { calls: store.meta("cache_calls"), hits: store.meta("cache_hits"), readTokens: store.meta("cache_read_tokens") };
+  }
+
+  /** 本月分類與整理各自的快取（從用量歷史算；Claude 的項目只在 InboxDO 記，不必問 VaultDO）。 */
+  cacheByKind(): Record<ClaudeKind, CacheKindStats> {
+    const now = this.host.clock();
+    const month = periodId("month", now);
+    const totals: Record<string, number> = {};
+    for (const r of this.host.meter.history(month, `${month}-99`, now)) totals[r.metric] = (totals[r.metric] ?? 0) + r.amount;
+    const v = (key: string) => totals[key] ?? 0;
+    return Object.fromEntries(CLAUDE_KINDS.map((k) => [k, { calls: v(HISTORY_KEYS.calls(k)), hits: v(HISTORY_KEYS.hits(k)),
+      readTokens: v(HISTORY_KEYS.read(k)), writeTokens: v(HISTORY_KEYS.write(k)), savedUsd: v(HISTORY_KEYS.saved(k)) }])) as
+      Record<ClaudeKind, CacheKindStats>;
+  }
+
+  /** 本月（UTC 日曆月）向 Exa 讀了幾篇（#140，只有 InboxDO 會呼叫 Exa）。 */
+  exaPages(): number {
+    const now = this.host.clock();
+    const month = periodId("month", now);
+    return this.host.meter.history(month, `${month}-99`, now)
+      .filter((r) => r.metric === "exa_pages").reduce((n, r) => n + r.amount, 0);
+  }
+
+  /** 兩個 Durable Object 合計的用量歷史（/usage 歷史與明細）；VaultDO 沒回應時只用 InboxDO 的，vaultMissing 為 true。 */
+  async usageHistory(from: string, to: string): Promise<{ rows: UsageHistoryRow[]; vaultMissing: boolean }> {
+    const { host } = this;
+    const own = host.meter.history(from, to, host.clock());
+    if (!host.vault) return { rows: own, vaultMissing: false };
+    try {
+      return { rows: mergeHistory(own, released(await host.vault.usageHistory(from, to))), vaultMissing: false };
+    } catch (error) {
+      log("WARN", "vault_usage_history_failed", { status: statusOf(error) });
+      return { rows: own, vaultMissing: true };
+    }
+  }
+
+  /** 熔斷中：分類與補讀不排 alarm，改在重置時間醒來重新判斷。 */
+  wakeAt(now: number): number[] {
+    const { breaks } = this;
+    // 額度用完的暫停到期時醒來，再試一次付費模型（#151）。
+    const credit = this.claudePaused(now) ? [this.host.store.meta("claude_credit_retry_at")] : [];
+    if (!breaks.size) return credit;
+    return [...credit, resetAt(breaks.has("media") && breaks.size === 1 ? "month" : "day", now)];
+  }
+}

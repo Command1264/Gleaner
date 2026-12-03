@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+data
+*.sqlite*
+*.lock
+exports
+coverage
+node_modules
+test
+docs
+*.zip

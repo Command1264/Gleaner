@@ -1,0 +1,190 @@
+// 階段 (e) 第 4 步第 1 段：Worker 寫卡片資料庫的 Notion 呼叫（建立、讀回、依來源 Key 找卡片、移到垃圾桶）。
+import { describe, expect, it } from "vitest";
+import type { Card } from "../src/core/cards.ts";
+import { cardBlocks } from "../src/core/card-blocks.ts";
+import { ApiError } from "../src/http.ts";
+import { Notion } from "../src/notion.ts";
+import { NotionCards } from "../src/notion-cards.ts";
+
+const card = (over: Partial<Card> = {}): Card => ({
+  title: "測試卡片", category: "生活與其他", adoption: "觀察", summary: "摘要。", points: ["一", "二", "三"],
+  sources: [{ key: "x:1", url: "https://x.com/a/status/1" }, { key: "media:2", url: "" }], tags: ["健康"],
+  created: "2026-12-02", updated: "2026-12-02", linkStatus: "正常", ...over,
+});
+
+type Call = { path: string; method: string; body: unknown };
+/** 只記錄呼叫、依路徑回應的假 Notion。 */
+function fake<T extends Notion>(client: T, respond: (c: Call) => unknown): { client: T; calls: Call[] } {
+  const calls: Call[] = [];
+  client.call = (async (path: string, method = "GET", body?: unknown) => {
+    const c = { path, method, body };
+    calls.push(c);
+    const r = respond(c);
+    if (r instanceof Error) throw r;
+    return r;
+  }) as typeof client.call;
+  return { client, calls };
+}
+
+const rt = (s: string) => [{ plain_text: s }];
+const pageProps = (c: Card) => ({
+  Name: { title: rt(c.title) }, 分類: { select: { name: c.category } }, 建議: { select: { name: c.adoption } },
+  標籤: { multi_select: (c.tags ?? []).map((name) => ({ name })) },
+  來源網址: { rich_text: rt(c.sources.map((s) => s.url).filter(Boolean).join("\n")) },
+  來源Key: { rich_text: rt(c.sources.map((s) => s.key).join("\n")) },
+  建立日期: { date: { start: c.created } }, 更新日期: { date: { start: c.updated } }, 連結狀態: { select: { name: c.linkStatus } },
+});
+
+describe("NotionCards 寫卡片", () => {
+  it("建立卡片頁：parent 是卡片 data source，欄位與內文一次送出", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ id: "card-1" }));
+    expect(await client.createCard(card())).toBe("card-1");
+    expect(calls).toHaveLength(1);
+    const body = calls[0].body as { parent: unknown; properties: Record<string, unknown>; children: unknown[] };
+    expect(calls[0]).toMatchObject({ path: "pages", method: "POST" });
+    expect(body.parent).toEqual({ type: "data_source_id", data_source_id: "cards-ds" });
+    expect(body.properties.Name).toEqual({ title: [{ type: "text", text: { content: "測試卡片" } }] });
+    expect(body.children).toEqual(cardBlocks(card()));
+  });
+
+  it("超過 100 個區塊時，第一批跟著建立，其餘每 100 個追加一次", async () => {
+    const many = card({ transcripts: Array.from({ length: 250 }, (_, i) => ({ label: `段 ${i}`, text: "x" })) });
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ id: "card-1" }));
+    await client.createCard(many);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["POST pages", "PATCH blocks/card-1/children", "PATCH blocks/card-1/children"]);
+    const sizes = calls.map((c) => ((c.body as { children: unknown[] }).children).length);
+    expect(sizes[0]).toBe(100);
+    expect(sizes.reduce((a, b) => a + b, 0)).toBe(cardBlocks(many).length);
+  });
+
+  it("沒有回傳 ID 時丟錯（結果不明，由呼叫端依來源 Key 查證）", async () => {
+    const { client } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({}));
+    await expect(client.createCard(card())).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("依來源 Key 找卡片：只算整行相同的 Key，不含垃圾桶", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ results: [
+      { id: "c1", properties: { 來源Key: { rich_text: rt("x:10\nx:1") } } },
+      { id: "c2", properties: { 來源Key: { rich_text: rt("x:12") } } },
+      { id: "c3", in_trash: true, properties: { 來源Key: { rich_text: rt("x:1") } } },
+    ], has_more: false }));
+    expect(await client.findCardsByKey("x:1")).toEqual(["c1"]);
+    expect(calls[0]).toMatchObject({ path: "data_sources/cards-ds/query", method: "POST",
+      body: { filter: { property: "來源Key", rich_text: { contains: "x:1" } } } });
+  });
+
+  it("讀回：欄位與內文段落都在才算通過；不符時列出哪裡不符", async () => {
+    const c = card();
+    const headings = [{ type: "heading_2", heading_2: { rich_text: rt("重點") } }, { type: "heading_2", heading_2: { rich_text: rt("來源") } }];
+    const ok = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), ({ path }) => path.startsWith("pages/")
+      ? { properties: pageProps(c), in_trash: false }
+      : { results: [{ type: "paragraph" }, ...headings], has_more: false });
+    expect(await ok.client.verifyCard("card-1", c)).toEqual([]);
+
+    const bad = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), ({ path }) => path.startsWith("pages/")
+      ? { properties: { ...pageProps(c), Name: { title: rt("別的標題") }, 來源Key: { rich_text: rt("x:1") } }, in_trash: false }
+      : { results: [{ type: "paragraph" }, headings[0]], has_more: false });
+    expect(await bad.client.verifyCard("card-1", c)).toEqual(["title", "keys", "content"]);
+
+    const gone = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => new ApiError("not_found", 404));
+    expect(await gone.client.verifyCard("card-1", c)).toEqual(["missing"]);
+  });
+});
+
+describe("Notion 移到垃圾桶", () => {
+  it("PATCH in_trash: true；已經讀不到（404）也算完成", async () => {
+    const { client, calls } = fake(new Notion("t", "inbox-ds", { wait: async () => {} }), () => ({ id: "p1", in_trash: true }));
+    await client.trashPage("p1");
+    expect(calls[0]).toEqual({ path: "pages/p1", method: "PATCH", body: { in_trash: true } });
+    const gone = fake(new Notion("t", "inbox-ds", { wait: async () => {} }), () => new ApiError("not_found", 404));
+    await expect(gone.client.trashPage("p1")).resolves.toBeUndefined();
+    const fail = fake(new Notion("t", "inbox-ds", { wait: async () => {} }), () => new ApiError("remote_error", 500));
+    await expect(fail.client.trashPage("p1")).rejects.toMatchObject({ status: 500 });
+  });
+});
+
+describe("第 2 段：併入與內容太少", () => {
+  const link = (text: string, url: string) => ({ plain_text: text, href: url });
+  const sourceSection = [
+    { id: "h1", type: "heading_2", heading_2: { rich_text: rt("重點") } },
+    { id: "p1", type: "bulleted_list_item", bulleted_list_item: { rich_text: rt("一") } },
+    { id: "h2", type: "heading_2", heading_2: { rich_text: rt("來源") } },
+    { id: "s1", type: "bulleted_list_item", bulleted_list_item: { rich_text: [link("Alice：https://x.com/a/status/1", "https://x.com/a/status/1")] } },
+    { id: "s2", type: "bulleted_list_item", bulleted_list_item: { rich_text: rt("Telegram 分享的媒體") } },
+    { id: "t1", type: "toggle", toggle: { rich_text: rt("逐字稿") } },
+  ];
+
+  it("併入：在對應來源底下加一行分享紀錄，回傳新區塊 ID", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), ({ method }) =>
+      method === "GET" ? { results: sourceSection, has_more: false } : { results: [{ id: "new-1" }] });
+    expect(await client.appendShare("card-1", ["https://other.example/", "https://x.com/a/status/1"], "分享日期：2026-12-02")).toBe("new-1");
+    expect(calls[1]).toMatchObject({ path: "blocks/s1/children", method: "PATCH",
+      body: { children: [{ type: "bulleted_list_item", bulleted_list_item: { rich_text: [{ text: { content: "分享日期：2026-12-02" } }] } }] } });
+    expect(await client.appendShare("card-1", null, "分享日期：2026-12-02")).toBe("new-1");
+    expect(calls[3].path).toBe("blocks/s2/children");
+  });
+
+  it("併入：找不到對應的來源時不寫，丟出 card_source_not_found", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ results: sourceSection, has_more: false }));
+    await expect(client.appendShare("card-1", ["https://other.example/"], "x")).rejects.toMatchObject({ code: "card_source_not_found" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("更新日期與標「待人工補充」（寫 Status，#114）", async () => {
+    const cards = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({}));
+    await cards.client.touchCard("card-1", "2026-12-02");
+    expect(cards.calls[0]).toEqual({ path: "pages/card-1", method: "PATCH", body: { properties: { 更新日期: { date: { start: "2026-12-02" } } } } });
+    const inbox = fake(new Notion("t", "inbox-ds", { wait: async () => {} }), () => ({}));
+    await inbox.client.markNeedsInfo("p1");
+    expect(inbox.calls[0]).toEqual({ path: "pages/p1", method: "PATCH", body: { properties: { Status: { select: { name: "待人工補充" } } } } });
+  });
+
+  it("復原時標「不自動整理」寫 Status（#114）", async () => {
+    const inbox = fake(new Notion("t", "inbox-ds", { wait: async () => {} }), () => ({}));
+    await inbox.client.markOptOut("p1");
+    expect(inbox.calls[0]).toEqual({ path: "pages/p1", method: "PATCH", body: { properties: { Status: { select: { name: "不自動整理" } } } } });
+  });
+});
+
+describe("第 3 段：卡片圖片的讀回", () => {
+  it("圖片區塊少於上傳的張數時讀回不通過", async () => {
+    const c = card();
+    const headings = [{ type: "heading_2", heading_2: { rich_text: rt("重點") } }, { type: "heading_2", heading_2: { rich_text: rt("來源") } }];
+    const respond = (images: number) => ({ path }: Call) => path.startsWith("pages/")
+      ? { properties: pageProps(c), in_trash: false }
+      : { results: [{ type: "paragraph" }, ...headings, ...Array.from({ length: images }, () => ({ type: "image" }))], has_more: false };
+    expect(await fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), respond(2)).client.verifyCard("card-1", c, { images: 2 })).toEqual([]);
+    expect(await fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), respond(1)).client.verifyCard("card-1", c, { images: 2 })).toEqual(["images"]);
+  });
+
+  it("建立卡片時把圖片區塊一起送出", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ id: "card-1" }));
+    await client.createCard(card(), { uploads: ["up-1"], imageNote: null });
+    const children = (calls[0].body as { children: Array<{ type: string }> }).children;
+    expect(children.filter((b) => b.type === "image")).toHaveLength(1);
+  });
+});
+
+describe("第 4 段：卡片清單與欄位檢查", () => {
+  it("summaries 分頁讀全部卡片，略過垃圾桶與沒有分類的卡片", async () => {
+    let n = 0;
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => (++n === 1
+      ? { results: [{ id: "c1", properties: pageProps(card({ title: "甲" })) }, { id: "c2", in_trash: true, properties: pageProps(card()) }],
+        has_more: true, next_cursor: "cur" }
+      : { results: [{ id: "c3", properties: { Name: { title: rt("沒有分類") } } }, { id: "c4", properties: pageProps(card({ title: "乙", tags: ["投資"] })) }],
+        has_more: false }));
+    expect(await client.summaries()).toEqual([
+      { id: "c1", title: "甲", category: "生活與其他", tags: ["健康"], keys: ["x:1", "media:2"] },
+      { id: "c4", title: "乙", category: "生活與其他", tags: ["投資"], keys: ["x:1", "media:2"] },
+    ]);
+    expect(calls[1].body).toMatchObject({ start_cursor: "cur" });
+  });
+
+  it("columns：卡片資料庫有「可能同主題」關聯欄位、「分類信心」數字欄位才算（一次查詢）", async () => {
+    const yes = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }),
+      () => ({ properties: { 可能同主題: { type: "relation" }, 分類信心: { type: "number" } } }));
+    expect(await yes.client.columns()).toEqual({ related: true, confidence: true });
+    const no = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ properties: { Name: { type: "title" }, 分類信心: { type: "rich_text" } } }));
+    expect(await no.client.columns()).toEqual({ related: false, confidence: false });
+  });
+});

@@ -1,0 +1,793 @@
+// 把 Notion 卡片資料庫匯出到 R2，給 Remotely Save 同步到電腦與手機的 Obsidian（ADR 0004，架構 3.5「匯出到 R2」）。
+// - Notion 卡片資料庫是唯一來源；這裡只讀 Notion、只寫 R2。
+// - 每次 alarm 只做一件事（掃描、一張卡片、一張圖片或一個刪除），讓每次執行的 CPU 與 subrequest 都很小。
+// - 檔案一律加密（RClone Crypt）；金鑰沒設好就不匯出，絕不寫明文（Remotely Save 會解不開，內容也會外洩）。
+// - 卡片與圖片都先記「處理中」並計一次嘗試再做：CPU 超限時 Cloudflare 直接中止執行，下一次看到還在處理中就算失敗一次。
+//   圖片失敗 3 次降級成只留在 Notion，之後每天重試一次，/export 立即重試；卡片失敗 5 次轉 failed，/export 重新排入。
+// - 出錯時指數退避（最長 1 小時），不會每秒重試把 Durable Object 的免費額度與 Notion 的限流用完。
+// - 設定（vault 資料夾、卡片資料庫、金鑰）改了就全部重新匯出；一次掃描要刪掉很多卡片時先停下來，等使用者確認。
+// - 用量保護（2026-11-30 使用者要求不要被收費；R2 沒有硬上限可設）：Worker 自己記錄本月寫入次數與寫進去的檔案大小，
+//   到上限就暫停匯出並請 InboxDO 用 Telegram 通知一次；刪除照常（免費，還會讓儲存量下降）。下個月寫入次數歸零後自動恢復。
+import { DurableObject } from "cloudflare:workers";
+import { CARD_DIR, CATEGORY_DIR, ATTACHMENT_DIR, cardFileName, cardPath, categoryNotes } from "./core/cards.ts";
+import { blocksToMarkdown } from "./core/notion-markdown.ts";
+import { cardFromProperties, cardMarkdown, fillImages } from "./core/vault-card.ts";
+import type { ExportCard } from "./core/vault-card.ts";
+import type { CardSummary } from "./core/organize.ts";
+import { NotionCards } from "./notion-cards.ts";
+import { vaultCipher } from "./vault-crypt.ts";
+import type { VaultCipher } from "./vault-crypt.ts";
+import { backoff } from "./http.ts";
+import { log } from "./log.ts";
+import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
+import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
+import type { UsageHistoryRow } from "./core/usage.ts";
+
+export const SCAN_INTERVAL_SECONDS = 15 * 60;
+export const IMAGE_MAX_ATTEMPTS = 3;
+export const CARD_MAX_ATTEMPTS = 5;
+export const DEGRADED_RETRY_SECONDS = 24 * 3600;
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// 一次掃描要刪掉這麼多張、而且超過這個比例時先不刪（Integration 失去權限或換了資料庫，查詢會少回很多頁）。
+export const MASS_DELETE_MIN = 5;
+export const MASS_DELETE_RATIO = 0.2;
+// R2 免費額度：每月 10 GB 儲存、100 萬次 Class A（寫入、列出）、1,000 萬次 Class B（讀取）（平台能力 F6）。
+// Worker 只用 Class A 的 10%，其餘留給電腦與手機的 Remotely Save（每 5 分鐘列出一次，兩台約 2 萬次／月）；儲存用到 80% 就停。
+export const PUT_LIMIT = 100_000;
+export const STORAGE_LIMIT_BYTES = 8_000_000_000;
+const STEP_SECONDS = 1;
+// 已存大小（加總三張表）最多每 10 分鐘重算一次（#37）。
+const STORED_BYTES_SECONDS = 600;
+const MAX_BACKOFF_SECONDS = 3600;
+
+/** VaultDO 呼叫 InboxDO 的 RPC（只列用到的方法，不直接 import InboxDO）。 */
+export interface InboxStub {
+  reportVaultPause(tag: string): Promise<void>;
+  reportExportProgress(): Promise<void>;
+}
+
+/** /export 之後回報進度給 InboxDO 的期間（和 InboxDO 追蹤進度回覆的 30 分鐘相同）與最短間隔（#86）。 */
+const NOTIFY_SECONDS = 30 * 60;
+const NOTIFY_EVERY_SECONDS = 20;
+/** 連續失敗幾次算「一直失敗」（退避 5、10、20 秒之後），/export 的進度回覆改成說明在背景重試（#93）。 */
+const STALL_FAILS = 3;
+
+/** 掃描時讀的卡片資料列。 */
+type ScanRow = { page_id: string; edited: string; exported_at: number; state: string };
+/** 圖片資料列（SELECT *）。 */
+type ImageRow = {
+  block_id: string;
+  page_id: string;
+  n: number;
+  stem: string;
+  file: string;
+  r2_key: string | null;
+  state: string;
+  attempts: number;
+  last_at: number;
+  bytes: number;
+};
+/** 卡片資料列（SELECT *）。 */
+type CardRow = {
+  page_id: string;
+  path: string;
+  r2_key: string | null;
+  edited: string;
+  exported_at: number;
+  body: string | null;
+  card: string | null;
+  state: string;
+  attempts: number;
+  next_at: number;
+  bytes: number;
+};
+/** 下載圖片的結果：Notion 上已刪除時是 "gone"。 */
+type DownloadResult = "gone" | { bytes: Uint8Array; ext: string };
+
+class UsagePaused extends Error {
+  reason: string;
+
+  constructor(reason: string) {
+    super(`usage_paused_${reason}`);
+    this.reason = reason;
+  }
+}
+const IMAGE_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS vault_cards (
+    page_id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    r2_key TEXT,
+    edited TEXT NOT NULL DEFAULT '',
+    exported_at REAL NOT NULL DEFAULT 0,
+    body TEXT,
+    card TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_at REAL NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS vault_images (
+    block_id TEXT PRIMARY KEY,
+    page_id TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    stem TEXT NOT NULL,
+    file TEXT NOT NULL,
+    r2_key TEXT,
+    state TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_at REAL NOT NULL DEFAULT 0);
+  CREATE TABLE IF NOT EXISTS vault_notes (path TEXT PRIMARY KEY, r2_key TEXT NOT NULL);
+  -- 每一步都會依狀態或卡片找圖片與卡片；沒有索引時讀取列數隨卡片與圖片總數成長（#37）。
+  CREATE INDEX IF NOT EXISTS vault_images_page ON vault_images(page_id);
+  CREATE INDEX IF NOT EXISTS vault_images_state ON vault_images(state);
+  CREATE INDEX IF NOT EXISTS vault_cards_state ON vault_cards(state, next_at);`;
+
+// 已部署的資料表後來加的欄位（SQLite 沒有 ADD COLUMN IF NOT EXISTS，先查欄位再加）。
+const ADDED_COLUMNS = [["vault_cards", "bytes"], ["vault_images", "bytes"], ["vault_notes", "bytes"]];
+function migrate(sql: Pick<SqlStorage, "exec">): void {
+  for (const [table, column] of ADDED_COLUMNS) {
+    const has = sql.exec(`PRAGMA table_info(${table})`).toArray().some((c) => c.name === column);
+    if (!has) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+  }
+}
+
+/** 匯出設定：缺任何一項就停用匯出，/status 會顯示原因。 */
+export function vaultConfig(env: Partial<Env> | null | undefined): { cipher: VaultCipher | null; base: string; missing: string[] } {
+  const cipher = vaultCipher(env?.GLEANER_VAULT_KEY);
+  const base = String(env?.GLEANER_VAULT_BASE ?? "").replace(/^\/+|\/+$/gu, "");
+  const missing: string[] = [];
+  if (!env?.VAULT_BUCKET) missing.push("VAULT_BUCKET");
+  if (!env?.GLEANER_CARDS_DATA_SOURCE_ID) missing.push("GLEANER_CARDS_DATA_SOURCE_ID");
+  // 暫存資料夾（overflow.ts）不能拿來當 vault 資料夾。
+  if (!base || base.includes("..") || base.startsWith("_gleaner-overflow")) missing.push("GLEANER_VAULT_BASE");
+  if (!cipher) missing.push("GLEANER_VAULT_KEY");
+  return { cipher, base, missing };
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export class VaultDO extends DurableObject<Env> {
+  meter: UsageMeter;
+  sql: Pick<SqlStorage, "exec">;
+  clock: () => number;
+  inbox: InboxStub | null;
+  missing: string[];
+  cipher: VaultCipher | null;
+  base: string;
+  bucket: R2Bucket | null;
+  notion: NotionCards;
+  fetcher: typeof fetch;
+  fingerprintSource: string;
+  // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
+  declare stored: { at: number; bytes: number } | null | undefined;
+  declare selfBreak: { at: number; until: number } | null | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // 用量計量：包住 SQL，累加讀寫列數；InboxDO 合計兩邊的用量判斷熔斷（架構第 3 節「用量與熔斷」）。
+    this.meter = new UsageMeter(ctx.storage.sql);
+    this.sql = this.meter.sql;
+    this.sql.exec(SCHEMA);
+    this.sql.exec(USAGE_TABLE);
+    migrate(this.sql);
+    this.clock = () => Date.now() / 1000;
+    this.inbox = env.INBOX ? env.INBOX.get(env.INBOX.idFromName("inbox")) : null;
+    const config = vaultConfig(env);
+    this.missing = config.missing;
+    this.cipher = config.cipher;
+    this.base = config.base;
+    this.bucket = env.VAULT_BUCKET ?? null;
+    this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID);
+    this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
+    // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
+    this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY ?? ""}`;
+  }
+
+  ready(): boolean {
+    return this.missing.length === 0 && Boolean(this.notion.token);
+  }
+
+  meta(key: string): string | null {
+    return this.sql.exec<{ value: string }>("SELECT value FROM vault_meta WHERE key = ?", key).toArray()[0]?.value ?? null;
+  }
+
+  /** 設定都齊了（ready() 為 true）才會寫 R2；缺漏時不可能走到這裡。 */
+  target(): { cipher: VaultCipher; bucket: R2Bucket } {
+    if (!this.cipher || !this.bucket) throw new Error("vault_not_configured");
+    return { cipher: this.cipher, bucket: this.bucket };
+  }
+
+  setMeta(key: string, value: unknown): void {
+    this.sql.exec("INSERT INTO vault_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      key, String(value));
+  }
+
+  /**
+   * 自動整理用的既有卡片清單（ADR 0005）：匯出時存在 vault_cards.card 的標題、分類、標籤與來源 Key，不另外讀 Notion。
+   * 還沒匯出過與要刪除的卡片不列；剛建立還沒被匯出的卡片由 InboxDO 的 organized 表補上。
+   */
+  async cardList(): Promise<CardSummary[]> {
+    return this.sql.exec<{ page_id: string; card: string }>(
+      "SELECT page_id, card FROM vault_cards WHERE card IS NOT NULL AND state != 'delete'").toArray().map((row) => {
+      const card = JSON.parse(row.card) as ExportCard;
+      return { id: row.page_id, title: card.title, category: card.category, tags: card.tags, keys: card.keys };
+    });
+  }
+
+  /** Cron（每 15 分鐘）呼叫：排一次掃描。熔斷中只記下要掃描，重置後才做。 */
+  async scan(): Promise<void> {
+    const started = Date.now();
+    // 每次 Cron：一次 Worker 請求加一次 Durable Object 請求。
+    this.meter.add("worker_requests", 1);
+    this.setMeta("scan_due", 1);
+    await this.schedule(Math.max(this.clock(), this.usageBreakUntil()));
+    this.meter.request(Date.now() - started);
+    this.meter.flush(this.clock());
+  }
+
+  /** 用量熔斷到什麼時候（秒）；0 = 沒有熔斷。 */
+  usageBreakUntil(): number {
+    const now = this.clock();
+    const until = Number(this.meta("usage_break_until") ?? 0);
+    if (until > now) return until;
+    // InboxDO 閒置時沒人幫忙判斷：自己用「這邊的用量＋最近一次知道的 InboxDO 用量」判斷資料庫類 95%（#39）。
+    // 結果記 60 秒（匯出每秒一步，每步都加總用量也要讀列數）。
+    if (!this.selfBreak || now - this.selfBreak.at >= 60) {
+      this.selfBreak = { at: now, until: breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now).coreUntil };
+    }
+    return this.selfBreak.until > now ? this.selfBreak.until : 0;
+  }
+
+  /** 最近一次 InboxDO 回報的用量（同一天才算）。 */
+  inboxUsage(now: number): Record<string, number> {
+    try {
+      const saved = JSON.parse(this.meta("inbox_usage") ?? "null") as { day?: string; totals: Record<string, number> } | null;
+      return saved?.day === periodId("day", now) ? saved.totals : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** InboxDO 判斷資料庫類用量到 95% 時呼叫：暫停匯出到 until；until = 0 解除並補做該做的掃描。 */
+  async setUsageBreak(until: number): Promise<void> {
+    this.setMeta("usage_break_until", until);
+    log("INFO", "vault_usage_break", { state: until ? "on" : "off" });
+    if (!until) await this.schedule(this.clock());
+  }
+
+  /**
+   * 和 InboxDO 交換用量：收下 InboxDO 自己的用量（存起來給 usageBreakUntil 用），回傳這個 Durable Object 本週期的用量。
+   */
+  exchangeUsage(inbox: Record<string, number> | null = null): Record<string, number> {
+    this.meter.request(0);
+    const now = this.clock();
+    if (inbox) {
+      this.setMeta("inbox_usage", JSON.stringify({ day: periodId("day", now), totals: inbox }));
+      this.selfBreak = null;
+    }
+    return this.meter.totals(now);
+  }
+
+  /** 這個 Durable Object 的用量歷史（RPC，給 InboxDO 的 /usage 歷史與明細）：週期在 from～to 之間。 */
+  usageHistory(from: string, to: string): UsageHistoryRow[] {
+    this.meter.request(0);
+    return this.meter.history(from, to, this.clock());
+  }
+
+  /**
+   * Telegram /export：立刻掃描，讓降級的圖片與失敗的卡片立即重試一次。
+   * confirmDelete：使用者確認後，執行被「大量刪除保護」擋下的刪除。
+   */
+  async exportNow({ confirmDelete = false }: { confirmDelete?: boolean } = {}): Promise<{
+    ready: boolean; missing: string[]; retriedImages: number; deleteBlocked: number; deleteConfirmed: number; usageBreak: boolean;
+    startedAt: number;
+  }> {
+    // 掃描會在這次呼叫回傳前就開始（alarm 立刻觸發），InboxDO 收到回應時的時間可能比掃描晚；
+    // 進度要從這裡的時間算，否則這次掃描不算數，要等下一次定時掃描（#86，2026-12-02 正式環境查到）。
+    const startedAt = this.clock();
+    const n = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM vault_images WHERE state = 'degraded'").one().n;
+    const blocked = Number(this.meta("delete_blocked") ?? 0);
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE vault_images SET state = 'pending', attempts = ? WHERE state = 'degraded'", IMAGE_MAX_ATTEMPTS - 1);
+      this.sql.exec("UPDATE vault_cards SET state = 'pending', attempts = 0, next_at = 0 WHERE state = 'failed'");
+      if (confirmDelete && blocked) this.setMeta("delete_confirmed", 1);
+      this.setMeta("scan_due", 1);
+      // 掃描途中又收到 /export：那次掃描結束時不能清掉這次的要求（審查 ④）。
+      this.setMeta("scan_gen", Number(this.meta("scan_gen") ?? 0) + 1);
+      this.setMeta("fail_count", 0);
+      // 使用者在等這次匯出：做完（或每 20 秒）回報 InboxDO，讓進度回覆立刻更新（#86）。
+      this.setMeta("notify_until", this.clock() + NOTIFY_SECONDS);
+      this.setMeta("notified_at", 0);
+    });
+    await this.setAlarmAt(Math.ceil(this.clock() * 1000));
+    return { ready: this.ready(), missing: this.missing, retriedImages: n,
+      deleteBlocked: confirmDelete ? 0 : blocked, deleteConfirmed: confirmDelete && blocked ? blocked : 0,
+      usageBreak: this.usageBreakUntil() > 0, startedAt };
+  }
+
+  /**
+   * /export 回覆的進度：since（秒）之後掃描過沒有、之後匯出完成的卡片數，以及還在等的卡片與圖片。
+   * 卡片的 exported_at 是寫進 R2 的時間；刪除的卡片不算進完成數。
+   */
+  exportProgress(since: number): {
+    ready: boolean; scanned: boolean; done: number; pendingCards: number; pendingImages: number; failed: number; paused: string | null;
+    lastExport: { at: number; cards: number; images: number } | null; stalled: "usage" | "failing" | null;
+  } {
+    const count = (sql: string, ...args: unknown[]): number => this.sql.exec<{ n: number }>(sql, ...args).one().n;
+    return {
+      ready: this.ready(),
+      scanned: this.meta("scan_due") !== "1" && Number(this.meta("last_scan_at") ?? 0) >= since,
+      done: count("SELECT count(*) AS n FROM vault_cards WHERE state IN ('done', 'incomplete') AND exported_at >= ?", since),
+      pendingCards: count("SELECT count(*) AS n FROM vault_cards WHERE state IN ('pending', 'render', 'delete')"),
+      pendingImages: count("SELECT count(*) AS n FROM vault_images WHERE state IN ('pending', 'working')"),
+      failed: count("SELECT count(*) AS n FROM vault_cards WHERE state = 'failed'"),
+      paused: this.pausedReason(),
+      lastExport: JSON.parse(this.meta("last_export") ?? "null") as { at: number; cards: number; images: number } | null,
+      // 熔斷或一直失敗：匯出暫時不會前進，InboxDO 立刻收尾並說明，不等 30 分鐘（#93）。
+      stalled: this.usageBreakUntil() > 0 ? "usage" : Number(this.meta("fail_count") ?? 0) >= STALL_FAILS ? "failing" : null,
+    };
+  }
+
+  /** /status 用的計數。 */
+  stats() {
+    const count = (sql: string, ...args: unknown[]): number => this.sql.exec<{ n: number }>(sql, ...args).one().n;
+    return {
+      ready: this.ready(),
+      missing: this.missing,
+      cards: count("SELECT count(*) AS n FROM vault_cards WHERE state = 'done'"),
+      pending: count("SELECT count(*) AS n FROM vault_cards WHERE state IN ('pending', 'render', 'delete')")
+        + count("SELECT count(*) AS n FROM vault_images WHERE state IN ('pending', 'working')"),
+      degraded: count("SELECT count(*) AS n FROM vault_images WHERE state = 'degraded'"),
+      failed: count("SELECT count(*) AS n FROM vault_cards WHERE state = 'failed'"),
+      deleteBlocked: Number(this.meta("delete_blocked") ?? 0),
+      lastScanAt: Number(this.meta("last_scan_at") ?? 0) || null,
+      usage: { puts: this.usagePuts(), putLimit: PUT_LIMIT, storedBytes: this.storedBytes(),
+        storageLimit: STORAGE_LIMIT_BYTES, paused: this.pausedReason() },
+    };
+  }
+
+  async schedule(seconds: number): Promise<void> {
+    const at = Math.ceil(Math.max(seconds, this.clock()) * 1000);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.setAlarmAt(at);
+  }
+
+  /** setAlarm 並計 1 列寫入（Cloudflare 定價頁，查證文件 B2）。 */
+  async setAlarmAt(ms: number): Promise<void> {
+    await this.ctx.storage.setAlarm(ms);
+    this.meter.add("do_rows_written", 1);
+  }
+
+  override async alarm(): Promise<void> {
+    const started = Date.now();
+    try {
+      await this.work();
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  async work(): Promise<void> {
+    if (!this.ready()) {
+      log("WARN", "vault_not_configured", { count: this.missing.length });
+      return;
+    }
+    // 用量熔斷中：不匯出，重置時間再醒來。
+    const until = this.usageBreakUntil();
+    if (until) {
+      await this.setAlarmAt(Math.ceil(until * 1000));
+      // 使用者在等 /export：告訴 InboxDO 匯出暫停了（#93）。
+      await this.notifyProgress(false);
+      return;
+    }
+    let more: boolean;
+    try {
+      await this.checkConfig();
+      more = await this.step();
+      // 只在有變時寫（每一步都寫會白白消耗寫入額度）。
+      if (this.meta("fail_count") !== "0" && this.meta("fail_count") !== null) this.setMeta("fail_count", 0);
+    } catch (caught) {
+      const error = caught as { retryAfter?: unknown; status?: unknown; code?: unknown } | null | undefined;
+      // 退避：5 秒起每次加倍，最長 1 小時；Notion 給 Retry-After 時至少等那麼久。
+      const fails = Number(this.meta("fail_count") ?? 0) + 1;
+      this.setMeta("fail_count", fails);
+      const wait = Math.max(backoff(fails - 1, { base: 5, max: MAX_BACKOFF_SECONDS }), Number(error?.retryAfter) || 0);
+      log("WARN", "vault_step_failed", { status: error?.status ?? 0, attempt: fails,
+        state: String(error?.code ?? "error").slice(0, 60) });
+      await this.setAlarmAt(Math.ceil((this.clock() + wait) * 1000));
+      // 一直失敗（退避越來越久）：使用者在等 /export 時告訴 InboxDO，進度回覆說明在背景重試（#93）。
+      if (fails >= STALL_FAILS) await this.notifyProgress(false);
+      return;
+    }
+    if (!more) this.finishRun();
+    await this.notifyProgress(more);
+    if (more) await this.setAlarmAt(Math.ceil((this.clock() + STEP_SECONDS) * 1000));
+  }
+
+  /**
+   * 一輪匯出（掃描到沒事做）結束：有匯出卡片時記下時間與數量（#86），
+   * 之後 /export 沒東西要更新時說明「上次匯出是幾點、匯出了幾張」。
+   */
+  finishRun(): void {
+    const runAt = Number(this.meta("run_at") ?? 0);
+    if (!runAt) return;
+    const count = (sql: string): { n: number; at: number | null } => this.sql.exec<{ n: number; at: number | null }>(sql, runAt).one();
+    const cards = count("SELECT count(*) AS n, max(exported_at) AS at FROM vault_cards WHERE state IN ('done', 'incomplete') AND exported_at >= ?");
+    if (cards.n) {
+      const images = count("SELECT count(*) AS n, NULL AS at FROM vault_images WHERE state = 'done' AND last_at >= ?").n;
+      this.setMeta("last_export", JSON.stringify({ at: cards.at, cards: cards.n, images }));
+    }
+    this.setMeta("run_at", 0);
+  }
+
+  /** /export 之後：做完時、或每 NOTIFY_EVERY_SECONDS 秒回報 InboxDO 一次（#86）。平常的定時匯出不回報。 */
+  async notifyProgress(more: boolean): Promise<void> {
+    const until = Number(this.meta("notify_until") ?? 0);
+    if (!until) return;
+    const now = this.clock();
+    if (now > until) { this.setMeta("notify_until", 0); return; }
+    if (more && now - Number(this.meta("notified_at") ?? 0) < NOTIFY_EVERY_SECONDS) return;
+    if (!more) this.setMeta("notify_until", 0);
+    this.setMeta("notified_at", now);
+    if (!this.inbox) return;
+    try {
+      await this.inbox.reportExportProgress();
+    } catch (error) {
+      // 回報失敗不影響匯出：InboxDO 的 alarm 仍會每 20 秒更新進度回覆。
+      log("WARN", "vault_progress_report_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+    }
+  }
+
+  /** 設定改了（換 vault 資料夾、卡片資料庫或金鑰）：舊的 R2 物件不能再用，全部重新匯出。 */
+  async checkConfig(): Promise<void> {
+    const fingerprint = await sha256(this.fingerprintSource);
+    const previous = this.meta("config");
+    if (previous === fingerprint) return;
+    this.ctx.storage.transactionSync(() => {
+      if (previous !== null) {
+        // 舊設定的匯出紀錄（路徑、R2 key、狀態）對新設定都沒有意義：清空後從頭匯出目前的卡片資料庫。
+        // 舊位置的檔案不會自動刪除（換資料夾時留在原處；換金鑰前要先清空 R2，見執行手冊「金鑰外洩時」）。
+        // 不留舊列，也就不會把舊資料庫的卡片誤當成「消失」而觸發大量刪除保護。
+        this.sql.exec("DELETE FROM vault_notes");
+        this.sql.exec("DELETE FROM vault_images");
+        this.sql.exec("DELETE FROM vault_cards");
+        this.stored = null;
+        this.setMeta("notes_done", 0);
+        this.setMeta("delete_blocked", 0);
+        log("INFO", "vault_config_changed");
+      }
+      this.setMeta("config", fingerprint);
+      this.setMeta("scan_due", 1);
+    });
+  }
+
+  /** 做一件事；還有事要做時回傳 true。順序：上次中止的圖片 → 掃描 → 分類筆記 → 刪除 → 卡片 → 圖片 → 重寫卡片。 */
+  async step(): Promise<boolean> {
+    const now = this.clock();
+    if (this.recoverInterrupted()) return true;
+    if (this.meta("scan_due") === "1") { await this.scanCards(now); return true; }
+    const del = this.sql.exec<{ page_id: string }>("SELECT page_id FROM vault_cards WHERE state = 'delete' LIMIT 1").toArray()[0];
+    if (del) { await this.deleteCard(del.page_id); return true; }
+    // 用量到上限：之後的工作都要寫 R2，先停（刪除與掃描照常）。
+    const paused = this.pausedReason();
+    if (paused) { await this.notifyPaused(paused); return false; }
+    try {
+      return await this.writeStep(now);
+    } catch (error) {
+      if (!(error instanceof UsagePaused)) throw error;
+      await this.notifyPaused(error.reason);
+      return false;
+    }
+  }
+
+  /** 要寫 R2 的工作：分類筆記 → 卡片 → 圖片 → 重寫卡片。 */
+  async writeStep(now: number): Promise<boolean> {
+    if (this.meta("notes_done") !== "1") { await this.writeNotes(); return true; }
+    const card = this.sql.exec<{ page_id: string }>(`SELECT page_id FROM vault_cards WHERE state = 'pending' AND next_at <= ?
+      ORDER BY next_at LIMIT 1`, now).toArray()[0];
+    if (card) { await this.exportCard(card.page_id); return true; }
+    const image = this.sql.exec<{ block_id: string }>("SELECT block_id FROM vault_images WHERE state = 'pending' LIMIT 1").toArray()[0];
+    if (image) { await this.exportImage(image.block_id); return true; }
+    const render = this.sql.exec<{ page_id: string }>("SELECT page_id FROM vault_cards WHERE state = 'render' LIMIT 1").toArray()[0];
+    if (render) { await this.renderCard(render.page_id); return true; }
+    const waiting = this.sql.exec<{ at: number | null }>("SELECT min(next_at) AS at FROM vault_cards WHERE state = 'pending'").one().at;
+    if (waiting !== null) await this.setAlarmAt(Math.ceil(Math.max(waiting, now + STEP_SECONDS) * 1000));
+    return false;
+  }
+
+  /** 還停在「處理中」的圖片：上一次執行被中止（多半是 CPU 超限），算失敗一次。 */
+  recoverInterrupted(): boolean {
+    const rows = this.sql.exec<{ block_id: string; page_id: string; attempts: number }>("SELECT block_id, page_id, attempts FROM vault_images WHERE state = 'working'").toArray();
+    for (const row of rows) this.imageFailed(row, "interrupted");
+    return rows.length > 0;
+  }
+
+  imageFailed(row: { block_id: string; page_id: string; attempts: number }, reason: string): void {
+    const degraded = row.attempts >= IMAGE_MAX_ATTEMPTS;
+    this.sql.exec("UPDATE vault_images SET state = ?, last_at = ? WHERE block_id = ?",
+      degraded ? "degraded" : "pending", this.clock(), row.block_id);
+    if (degraded) {
+      this.markRender(row.page_id);
+      log("WARN", "vault_image_degraded", { attempt: row.attempts, state: reason });
+    }
+  }
+
+  /** 圖片狀態變了：重寫卡片。還在等重試的卡片（pending）之後本來就會重寫。 */
+  markRender(pageId: string): void {
+    this.sql.exec("UPDATE vault_cards SET state = 'render' WHERE page_id = ? AND state IN ('done', 'failed')", pageId);
+  }
+
+  /**
+   * 列出全部卡片：新的或改過的排入匯出，不見的（進了垃圾桶）排入刪除；降級超過一天的圖片重試一次。
+   * Notion 的 last_edited_time 只到分鐘：匯出那一分鐘之內（或之後）又被編輯的卡片，下一次掃描再匯出一次，避免漏掉。
+   * 一次要刪掉很多張時先不刪，等使用者用「/export 確認刪除」確認。
+   */
+  async scanCards(now: number): Promise<void> {
+    const gen = this.meta("scan_gen");
+    const live = await this.notion.listCards();
+    const rows = this.sql.exec<ScanRow>("SELECT page_id, edited, exported_at, state FROM vault_cards").toArray();
+    const known = new Map(rows.map((r): [string, ScanRow] => [r.page_id, r]));
+    const liveIds = new Set(live.map((c) => c.id));
+    const missing = rows.filter((r) => !liveIds.has(r.page_id) && r.state !== "delete");
+    const confirmed = this.meta("delete_confirmed") === "1";
+    const massive = missing.length >= MASS_DELETE_MIN && missing.length > rows.length * MASS_DELETE_RATIO;
+    this.ctx.storage.transactionSync(() => {
+      for (const { id, edited } of live) {
+        const row = known.get(id);
+        if (!row) {
+          // 路徑先佔一個暫時值，第一次匯出時依標題決定。
+          this.sql.exec("INSERT INTO vault_cards (page_id, path, state) VALUES (?, ?, 'pending')", id, `pending:${id}`);
+          continue;
+        }
+        const editedAt = Date.parse(edited) / 1000;
+        const changed = row.edited !== edited || (Number.isFinite(editedAt) && editedAt >= row.exported_at - 60);
+        if (changed && ["done", "incomplete"].includes(row.state)) {
+          this.sql.exec("UPDATE vault_cards SET state = 'pending', attempts = 0, next_at = 0 WHERE page_id = ?", id);
+        }
+      }
+      if (massive && !confirmed) {
+        this.setMeta("delete_blocked", missing.length);
+        log("WARN", "vault_mass_delete_blocked", { count: missing.length });
+      } else {
+        for (const row of missing) this.sql.exec("UPDATE vault_cards SET state = 'delete' WHERE page_id = ?", row.page_id);
+        this.setMeta("delete_blocked", 0);
+      }
+      this.setMeta("delete_confirmed", 0);
+      this.sql.exec("UPDATE vault_images SET state = 'pending', attempts = ? WHERE state = 'degraded' AND last_at <= ?",
+        IMAGE_MAX_ATTEMPTS - 1, now - DEGRADED_RETRY_SECONDS);
+      // 列卡片途中（await）又收到 /export 時 scan_gen 會變：保留 scan_due，下一步再掃一次（審查 ④）。
+      if (this.meta("scan_gen") === gen) this.setMeta("scan_due", 0);
+      this.setMeta("last_scan_at", now);
+      // 一輪匯出從第一次掃描開始算（中途再掃描不重設），finishRun 用來算這一輪匯出了幾張。
+      if (!Number(this.meta("run_at") ?? 0)) this.setMeta("run_at", now);
+    });
+  }
+
+  /** 加密寫進 R2。寫之前檢查用量（到上限就丟 UsagePaused、不寫），寫完記一次寫入。回傳 R2 key 與加密後的大小。 */
+  async put(path: string, bytes: Uint8Array): Promise<{ key: string; size: number }> {
+    const { cipher, bucket } = this.target();
+    const data = await cipher.data(bytes);
+    const reason = this.pausedReason(data.byteLength);
+    if (reason) throw new UsagePaused(reason);
+    const key = `${this.base}/${await cipher.name(path)}`;
+    await bucket.put(key, data);
+    this.setMeta("usage_puts", this.usagePuts() + 1);
+    this.meter.add(HISTORY_KEYS.r2Puts, 1); // 用量歷史：每天的寫入次數（本月的計數換月就歸零）
+    // 已存大小的快取直接加上這次的大小（覆寫舊檔時會多算一點，偏安全；下次重算時校正）。
+    if (this.stored) this.stored.bytes += data.byteLength;
+    return { key, size: data.byteLength };
+  }
+
+  /** 本月的寫入次數；換月時歸零。 */
+  usagePuts(): number {
+    const month = new Date(this.clock() * 1000).toISOString().slice(0, 7).replace("-", "");
+    if (this.meta("usage_month") !== month) {
+      this.setMeta("usage_month", month);
+      this.setMeta("usage_puts", 0);
+    }
+    return Number(this.meta("usage_puts") ?? 0);
+  }
+
+  /**
+   * Worker 寫進 R2、目前還在的檔案總大小（加密後）。加總三張表要讀全部的列，所以最多每 10 分鐘重算一次，
+   * 中間的寫入直接加上去（#37）。
+   */
+  storedBytes(): number {
+    const now = this.clock();
+    if (!this.stored || now - this.stored.at >= STORED_BYTES_SECONDS) {
+      const sum = (table: string): number => this.sql.exec<{ n: number }>(`SELECT coalesce(sum(bytes), 0) AS n FROM ${table} WHERE r2_key IS NOT NULL`).one().n;
+      this.stored = { at: now, bytes: sum("vault_cards") + sum("vault_images") + sum("vault_notes") };
+    }
+    this.meter.set(HISTORY_KEYS.r2StoredMb, this.stored.bytes / 1e6); // 用量歷史：當天最後一次的已存大小
+    return this.stored.bytes;
+  }
+
+  /** 到上限時回傳原因（puts／storage），否則 null。adding：這次要多寫的大小。 */
+  pausedReason(adding = 0): string | null {
+    if (this.usagePuts() >= PUT_LIMIT) return "puts";
+    if (this.storedBytes() + adding >= STORAGE_LIMIT_BYTES) return "storage";
+    return null;
+  }
+
+  /**
+   * 暫停匯出時請 InboxDO 通知使用者（同一個月、同一個原因只回報一次）。通知只由 InboxDO 送，
+   * 失敗與重送規則和其他通知一致（#51）；回報失敗時不記下，下次暫停時再回報。
+   */
+  async notifyPaused(reason: string): Promise<void> {
+    const tag = `${this.meta("usage_month")}:${reason}`;
+    if (this.meta("pause_notified") === tag) return;
+    log("WARN", "vault_usage_paused", { state: reason });
+    if (!this.inbox) return this.setMeta("pause_notified", tag);
+    try {
+      await this.inbox.reportVaultPause(tag);
+      this.setMeta("pause_notified", tag);
+    } catch (error) {
+      log("WARN", "vault_usage_report_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+    }
+  }
+
+  /** 分類筆記（第一次匯出時建立一次；之後不覆寫，和 init-vault 相同）。 */
+  async writeNotes(): Promise<void> {
+    for (const note of categoryNotes()) {
+      const path = `${CATEGORY_DIR}/${note.name}.md`;
+      if (this.sql.exec("SELECT 1 FROM vault_notes WHERE path = ?", path).toArray().length) continue;
+      const { key, size } = await this.put(path, new TextEncoder().encode(note.body));
+      this.sql.exec("INSERT INTO vault_notes (path, r2_key, bytes) VALUES (?, ?, ?)", path, key, size);
+      return; // 一次一則
+    }
+    this.setMeta("notes_done", 1);
+  }
+
+  /** 讀一張卡片頁、轉成 Markdown、記下圖片，寫進 R2。開始前先計一次嘗試並排好下次時間，被中止也不會卡住其他卡片。 */
+  async exportCard(pageId: string): Promise<void> {
+    const row = this.sql.exec<CardRow>("SELECT * FROM vault_cards WHERE page_id = ?", pageId).one();
+    const attempts = row.attempts + 1;
+    if (attempts > CARD_MAX_ATTEMPTS) {
+      this.sql.exec("UPDATE vault_cards SET state = 'failed' WHERE page_id = ?", pageId);
+      log("WARN", "vault_card_failed", { attempt: row.attempts });
+      return;
+    }
+    this.sql.exec("UPDATE vault_cards SET attempts = ?, next_at = ? WHERE page_id = ?",
+      attempts, this.clock() + backoff(attempts, { base: 30, max: MAX_BACKOFF_SECONDS }), pageId);
+    const page = await this.notion.page(pageId);
+    if (!page) { this.sql.exec("UPDATE vault_cards SET state = 'delete' WHERE page_id = ?", pageId); return; }
+    const card = cardFromProperties(pageId, page.properties);
+    if (!card) {
+      // 欄位不完整（例如還沒選分類）：先不匯出，等下次編輯後的掃描。
+      this.sql.exec("UPDATE vault_cards SET state = 'incomplete', attempts = 0, edited = ? WHERE page_id = ?",
+        String(page.last_edited_time ?? ""), pageId);
+      return;
+    }
+    const { blocks, truncated } = await this.notion.blocks(pageId);
+    let body = blocksToMarkdown(blocks);
+    if (truncated) body += "\n\n（這張卡片的內容很長，完整內容見 Notion 卡片頁）";
+    const path = row.path.startsWith("pending:") ? this.choosePath(card) : row.path;
+    const base = path.slice(path.lastIndexOf("/") + 1, -3);
+    const images = blocks.filter((b) => b.type === "image");
+    // 卡片上被拿掉的圖片：刪掉 R2 上的檔案與紀錄。
+    const current = new Set(images.map((b) => b.id));
+    const stale = this.sql.exec<{ block_id: string; r2_key: string | null }>("SELECT block_id, r2_key FROM vault_images WHERE page_id = ?", pageId).toArray()
+      .filter((r) => !current.has(r.block_id));
+    const staleKeys = stale.map((r) => r.r2_key).filter((key): key is string => Boolean(key));
+    if (staleKeys.length) await this.target().bucket.delete(staleKeys);
+    this.ctx.storage.transactionSync(() => {
+      for (const r of stale) this.sql.exec("DELETE FROM vault_images WHERE block_id = ?", r.block_id);
+      if (stale.length) this.stored = null;
+      this.sql.exec(`UPDATE vault_cards SET path = ?, body = ?, card = ?, edited = ?, state = 'render', attempts = 0
+        WHERE page_id = ?`, path, body, JSON.stringify(card), String(page.last_edited_time ?? ""), pageId);
+      // 圖片檔名用這張卡片的流水號：拿掉圖片後新加的圖片不會和舊檔同名（不重用號碼）。
+      let next = this.sql.exec<{ n: number }>("SELECT coalesce(max(n), 0) AS n FROM vault_images WHERE page_id = ?", pageId).one().n;
+      for (const b of images) {
+        if (this.sql.exec("SELECT 1 FROM vault_images WHERE block_id = ?", b.id).toArray().length) continue;
+        next += 1;
+        const stem = `${ATTACHMENT_DIR}/${base}-${next}`;
+        this.sql.exec("INSERT INTO vault_images (block_id, page_id, n, stem, file) VALUES (?, ?, ?, ?, ?)",
+          b.id, pageId, next, stem, stem);
+      }
+    });
+    await this.renderCard(pageId);
+  }
+
+  choosePath(card: ExportCard): string {
+    if (card.obsidianPath && !this.pathTaken(card.obsidianPath)) return card.obsidianPath;
+    const title = card.title || "未命名卡片";
+    // 只會撞到同一個檔名開頭的路徑：用 path 的唯一索引（不分大小寫）查這個範圍，不讀整張表（#37）。
+    const prefix = `${CARD_DIR}/${cardFileName(title)}`;
+    const taken = this.sql.exec<{ path: string }>("SELECT path FROM vault_cards WHERE path >= ? AND path < ?", prefix, `${prefix}\uffff`)
+      .toArray().map((r) => r.path);
+    return cardPath(title, taken, card.created || new Date(this.clock() * 1000).toISOString().slice(0, 10));
+  }
+
+  pathTaken(path: string): boolean {
+    return this.sql.exec("SELECT 1 FROM vault_cards WHERE path = ? COLLATE NOCASE", path).toArray().length > 0;
+  }
+
+  /** 用目前的圖片狀態重寫卡片的 Markdown（不讀 Notion）。 */
+  async renderCard(pageId: string): Promise<void> {
+    const row = this.sql.exec<{ path: string; body: string; card: string }>("SELECT path, body, card FROM vault_cards WHERE page_id = ?", pageId).one();
+    const images: Record<string, { state: string; file: string }> = {};
+    for (const img of this.sql.exec<{ block_id: string; state: string; file: string }>("SELECT block_id, state, file FROM vault_images WHERE page_id = ?", pageId).toArray()) {
+      images[img.block_id] = img;
+    }
+    const markdown = fillImages(cardMarkdown(JSON.parse(row.card) as ExportCard, row.body), images);
+    const { key, size } = await this.put(row.path, new TextEncoder().encode(markdown));
+    this.sql.exec(`UPDATE vault_cards SET r2_key = ?, bytes = ?, exported_at = ?, state = 'done'
+      WHERE page_id = ? AND state = 'render'`, key, size, this.clock(), pageId);
+  }
+
+  /** 下載一張圖片、加密、寫進 R2。開始前先記「處理中」並計一次嘗試。 */
+  async exportImage(blockId: string): Promise<void> {
+    const row = this.sql.exec<ImageRow>("SELECT * FROM vault_images WHERE block_id = ?", blockId).one();
+    const attempts = row.attempts + 1;
+    this.sql.exec("UPDATE vault_images SET state = 'working', attempts = ?, last_at = ? WHERE block_id = ?",
+      attempts, this.clock(), blockId);
+    let result: DownloadResult | null = null;
+    try {
+      result = await this.downloadImage(blockId);
+    } catch (error) {
+      this.imageFailed({ ...row, attempts }, String((error as Error | undefined)?.message ?? "download").slice(0, 40));
+      return;
+    }
+    if (result === "gone") {
+      this.sql.exec("UPDATE vault_images SET state = 'gone' WHERE block_id = ?", blockId);
+      this.markRender(row.page_id);
+      return;
+    }
+    // 副檔名依這次下載的類型；重新匯出時從 stem 重組，不會變成 x.png.png。
+    const file = `${row.stem}.${result.ext}`;
+    let stored: { key: string; size: number };
+    try {
+      stored = await this.put(file, result.bytes);
+    } catch (error) {
+      // 到上限沒有寫：回到等待、不算這次嘗試，否則下次會被當成中斷、算失敗一次（#48）。
+      if (error instanceof UsagePaused) {
+        this.sql.exec("UPDATE vault_images SET state = 'pending', attempts = ? WHERE block_id = ?", row.attempts, blockId);
+      }
+      throw error;
+    }
+    const { key, size } = stored;
+    this.sql.exec("UPDATE vault_images SET state = 'done', file = ?, r2_key = ?, bytes = ? WHERE block_id = ?",
+      file, key, size, blockId);
+    this.markRender(row.page_id);
+  }
+
+  async downloadImage(blockId: string): Promise<DownloadResult> {
+    const url = await this.notion.imageUrl(blockId);
+    if (!url) return "gone";
+    if (new URL(url).protocol !== "https:") throw new Error("not_https");
+    const response = await this.fetcher(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; GleanerBot/1.0)" },
+      signal: AbortSignal.timeout(30000) });
+    if (response.status === 404 || response.status === 410) return "gone";
+    if (!response.ok) throw new Error(`http_${response.status}`);
+    const type = String(response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    const ext = IMAGE_TYPES[type];
+    if (!ext) throw new Error("not_image");
+    if (Number(response.headers.get("content-length") ?? 0) > MAX_IMAGE_BYTES) {
+      await response.body?.cancel();
+      throw new Error("too_large");
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > MAX_IMAGE_BYTES) throw new Error("too_large");
+    return { bytes, ext };
+  }
+
+  /** 卡片進了 Notion 垃圾桶：刪除 R2 上的卡片與圖片。 */
+  async deleteCard(pageId: string): Promise<void> {
+    const keys = [
+      this.sql.exec<{ r2_key: string | null }>("SELECT r2_key FROM vault_cards WHERE page_id = ?", pageId).one().r2_key,
+      ...this.sql.exec<{ r2_key: string | null }>("SELECT r2_key FROM vault_images WHERE page_id = ?", pageId).toArray().map((r) => r.r2_key),
+    ].filter((key): key is string => Boolean(key));
+    if (keys.length) await this.target().bucket.delete(keys);
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM vault_images WHERE page_id = ?", pageId);
+      this.sql.exec("DELETE FROM vault_cards WHERE page_id = ?", pageId);
+    });
+    // 刪除不常見：已存大小下次重算，暫停中的匯出才能立刻恢復。
+    this.stored = null;
+  }
+}

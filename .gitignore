@@ -1,0 +1,31 @@
+# 本機憑證與設定：只提交 .env.example
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+# 部署設定（含自己的 Notion 資料庫 ID）只放本機；範本是 gleaner.config.example.json
+gleaner.config*.json
+!gleaner.config.example.json
+# deploy.ps1 每次部署產生、部署完刪除的 wrangler 設定
+wrangler.deploy.json
+
+# 本機資料、備份與執行紀錄
+data/
+*.sqlite
+*.sqlite-*
+*.db
+*.lock
+*.log
+private-backups/
+private-exports/
+exports/
+
+# 工具產物
+node_modules/
+coverage/
+.wrangler/
+dist/
+
+# 原型 demo 會重新產生的結果檔
+prototype/node-inbox/docs/demo-result.json

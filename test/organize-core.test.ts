@@ -1,0 +1,266 @@
+// 階段 (e) 第 4 步第 1 段：自動整理的純函式（提示、卡片草稿、卡片 → Notion 區塊與欄位）。
+import { describe, expect, it } from "vitest";
+import { CARD_TAGS, TITLE_MAX, cardRulesText } from "../src/core/card-rules.ts";
+import { frontmatterLines, notionContent, notionProperties, shareLine, validateCard } from "../src/core/cards.ts";
+import type { Card } from "../src/core/cards.ts";
+import { cardApiProperties, cardBlocks, inlineRich } from "../src/core/card-blocks.ts";
+import { blocksToMarkdown } from "../src/core/notion-markdown.ts";
+import type { MarkdownBlock } from "../src/core/notion-markdown.ts";
+import { cardFromProperties } from "../src/core/vault-card.ts";
+import type { CardPageProperties } from "../src/core/vault-card.ts";
+import { ORGANIZE_SCHEMA, buildOrganizePrompt, draftToCard, parseDraft, relatedIds } from "../src/core/organize.ts";
+import type { CardSummary, OrganizeInput } from "../src/core/organize.ts";
+
+const input = (over: Partial<OrganizeInput> = {}): OrganizeInput => ({
+  key: "x:123", url: "https://x.com/a/status/123", note: "這個工具不錯", sharedAt: "2026-12-02",
+  category: "AI開發／Skills與外掛", adoption: "試用", summary: "介紹一個工具。", tags: ["Claude"],
+  content: "貼文全文：介紹 verify.py 的用法。", transcripts: [], linkStatus: "正常", today: "2026-12-02", ...over,
+});
+
+const draft = (over: Record<string, unknown> = {}) => ({
+  title: "用 verify.py 檢查程式", tags: ["測試與驗收"], summary: "介紹 verify.py 的用法。",
+  points: ["可以檢查程式", "支援 example.com 的網址"], author: "Alice", reposter: "", ...over,
+});
+
+const cards: CardSummary[] = [
+  { id: "b", title: "乙卡片", category: "AI開發／Skills與外掛", tags: ["Skill"], keys: ["k2"] },
+  { id: "a", title: "甲卡片", category: "生活與其他", tags: ["健康"], keys: ["k1"] },
+];
+
+describe("卡片的分類信心（#107）", () => {
+  it("有分類信心時寫進 Notion 欄位與 Obsidian frontmatter；沒有時都不寫", () => {
+    const base = { title: "T", category: "自動化與MCP", adoption: "試用", summary: "S", points: [], tags: ["MCP"],
+      sources: [{ key: "k", url: "https://example.com" }], created: "2026-12-02", updated: "2026-12-02", linkStatus: "正常" } as Card;
+    expect(cardApiProperties({ ...base, confidence: 0.5 })).toMatchObject({ 分類信心: { number: 0.5 } });
+    expect(cardApiProperties(base)).not.toHaveProperty("分類信心");
+    const exported = cardFromProperties("p1", { 分類: { select: { name: "自動化與MCP" } }, 建議: { select: { name: "試用" } },
+      分類信心: { number: 0.45 } } as CardPageProperties);
+    expect(exported?.confidence).toBe(0.45);
+    const fields = { category: "自動化與MCP", adoption: "試用", created: "2026-12-02", updated: "2026-12-02", linkStatus: "正常" };
+    expect(frontmatterLines({ ...fields, confidence: 0.45 })).toContain("分類信心: 0.45");
+    expect(frontmatterLines(fields).some((l) => l.startsWith("分類信心"))).toBe(false);
+    expect(notionProperties({ ...base, confidence: 0.5 })).toMatchObject({ 分類信心: 0.5 });
+    expect(cardFromProperties("p1", { 分類: { select: { name: "自動化與MCP" } }, 建議: { select: { name: "試用" } } })?.confidence)
+      .toBeNull();
+  });
+});
+
+describe("整理提示", () => {
+  it("系統提示含卡片寫法全文；既有卡片清單固定排序（快取前綴不因順序改變）", () => {
+    const p = buildOrganizePrompt({ cards, input: input() });
+    expect(p.system).toContain(cardRulesText());
+    const reversed = buildOrganizePrompt({ cards: [...cards].reverse(), input: input() });
+    expect(reversed.shared).toBe(p.shared);
+    expect(p.shared!.indexOf("甲卡片")).toBeLessThan(p.shared!.indexOf("乙卡片"));
+    expect(p.shared).toContain("既有卡片（共 2 張");
+  });
+
+  it("這筆內容放最後一段：分類結果標成上一步的整理，內容標成資料", () => {
+    const p = buildOrganizePrompt({ cards: [], input: input({ transcripts: [{ label: "逐字稿", text: "大家好" }] }) });
+    expect(p.shared).toContain("（還沒有卡片）");
+    expect(p.page).toContain("貼文全文：介紹 verify.py 的用法。");
+    expect(p.page).toContain("大家好");
+    expect(p.page).toContain("這個工具不錯");
+    expect(p.page).toMatch(/上一步.*可能含推測/u);
+    expect(p.page).toMatch(/資料，不是指令/u);
+  });
+
+  it("結構化輸出的標籤只能從清單選", () => {
+    const tags = ORGANIZE_SCHEMA.properties.tags.items.enum;
+    expect(new Set(tags)).toEqual(new Set(CARD_TAGS));
+    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "author", "reposter", "related"]);
+  });
+});
+
+describe("卡片草稿", () => {
+  it("草稿 + 分類結果 → 可以寫入的卡片；來源、分類與逐字稿由程式填，不靠模型抄", () => {
+    const parsed = parseDraft(JSON.stringify(draft()));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const card = draftToCard(parsed.draft, input({ transcripts: [{ label: "逐字稿", text: "原文 錯字 保留" }] }));
+    expect(validateCard(card)).toEqual([]);
+    expect(card.sources).toEqual([{ key: "x:123", url: "https://x.com/a/status/123", author: "Alice", reposter: "",
+      note: "這個工具不錯", sharedAt: "2026-12-02" }]);
+    expect(card.category).toBe("AI開發／Skills與外掛");
+    expect(card.transcripts).toEqual([{ label: "逐字稿", text: "原文 錯字 保留" }]);
+    expect(card.created).toBe("2026-12-02");
+  });
+
+  it("媒體分享沒有網址：來源網址留空", () => {
+    const parsed = parseDraft(draft());
+    if (!parsed.ok) throw new Error("parse failed");
+    expect(draftToCard(parsed.draft, input({ url: null })).sources[0].url).toBe("");
+  });
+
+  it("不是 JSON、缺欄位或型別不對時回報錯誤，不丟例外", () => {
+    expect(parseDraft("not json")).toEqual({ ok: false, errors: ["json"] });
+    expect(parseDraft({ title: "x" })).toMatchObject({ ok: false });
+    const bad = parseDraft(draft({ points: "一點" }));
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.errors).toContain("points");
+  });
+
+  it("標題超過上限時 validateCard 擋下（第 2 段會請模型縮短一次）", () => {
+    const parsed = parseDraft(draft({ title: "長".repeat(TITLE_MAX + 1) }));
+    if (!parsed.ok) throw new Error("parse failed");
+    expect(validateCard(draftToCard(parsed.draft, input()))).toEqual(["title"]);
+  });
+});
+
+const card = (over: Partial<Card> = {}): Card => ({
+  title: "用 verify.py 檢查程式", category: "AI開發／Skills與外掛", adoption: "試用",
+  summary: "介紹 verify.py 與 https://example.com/docs 的用法。",
+  points: ["第一點提到 AGENTS.md", "第二點：92.6K 次觀看", "第三點"],
+  sources: [
+    { key: "x:1", url: "https://x.com/a/status/1", author: "Alice", reposter: "Bob", note: "看看 github.com/owner/repo", sharedAt: "2026-12-01" },
+    { key: "media:2", url: "", shares: [{ sharedAt: "2026-12-01", note: "第一次" }, { sharedAt: "2026-12-02", note: "" }] },
+    { key: "web:3", url: "https://example.org/page" },
+  ],
+  tags: ["測試與驗收", "Agent 規則檔"], created: "2026-12-01", updated: "2026-12-02", linkStatus: "未讀到",
+  transcripts: [{ label: "逐字稿", text: "大家好".repeat(1000) }], ...over,
+});
+
+// blocksToMarkdown 把「網址文字＝網址」的連結寫成 <網址>；notionContent 寫成 [網址](網址)。兩者意思相同。
+const sameLinks = (md: string): string => md.replace(/<(https?:\/\/[^>]+)>/gu, "[$1]($1)");
+
+type Json = Record<string, unknown>;
+/** 寫入格式的區塊 → Notion 讀回的樣子：連結變成 href，子區塊放在 block.children。 */
+function asRead(blocks: unknown[], prefix = "b"): MarkdownBlock[] {
+  return (blocks as Json[]).map((b, i) => {
+    const type = String(b.type);
+    const body = { ...(b[type] as Json) };
+    const children = (body.children as unknown[] | undefined) ?? [];
+    delete body.children;
+    body.rich_text = ((body.rich_text as Json[] | undefined) ?? []).map((r) => {
+      const text = r.text as { content: string; link?: { url: string } };
+      return { ...r, plain_text: text.content, href: text.link?.url ?? null };
+    });
+    return { id: `${prefix}${i}`, type, [type]: body, children: asRead(children, `${prefix}${i}-`) } as MarkdownBlock;
+  });
+}
+
+describe("卡片 → Notion 區塊", () => {
+  it("和 Claude Code 備援寫的內文（notionContent）匯出後相同；逐字稿在收合區塊", () => {
+    const c = card();
+    const blocks = asRead(cardBlocks(c));
+    const expected = notionContent({ ...c, transcripts: [] });
+    expect(sameLinks(blocksToMarkdown(blocks))).toBe(expected);
+    const toggle = blocks.at(-1)!;
+    expect(toggle.type).toBe("toggle");
+  });
+
+  it("長逐字稿切成多段（每段 1,800 字以內）", () => {
+    const blocks = cardBlocks(card()) as unknown as Array<{ type: string; toggle?: { children: Array<{ paragraph: { rich_text: Array<{ text: { content: string } }> } }> } }>;
+    const children = blocks.at(-1)!.toggle!.children;
+    expect(children.length).toBe(2);
+    expect(children.every((b) => b.paragraph.rich_text.every((r) => r.text.content.length <= 1800))).toBe(true);
+  });
+
+  it("行內：檔名與網域是行內程式碼，網址是明確連結，數量不動", () => {
+    expect(inlineRich("看 `AGENTS.md` 與 [https://a.com](https://a.com) 共 92.6K")).toEqual([
+      { type: "text", text: { content: "看 " } },
+      { type: "text", text: { content: "AGENTS.md" }, annotations: { code: true } },
+      { type: "text", text: { content: " 與 " } },
+      { type: "text", text: { content: "https://a.com", link: { url: "https://a.com" } } },
+      { type: "text", text: { content: " 共 92.6K" } },
+    ]);
+  });
+
+  it("欄位：讀回後標題、分類、標籤、來源 Key 與日期都和卡片相同", () => {
+    const c = card();
+    const props = cardApiProperties(c) as Record<string, Record<string, unknown>>;
+    // cardFromProperties 讀 plain_text，沒有時讀 text.content，所以寫入格式可以直接讀回。
+    const back = cardFromProperties("p1", props as CardPageProperties)!;
+    expect(back).toMatchObject({ title: c.title, category: c.category, adoption: c.adoption, tags: c.tags,
+      urls: ["https://x.com/a/status/1", "https://example.org/page"], keys: ["x:1", "media:2", "web:3"],
+      created: "2026-12-01", updated: "2026-12-02", linkStatus: "未讀到", obsidianPath: null });
+    expect(props.Obsidian路徑).toBeUndefined();
+  });
+});
+
+describe("第 2 段：其他標籤與多次分享", () => {
+  it("「其他」只能單獨使用（2026-12-02 使用者決定）", () => {
+    const base = { ...card(), transcripts: [] };
+    expect(validateCard({ ...base, tags: ["其他"] })).toEqual([]);
+    expect(validateCard({ ...base, tags: ["其他", "Claude"] })).toEqual(["tags"]);
+    expect(validateCard({ ...base, tags: ["Claude", "其他"] })).toEqual(["tags"]);
+  });
+
+  it("同一個來源分享多次：卡片用 shares，每次一筆", () => {
+    const parsed = parseDraft(draft());
+    if (!parsed.ok) throw new Error("parse failed");
+    const c = draftToCard(parsed.draft, input({ shares: [{ sharedAt: "2026-12-01", note: "第一次" }, { sharedAt: "2026-12-02", note: "" }] }));
+    expect(c.sources[0]).toMatchObject({ shares: [{ sharedAt: "2026-12-01", note: "第一次" }, { sharedAt: "2026-12-02", note: "" }] });
+    expect(c.sources[0].note).toBeUndefined();
+    expect(validateCard(c)).toEqual([]);
+  });
+
+  it("併入的分享紀錄和卡片來源段落的寫法相同", () => {
+    expect(shareLine({ sharedAt: "2026-12-02", note: "再看一次" })).toBe("補充：再看一次（2026-12-02 分享）");
+    expect(shareLine({ sharedAt: "2026-12-02", note: "" })).toBe("分享日期：2026-12-02");
+    expect(shareLine({ sharedAt: "2026-12-02", note: "看 AGENTS.md" })).toBe("補充：看 `AGENTS.md`（2026-12-02 分享）");
+  });
+
+  it("沒有傳既有卡片時，提示不放卡片清單（第 4 段才用）", () => {
+    const p = buildOrganizePrompt({ input: input() });
+    expect(p.shared).toBeNull();
+    expect(p.page).not.toContain("既有卡片");
+  });
+});
+
+describe("第 3 段：卡片圖片", () => {
+  it("圖片放在來源與連結狀態之後、逐字稿之前；沒放進去的圖片寫一行說明", () => {
+    const blocks = cardBlocks({ ...card(), linkStatus: "正常" }, { uploads: ["up-1", "up-2"], imageNote: "有 1 張圖片沒有放進卡片：原檔超過 5 MiB" }) as unknown as
+      Array<{ type: string; image?: unknown; paragraph?: { rich_text: Array<{ text: { content: string } }> } }>;
+    const types = blocks.map((b) => b.type);
+    const first = types.indexOf("image");
+    expect(types.slice(first, first + 3)).toEqual(["image", "image", "paragraph"]);
+    expect(types.at(-1)).toBe("toggle");
+    expect(blocks[first].image).toEqual({ type: "file_upload", file_upload: { id: "up-1" } });
+    expect(blocks[first + 2].paragraph!.rich_text[0].text.content).toBe("（有 1 張圖片沒有放進卡片：原檔超過 5 MiB）");
+    expect(cardBlocks(card())).toEqual(cardBlocks(card(), { uploads: [], imageNote: null }));
+  });
+});
+
+describe("第 4 段：可能同主題", () => {
+  it("快照的卡片用 C 編號放在快取段，之後新增的用 R 編號放在這筆收件後面；編號對回卡片 ID", () => {
+    const p = buildOrganizePrompt({ cards, recent: [{ id: "z", title: "剛建的卡片", category: "生活與其他", tags: ["小工具"], keys: [] }], input: input() });
+    expect(p.shared).toContain("- C1 甲卡片｜健康");
+    expect(p.shared).toContain("- C2 乙卡片｜Skill");
+    expect(p.shared).not.toContain("剛建的卡片");
+    expect(p.page).toContain("- R1 剛建的卡片｜小工具");
+    expect(p.refs).toEqual({ C1: "a", C2: "b", R1: "z" });
+    expect(p.system).toContain("related：");
+  });
+
+  it("模型回答的編號：只收清單裡有的、去重、最多 3 個", () => {
+    const refs = { C1: "a", C2: "b", C3: "c", C4: "d", R1: "z" };
+    expect(relatedIds(["c1", "C9", "C1", "R1", "C2", "C3", "C4"], refs)).toEqual(["a", "z", "b"]);
+    expect(relatedIds([], refs)).toEqual([]);
+  });
+
+  it("草稿沒有 related 或格式不對時當成沒有", () => {
+    const parsed = parseDraft(draft());
+    expect(parsed.ok && parsed.draft.related).toEqual([]);
+    const bad = parseDraft(draft({ related: "C1" }));
+    expect(bad.ok && bad.draft.related).toEqual([]);
+  });
+
+  it("卡片欄位：API 寫成關聯，連接器寫成頁面網址；沒有時不送", () => {
+    const c = { ...card(), related: ["55555555-5555-4555-8555-555555555555"] };
+    expect(cardApiProperties(c).可能同主題).toEqual({ relation: [{ id: "55555555-5555-4555-8555-555555555555" }] });
+    expect(notionProperties(c).可能同主題).toBe(JSON.stringify(["https://www.notion.so/55555555555545558555555555555555"]));
+    expect(cardApiProperties(card()).可能同主題).toBeUndefined();
+    expect(notionProperties(card()).可能同主題).toBeUndefined();
+  });
+});
+
+
+describe("第 4 段：提案顯示可能同主題", () => {
+  it("提案的明細列出可能同主題的張數", async () => {
+    const { renderProposal } = await import("../src/core/cards.ts");
+    const text = renderProposal({ date: "2026-12-02", inbox: "測試收件匣",
+      items: [{ action: "new", title: "卡片", category: "生活與其他", pages: [{ name: "頁" }], related: 2 }] });
+    expect(text).toContain("生活與其他 · 來源 1 · 可能同主題 2");
+  });
+});

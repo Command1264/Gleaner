@@ -1,0 +1,232 @@
+// /status 的回覆文字。只放計數、Notion 狀態與時間，不列網址或原文。
+import { r2PausedLine } from "./usage.ts";
+import { EXPORT_CONFIRM_HINT } from "./command-buttons.ts";
+
+const NOTION_LINES: Record<string, (seconds: number) => string> = {
+  ok: () => "Notion：正常。",
+  missing: () => "Notion：設定缺漏，暫停寫入；分享都已保存，補上設定後會自動繼續。",
+  unauthorized: () => "Notion：權杖失效，需要更新 NOTION_TOKEN；分享都已保存。",
+  not_found: () => "Notion：找不到收件匣，請確認 Integration 仍連接著資料庫；分享都已保存。",
+  rate_limited: (s) => `Notion：限流中，約 ${Math.max(1, Math.ceil(s / 60))} 分鐘後繼續。`,
+  unreachable: () => "Notion：沒有回應，會自動重試；分享都已保存。",
+};
+
+/** 秒數 → 「不到 1 分鐘」「n 分鐘」「n 小時 m 分鐘」「n 天 h 小時」。 */
+export function formatElapsed(seconds: number): string {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  if (minutes < 1) return "不到 1 分鐘";
+  if (minutes < 60) return `${minutes} 分鐘`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小時 ${minutes % 60} 分鐘`;
+  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小時`;
+}
+
+/** 自動分類的狀態：各狀態筆數與本月花費（美元）。 */
+export interface ClassifyStatus { spendUsd: number; budgetUsd: number; [state: string]: number }
+
+/** 補讀（/backfill）這次的進度；InboxDO.backfillProgress 的結果。 */
+export interface BackfillStatus { listing?: boolean; total?: number; remaining?: number; written?: number; skipped?: number; blocked?: number }
+
+/** 卡片匯出（ADR 0004）的狀態。 */
+export interface VaultStatus {
+  ready: boolean;
+  missing?: string[];
+  cards?: number;
+  pending?: number;
+  degraded?: number;
+  failed?: number;
+  lastScanAt?: number | null;
+  deleteBlocked?: number;
+  usage?: { paused?: string | null } | null;
+}
+
+/**
+ * statusText 的參數。
+ *   events：各事件狀態的筆數；repliesNeedingCheck：review／blocked 的 Bot 回覆數；
+ *   notion：收到 /status 時實際檢查的結果（NOTION_LINES 的鍵）；後兩個是距今秒數，沒有就是 null；
+ *   classify：自動分類沒開時為 null，開了是各狀態筆數與本月花費（美元）；
+ *   attachmentsSkipped：超過 5 MiB、還沒存進 Notion 的附件數；
+ *   vault：卡片匯出（ADR 0004）的狀態，沒有 VaultDO 時為 null；now：現在時間（秒），算上次掃描距今多久；
+ *   backfill：這次補讀的進度（InboxDO.backfillProgress），沒有補讀過時為 null；
+ *   usageLine：用量摘要（core/usage.ts 的 usageSummaryLine），詳細在 /usage
+ */
+export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSeconds, oldestWaitingSeconds, classify = null,
+  attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [] }: {
+  events: Record<string, number>;
+  repliesNeedingCheck: number;
+  notion: { state: string; seconds?: number };
+  lastWrittenSeconds: number | null;
+  oldestWaitingSeconds: number | null;
+  classify?: ClassifyStatus | null;
+  attachmentsSkipped?: number;
+  vault?: VaultStatus | null;
+  now?: number | null;
+  backfill?: BackfillStatus | null;
+  usageLine?: string | null;
+  /** 網域黑名單（#115）：每個網站一行（Domains.lines）。 */
+  blockedDomains?: string[];
+}): string {
+  // 分段、段落之間空一行（2026-11-30 使用者要求：原本每行緊接，不好分辨）。
+  const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped })];
+  if (classify) sections.push(classifySection(classify, backfill));
+  if (vault) sections.push(vaultSection(vault, now));
+  if (blockedDomains.length) {
+    sections.push(["讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）", ...blockedDomains, "管理清單：/block"]);
+  }
+  sections.push(["連線", (NOTION_LINES[notion.state] ?? NOTION_LINES.unreachable)(notion.seconds ?? 0),
+    repliesNeedingCheck ? `Bot 回覆：${repliesNeedingCheck} 則沒有確認送達或被拒絕，需要人工檢查。` : "Bot 回覆：正常。"]);
+  if (usageLine) sections.push([usageLine]);
+  return sections.map((lines) => lines.join("\n")).join("\n\n");
+}
+
+function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped }: {
+  events: Record<string, number>;
+  lastWrittenSeconds: number | null;
+  oldestWaitingSeconds: number | null;
+  attachmentsSkipped: number;
+}): string[] {
+  const n = (state: string) => events[state] ?? 0;
+  const total = Object.values(events).reduce((sum, count) => sum + count, 0);
+  const lines = ["收件匣", total
+    ? `已存入 ${n("done")}・處理中 ${n("pending") + n("uncertain")}・需要人工檢查 ${n("review") + n("blocked")}`
+    : "還沒有收到網址。"];
+  lines.push(lastWrittenSeconds === null ? "最後寫入：還沒有" : `最後寫入：${formatElapsed(lastWrittenSeconds)}前`);
+  if (oldestWaitingSeconds !== null) lines.push(`最早一則等待中的分享：已等 ${formatElapsed(oldestWaitingSeconds)}`);
+  if (attachmentsSkipped) lines.push(`附件：${attachmentsSkipped} 個超過 5 MiB，沒有存進 Notion`);
+  return lines;
+}
+
+function classifySection(classify: ClassifyStatus, backfill: BackfillStatus | null): string[] {
+  const c = (state: string) => classify[state] ?? 0;
+  const lines = ["自動分類", `已分類 ${c("done")}・等待中 ${c("pending")}・失敗 ${c("blocked")}・人工略過 ${c("skipped")}`,
+    `本月費用：約 US$${classify.spendUsd.toFixed(2)}（上限 US$${classify.budgetUsd.toFixed(2)}）`];
+  if (backfill) lines.push(...backfillLines(backfill));
+  return lines;
+}
+
+/** 補讀（/backfill）這次的進度；backfillProgress 的結果。 */
+function backfillLines({ listing, total = 0, remaining = 0, written = 0, skipped = 0, blocked = 0 }: BackfillStatus): string[] {
+  if (listing) return [`補讀：正在找待整理的頁面（已找到 ${total} 頁）`];
+  if (!total) return [];
+  return [`補讀：${progressBar(total - remaining, total)}`, `　已補 ${written}・略過 ${skipped}・失敗 ${blocked}`];
+}
+
+/** 卡片匯出到 R2 的狀態。只列設定名稱，不列值。 */
+function vaultSection(v: VaultStatus, now: number | null): string[] {
+  if (!v.ready) return ["匯出到 Obsidian", `還沒設定好（缺 ${(v.missing ?? []).join("、") || "Notion 權杖"}）`];
+  const lines = ["匯出到 Obsidian",
+    `已匯出 ${v.cards} 張・處理中 ${v.pending}・只在 Notion 的圖片 ${v.degraded}・失敗 ${v.failed}`,
+    v.lastScanAt && now ? `上次掃描：${formatElapsed(now - v.lastScanAt)}前` : "上次掃描：還沒掃描過"];
+  if (v.deleteBlocked) lines.push(blockedText(v.deleteBlocked));
+  // R2 用量的數字搬到 /usage（2026-11-30）；暫停匯出時這裡仍寫原因。
+  if (v.usage?.paused) lines.push(r2PausedLine(v.usage.paused));
+  return lines;
+}
+
+/**
+ * 文字進度條：「██████░░░░ 6/10（60%）」。total 為 0 時算完成。
+ * Telegram 回覆用；格子固定 10 格，手機上一行放得下。
+ */
+export function progressBar(done: number, total: number, width = 10): string {
+  const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 1;
+  return `${barCells(ratio, width)} ${done}/${total}（${Math.floor(ratio * 100)}%）`;
+}
+
+/** 進度條的格子（ratio 介於 0 到 1）：fill 為已完成的格子，round 決定不整除時進位或捨去。 */
+export function barCells(ratio: number, width: number,
+  { fill = "█", round = Math.round }: { fill?: string; round?: (value: number) => number } = {}): string {
+  const filled = round(ratio * width);
+  return `${fill.repeat(filled)}${"░".repeat(width - filled)}`;
+}
+
+/**
+ * /backfill 回覆的進度文字（同一則訊息持續編輯）。
+ * total：這次補讀的頁數；remaining：還沒處理完的頁數（交給一般分類、還在等分類的也算）
+ */
+export function backfillProgressText({ listing, total, remaining, written, skipped, blocked }: {
+  listing: boolean; total: number; remaining: number; written: number; skipped: number; blocked: number;
+}): string {
+  if (listing) return `補讀：正在找收件匣裡待整理的頁面…\n已找到 ${total} 頁`;
+  if (!total) return "補讀完成：收件匣沒有待整理的頁面。";
+  const lines = [remaining ? "補讀中：一頁一頁重新讀取並分類" : "補讀完成", progressBar(total - remaining, total),
+    `已補 ${written}・略過 ${skipped}・失敗 ${blocked}`];
+  if (remaining) lines.push("完成前會持續更新這則訊息。");
+  else if (blocked) lines.push("失敗的頁面可以傳 /retry 重新排入。");
+  return lines.join("\n");
+}
+
+/**
+ * /export 回覆的進度文字（同一則訊息持續編輯）。
+ * done：這次匯出完成的卡片數；extra：開始時的附加說明（重試的圖片、刪除保護）
+ * lastExport：最近一次有匯出東西的時間（已換成本地時間「MM/DD HH:mm」）與數量；這次沒東西要更新時用來說明（#86）。
+ */
+export function exportProgressText({ scanned, done = 0, pendingCards = 0, pendingImages = 0, failed = 0, paused = null,
+  timedOut = false, extra = "", lastExport = null, stalled = null }: {
+  scanned: boolean; done?: number; pendingCards?: number; pendingImages?: number; failed?: number;
+  paused?: string | null; timedOut?: boolean; extra?: string;
+  lastExport?: { at: string; cards: number; images: number } | null;
+  stalled?: "usage" | "failing" | null;
+}): string {
+  const lines: string[] = [];
+  if (stalled) {
+    // 熔斷或一直失敗：匯出暫時不會前進，說明原因後收尾（#93）。開始時已說明熔斷的就不重複。
+    if (scanned && (done || pendingCards)) lines.push("匯出到 Obsidian 暫停", progressBar(done, done + pendingCards));
+    if (stalled === "failing") lines.push("匯出暫時失敗，會在背景自動重試；可以傳 /status 查看。");
+    else if (!extra.includes("用量緊急模式")) lines.push("用量緊急模式中：匯出暫停，每日額度重置後自動恢復（傳 /usage 查看）。");
+  } else if (!scanned) {
+    lines.push("匯出到 Obsidian：正在掃描卡片資料庫…");
+  } else {
+    const busy = pendingCards || pendingImages;
+    // 沒東西要更新：不顯示 0/0 的進度條（看起來像沒做事），改說明上次匯出的時間（#86）。
+    if (busy || done) lines.push(busy ? "匯出到 Obsidian 中" : "匯出完成", progressBar(done, done + pendingCards));
+    if (pendingImages) lines.push(`圖片：還有 ${pendingImages} 張處理中`);
+    // 沒有匯出任何卡片、只有失敗的：不說「都已經是最新的」，避免和失敗張數互相矛盾（#93）。
+    if (failed) lines.push(!busy && !done ? `匯出沒有完成：失敗 ${failed} 張卡片，可以再傳 /export 重試。`
+      : `失敗 ${failed} 張卡片，可以再傳 /export 重試。`);
+    if (!busy && done) lines.push("Obsidian 開著時 Remotely Save 會同步下來。");
+    else if (!busy && !failed) lines.push(noChangesText(lastExport));
+  }
+  if (paused) lines.push(r2PausedLine(paused));
+  if (timedOut) lines.push("超過 30 分鐘還沒完成，之後在背景繼續；可以傳 /status 查看。");
+  if (extra) lines.push(extra);
+  return lines.join("\n");
+}
+
+function noChangesText(last: { at: string; cards: number; images: number } | null): string {
+  if (!last) return "匯出完成：卡片都已經是最新的，這次沒有需要更新的檔案。";
+  const images = last.images ? `、${last.images} 張圖片` : "";
+  return `匯出完成：卡片都已經是最新的。上次匯出是 ${last.at}，匯出了 ${last.cards} 張卡片${images}；這次沒有需要更新的檔案。`;
+}
+
+/**
+ * 刪除保護擋下時的說明。button：/export 的回覆下方有「確認刪除」按鈕（#117）；/status 沒有按鈕，改說怎麼確認。
+ */
+const blockedText = (n: number, button = false): string => `有 ${n} 張卡片從 Notion 卡片資料庫消失，為了安全先沒有從 Obsidian 刪除。` +
+  `如果是妳刪的，${button ? `${EXPORT_CONFIRM_HINT}（或傳「/export confirm-delete」）` : "傳 /export 後按「確認刪除」（或傳「/export confirm-delete」）"}；`
+  + "如果不是，請檢查 Notion Integration 是否還連著卡片資料庫。";
+
+/** /export 的回覆文字。只列設定名稱，不列值。 */
+export function exportText({ ready, missing = [], retriedImages = 0, deleteBlocked = 0, deleteConfirmed = 0 }: {
+  ready: boolean; missing?: string[]; retriedImages?: number; deleteBlocked?: number; deleteConfirmed?: number;
+}): string {
+  if (!ready) {
+    return `卡片匯出還沒設定好（缺 ${missing.join("、") || "Notion 權杖"}），這次沒有匯出。設定方式見執行手冊「整理收件匣」。`;
+  }
+  const extra = exportExtra({ retriedImages, deleteBlocked, deleteConfirmed });
+  return ["已開始把卡片匯出到 Obsidian，通常 1～2 分鐘內完成；Obsidian 開著時 Remotely Save 會同步下來。", extra]
+    .filter(Boolean).join("\n");
+}
+
+/** /export 開始時的附加說明：重試的圖片與刪除保護。沒有時為空字串。 */
+export function exportExtra({ retriedImages = 0, deleteBlocked = 0, deleteConfirmed = 0, usageBreak = false, resumeAt = "" }: {
+  retriedImages?: number; deleteBlocked?: number; deleteConfirmed?: number; usageBreak?: boolean;
+  /** 熔斷解除的時間說明（例如「12/01 08:00（UTC+8）」）。 */
+  resumeAt?: string;
+}): string {
+  const lines: string[] = [];
+  if (usageBreak) lines.push(`用量緊急模式中：匯出暫停，${resumeAt || "每日額度重置後"} 自動恢復（傳 /usage 查看）。`);
+  if (retriedImages) lines.push(`另外重試 ${retriedImages} 張只在 Notion 的圖片。`);
+  if (deleteConfirmed) lines.push(`已確認：會從 Obsidian 刪除 ${deleteConfirmed} 張已不在 Notion 的卡片。`);
+  else if (deleteBlocked) lines.push(blockedText(deleteBlocked, true));
+  return lines.join("\n");
+}

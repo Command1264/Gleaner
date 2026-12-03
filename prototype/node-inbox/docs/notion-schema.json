@@ -1,0 +1,21 @@
+{
+  "description": "Schema reference only; not a complete create request. No target or credentials included.",
+  "notion_version": "2026-03-11",
+  "suggested_database_title": "Telegram 素材收件匣（測試）",
+  "properties": {
+    "Name": { "title": {} },
+    "URL": { "url": {} },
+    "OriginalURL": { "rich_text": {} },
+    "Key": { "rich_text": {} },
+    "ReceivedAt": { "date": {} },
+    "Status": { "select": { "options": [{ "name": "待整理", "color": "yellow" }] } }
+  },
+  "connection_capabilities": {
+    "read_content": true,
+    "insert_content": true,
+    "update_content": false,
+    "user_information": "none",
+    "comments": false,
+    "agents": false
+  }
+}

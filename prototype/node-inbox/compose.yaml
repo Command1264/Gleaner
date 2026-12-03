@@ -1,0 +1,18 @@
+# 尚未啟動或驗證 Docker；僅提供之後授權部署用的設定。
+services:
+  inbox:
+    build: .
+    env_file: .env
+    environment:
+      DB_PATH: /app/data/inbox.sqlite
+    volumes:
+      - ./data:/app/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    restart: "no"
+    stop_grace_period: 60s
+    mem_limit: 256m
+    cpus: 0.5
+    # 無 ports；程式只向 Telegram 與 Notion 發起 HTTPS 連線。

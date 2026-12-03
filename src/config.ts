@@ -1,0 +1,66 @@
+// Worker 需要的設定名稱。名稱與 .env.example 一致；值只來自 Cloudflare secret 或本機啟動腳本。
+export const REQUIRED_VARS = Object.freeze([
+  "TELEGRAM_BOT_TOKEN",
+  "TELEGRAM_ALLOWED_USER_ID",
+  "TELEGRAM_WEBHOOK_SECRET",
+  "NOTION_TOKEN",
+  "NOTION_DATA_SOURCE_ID",
+] as const);
+
+/** 只在本機驗收模式使用的變數（部署的 Worker 沒有；不在 wrangler 產生的 Env 裡）。 */
+export interface AcceptanceVars {
+  GLEANER_ACCEPTANCE?: string;
+  GLEANER_DEV_ROUTES?: string;
+  GLEANER_ACCEPTANCE_DATA_SOURCE_ID?: string;
+  /** 驗收時自動整理寫入的卡片資料庫（測試卡片）；沒設時驗收模式不自動整理，絕不寫正式卡片資料庫。 */
+  GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID?: string;
+}
+
+/**
+ * 自動整理（階段 (e) 第 4 步，ADR 0005）是否開啟。預設關閉：GLEANER_AUTO_ORGANIZE 是 "1" 才開。
+ * 關掉就回到「分類後留在收件匣、由 Claude Code 整理」的行為（回退方式之一）。
+ */
+export function autoOrganizeEnabled(env: { GLEANER_AUTO_ORGANIZE?: string } | null | undefined): boolean {
+  return env?.GLEANER_AUTO_ORGANIZE === "1";
+}
+
+/** 允許的 Telegram 使用者 ID；私人聊天的 chat ID 與它相同。格式不對時回 null。 */
+export function ownerId(env: Partial<Env> | null | undefined): number | null {
+  const raw = env?.TELEGRAM_ALLOWED_USER_ID;
+  if (typeof raw !== "string" || !/^[1-9][0-9]{0,15}$/u.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
+// 本機驗收模式（只由 scripts/dev.ps1 -Acceptance 開啟；部署的 Worker 沒有這些變數）：
+// 關掉 Telegram，寫入目標固定成指定的測試 data source，合成更新用下面兩個本機專用的假值。
+export const ACCEPTANCE_OWNER = "1000000001";
+export const ACCEPTANCE_WEBHOOK_SECRET = "gleaner-local-acceptance";
+const DATA_SOURCE_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/iu;
+
+/** 回傳程式實際使用的設定。驗收模式設定不完整時丟錯，不退回正式設定。 */
+export function runtimeEnv<T extends Partial<Env> & AcceptanceVars>(env: T): T {
+  if (env?.GLEANER_ACCEPTANCE !== "1") return env;
+  if (env.GLEANER_DEV_ROUTES !== "1" || !DATA_SOURCE_ID.test(env.GLEANER_ACCEPTANCE_DATA_SOURCE_ID ?? "")) {
+    throw new Error("acceptance_misconfigured");
+  }
+  return Object.assign({}, env, {
+    TELEGRAM_BOT_TOKEN: "",
+    TELEGRAM_ALLOWED_USER_ID: ACCEPTANCE_OWNER,
+    TELEGRAM_WEBHOOK_SECRET: ACCEPTANCE_WEBHOOK_SECRET,
+    NOTION_DATA_SOURCE_ID: env.GLEANER_ACCEPTANCE_DATA_SOURCE_ID,
+    GLEANER_CARDS_DATA_SOURCE_ID: DATA_SOURCE_ID.test(env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID ?? "")
+      ? env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID : "",
+  });
+}
+
+// 只回報每個變數「有沒有值」，絕不回傳或記錄值本身。
+export function configStatus(env: Partial<Env> | null | undefined): { present: Record<string, boolean>; missing: string[] } {
+  const present: Record<string, boolean> = {};
+  for (const name of REQUIRED_VARS) {
+    const value = env?.[name];
+    present[name] = typeof value === "string" && value.length > 0;
+  }
+  const missing = REQUIRED_VARS.filter((name) => !present[name]);
+  return { present, missing };
+}

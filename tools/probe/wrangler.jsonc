@@ -1,0 +1,11 @@
+{
+  // 階段 (c) 一次性實測 Worker（tools/probe/README.md）。部署與刪除需要使用者同意。
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "gleaner-probe",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "ai": { "binding": "AI", "remote": true },
+  "media": { "binding": "MEDIA", "remote": true },
+  "rules": [{ "type": "Data", "globs": ["**/*.mp4"], "fallthrough": false }]
+}

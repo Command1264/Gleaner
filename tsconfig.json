@@ -1,0 +1,23 @@
+{
+  // 型別檢查設定（issue #54）。不產生輸出：打包由 Wrangler（esbuild）、測試由 Vitest 負責，tsc 只做檢查。
+  // import 路徑寫實際的副檔名（.ts）：tools/organize 用 Node 24 直接執行 TypeScript（只去掉型別），Node 不會把 .js 對應到 .ts。
+  // 因此也只能用可以直接去掉的語法（erasableSyntaxOnly：不用 enum、namespace、建構子參數屬性）。
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024", "ESNext.Disposable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    // Workers 執行環境與 binding 的型別來自 worker-configuration.d.ts（npm run types 產生）；不載入 Node 的全域型別。
+    "types": ["@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["worker-configuration.d.ts", "src/**/*", "test/**/*", "tools/**/*"]
+}

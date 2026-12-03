@@ -1,0 +1,419 @@
+// 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
+// issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
+import { DurableObject } from "cloudflare:workers";
+import type { ParsedShare } from "./core/message.ts";
+import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
+import { fixtureFiles } from "./dev-fixtures.ts";
+import { Alerts } from "./inbox/alerts.ts";
+import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
+import { Classify } from "./inbox/classify.ts";
+import { Organize } from "./inbox/organize.ts";
+import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
+import type { CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
+  from "./inbox/host.ts";
+import { LANE_COUNT, type LaneClient, Lanes } from "./inbox/lanes.ts";
+import { Domains, FORCE_BLOCK_PREFIX, UNALLOW_PREFIX, UNBLOCK_PREFIX } from "./inbox/domains.ts";
+import { parseCommandPress } from "./core/command-buttons.ts";
+import { COMMAND_KINDS, Intake, type IngestResult } from "./inbox/ingest.ts";
+import { Reading } from "./inbox/reading.ts";
+import { Services } from "./inbox/services.ts";
+import { type ExaOutcome, fetchExa } from "./platforms/exa.ts";
+import { type AnnounceResult, Releases, type VersionInfo } from "./inbox/releases.ts";
+import { CHANGELOG } from "./release-notes.ts";
+import { REPLIES_PER_RUN, Replies } from "./inbox/replies.ts";
+import { Schedule } from "./inbox/schedule.ts";
+import { MetaStore } from "./inbox/store.ts";
+import { EVENTS_PER_RUN, Writer } from "./inbox/writer.ts";
+import { migrate } from "./inbox-schema.ts";
+import { cardWriterFromEnv, classifierFromEnv } from "./llm.ts";
+import { ORGANIZE_SCHEMA } from "./core/organize.ts";
+import { NotionCards } from "./notion-cards.ts";
+import { vaultClient } from "./vault-client.ts";
+import { log } from "./log.ts";
+import { downloadLinkVideo, fetchMeta } from "./metadata.ts";
+import { Notion } from "./notion.ts";
+import { readerFromEnv } from "./reader.ts";
+import { Telegram } from "./telegram.ts";
+import { UsageMeter } from "./usage-meter.ts";
+import { timeZoneFromEnv } from "./core/time.ts";
+import { INGEST_COMMITTED } from "./quota-fallback.ts";
+
+// 測試與其他檔案從這裡 import 的常數與函式（拆分前都定義在這個檔案）。
+export { ALERT_INTERVAL_SECONDS } from "./inbox/alerts.ts";
+export { BACKFILL_STALL_SECONDS } from "./inbox/backfill.ts";
+export { CLASSIFY_MAX_ATTEMPTS } from "./inbox/classify.ts";
+export { MONTHLY_BUDGET_USD, budgetFromEnv } from "./inbox/governor.ts";
+export { BATCH_MAX_MESSAGES, BATCH_MAX_SECONDS, BATCH_WINDOW_SECONDS, DATA_RETENTION_SECONDS, REPLY_GRACE_SECONDS,
+  UPDATE_RETENTION_SECONDS } from "./inbox/ingest.ts";
+export { READ_ATTEMPTS } from "./inbox/reading.ts";
+export { EXPORT_PROGRESS_SECONDS, PROGRESS_EDIT_SECONDS, REPLIES_PER_RUN } from "./inbox/replies.ts";
+export { MAX_ATTEMPTS } from "./inbox/store.ts";
+export { EVENTS_PER_RUN, NOTION_DOWN_RECHECK_SECONDS, TELEGRAM_FILE_ATTEMPTS, UPLOAD_REUSE_SECONDS } from "./inbox/writer.ts";
+
+/** 本機驗收才有的設定（scripts/dev.ps1 -Acceptance 以 --var 傳入；部署的 Worker 沒有）。 */
+type InboxEnv = Env & AcceptanceVars;
+
+/** alarm 失敗時記進 log 的狀態：錯誤代碼或類型名稱。 */
+function errorState(error: unknown): string {
+  const fields = error !== null && typeof error === "object" ? error : {};
+  const code = "code" in fields ? fields.code : undefined;
+  const name = "name" in fields ? fields.name : undefined;
+  return String(code ?? name ?? "error").slice(0, 60);
+}
+
+export class InboxDO extends DurableObject<InboxEnv> {
+  readonly storage: DurableObjectStorage;
+  readonly meter: Meter;
+  sql: SqlExec;
+  clock: () => number;
+  timeZone: string;
+  notion: NotionClient;
+  telegram: TelegramClient;
+  owner: number | null;
+  classifier: Classifier | null;
+  budgetUsd: number;
+  budgetResetDay: number;
+  /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
+  immediateWrite = true;
+  reader: Reader | null;
+  fetchMeta: (url: string) => Promise<LinkMeta | null>;
+  exa: ((url: string) => Promise<ExaOutcome>) | null;
+  downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
+  files: FileSource;
+  vault: VaultClient | null;
+  cardWriter: CardWriterClient | null;
+  cards: CardsClient | null;
+  /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
+  laneClients: LaneClient[] | null;
+  readonly inboxId: string;
+  /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
+  replying: Promise<void> | null = null;
+
+  // 各模組在呼叫時才讀上面的欄位，測試可以在建構之後換掉 notion、telegram、clock 等。
+  readonly store = new MetaStore(this);
+  readonly intake = new Intake(this);
+  readonly writer = new Writer(this);
+  readonly reading = new Reading(this);
+  readonly classify = new Classify(this);
+  readonly organize = new Organize(this);
+  readonly backfill = new Backfill(this);
+  readonly replies = new Replies(this);
+  readonly governor = new Governor(this);
+  readonly alerts = new Alerts(this);
+  readonly schedule = new Schedule(this);
+  readonly lanes = new Lanes(this);
+  readonly domains = new Domains(this);
+  readonly services = new Services(this);
+  readonly releases = new Releases(this);
+
+  constructor(ctx: DurableObjectState, rawEnv: InboxEnv) {
+    super(ctx, rawEnv);
+    const env: InboxEnv = runtimeEnv(rawEnv);
+    this.storage = ctx.storage;
+    // 用量計量：包住 SQL，累加每次查詢的讀寫列數（架構第 3 節「用量與熔斷」）。
+    this.meter = new UsageMeter(ctx.storage.sql);
+    this.sql = this.meter.sql;
+    this.clock = () => Date.now() / 1000;
+    // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
+    this.timeZone = timeZoneFromEnv(env);
+    this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
+    const telegram = new Telegram(env.TELEGRAM_BOT_TOKEN);
+    this.telegram = telegram;
+    this.owner = ownerId(env);
+    // 自動分類（階段 (b)）：GLEANER_CLASSIFY=1 且 GLEANER_CLASSIFY_MODELS 裡有可用的模型才開啟；沒開時完全不排分類。
+    this.classifier = classifierFromEnv(env);
+    this.budgetUsd = budgetFromEnv(env);
+    this.budgetResetDay = budgetResetDayFromEnv(env);
+    // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
+    this.reader = readerFromEnv(env);
+    // YouTube 有 API key 時讀 Data API（階段 (c) 第 5 步），沒有時用 oEmbed。
+    this.fetchMeta = (url) => fetchMeta(url, { youtubeKey: env.YOUTUBE_API_KEY || "" });
+    // 讀不到的網站改向 Exa 拿內容（#140）：EXA_API_KEY 是選用的 secret，沒設定就照原本標「待人工補充」。
+    const exaKey = String((env as { EXA_API_KEY?: unknown }).EXA_API_KEY ?? "");
+    this.exa = exaKey ? (url) => fetchExa(url, exaKey) : null;
+    // 網址分享的影片（X 貼文、IG Reels）：只從平台自己的影片主機下載（platforms/video.ts 的 isVideoHost）。
+    this.downloadVideo = (url, maxBytes) => downloadLinkVideo(url, maxBytes);
+    // 附件來源：正式環境是 Telegram；本機驗收（Telegram 關掉）改用內建的測試檔。
+    this.files = env.GLEANER_ACCEPTANCE === "1" ? fixtureFiles() : telegram;
+    // 卡片匯出到 R2（ADR 0004）：/export 與 /status 用。
+    // 每個呼叫都有逾時（#53）：VaultDO 卡住時不讓這裡的 alarm 一直等。
+    this.vault = env.VAULT ? vaultClient(env.VAULT.get(env.VAULT.idFromName("vault"))) : null;
+    // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
+    this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
+    this.cards = this.cardWriter
+      ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone }) : null;
+    this.inboxId = ctx.id.toString();
+    const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
+    this.laneClients = env.LANE && laneCount
+      ? Array.from({ length: laneCount }, (_, i) => env.LANE.get(env.LANE.idFromName(`lane-${i}`))) : null;
+    migrate(ctx.storage);
+    this.recoverInterrupted();
+  }
+
+  /** 上一個實例在發送途中結束：首次發送可能已送達，轉 review、絕不補發；編輯可以安全重試。「其他」的通知同樣不補發（#93）。 */
+  recoverInterrupted(): void {
+    this.sql.exec(`UPDATE replies SET
+        state = CASE WHEN telegram_id IS NULL THEN 'review' ELSE 'pending' END,
+        reason = CASE WHEN telegram_id IS NULL THEN 'send_outcome_unknown' ELSE 'edit_interrupted' END
+      WHERE state = 'sending'`);
+    this.sql.exec("UPDATE organized SET notice_state = 'failed' WHERE notice_state = 'sending'");
+  }
+
+  /**
+   * 在單一交易內記錄 update_id、訊息、事件與回覆；回傳後資料已持久化（架構第 1 節 #1、#2、#6）。
+   * share 是 parseUpdate 的結果；null 代表只記 update_id、不保留內容。receivedAt 是 ISO 時間。
+   */
+  async ingest(updateId: number, share: ParsedShare | null, receivedAt: string): Promise<IngestResult> {
+    const started = Date.now();
+    // 每則 Telegram 更新：一次 Worker 請求（webhook）加一次 Durable Object 請求。
+    this.meter.add("worker_requests", 1);
+    const result = this.intake.record(updateId, share, receivedAt);
+    // 以下都在交易提交之後：出錯時標上「已存入」（quota-fallback.ts 的 INGEST_COMMITTED），webhook 就不會叫使用者重傳。
+    try {
+      // 重送的更新也排一次：上次交易已提交、但排 alarm 失敗時，靠 Telegram 重送補排（重算一次不會重複寫入）。
+      if (result.status !== "ignored") await this.schedule.scheduleAt(this.clock());
+      // 指令立刻回覆：alarm 可能正在等模型或轉逐字稿，Durable Object 在等待外部請求時照樣處理這裡（架構第 1 節 #6 不變：
+      // 回覆一樣先記 sending、結果不明不補發）。背景執行，不拖慢 webhook 的回應。
+      if (result.status === "accepted" && share && COMMAND_KINDS.has(share.kind)) {
+        this.replying = this.replies.replyNow();
+        this.ctx.waitUntil(this.replying);
+      } else if (this.immediateWrite && result.status === "accepted" && share) {
+        // 分享立刻寫進收件匣並回「已存入」，不等 alarm：alarm 可能正在等分類或整理的模型（#86 第二段）。
+        this.ctx.waitUntil(this.writeNow());
+      }
+      this.meter.request(Date.now() - started);
+      // 收件也立刻寫進 usage 表（一兩列 upsert）：沒有 alarm 或實例被回收時用量不會遺失（#45）。
+      this.meter.flush(this.clock());
+    } catch (error) {
+      throw new Error(`${INGEST_COMMITTED}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return result;
+  }
+
+  /** 收到分享時立刻寫入並送出回覆（背景執行）。失敗時留給 alarm 照常處理。 */
+  async writeNow(): Promise<void> {
+    try {
+      let slots = 0;
+      while (slots < EVENTS_PER_RUN) {
+        const used = await this.writer.locked();
+        if (!used) break;
+        slots += used;
+      }
+      if (!slots) return;
+      this.replies.refreshReplies();
+      await this.replies.flushReplies();
+    } catch (error) {
+      log("WARN", "write_now_failed", { state: errorState(error) });
+    } finally {
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 通道回呼（LaneDO 的 alarm）：分類並整理一個來源。每次回呼是獨立的一次執行，有自己的 subrequest 額度。 */
+  async runJob(key: string, lane: number): Promise<void> {
+    const started = Date.now();
+    try {
+      await this.lanes.run(key, lane);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.governor.recordModelUsage();
+      this.meter.flush(this.clock());
+    }
+  }
+
+  override async alarm(): Promise<void> {
+    const started = Date.now();
+    try {
+      // 剛收到的指令正在立刻回覆：先等它送完（只要幾秒），alarm 再接手其餘工作，順序才固定。
+      if (this.replying) await this.replying;
+      // 換月：本月花費與費用提醒歸零（查詢函式不再順便寫入，issue #53）。
+      this.governor.rolloverMonth();
+      // 用量熔斷（95%）：只收件與回覆，暫停補讀、分類、讀附件、進度條與匯出（依項目的組別）。
+      await this.governor.updateBreaks();
+      this.intake.pruneOldData();
+      let slots = 0;
+      while (slots < EVENTS_PER_RUN) {
+        const used = await this.writer.locked();
+        if (!used) break;
+        slots += used;
+      }
+      // 寫入確認後的回覆先送，不等分類（分類可能要等模型幾十秒，#41）。兩次送出共用每次 alarm 的回覆上限。
+      this.replies.refreshReplies();
+      let replyBudget = REPLIES_PER_RUN - (await this.replies.flushReplies());
+      // 補讀舊頁排在收件與分類之後：這次 alarm 沒寫事件、也沒有新分享等著分類時才做一頁（subrequest 上限）。
+      const classifyDue = this.classify.classifyDue(this.clock());
+      if (!this.governor.aiPaused() && this.lanes.enabled()) {
+        // 有通道（#86 第二段）：分類與整理交給通道同時做，alarm 只負責分派；補讀照舊在 alarm 裡一頁一頁做。
+        await this.lanes.dispatch();
+        if (!slots && !classifyDue) await this.backfill.backfillNext();
+      } else if (!this.governor.aiPaused()) {
+        await this.classify.classifyNext(slots > 0);
+        // 自動整理（ADR 0005）排在分類之後、由另一次 alarm 做：這次沒寫事件、也沒有分類要做時才整理一筆
+        // （每次 alarm 最多 50 個 subrequest）；整理過就不再補讀。
+        const organized = !slots && !classifyDue ? await this.organize.organizeNext() : false;
+        if (!slots && !classifyDue && !organized) await this.backfill.backfillNext();
+      }
+      this.replies.refreshReplies();
+      await this.replies.prepareStatus();
+      await this.replies.prepareExport();
+      if (!this.governor.paused("core")) await this.replies.refreshProgressReplies();
+      if (replyBudget > 0) replyBudget -= await this.replies.flushReplies({ limit: replyBudget });
+      await this.organize.retryNotices();
+      await this.alerts.alert();
+    } catch (error) {
+      // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。
+      log("ERROR", "alarm_failed", { state: errorState(error) });
+    } finally {
+      // 中途丟出例外（例如超過平台額度）也要記用量、排下一次 alarm，否則重試用完後 alarm 就消失（#43）。
+      this.meter.request(Date.now() - started);
+      this.governor.recordModelUsage();
+      try {
+        this.meter.flush(this.clock());
+        await this.alerts.usageNotices();
+        // 已解決的問題計數降到目前的值；alarm 中途出錯、沒跑到 alert() 時也要做（拆分前由 scheduleNext 順便寫入）。
+        this.alerts.forgetResolvedAlerts();
+      } catch (error) {
+        log("ERROR", "usage_flush_failed", { state: errorState(error) });
+      } finally {
+        await this.schedule.scheduleNext();
+      }
+    }
+  }
+
+  /**
+   * 使用者按下回覆下方的按鈕（webhook 已確認是擁有者）。自動整理的「復原」（undo:<整理紀錄 ID>），/block 清單的「移除」（unblock:<網域 ID>，#115），
+   * 以及指令回覆的按鈕（「指令:動作:訊息編號」，#117）。
+   * 復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
+   */
+  async pressButton(callbackId: string, data: string): Promise<void> {
+    // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
+    const command = parseCommandPress(data);
+    if (command) {
+      await this.answerButton(callbackId, this.replies.pressCommand(command));
+      await this.replies.replyNow();
+      await this.schedule.scheduleAt(this.clock());
+      this.meter.flush(this.clock());
+      return;
+    }
+    // /block 清單的「移除」（#115）：移出黑名單，清單訊息排入編輯。
+    if (data.startsWith(UNBLOCK_PREFIX)) {
+      // unblock:<ID>:<列入時間>；沒有列入時間的是 #136 之前送出的舊按鈕。
+      const parts = /^(\d{1,15})(?::(\d{1,15}))?$/u.exec(data.slice(UNBLOCK_PREFIX.length));
+      const removed = parts ? this.domains.unblockId(Number(parts[1]), parts[2] === undefined ? null : Number(parts[2])) : null;
+      await this.answerButton(callbackId, removed ? `已移除 ${removed}，之後分享會照常讀網頁。` : "這個網站已經不在清單裡了。");
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
+    // 白名單（#143）：清單上的「移出白名單」，以及白名單提示的「確定封鎖」。
+    if (data.startsWith(UNALLOW_PREFIX)) {
+      const host = data.slice(UNALLOW_PREFIX.length);
+      const removed = this.domains.unallowButton(host, this.clock());
+      await this.answerButton(callbackId, removed ? `已把 ${host} 移出白名單。` : `白名單裡已經沒有 ${host} 了。`);
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
+    if (data.startsWith(FORCE_BLOCK_PREFIX)) {
+      const host = data.slice(FORCE_BLOCK_PREFIX.length);
+      this.domains.forceBlock(host, this.clock());
+      await this.answerButton(callbackId, `已封鎖 ${host}：移出白名單並加入讀不到的網站。`);
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
+    const match = /^undo:(\d+)$/u.exec(data);
+    const id = match ? Number(match[1]) : null;
+    // 不用呼叫 Notion 就能回答的（已復原、過期、限流…）直接回答；要復原時先回「正在復原」，
+    // 不等 Notion 做完，按鈕才不會一直轉圈（#93）。結果顯示在回覆的編輯（「已復原」）。
+    const early = id === null ? "這個按鈕已經不能用了。" : this.organize.undoCheck(id);
+    await this.answerButton(callbackId, early ?? "正在復原…");
+    if (id !== null && early === null) {
+      try {
+        await this.organize.undo(id);
+      } catch (error) {
+        log("WARN", "organize_undo_failed", { state: errorState(error) });
+        // 按鈕已經回應過了：另發一則訊息告訴使用者（每一步都可以重做，再按一次即可）。
+        try {
+          if (this.owner) await this.telegram.notify(this.owner, "「復原」沒有完成，請稍後再按一次。");
+        } catch (notifyError) {
+          log("WARN", "undo_failed_notice_failed", { state: errorState(notifyError) });
+        }
+      }
+    }
+    await this.schedule.scheduleAt(this.clock());
+    this.meter.flush(this.clock());
+  }
+
+  private async answerButton(callbackId: string, text: string): Promise<void> {
+    try {
+      await this.telegram.answer?.(callbackId, text);
+    } catch (error) {
+      log("WARN", "button_answer_failed", { state: errorState(error) });
+    }
+  }
+
+  /** VaultDO 暫停匯出（R2 到 Gleaner 自訂上限）時呼叫；tag 是「月份:原因」。下一次 alarm 由 usageNotices 通知（#51）。 */
+  async reportVaultPause(tag: string): Promise<void> {
+    this.store.setMeta("vault_pause", String(tag));
+    await this.schedule.scheduleAt(this.clock());
+    this.meter.flush(this.clock());
+  }
+
+  /** VaultDO 在 /export 之後回報匯出進度（#86）：立刻更新進度回覆，不等下一次 alarm。 */
+  async reportExportProgress(): Promise<void> {
+    await this.replies.progressNow();
+    this.meter.flush(this.clock());
+  }
+
+  // 以下是測試與本機檢查直接呼叫的委派。
+  meta(key: string): number {
+    return this.store.meta(key);
+  }
+
+  /** 文字型的 meta（例如 Notion 的分頁 cursor）；沒有時為空字串。 */
+  metaText(key: string): string {
+    return this.store.metaText(key);
+  }
+
+  setMeta(key: string, value: string | number): void {
+    this.store.setMeta(key, value);
+  }
+
+  /** 這次補讀（/backfill 之後新增的列）的進度。 */
+  backfillProgress(): BackfillProgress {
+    return this.backfill.backfillProgress();
+  }
+
+  /** 補讀的一步：還在列出頁面時列一批，否則讀一頁。 */
+  backfillNext(): Promise<void> {
+    return this.backfill.backfillNext();
+  }
+
+  // 本機驗收用：列出事件、來源與回覆的狀態。只經由本機開發路由讀取，部署的 Worker 不開放。
+  async devSnapshot() {
+    const rows = (query: string) => this.sql.exec(query).toArray();
+    return {
+      events: rows("SELECT id, state, reason, attempts, attachment_state FROM events ORDER BY seq"),
+      sources: rows(`SELECT key, canonical, notion_page_id, prior_page_removed, classify_state, classify_reason,
+        organize_state, organize_reason, organize_attempts FROM sources ORDER BY rowid`),
+      organized: rows("SELECT source_key, card_page_id, inbox_page_id, action, card, added_blocks, notice_state FROM organized ORDER BY id"),
+      spend: { total: this.governor.monthSpend(), organize: this.governor.organizeSpend(), cache: this.governor.cacheStats() },
+      replies: rows("SELECT message_id, state, text FROM replies ORDER BY rowid"),
+      alarm: await this.storage.getAlarm(),
+    };
+  }
+
+  /**
+   * 部署腳本（/deployed，fromDeploy = true）或 Worker 的排程（每 15 分鐘）傳入目前的版本；
+   * 新版本或回退時靜音通知擁有者（#124）。只有部署腳本判斷回退（#137）。回傳做了什麼。
+   */
+  async announceVersion(version: VersionInfo, fromDeploy = false): Promise<AnnounceResult> {
+    return this.releases.announce(version, CHANGELOG, { fromDeploy });
+  }
+
+  // 本機開發用的健康檢查：寫入一筆再讀回，確認 SQLite 儲存可讀寫。
+  async ping(): Promise<{ sqlite: boolean; lastPing: string }> {
+    const now = new Date().toISOString();
+    this.store.setMeta("last_ping", now);
+    const row = this.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'last_ping'").one();
+    return { sqlite: row.value === now, lastPing: row.value };
+  }
+}

@@ -1,0 +1,282 @@
+// InboxDO 拆成模組（issue #53）：各模組只透過 InboxHost 取用 Durable Object 的欄位與其他模組。
+// 欄位一律在呼叫時才讀：測試會在建構之後換掉 notion、telegram、clock、classifier 等欄位。
+// 外部 client（Notion、Telegram、模型、讀附件、VaultDO）只描述這裡實際用到的部分，測試替身照這個形狀就能用。
+import type { LaneClient, Lanes } from "./lanes.ts";
+import type { Domains } from "./domains.ts";
+import type { ClassifyResult } from "../core/classify.ts";
+import type { VaultStatus } from "../core/status-text.ts";
+import type { ReadItem } from "../core/understand.ts";
+import type { R2Usage, UsageHistoryRow } from "../core/usage.ts";
+import type { CardImages } from "../core/card-blocks.ts";
+import type { Card } from "../core/cards.ts";
+import type { CardSummary } from "../core/organize.ts";
+import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
+import type { PageMeta, VideoRef } from "../metadata.ts";
+import type { PageFields } from "../notion.ts";
+import type { ReplyButton } from "../telegram.ts";
+import type { Alerts } from "./alerts.ts";
+import type { Services } from "./services.ts";
+import type { ExaOutcome } from "../platforms/exa.ts";
+import type { Backfill } from "./backfill.ts";
+import type { Classify } from "./classify.ts";
+import type { Governor } from "./governor.ts";
+import type { Intake } from "./ingest.ts";
+import type { Organize } from "./organize.ts";
+import type { Reading } from "./reading.ts";
+import type { Replies } from "./replies.ts";
+import type { Schedule } from "./schedule.ts";
+import type { MetaStore } from "./store.ts";
+import type { Writer } from "./writer.ts";
+
+export type { ClassifyResult, PageFields };
+
+/** Durable Object 的 SQL（經過用量計量包裝）；只用 exec。 */
+export type SqlExec = Pick<SqlStorage, "exec">;
+
+/** 用量計量（src/usage-meter.ts 的 UsageMeter）。 */
+export interface Meter {
+  sql: SqlExec;
+  add(metric: string, n: number): void;
+  request(wallMs: number): void;
+  flush(nowSeconds: number): void;
+  totals(nowSeconds: number): Record<string, number>;
+  history(from: string, to: string, nowSeconds: number): UsageHistoryRow[];
+}
+
+export interface NotionClient {
+  token: string;
+  source: string;
+  classificationSchema(): Promise<{ tags: string[]; missing: string[] }>;
+  pageFields(page: string): Promise<PageFields>;
+  inboxPages(cursor: string | null): Promise<{ ids: string[]; next: string | null }>;
+  writeClassification(page: string, fields: { result: ClassifyResult; scope: string; model: string; at: string;
+    finalUrl: string | null }): Promise<unknown>;
+  upload(file: { name: string; mime: string | null; bytes: Uint8Array }): Promise<string>;
+  find(key: string): Promise<string | null>;
+  probe(): Promise<unknown>;
+  pageState(page: string): Promise<string>;
+  hasEvent(page: string, eventId: string): Promise<boolean>;
+  hasToggle(page: string, marker: string): Promise<boolean>;
+  create(event: ReadyEvent, options: { priorPageRemoved: number }): Promise<string>;
+  appendBlocks(page: string, blocks: unknown[]): Promise<unknown>;
+  append(page: string, event: ReadyEvent): Promise<unknown>;
+  trashPage(page: string): Promise<void>;
+  restorePage(page: string): Promise<void>;
+  markNeedsInfo(page: string): Promise<void>;
+  markOptOut(page: string): Promise<void>;
+}
+
+/** 卡片資料庫（src/notion-cards.ts 的 NotionCards，自動整理用到的部分）。 */
+export interface CardsClient {
+  createCard(card: Card, images?: CardImages): Promise<string>;
+  findCardsByKey(key: string): Promise<string[]>;
+  verifyCard(id: string, card: Card, options?: { images?: number }): Promise<string[]>;
+  appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
+  touchCard(cardId: string, date: string): Promise<void>;
+  trashPage(page: string): Promise<void>;
+  summaries(): Promise<CardSummary[]>;
+  columns(): Promise<{ related: boolean; confidence: boolean }>;
+  deleteBlock(id: string): Promise<void>;
+}
+
+/** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
+export interface CardWriterClient {
+  name: string;
+  write(prompt: { system: string; shared?: string | null; page: string }): Promise<DraftOutput>;
+  shorten(title: string, max: number): Promise<DraftOutput>;
+}
+
+export interface TelegramClient {
+  token: string;
+  send(chat: number, text: string, replyTo: number, buttons?: ReplyButton[]): Promise<number>;
+  edit(chat: number, text: string, messageId: number, buttons?: ReplyButton[]): Promise<number>;
+  /** silent：靜音送出（Telegram 的 disable_notification，部署通知用，#124）。 */
+  notify(chat: number, text: string, options?: { silent?: boolean }): Promise<number>;
+  /** 回應按鈕（自動整理的「復原」）；沒有按鈕的測試替身可以不實作。 */
+  answer?(callbackId: string, text: string): Promise<void>;
+}
+
+/** 附件來源：正式環境是 Telegram，本機驗收是 dev-fixtures.ts 的測試檔。 */
+export interface FileSource {
+  getFile(fileId: string | null): Promise<{ path: string; size?: number | null }>;
+  download(path: string, maxBytes: number): Promise<Uint8Array>;
+}
+
+export interface ClassifierModel {
+  name: string;
+  paid?: boolean;
+  takeNeurons?(): number;
+}
+
+/** 分類模型（src/llm.ts 的 ModelRouter）。 */
+export interface Classifier {
+  name: string;
+  hasFree?: boolean;
+  models?: ClassifierModel[];
+  /** 付費模型的金鑰狀態：null 還沒呼叫過；0 正常；401／403 被拒。 */
+  authStatus?: number | null;
+  classify(prompt: ClassifyPrompt, options: { allowPaid: boolean }): Promise<{ raw: unknown; costUsd: number; name?: string; cache?: CacheUsage;
+    failedCaches?: CacheUsage[] }>;
+}
+
+/** 讀附件內容（src/reader.ts 的 MediaReader）。 */
+export interface Reader {
+  transcribeName: string;
+  visionName: string;
+  canExtractFrames: boolean;
+  framesPaused?: boolean;
+  /** 抽畫面熔斷中（有 Media binding）：要抽畫面的內容等額度重置（#58）。 */
+  mediaPaused?: boolean;
+  takeUsage?(): { neurons: number; media: number };
+  transcribe(bytes: Uint8Array): Promise<{ text: string; seconds: number | null }>;
+  frames(bytes: Uint8Array, seconds: number | null): Promise<Uint8Array[]>;
+  describe(images: Uint8Array[], mime?: string, fromVideo?: boolean): Promise<string>;
+}
+
+/** fetchMeta 的結果（測試替身可能回 null）。 */
+export type LinkMeta = PageMeta;
+/** 網址分享裡的影片（X 貼文、IG Reels）。 */
+export type LinkVideo = VideoRef;
+
+/** /export 進度（VaultDO.exportProgress）。 */
+export interface ExportProgress {
+  ready: boolean;
+  scanned: boolean;
+  done?: number;
+  pendingCards: number;
+  pendingImages: number;
+  failed?: number;
+  paused?: string | null;
+  /** 最近一次有匯出東西的時間（秒）與數量（#86）。 */
+  lastExport?: { at: number; cards: number; images: number } | null;
+  /** 匯出暫時不會前進：用量熔斷（usage）或一直失敗在退避重試（failing）（#93）。 */
+  stalled?: "usage" | "failing" | null;
+}
+
+/** /export 立即匯出的結果（VaultDO.exportNow）。 */
+export interface ExportResult {
+  ready: boolean;
+  missing?: string[];
+  retriedImages?: number;
+  deleteBlocked?: number;
+  deleteConfirmed?: number;
+  usageBreak?: boolean;
+  /** VaultDO 開始這次匯出的時間（秒，VaultDO 的時鐘）；進度從這個時間算（#86）。 */
+  startedAt?: number;
+}
+
+/** /status 與 /usage 用的卡片匯出計數（VaultDO.stats）。 */
+export type VaultStats = VaultStatus & { usage?: R2Usage | null };
+
+/** VaultDO 的 RPC（卡片匯出到 R2，ADR 0004）。 */
+export interface VaultClient {
+  exchangeUsage(totals: Record<string, number>): Promise<Record<string, number>>;
+  usageHistory(from: string, to: string): Promise<UsageHistoryRow[]>;
+  setUsageBreak(until: number): Promise<unknown>;
+  exportProgress(since: number): Promise<ExportProgress | null>;
+  exportNow(options: { confirmDelete: boolean }): Promise<ExportResult>;
+  stats(): Promise<VaultStats>;
+}
+
+/** READY_SQL 的一列：到期、輪得到的事件，連同訊息與來源。 */
+export type ReadyEvent = {
+  id: string;
+  seq: number;
+  state: string;
+  attempts: number;
+  source_key: string;
+  original_url: string;
+  attachment_kind: string | null;
+  file_id: string | null;
+  attachment_name: string | null;
+  attachment_mime: string | null;
+  attachment_size: number | null;
+  attachment_state: string | null;
+  upload_id: string | null;
+  uploaded_at: number;
+  media_elsewhere: string | null;
+  attachment_note: string | null;
+  raw_text: string;
+  received_at: string;
+  shared_at: string;
+  canonical: string;
+  notion_page_id: string | null;
+  prior_page_removed: number;
+  media: number;
+  album: number;
+};
+
+/** 要讀的附件或網址影片：事件（id）或補讀表的一頁（page_id），加上讀取結果的欄位。 */
+export interface ReadingItem extends ReadItem {
+  page_id?: string;
+  attachment_kind?: string | null;
+  attachment_mime?: string | null;
+  file_id?: string | null;
+  original_url?: string | null;
+  attachment_seconds?: number | null;
+  reading_written?: number | null;
+}
+
+/** 讀取的結果：存回事件或補讀表的欄位。 */
+export interface ReadResult {
+  understand_state: string;
+  transcript?: string | null;
+  transcript_seconds?: number | null;
+  visual?: string | null;
+  visual_images?: number;
+}
+
+/** 分類或補讀失敗時要寫回的狀態（Classify.failure）。 */
+export interface FailureOutcome {
+  state: "blocked" | "pending";
+  reason: string;
+  nextAt: number;
+  /** 這次不算一次嘗試（抽畫面熔斷，等額度重置，#58）：呼叫端把嘗試次數退回。 */
+  uncounted?: boolean;
+}
+
+/** 模組會用到的 InboxDO 欄位與其他模組。 */
+export interface InboxHost {
+  readonly storage: DurableObjectStorage;
+  readonly meter: Meter;
+  sql: SqlExec;
+  clock: () => number;
+  /** 使用者看得到的時間用這個時區（GLEANER_TIMEZONE，預設 Asia/Taipei）。 */
+  timeZone: string;
+  notion: NotionClient;
+  telegram: TelegramClient;
+  owner: number | null;
+  classifier: Classifier | null;
+  budgetUsd: number;
+  /** 每月 Claude 預算的換月日（1～28，#151）。 */
+  budgetResetDay: number;
+  reader: Reader | null;
+  fetchMeta: (url: string) => Promise<LinkMeta | null>;
+  downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
+  files: FileSource;
+  vault: VaultClient | null;
+  /** 自動整理（GLEANER_AUTO_ORGANIZE=1 才有）：寫卡片的模型與卡片資料庫。 */
+  cardWriter: CardWriterClient | null;
+  cards: CardsClient | null;
+  /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
+  laneClients: LaneClient[] | null;
+  /** 這個 InboxDO 的 ID（字串），通道回呼時用。 */
+  readonly inboxId: string;
+
+  readonly store: MetaStore;
+  readonly intake: Intake;
+  readonly writer: Writer;
+  readonly reading: Reading;
+  readonly classify: Classify;
+  readonly organize: Organize;
+  readonly backfill: Backfill;
+  readonly replies: Replies;
+  readonly governor: Governor;
+  readonly alerts: Alerts;
+  readonly schedule: Schedule;
+  readonly lanes: Lanes;
+  readonly domains: Domains;
+  readonly services: Services;
+  /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
+  exa: ((url: string) => Promise<ExaOutcome>) | null;
+}

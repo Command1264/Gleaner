@@ -1,0 +1,558 @@
+// 匯出到 R2（ADR 0004）：VaultDO 用假的 Notion 卡片資料庫、假的 R2 與真的 RClone Crypt 加密，在本機 workerd 執行。
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { ApiError } from "../src/http.ts";
+import { periodId, resetAt } from "../src/core/usage.ts";
+import { CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault-do.ts";
+import type { VaultDO } from "../src/vault-do.ts";
+import { MAX_BLOCK_CALLS, NotionCards } from "../src/notion-cards.ts";
+import { deriveVaultKey, passwordFromStdin, vaultCipher } from "../src/vault-crypt.ts";
+import { CATEGORY_DIR, categoryNotes } from "../src/core/cards.ts";
+import { parseFrontmatter } from "./frontmatter.ts";
+
+const t = (text: string) => ({ plain_text: text, annotations: {} });
+const props = (title: string, over: Record<string, unknown> = {}) => ({
+  Name: { title: [t(title)] },
+  分類: { select: { name: "生活與其他" } },
+  建議: { select: { name: "不適用" } },
+  標籤: { multi_select: [] },
+  來源網址: { rich_text: [t("https://example.com/a")] },
+  來源Key: { rich_text: [t(`key-${title}`)] },
+  建立日期: { date: { start: "2026-11-30" } },
+  更新日期: { date: { start: "2026-11-30" } },
+  連結狀態: { select: { name: "正常" } },
+  Obsidian路徑: { rich_text: [] },
+  ...over,
+});
+
+interface FakeBlock {
+  id: string;
+  type: string;
+  paragraph?: { rich_text: unknown[] };
+  image?: { type: string; file: { url: string } };
+  children: unknown[];
+}
+interface FakePage { id: string; edited: string; properties: Record<string, unknown>; blocks: FakeBlock[] }
+
+class FakeCards {
+  token = "fake";
+  pages = new Map<string, FakePage>();
+  calls = 0;
+  failPage = false;
+  add(id: string, title: string, { images = [], over = {} }: { images?: string[]; over?: Record<string, unknown> } = {}) {
+    this.pages.set(id, { id, edited: "2026-11-30T00:00:00.000Z", properties: props(title, over),
+      blocks: [{ id: `${id}-p`, type: "paragraph", paragraph: { rich_text: [t(`${title} 的摘要。`)] }, children: [] },
+        ...images.map((b) => ({ id: b, type: "image", image: { type: "file", file: { url: `https://files.example/${b}.png` } }, children: [] }))] });
+  }
+  edit(id: string, title: string) {
+    const p = this.pages.get(id)!;
+    p.properties = props(title);
+    p.blocks[0].paragraph!.rich_text = [t(`${title} 的摘要。`)];
+    p.edited = "2026-12-01T00:00:00.000Z";
+  }
+  async listCards() { this.calls++; return [...this.pages.values()].map((p) => ({ id: p.id, edited: p.edited })); }
+  async page(id: string) {
+    this.calls++;
+    if (this.failPage) throw new ApiError("remote_error", 500);
+    const p = this.pages.get(id);
+    return p ? { id, properties: p.properties, last_edited_time: p.edited, in_trash: false } : null;
+  }
+  async blocks(id: string) { this.calls++; return { blocks: this.pages.get(id)!.blocks, truncated: false }; }
+  async imageUrl(blockId: string) {
+    for (const p of this.pages.values()) {
+      const b = p.blocks.find((x) => x.id === blockId);
+      if (b) return b.image!.file.url;
+    }
+    return null;
+  }
+}
+
+class FakeBucket {
+  objects = new Map<string, Uint8Array>();
+  async put(key: string, bytes: ArrayBuffer | Uint8Array) { this.objects.set(key, new Uint8Array(bytes)); }
+  async delete(keys: string | string[]) { for (const k of ([] as string[]).concat(keys)) this.objects.delete(k); }
+}
+
+const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+const imageFetcher = (behavior: { crash?: (url: string) => boolean } = {}) => async (input: RequestInfo | URL) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (behavior.crash?.(url)) throw new Error("simulated_cpu_limit");
+  return new Response(PNG, { headers: { "content-type": "image/png" } });
+};
+
+let counter = 0;
+interface Ctx {
+  vault: VaultDO;
+  notion: FakeCards;
+  bucket: FakeBucket;
+  read: (base?: string) => Promise<Record<string, Uint8Array>>;
+  text: (bytes: Uint8Array) => string;
+  run: (max?: number) => Promise<number>;
+  alarmAt: () => Promise<number | null>;
+}
+async function setup<R = void>(fn: (ctx: Ctx) => Promise<R>): Promise<R> {
+  const key = await deriveVaultKey("test-password-not-real");
+  const stub = env.VAULT.get(env.VAULT.idFromName(`vault-test-${counter++}`));
+  return runInDurableObject(stub, async (vault, state) => {
+    const notion = new FakeCards();
+    const bucket = new FakeBucket();
+    Object.assign(vault, { missing: [], cipher: vaultCipher(key), base: "gleaner-test", bucket, notion, fetcher: imageFetcher(),
+      clock: () => 1800000000 });
+    vault.setMeta("notes_done", 1); // 分類筆記另外測
+    await vault.checkConfig();
+    vault.setMeta("scan_due", 0);
+    const cipher = vaultCipher(key)!;
+    const read = async (base = "gleaner-test") => {
+      const files: Record<string, Uint8Array> = {};
+      for (const [k, v] of bucket.objects) {
+        if (!k.startsWith(`${base}/`)) continue;
+        files[await cipher.decryptName(k.slice(base.length + 1))] = await cipher.decryptData(v);
+      }
+      return files;
+    };
+    const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+    const run = async (max = 50) => {
+      for (let i = 0; i < max; i++) if (!(await vault.step())) return i;
+      throw new Error("step loop did not finish");
+    };
+    const alarmAt = () => state.storage.getAlarm();
+    return fn({ vault, notion, bucket, read, text, run, alarmAt });
+  });
+}
+
+describe("vaultConfig", () => {
+  it("缺 bucket、卡片資料庫、vault 資料夾或金鑰就停用，不改用明文", () => {
+    expect(vaultConfig({}).missing).toEqual(["VAULT_BUCKET", "GLEANER_CARDS_DATA_SOURCE_ID", "GLEANER_VAULT_BASE", "GLEANER_VAULT_KEY"]);
+    expect(vaultConfig({ VAULT_BUCKET: {} as R2Bucket, GLEANER_CARDS_DATA_SOURCE_ID: "x", GLEANER_VAULT_BASE: "Gleaner",
+      GLEANER_VAULT_KEY: "not-a-key" }).missing).toEqual(["GLEANER_VAULT_KEY"]);
+  });
+});
+
+describe("VaultDO 自己判斷用量熔斷（#39）", () => {
+  it("InboxDO 閒置時，合計用量到 95% 也會停止匯出、排到重置時間", async () => {
+    await setup(async ({ vault, notion, bucket, alarmAt }) => {
+      notion.add("p1", "一");
+      await vault.scan();
+      const now = vault.clock();
+      // InboxDO 上次回報 450 萬列，這邊自己讀了 30 萬列：合計 96%。
+      vault.exchangeUsage({ do_rows_read: 4_500_000 });
+      vault.sql.exec(`INSERT INTO usage (period, metric, amount) VALUES (?, 'do_rows_read', 300000)
+        ON CONFLICT(period, metric) DO UPDATE SET amount = excluded.amount`, periodId("day", now));
+      await vault.alarm();
+      expect(bucket.objects.size).toBe(0);
+      expect(await alarmAt()).toBe(resetAt("day", now) * 1000);
+    });
+  });
+});
+
+describe("匯出暫停時的圖片（#48）", () => {
+  it("寫圖片時剛好到上限：圖片回到等待，不算失敗一次", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      notion.add("p1", "一", { images: ["b1"] });
+      await vault.scan();
+      await vault.step(); // 掃描
+      await vault.step(); // 卡片
+      vault.sql.exec("UPDATE vault_cards SET bytes = ? WHERE r2_key IS NOT NULL", 8_000_000_000 - 1); // 再寫任何東西就會超過儲存上限
+      vault.clock = () => 1800000000 + 601; // 已存大小每 10 分鐘重算一次：過了這段時間才讀得到上面改的值
+      await vault.step(); // 圖片：寫 R2 前發現會超過上限
+      expect(vault.sql.exec("SELECT state, attempts FROM vault_images WHERE block_id = 'b1'").one())
+        .toEqual({ state: "pending", attempts: 0 });
+      void run;
+    });
+  });
+});
+
+describe("VaultDO 讀取列數（#37）", () => {
+  // 一步匯出實際讀了幾列：結算進 usage 表之後，從表裡讀 do_rows_read 的差。
+  const usageRead = (vault: VaultDO): number => {
+    vault.meter.flush(vault.clock());
+    return vault.sql.exec("SELECT coalesce(sum(amount), 0) AS n FROM usage WHERE metric = 'do_rows_read'").one().n as number;
+  };
+  const rowsReadByOneStep = (total: number) => setup(async ({ vault, notion }) => {
+    for (let i = 0; i < total; i++) {
+      vault.sql.exec(`INSERT INTO vault_cards (page_id, path, r2_key, state, bytes) VALUES (?, ?, 'k', 'done', 100)`,
+        `old-${i}`, `Gleaner/卡片/舊卡片 ${i}.md`);
+      vault.sql.exec(`INSERT INTO vault_images (block_id, page_id, n, stem, file, r2_key, state, bytes)
+        VALUES (?, ?, 1, 's', 'f', 'k', 'done', 100)`, `img-${i}`, `old-${i}`);
+    }
+    notion.add("new", "新卡片");
+    vault.sql.exec("INSERT INTO vault_cards (page_id, path, state) VALUES ('new', 'pending:new', 'pending')");
+    vault.storedBytes(); // 已存大小的加總（要讀全部的列）每 10 分鐘才算一次，不算在這一步
+    const before = usageRead(vault);
+    await vault.step();
+    return usageRead(vault) - before;
+  });
+
+  it("卡片與圖片多一倍，匯出一步讀的列數不跟著增加", async () => {
+    const small = await rowsReadByOneStep(1000);
+    const large = await rowsReadByOneStep(2000);
+    expect(small).toBeGreaterThan(0);
+    expect(large).toBeLessThanOrEqual(small + 20);
+  });
+});
+
+describe("VaultDO 匯出", () => {
+  it("新卡片：加密寫進 R2，檔名與內容都解得開；frontmatter 來自 Notion 欄位", async () => {
+    await setup(async ({ vault, notion, read, text, run }) => {
+      notion.add("p1", "Von Miller 宣布加盟");
+      await vault.scan();
+      await run();
+      const files = await read();
+      const md = text(files["Gleaner/卡片/Von Miller 宣布加盟.md"]);
+      expect(parseFrontmatter(md)).toMatchObject({ 分類: "[[生活與其他]]", 來源Key: ["key-Von Miller 宣布加盟"], notion: "p1" });
+      expect(md).toContain("Von Miller 宣布加盟 的摘要。");
+      expect(vault.stats()).toMatchObject({ cards: 1, pending: 0, degraded: 0 });
+    });
+  });
+
+  it("改標題不改檔名；沒改過的卡片下次掃描不重寫", async () => {
+    await setup(async ({ vault, notion, bucket, read, text, run }) => {
+      notion.add("p1", "舊標題");
+      await vault.scan(); await run();
+      const before = notion.calls;
+      await vault.scan(); await run();
+      expect(notion.calls - before).toBe(1); // 只有列出卡片
+      notion.edit("p1", "新標題");
+      await vault.scan(); await run();
+      const files = await read();
+      expect(Object.keys(files)).toEqual(["Gleaner/卡片/舊標題.md"]);
+      expect(text(files["Gleaner/卡片/舊標題.md"])).toContain("新標題 的摘要。");
+      expect(bucket.objects.size).toBe(1);
+    });
+  });
+
+  it("用整理工具寫的 Obsidian路徑；同名卡片加日期", async () => {
+    await setup(async ({ vault, notion, read, run }) => {
+      notion.add("p1", "同名", { over: { Obsidian路徑: { rich_text: [t("Gleaner/卡片/指定路徑")] } } });
+      notion.add("p2", "同名");
+      notion.add("p3", "同名");
+      await vault.scan(); await run();
+      expect(Object.keys(await read()).sort()).toEqual(
+        ["Gleaner/卡片/同名 2026-11-30.md", "Gleaner/卡片/同名.md", "Gleaner/卡片/指定路徑.md"]);
+    });
+  });
+
+  it("卡片進垃圾桶（不在列表裡）就刪除 R2 上的卡片與圖片", async () => {
+    await setup(async ({ vault, notion, bucket, run }) => {
+      notion.add("p1", "要刪的", { images: ["img1"] });
+      notion.add("p2", "留下的");
+      await vault.scan(); await run();
+      expect(bucket.objects.size).toBe(3);
+      notion.pages.delete("p1");
+      await vault.scan(); await run();
+      expect(bucket.objects.size).toBe(1);
+      expect(vault.stats().cards).toBe(1);
+    });
+  });
+
+  it("圖片：加密寫進附件資料夾，卡片嵌入圖片", async () => {
+    await setup(async ({ vault, notion, read, text, run }) => {
+      notion.add("p1", "有圖", { images: ["img1"] });
+      await vault.scan(); await run();
+      const files = await read();
+      expect([...files["Gleaner/附件/有圖-1.png"]]).toEqual([...PNG]);
+      expect(text(files["Gleaner/卡片/有圖.md"])).toContain("![[Gleaner/附件/有圖-1.png]]");
+    });
+  });
+
+  it("圖片處理到一半被中止（CPU 超限）：算失敗，3 次後降級成只在 Notion；隔天重試，/export 立即重試並補齊", async () => {
+    await setup(async ({ vault, notion, read, text, run }) => {
+      notion.add("p1", "大圖", { images: ["big"] });
+      await vault.scan();
+      // 模擬 Cloudflare 在加密途中中止：狀態停在 working，接著的執行才發現。
+      vault.fetcher = async () => { throw new Error("unreachable"); };
+      const realPut = vault.put.bind(vault);
+      vault.put = async (path, bytes) => {
+        if (path.includes("附件")) throw Object.assign(new Error("killed"), { killed: true });
+        return realPut(path, bytes);
+      };
+      vault.fetcher = imageFetcher();
+      for (let i = 0; i < 20; i++) {
+        try {
+          if (!(await vault.step())) break;
+        } catch (error) {
+          if (!(error as { killed?: boolean }).killed) throw error; // 被「中止」的那次執行：狀態留在 working
+        }
+      }
+      const row = vault.sql.exec("SELECT state, attempts FROM vault_images WHERE block_id = 'big'").one();
+      expect(row).toEqual({ state: "degraded", attempts: IMAGE_MAX_ATTEMPTS });
+      expect(text((await read())["Gleaner/卡片/大圖.md"])).toContain("（這張圖只在 Notion 卡片頁）");
+      expect(vault.stats().degraded).toBe(1);
+
+      // 升級 Workers Paid 之後：/export 立即重試，成功就補上圖片並重寫卡片。
+      vault.put = realPut;
+      const result = await vault.exportNow();
+      expect(result.retriedImages).toBe(1);
+      await run();
+      const files = await read();
+      expect(files["Gleaner/附件/大圖-1.png"]).toBeDefined();
+      expect(text(files["Gleaner/卡片/大圖.md"])).toContain("![[Gleaner/附件/大圖-1.png]]");
+      expect(vault.stats().degraded).toBe(0);
+    });
+  });
+
+  it("降級超過一天的圖片，下次掃描自動重試一次", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      notion.add("p1", "圖", { images: ["img"] });
+      await vault.scan(); await run();
+      vault.sql.exec("UPDATE vault_images SET state = 'degraded', attempts = 3, last_at = ?", vault.clock() - 2 * 86400);
+      await vault.scan(); await run();
+      expect(vault.sql.exec("SELECT state FROM vault_images").one().state).toBe("done");
+    });
+  });
+
+  it("卡片上的圖片被拿掉時，刪掉 R2 上的那張圖", async () => {
+    await setup(async ({ vault, notion, bucket, run }) => {
+      notion.add("p1", "圖", { images: ["a", "b"] });
+      await vault.scan(); await run();
+      expect(bucket.objects.size).toBe(3);
+      const page = notion.pages.get("p1")!;
+      page.blocks = page.blocks.filter((b) => b.id !== "b");
+      page.edited = "2026-12-01T00:00:00.000Z";
+      await vault.scan(); await run();
+      expect(bucket.objects.size).toBe(2);
+    });
+  });
+
+  it("Notion 讀取失敗時退避重試，不寫半張卡片；欄位不完整的卡片先不匯出", async () => {
+    await setup(async ({ vault, notion, bucket }) => {
+      notion.add("p1", "壞");
+      notion.add("p2", "沒分類", { over: { 分類: { select: null } } });
+      await vault.scan();
+      notion.failPage = true;
+      await vault.step(); // 掃描
+      await expect(vault.step()).rejects.toThrow();
+      expect(bucket.objects.size).toBe(0);
+      expect(vault.sql.exec("SELECT attempts FROM vault_cards WHERE page_id = 'p1'").one().attempts).toBe(1);
+      notion.failPage = false;
+      vault.sql.exec("UPDATE vault_cards SET next_at = 0");
+      while (await vault.step()) vault.sql.exec("UPDATE vault_cards SET next_at = 0");
+      expect(vault.sql.exec("SELECT state FROM vault_cards WHERE page_id = 'p2'").one().state).toBe("incomplete");
+      expect(bucket.objects.size).toBe(1);
+    });
+  });
+
+  it("分類筆記第一次匯出時建立，之後不重寫", async () => {
+    await setup(async ({ vault, read, run }) => {
+      vault.setMeta("notes_done", 0);
+      await run(100);
+      const files = await read();
+      expect(Object.keys(files).filter((k) => k.startsWith(`${CATEGORY_DIR}/`)).length).toBe(categoryNotes().length);
+      await vault.scan(); await run();
+      expect(Object.keys(await read()).length).toBe(categoryNotes().length);
+    });
+  });
+});
+
+describe("審查回饋（2026-11-30）", () => {
+  it("出錯時指數退避，不每秒重試；成功後歸零", async () => {
+    await setup(async ({ vault, notion, alarmAt }) => {
+      const real = notion.listCards.bind(notion);
+      notion.listCards = async () => { throw new ApiError("remote_error", 503); };
+      vault.setMeta("scan_due", 1);
+      const before = vault.clock();
+      await vault.alarm();
+      const first = (await alarmAt())! / 1000 - before;
+      await vault.alarm();
+      const second = (await alarmAt())! / 1000 - before;
+      expect(first).toBeGreaterThanOrEqual(4);
+      expect(second).toBeGreaterThan(first);
+      expect(vault.meta("fail_count")).toBe("2");
+      notion.listCards = real;
+      await vault.alarm();
+      expect(vault.meta("fail_count")).toBe("0");
+    });
+  });
+
+  it("Notion 要求等待（429 Retry-After）時至少等那麼久", async () => {
+    await setup(async ({ vault, notion, alarmAt }) => {
+      notion.listCards = async () => { throw new ApiError("remote_error", 429, 120); };
+      vault.setMeta("scan_due", 1);
+      const before = vault.clock();
+      await vault.alarm();
+      expect((await alarmAt())! / 1000 - before).toBeGreaterThanOrEqual(119);
+    });
+  });
+
+  it("換 vault 資料夾（或金鑰、卡片資料庫）時全部重新匯出到新位置", async () => {
+    await setup(async ({ vault, notion, read, run }) => {
+      notion.add("p1", "卡片", { images: ["img"] });
+      vault.setMeta("notes_done", 0);
+      await vault.scan(); await run(100);
+      vault.base = "Gleaner";
+      vault.fingerprintSource = "Gleaner|x|key";
+      await vault.checkConfig();
+      await run(100);
+      const files = await read("Gleaner");
+      expect(files["Gleaner/卡片/卡片.md"]).toBeDefined();
+      expect(files["Gleaner/附件/卡片-1.png"]).toBeDefined();
+      expect(Object.keys(files).filter((k) => k.startsWith(`${CATEGORY_DIR}/`)).length).toBe(categoryNotes().length);
+    });
+  });
+
+  it("換卡片資料庫時從頭匯出新資料庫，舊資料庫的卡片不觸發大量刪除保護（2026-11-30 正式上線）", async () => {
+    await setup(async ({ vault, notion, read, run }) => {
+      for (let i = 0; i < 7; i++) notion.add(`test${i}`, `測試${i}`);
+      await vault.scan(); await run(100);
+      // 換成正式卡片資料庫與 Gleaner 資料夾：測試卡片都不在新資料庫裡。
+      notion.pages.clear();
+      notion.add("prod1", "正式卡片");
+      vault.base = "Gleaner";
+      vault.fingerprintSource = "Gleaner|prod|key";
+      await vault.checkConfig();
+      await run(100);
+      expect(vault.stats().deleteBlocked).toBe(0);
+      expect(Object.keys(await read("Gleaner")).filter((k) => k.includes("卡片/"))).toEqual(["Gleaner/卡片/正式卡片.md"]);
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_cards").one().n).toBe(1);
+    });
+  });
+
+  it("拿掉圖片後再加新圖：新圖不和舊檔同名，刪舊圖不會刪到新圖", async () => {
+    await setup(async ({ vault, notion, read, run }) => {
+      notion.add("p1", "圖", { images: ["A", "B"] });
+      await vault.scan(); await run();
+      const page = notion.pages.get("p1")!;
+      page.blocks = page.blocks.filter((b) => b.id !== "A");
+      page.blocks.push({ id: "C", type: "image", image: { type: "file", file: { url: "https://files.example/C.png" } }, children: [] });
+      page.edited = "2026-12-01T00:00:00.000Z";
+      await vault.scan(); await run();
+      const names = Object.keys(await read()).filter((k) => k.includes("附件")).sort();
+      expect(names).toEqual(["Gleaner/附件/圖-2.png", "Gleaner/附件/圖-3.png"]);
+      page.blocks = page.blocks.filter((b) => b.id !== "B");
+      page.edited = "2026-12-02T00:00:00.000Z";
+      await vault.scan(); await run();
+      expect(Object.keys(await read()).filter((k) => k.includes("附件"))).toEqual(["Gleaner/附件/圖-3.png"]);
+    });
+  });
+
+  it("長標題同名的兩張卡片，圖片不共用檔名", async () => {
+    await setup(async ({ vault, notion, read, run }) => {
+      const long = "很長的標題".repeat(20);
+      notion.add("p1", long, { images: ["a"] });
+      notion.add("p2", long, { images: ["b"] });
+      await vault.scan(); await run();
+      expect(Object.keys(await read()).filter((k) => k.includes("附件")).length).toBe(2);
+    });
+  });
+
+  it("匯出那一分鐘內又編輯的卡片，下次掃描再匯出一次（Notion 的編輯時間只到分鐘）", async () => {
+    await setup(async ({ vault, notion, read, text, run }) => {
+      notion.add("p1", "舊");
+      const minute = new Date(Math.floor(vault.clock() / 60) * 60 * 1000).toISOString();
+      notion.pages.get("p1")!.edited = minute;
+      await vault.scan(); await run();
+      notion.edit("p1", "新");
+      notion.pages.get("p1")!.edited = minute; // 同一分鐘，時間戳不變
+      await vault.scan(); await run();
+      expect(text((await read())["Gleaner/卡片/舊.md"])).toContain("新 的摘要。");
+      const calls = notion.calls;
+      vault.sql.exec("UPDATE vault_cards SET exported_at = exported_at + 600"); // 過了很久
+      await vault.scan(); await run();
+      expect(notion.calls - calls).toBe(1); // 沒改就不再重讀
+    });
+  });
+
+  it("卡片處理到一半被中止時不會卡住其他卡片；失敗 5 次轉 failed，/export 重新排入", async () => {
+    await setup(async ({ vault, notion, bucket }) => {
+      notion.add("p1", "大卡");
+      notion.add("p2", "小卡");
+      const realBlocks = notion.blocks.bind(notion);
+      notion.blocks = async (id) => {
+        if (id === "p1") throw Object.assign(new Error("killed"), { killed: true });
+        return realBlocks(id);
+      };
+      await vault.scan();
+      for (let i = 0; i < 10; i++) {
+        try { if (!(await vault.step())) break; } catch (e) { if (!(e as { killed?: boolean }).killed) throw e; }
+      }
+      expect(vault.sql.exec("SELECT state FROM vault_cards WHERE page_id = 'p2'").one().state).toBe("done");
+      for (let i = 0; i < CARD_MAX_ATTEMPTS + 2; i++) {
+        vault.sql.exec("UPDATE vault_cards SET next_at = 0 WHERE page_id = 'p1'");
+        try { await vault.step(); } catch (e) { if (!(e as { killed?: boolean }).killed) throw e; }
+      }
+      expect(vault.sql.exec("SELECT state FROM vault_cards WHERE page_id = 'p1'").one().state).toBe("failed");
+      expect(vault.stats().failed).toBe(1);
+      await vault.exportNow();
+      expect(vault.sql.exec("SELECT state, attempts FROM vault_cards WHERE page_id = 'p1'").one())
+        .toEqual({ state: "pending", attempts: 0 });
+      expect(bucket.objects.size).toBe(1);
+    });
+  });
+
+  it("一次要刪很多張卡片時先不刪，等「/export 確認刪除」", async () => {
+    await setup(async ({ vault, notion, bucket, run }) => {
+      for (let i = 0; i < 10; i++) notion.add(`p${i}`, `卡${i}`);
+      await vault.scan(); await run(100);
+      for (let i = 0; i < 6; i++) notion.pages.delete(`p${i}`);
+      await vault.scan(); await run(100);
+      expect(bucket.objects.size).toBe(10);
+      expect(vault.stats().deleteBlocked).toBe(6);
+      const result = await vault.exportNow({ confirmDelete: true });
+      expect(result.deleteConfirmed).toBe(6);
+      await run(100);
+      expect(bucket.objects.size).toBe(4);
+      expect(vault.stats().deleteBlocked).toBe(0);
+    });
+  });
+
+  it("少量刪除（垃圾桶裡的一兩張）照常刪", async () => {
+    await setup(async ({ vault, notion, bucket, run }) => {
+      for (let i = 0; i < 10; i++) notion.add(`p${i}`, `卡${i}`);
+      await vault.scan(); await run(100);
+      notion.pages.delete("p0");
+      await vault.scan(); await run(100);
+      expect(bucket.objects.size).toBe(9);
+    });
+  });
+});
+
+describe("NotionCards.blocks", () => {
+  it("超過呼叫上限就不再往下讀，回報 truncated", async () => {
+    const client = new NotionCards("t", "s", { wait: async () => {} });
+    let calls = 0;
+    // 測試替身只回固定的區塊清單，不照 call 的泛型簽章
+    client.call = (async () => {
+      calls++;
+      return { results: Array.from({ length: 3 }, (_, i) => ({ id: `b${calls}-${i}`, type: "bulleted_list_item",
+        has_children: true, bulleted_list_item: { rich_text: [] } })), has_more: false };
+    }) as unknown as typeof client.call;
+    const { truncated } = await client.blocks("page");
+    expect(truncated).toBe(true);
+    expect(calls).toBeLessThanOrEqual(MAX_BLOCK_CALLS);
+  });
+});
+
+describe("vault-crypt", () => {
+  it("設定腳本傳來的密碼只去掉 PowerShell 加的最後一個換行，其他空白保留", () => {
+    expect(passwordFromStdin("pässwörd 1 \r\n")).toBe("pässwörd 1 ");
+    expect(passwordFromStdin("pw\n")).toBe("pw");
+    expect(passwordFromStdin(" pw ")).toBe(" pw ");
+  });
+
+  it("每層資料夾各自加密（與 Remotely Save 相同），金鑰長度不對時回 null", async () => {
+    const cipher = vaultCipher(await deriveVaultKey("pw"))!;
+    const name = await cipher.name("Gleaner/卡片/x.md");
+    expect(name.split("/").length).toBe(3);
+    expect(await cipher.decryptName(name)).toBe("Gleaner/卡片/x.md");
+    expect(vaultCipher("c2hvcnQ=")).toBeNull();
+  });
+});
+
+describe("自動整理用的卡片清單（階段 (e) 第 4 步）", () => {
+  it("列出已匯出卡片的 ID、標題、分類、標籤與來源 Key；要刪除的卡片不列", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      notion.add("p1", "甲", { over: { 標籤: { multi_select: [{ name: "健康" }] }, 來源Key: { rich_text: [t("k1\nk2")] } } });
+      notion.add("p2", "乙");
+      expect(await vault.cardList()).toEqual([]); // 還沒匯出過
+      await vault.scan(); await run();
+      expect((await vault.cardList()).sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+        { id: "p1", title: "甲", category: "生活與其他", tags: ["健康"], keys: ["k1", "k2"] },
+        { id: "p2", title: "乙", category: "生活與其他", tags: [], keys: ["key-乙"] },
+      ]);
+      notion.pages.delete("p2");
+      await vault.scan(); await run();
+      expect((await vault.cardList()).map((c) => c.id)).toEqual(["p1"]);
+    });
+  });
+});
