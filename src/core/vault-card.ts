@@ -89,11 +89,12 @@ export function cardFromProperties(pageId: string, props: CardPageProperties | n
 const tagText = (s: string): string => s.trim().replace(/\s+/gu, "_").replace(/[^\p{L}\p{N}_\-/]/gu, "");
 
 /**
- * 卡片的 Obsidian tags：第一個是分類（「分類/」開頭的巢狀標籤，子分類「AI開發／X」變成「分類/AI開發/X」），
- * 之後是卡片標籤。讓 Graph view 用標籤節點分群，不需要分類筆記（2026-12-04 使用者決定）。
+ * 卡片的 Obsidian tags：只放卡片標籤，讓 Graph view 用標籤節點分群（2026-12-04 使用者決定）。
+ * 分類不放：幾乎每個分類都有意思相近的卡片標籤（自動化與MCP／MCP），兩個都放會在 Graph view 出現成對的節點。
+ * 分類留在「分類」屬性，用 Groups 的 [分類:…] 查詢上色。
  */
-export function obsidianTags(category: string, tags: string[]): string[] {
-  const out = [`分類/${tagText(category.replace(/／/gu, "/"))}`];
+export function obsidianTags(tags: string[]): string[] {
+  const out: string[] = [];
   for (const tag of tags.map(tagText)) if (tag && !out.includes(tag)) out.push(tag);
   return out;
 }
@@ -104,7 +105,7 @@ export function obsidianTags(category: string, tags: string[]): string[] {
  */
 export function cardMarkdown(card: FrontmatterFields, body: string, related: string[] = []): string {
   const links = related.length ? ["", "可能同主題：", "", ...related.map((path) => `- [[${path}]]`)] : [];
-  return [...frontmatterLines({ ...card, tags: obsidianTags(card.category, card.tags ?? []) }), MAINTAINED_NOTE, "", body.trim(),
+  return [...frontmatterLines({ ...card, tags: obsidianTags(card.tags ?? []) }), MAINTAINED_NOTE, "", body.trim(),
     ...links, ""].join("\n");
 }
 

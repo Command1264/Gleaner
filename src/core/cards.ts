@@ -207,7 +207,7 @@ export const linkLine = (card: Pick<Card, "linkStatus" | "updated" | "linkChecke
 export interface FrontmatterFields {
   category: string;
   adoption: string;
-  /** Obsidian 標籤（已含「分類/…」，見 vault-card.ts 的 obsidianTags）。 */
+  /** Obsidian 標籤（卡片標籤，已轉成 Obsidian 能用的寫法，見 vault-card.ts 的 obsidianTags）。 */
   tags?: string[];
   urls?: Array<string | null | undefined>;
   keys?: string[];
@@ -225,7 +225,7 @@ export interface FrontmatterFields {
 export function frontmatterLines(f: FrontmatterFields): string[] {
   return [
     "---",
-    // 分類是純文字：2026-12-04 起不再匯出分類筆記，改用 tags 的「分類/…」在 Graph view 分群。
+    // 分類是純文字：2026-12-04 起不再匯出分類筆記；Graph view 用 tags（卡片標籤）分群，分類用 [分類:…] 上色。
     `分類: ${q(f.category)}`,
     `建議: ${q(f.adoption)}`,
     ...yamlList("tags", f.tags ?? []),
