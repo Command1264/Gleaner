@@ -76,11 +76,11 @@ describe("cardFromProperties", () => {
 });
 
 describe("cardMarkdown 與 fillImages", () => {
-  it("frontmatter 可讀回：分類是純文字，分類與標籤都寫進 tags；內文有維護提示與 Notion 內文，不連分類筆記", () => {
+  it("frontmatter 可讀回：分類是純文字，卡片標籤寫進 tags；內文有維護提示與 Notion 內文，不連分類筆記", () => {
     const card = cardFromProperties("page-1", props)!;
     const md = cardMarkdown(card, "摘要。\n\n## 重點\n\n- 一點");
     const fm = parseFrontmatter(md)!;
-    expect(fm).toMatchObject({ 分類: "生活與其他", tags: ["分類/生活與其他", "NFL"], 來源Key: ["k1", "k2"],
+    expect(fm).toMatchObject({ 分類: "生活與其他", tags: ["NFL"], 來源Key: ["k1", "k2"],
       notion: "page-1", 連結狀態: "正常" });
     expect(fm).not.toHaveProperty("標籤");
     expect(md).toContain(`${MAINTAINED_NOTE}\n\n摘要。\n\n## 重點\n\n- 一點\n`);
@@ -91,10 +91,9 @@ describe("cardMarkdown 與 fillImages", () => {
     const md = cardMarkdown(cardFromProperties("page-1", props)!, "摘要。", ["Gleaner/卡片/甲", "Gleaner/卡片/乙 2026-12-01"]);
     expect(md.trimEnd().endsWith("可能同主題：\n\n- [[Gleaner/卡片/甲]]\n- [[Gleaner/卡片/乙 2026-12-01]]")).toBe(true);
   });
-  it("tags：分類用「分類/」開頭的巢狀標籤，子分類的全形斜線變成下一層；空白換成底線、去掉 Obsidian 標籤不能用的字元", () => {
-    expect(obsidianTags("AI開發／規則與Prompt", ["Agent 規則檔", "Computer Use", "C#", "Prompt"]))
-      .toEqual(["分類/AI開發/規則與Prompt", "Agent_規則檔", "Computer_Use", "C", "Prompt"]);
-    expect(obsidianTags("生活與其他", ["其他", "其他", "!!"])).toEqual(["分類/生活與其他", "其他"]);
+  it("tags 只放卡片標籤（分類不放，2026-12-04 使用者決定）；空白換成底線、去掉 Obsidian 標籤不能用的字元與重複", () => {
+    expect(obsidianTags(["Agent 規則檔", "Computer Use", "C#", "Prompt"])).toEqual(["Agent_規則檔", "Computer_Use", "C", "Prompt"]);
+    expect(obsidianTags(["其他", "其他", "!!"])).toEqual(["其他"]);
   });
   it("圖片完成時嵌入，降級時寫只在 Notion，還在處理時暫時不顯示", () => {
     const body = `a\n\n${imagePlaceholder("b1")}\n\n${imagePlaceholder("b2")}\n\n${imagePlaceholder("b3")}`;

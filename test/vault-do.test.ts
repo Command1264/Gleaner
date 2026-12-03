@@ -378,7 +378,7 @@ describe("VaultDO 匯出", () => {
       expect(notion.calls - before).toBe(2); // 讀頁面與內文，不重新掃描
       const files = await read();
       expect(Object.keys(files)).toEqual(["Gleaner/卡片/甲卡片.md"]);
-      expect(parseFrontmatter(text(files["Gleaner/卡片/甲卡片.md"]))).toMatchObject({ tags: ["分類/生活與其他", "Prompt"] });
+      expect(parseFrontmatter(text(files["Gleaner/卡片/甲卡片.md"]))).toMatchObject({ tags: ["Prompt"] });
       expect(vault.meta("render_version")).toBe(RENDER_VERSION);
     });
   });

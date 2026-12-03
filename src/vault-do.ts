@@ -37,7 +37,8 @@ export const PUT_LIMIT = 100_000;
 export const STORAGE_LIMIT_BYTES = 8_000_000_000;
 // 卡片 Markdown 的格式版本：改了卡片的寫法（frontmatter、內文連結）就加一，已匯出的卡片會重新讀 Notion 並重寫一次。
 // 2：分類改純文字、分類與標籤寫進 tags、可能同主題寫成連結、不再匯出分類筆記（2026-12-04）。
-export const RENDER_VERSION = "2";
+// 3：tags 只放卡片標籤，不放分類（2026-12-04）。
+export const RENDER_VERSION = "3";
 const STEP_SECONDS = 1;
 // 已存大小（加總三張表）最多每 10 分鐘重算一次（#37）。
 const STORED_BYTES_SECONDS = 600;

@@ -25,7 +25,7 @@ R2 bucket `gleaner-vault`，電腦與 Android 的 Obsidian 都只用 Remotely Sa
   下次匯出會和裝置上的版本衝突（Remotely Save 依衝突設定處理），所以卡片維持「想法請寫在想法筆記」。
 - Worker 記錄「卡片頁 → R2 路徑」：卡片改標題時檔名不變（不讓 Obsidian 的連結斷掉）；卡片放進 Notion 垃圾桶時刪除
   R2 上的卡片與圖片。Remotely Save 只在裝置上的檔案自上次同步後沒改過時，才把刪除套用到裝置（平台能力 F6a）。
-- 分類筆記原本也由 Worker 第一次匯出時建立；2026-12-04 起改用 `tags` 的 `分類/…` 在 Graph view 分群，Worker 不再建立、
+- 分類筆記原本也由 Worker 第一次匯出時建立；2026-12-04 起改用卡片標籤（`tags`）在 Graph view 分群、`[分類:…]` 上色，Worker 不再建立、
   並刪除舊的分類筆記（架構「Graph view 的分群」）。測試卡片資料庫匯出到 `gleaner-test/`，正式的匯出到 `Gleaner/`；
   兩台裝置只同步 `Gleaner/`。
 - 加密（RClone Crypt，base64 檔名）要 Worker 產生同樣的格式。scrypt 推導金鑰約 125 ms CPU，超過 Workers 免費方案每次
