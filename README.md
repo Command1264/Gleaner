@@ -1,4 +1,6 @@
-# Gleaner（拾穗者）
+# Gleaner
+
+**English** | [繁體中文](README.zh-TW.md)
 
 **Gleaner** is a self-hosted Telegram bot that saves the links and files you forward to it into a Notion inbox,
 reads the content (articles, YouTube, X, Threads, Instagram Reels, Bluesky, videos and images),
@@ -6,90 +8,96 @@ classifies it, and can turn it into Notion cards that sync to Obsidian. It runs 
 (the free plan is enough) and does not need your computer to stay on.
 
 - **Status**: 1.0.0, used daily by its author. Licensed under [Apache-2.0](LICENSE).
-- **Language**: the bot replies, the docs and the code comments are in Traditional Chinese.
-- **Platform**: deploys to Cloudflare only; the deploy scripts need PowerShell 7 on Windows for now
+- **Language**: the bot replies and the code comments are in Traditional Chinese. This README and the install,
+  upgrade and rollback guides are in English and Traditional Chinese; the other docs are in Traditional Chinese only.
+- **Platform**: deploys to Cloudflare only. The deploy scripts need PowerShell 7 on Windows for now
   (local deployment: issue #1; macOS/Linux scripts: issue #2).
-- **Issue numbers**: `#N` references written before 1.0.0 point to the private development repository, not to this one.
-- **Quick start**: follow [docs/runbooks/install.md](docs/runbooks/install.md) (Chinese). Upgrading: [docs/runbooks/release.md](docs/runbooks/release.md).
 
----
+## Features (1.0.0)
 
-把在 Telegram 轉傳給 Bot 的連結與檔案收進 Notion 收件匣，讀取內容、分類，再整理成卡片，同時維護在 Notion 與 Obsidian。
-託管在 Cloudflare Workers（免費方案即可），不依賴桌機。
+- **Inbox**: forward a link, text, image or video to the bot. It writes the item to your Notion inbox, reads it back,
+  and only then replies that it is saved. Sharing the same source again adds to the same page.
+- **Content reading**: article text, YouTube (title, description, chapters, comments), X, Threads,
+  Instagram (including Reels videos), Bluesky, Reddit, Vimeo, and forwarded videos and images
+  (transcripts and frame descriptions). When a site blocks reading, Gleaner can get the content from Exa instead.
+- **Automatic classification** (optional): Claude or Workers AI writes the category, recommendation, summary and tags,
+  following the [taxonomy](docs/TAXONOMY.md) (Chinese).
+- **Automatic organizing** (optional): after classification, Claude writes a Notion card. Shares on the same topic
+  go into the same card. The reply has an undo button.
+- **Obsidian sync** (optional): cards are exported encrypted to Cloudflare R2, and Remotely Save syncs them
+  to your computer and phone.
+- **Usage and budget**: `/usage` shows the Cloudflare free-plan usage and the Claude spend. Near a limit, Gleaner
+  switches to cheaper behavior. When the Cloudflare quota runs out, shares are stashed and saved after the quota resets.
+- **Deploy notices**: after each deploy, the bot silently sends the new features and fixes. If you skip versions,
+  the notice lists every version in between.
 
-## 功能（1.0.0）
+The development history and the done criteria for each stage are in the [ROADMAP](docs/ROADMAP.md) (Chinese).
+Changes are in the [CHANGELOG](CHANGELOG.md) (Chinese).
+Issue and PR numbers such as #124 or PR #167 in docs and changelog entries written before 1.0.0 point to the private
+development repository, not to this one.
 
-- **收件**：轉傳連結、文字、圖片或影片給 Bot，寫入 Notion 收件匣並讀回確認後才回覆「已存入」；同一個來源重複分享會併進同一頁。
-- **讀內容**：文章正文、YouTube（標題、說明、章節、留言）、X、Threads、Instagram（含 Reels 影片）、Bluesky、Reddit、Vimeo，
-  以及轉傳的影片與圖片（逐字稿與畫面描述）。網站擋掉讀取時可以改向 Exa 拿內容。
-- **自動分類**（選用）：Claude 或 Workers AI 依[分類樹](docs/TAXONOMY.md)寫分類、建議、摘要與標籤。
-- **自動整理**（選用）：分類後用 Claude 寫成 Notion 卡片，同主題的分享併進同一張卡片，回覆附「復原」按鈕。
-- **Obsidian 同步**（選用）：卡片加密匯出到 Cloudflare R2，再由 Remotely Save 同步到電腦與手機。
-- **用量與預算**：`/usage` 看 Cloudflare 免費額度與 Claude 花費，接近上限時自動降級；額度用完時分享先暫存，恢復後補存。
-- **部署通知**：每次部署後 Bot 靜音通知新功能與修正；跳過幾版直接升級時，列出中間每一版的內容。
+## Install and upgrade
 
-開發歷程與各階段的完成條件見 [ROADMAP](docs/ROADMAP.md)，變更見 [CHANGELOG](CHANGELOG.md)。
-1.0.0 以前的文件與變更紀錄裡的 #編號（例如 #124、PR #167）指的是開發期間私人 repo 的 issue 與 PR，和這個 repo 的編號對不上。
+- First deployment: [Install and first deployment](docs/runbooks/install.md).
+- Upgrade to a new version: [Releases and upgrades](docs/runbooks/release.md).
+- Go back to an earlier version: [Rollback](docs/runbooks/rollback.md).
+- Deploy settings go in `gleaner.config.json` (template: [gleaner.config.example.json](gleaner.config.example.json)).
+  Credentials go in a file outside the repository.
 
-## 安裝與升級
+## Repository layout
 
-- 第一次部署：[安裝與第一次部署](docs/runbooks/install.md)。
-- 升級到新版本、回退：[發版與升級](docs/runbooks/release.md)、[回退](docs/runbooks/rollback.md)。
-- 部署設定寫在 `gleaner.config.json`（範本 [gleaner.config.example.json](gleaner.config.example.json)），憑證寫在 repo 外的憑證檔。
-
-## 目錄
-
-| 路徑 | 內容 |
+| Path | Contents |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架構、不可妥協的行為、原型來源與選用理由、待決定的設計取捨 |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | 分階段計畫 (a)～(e) 與各階段完成條件 |
-| [GLOSSARY.md](GLOSSARY.md) | 專案用語（分享、來源、事件、收件匣、卡片等） |
-| [docs/adr/](docs/adr/) | 難以回頭的設計決定紀錄（ADR） |
-| [docs/TAXONOMY.md](docs/TAXONOMY.md) | 分類樹（LLM 分類與整理的單一權威清單） |
-| [docs/research/platform-capabilities.md](docs/research/platform-capabilities.md) | Telegram、Cloudflare、Notion 與各內容平台的官方文件查證 |
-| [src/](src/) | Cloudflare Worker 與 Durable Object：`InboxDO`（收件、分類、整理、回覆）、`VaultDO`（匯出到 R2）、`LaneDO`（同時處理的通道） |
-| [CHANGELOG.md](CHANGELOG.md) | 給使用者看的變更紀錄；部署後 Bot 送出還沒通知過的版本與項目 |
-| [test/](test/) | Worker 測試，在本機 workerd 執行 |
-| [scripts/](scripts/) | 本機 `wrangler dev`（`dev.ps1`）、部署與回退（`deploy.ps1`）、webhook 與金鑰設定，都讀 repo 外的憑證檔 |
-| [tools/organize/](tools/organize/) | 整理收件匣用的本機工具（連結檢查、提案文字、Notion 卡片內容） |
-| [tools/deploy/](tools/deploy/) | 部署設定檔的檢查與產生 wrangler 設定（`deploy.ps1` 呼叫） |
-| [.claude/skills/](.claude/skills/) | Claude Code Skill：`/gleaner-organize` 整理收件匣 |
-| [docs/runbooks/](docs/runbooks/) | 操作步驟：安裝、發版與升級、整理收件匣、正式 Bot 測試視窗、回退 |
-| [prototype/node-inbox/](prototype/node-inbox/IMPORT.md) | 舊 Node.js 原型（歷史基線與移植來源，不是雲端實作） |
-| [AGENTS.md](AGENTS.md) | 給 AI Agent 的專案規則 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Architecture, non-negotiable behavior, design trade-offs (Chinese) |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Staged plan and done criteria (Chinese) |
+| [GLOSSARY.md](GLOSSARY.md) | Project terms: share, source, event, inbox, card (Chinese) |
+| [docs/adr/](docs/adr/) | Architecture decision records (Chinese) |
+| [docs/TAXONOMY.md](docs/TAXONOMY.md) | Category tree used by classification and organizing (Chinese) |
+| [docs/research/platform-capabilities.md](docs/research/platform-capabilities.md) | What Telegram, Cloudflare, Notion and each content platform allow, with sources (Chinese) |
+| [src/](src/) | Cloudflare Worker and Durable Objects: `InboxDO` (inbox, classification, organizing, replies), `VaultDO` (export to R2), `LaneDO` (parallel lanes) |
+| [CHANGELOG.md](CHANGELOG.md) | User-facing changes; after a deploy the bot sends the versions and items not announced yet |
+| [test/](test/) | Worker tests, run locally in workerd |
+| [scripts/](scripts/) | Local `wrangler dev` (`dev.ps1`), deploy and rollback (`deploy.ps1`), webhook and key setup; all read the credentials file outside the repository |
+| [tools/organize/](tools/organize/) | Local tools for organizing the inbox (link checks, proposal text, Notion card content) |
+| [tools/deploy/](tools/deploy/) | Checks the deploy config and generates the Wrangler config (called by `deploy.ps1`) |
+| [.claude/skills/](.claude/skills/) | Claude Code skill `/gleaner-organize` for organizing the inbox |
+| [docs/runbooks/](docs/runbooks/) | Procedures: install, releases and upgrades, rollback (English and Chinese); organizing the inbox, production bot test window (Chinese) |
+| [prototype/node-inbox/](prototype/node-inbox/IMPORT.md) | Old Node.js prototype (historical baseline, not the cloud implementation) |
+| [AGENTS.md](AGENTS.md) | Project rules for AI agents (Chinese) |
 
-## 執行 Worker 測試
+## Run the Worker tests
 
-需要 Node.js 24。測試在本機 workerd 執行，不連 Cloudflare、不需要憑證：
+Needs Node.js 24. Tests run locally in workerd. They do not connect to Cloudflare and need no credentials:
 
 ```powershell
 npm install
 npm test
 ```
 
-`npm run check` 一次跑完型別檢查（`tsc`）、Worker 測試與工具測試（`tools/organize/`、`tools/deploy/`）。
+`npm run check` runs the type check (`tsc`), the Worker tests and the tool tests (`tools/organize/`, `tools/deploy/`).
 
-本機啟動（讀 repo 外的 `secrets\gleaner.env`，只印變數名稱）：
+Start locally (reads `secrets\gleaner.env` outside the repository and prints only the variable names):
 
 ```powershell
 pwsh -NoProfile -File scripts/dev.ps1 -CheckOnly
 pwsh -NoProfile -File scripts/dev.ps1
 ```
 
-## 執行舊原型的測試
+## Run the old prototype tests
 
-需要 Node.js 24。測試不連網、不需要憑證：
+Needs Node.js 24. The tests do not use the network and need no credentials:
 
 ```powershell
 cd prototype/node-inbox
 npm test
 ```
 
-## 憑證
+## Credentials
 
-只提交 [.env.example](.env.example)（只列變數名稱）。`.env`、`.dev.vars` 與 `data/` 都被
-`.gitignore` 排除；實際值只在本機或 Cloudflare secret 設定，不提交、不貼進聊天。
+Only [.env.example](.env.example) is committed, and it lists variable names only. `.env`, `.dev.vars` and `data/`
+are excluded by `.gitignore`. Real values live only on your computer or in Cloudflare secrets.
+Do not commit them or paste them into chats or issues.
 
-## 授權
+## License
 
-[Apache License 2.0](LICENSE)。Copyright 2026 Command1264.
+[Apache License 2.0](LICENSE). Copyright 2026 Command1264.
