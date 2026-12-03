@@ -1,0 +1,149 @@
+# 安裝與第一次部署
+
+[English](install.md) | **繁體中文**
+
+> 這是中文翻譯；英文版是主要維護版本，兩版內容不同時以英文版為準。
+
+把 Gleaner 部署到自己的 Cloudflare 帳號。部署完成後，在 Telegram 轉傳給自己的 Bot 的連結與檔案，
+會存進自己的 Notion 收件匣。升級到新版本見 [發版與升級](release.zh-TW.md)。
+
+目前部署腳本只支援 Windows 的 PowerShell 7（macOS／Linux 見 issue #2）；只能部署到 Cloudflare（本地部署見 issue #1）。
+
+## 1. 準備帳號與工具
+
+| 項目 | 用途 | 必要 |
+|---|---|---|
+| [Cloudflare](https://dash.cloudflare.com) 帳號 | 執行 Worker；Workers Free 方案即可 | 必要 |
+| Telegram Bot（向 [@BotFather](https://t.me/BotFather) 建立） | 收分享；同一個 Bot token 不能同時給別的程式輪詢 | 必要 |
+| 自己的 Telegram 使用者 ID | 只接受這個人傳的訊息 | 必要 |
+| Notion integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣 | 必要 |
+| YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節 | 必要 |
+| Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類與自動整理；花 API 額度 | 開啟自動整理時必要 |
+| Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容 | 選用 |
+| Node.js 24、Git、PowerShell 7 | 部署工具 | 必要 |
+
+## 2. 取得程式
+
+建議的資料夾結構：憑證放在 repo 外，不會被提交。
+
+```
+Gleaner\
+  repo\      ← git clone 到這裡
+  secrets\   ← 憑證檔 gleaner.env 與 Wrangler 登入資料
+```
+
+```powershell
+git clone https://github.com/Command1264/Gleaner.git repo
+cd repo
+git checkout v1.0.0
+npm ci
+```
+
+`v1.0.0` 換成 [Releases](https://github.com/Command1264/Gleaner/releases) 上最新的版本。
+
+## 3. 建立 Notion 資料庫
+
+1. 建立收件匣資料庫，至少要有下表的欄位（名稱與型別要完全相同）。
+2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。
+3. 在資料庫的設定裡複製收件匣的 data source ID（Notion 介面的位置可能改版，找不到時查 Notion 說明的「data source」），
+   之後填進設定檔的 `notionDataSource`。
+
+| 欄位 | 型別 | 何時需要 |
+|---|---|---|
+| `Name` | Title | 一定要 |
+| `Key`、`OriginalURL` | Text | 一定要 |
+| `URL` | URL | 一定要 |
+| `ReceivedAt` | Date | 一定要 |
+| `Status` | Select，選項「待整理」「待人工補充」「不自動整理」 | 一定要 |
+| `分類`、`建議` | Select | 開啟自動分類 |
+| `摘要`、`閱讀範圍`、`分類模型` | Text | 開啟自動分類 |
+| `標籤` | Multi-select | 開啟自動分類 |
+| `信心` | Number | 開啟自動分類 |
+| `分類時間` | Date | 開啟自動分類 |
+| `實際網址` | URL | 開啟自動分類 |
+| `人工補充（工具／Skill）` | Text | 選用：自己補充內容給模型讀 |
+
+缺少分類欄位時，分類會停下來（`/status` 會說明缺哪些），收件照常。分類與標籤的選項見 [分類樹](../TAXONOMY.md)。
+
+開啟自動整理或 Obsidian 同步時，另外建立卡片資料庫，同樣連到 integration，data source ID 填進 `cardsDataSource`：
+
+| 欄位 | 型別 |
+|---|---|
+| `Name` | Title |
+| `分類`、`建議`、`連結狀態` | Select |
+| `標籤` | Multi-select |
+| `來源網址`、`來源Key`、`Obsidian路徑` | Text |
+| `建立日期`、`更新日期` | Date |
+| `可能同主題` | Relation（連到卡片資料庫自己），選用 |
+| `分類信心` | Number，選用 |
+
+## 4. 填寫憑證檔
+
+1. 把 [.env.example](../../.env.example) 複製成 `Gleaner\secrets\gleaner.env`，填入各項的值。
+   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）；`DB_PATH` 是舊原型用的，不用填。
+2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
+
+   ```powershell
+   pwsh -NoProfile -File scripts/new-webhook-secret.ps1
+   ```
+
+憑證檔不要提交、不要貼進聊天或 Issue。
+
+## 5. 填寫設定檔
+
+把 [gleaner.config.example.json](../../gleaner.config.example.json) 複製成 repo 根目錄的 `gleaner.config.json`
+（不會提交進 git），改成自己的值：
+
+| 項目 | 說明 | 預設 |
+|---|---|---|
+| `notionDataSource` | 收件匣的 data source ID | 必填 |
+| `classify` | 自動分類（先用 Claude，失敗時改用 Workers AI 的免費額度） | `false` |
+| `autoOrganize` | 分類後自動整理成卡片並刪除收件匣頁面；要 `classify` 與 `cardsDataSource`，花 Claude API 額度 | `false` |
+| `cardsDataSource` | 卡片資料庫的 data source ID | 空白 |
+| `obsidianSync` | 把卡片加密匯出到 Cloudflare R2，再由 Obsidian 的 Remotely Save 同步；要 `cardsDataSource` 與 `vaultBase` | `false` |
+| `vaultBase` | R2 上的 vault 資料夾（Remotely Save 的 Remote Base Directory） | `Gleaner` |
+| `r2Bucket` | R2 bucket 名稱（要先建立） | `gleaner-vault` |
+| `budgetResetDay` | 每月 Claude 預算的換月日（1～28，UTC 00:00）；設成 API 額度的入帳日 | `1` |
+| `monthlyBudgetUsd` | 每月 Claude 花費上限（美元）；到上限後分類只用免費模型、自動整理暫停 | `100` |
+| `timezone` | 顯示時間用的時區（IANA 名稱） | `Asia/Taipei` |
+| `lanes` | 同時處理幾則分享（0～3） | `3` |
+| `workerUrl` | Worker 網址；部署後立刻發部署通知。空白時由排程 15 分鐘內補送 | 空白 |
+| `secretsFile` | 憑證檔路徑；相對路徑以設定檔所在資料夾為準 | `..\secrets\gleaner.env` |
+
+`obsidianSync` 是 `false` 時不綁定 R2，不必建立 bucket；但「Cloudflare 額度用完時先把分享加密暫存在 R2」的保護也一起關閉。
+
+`secretsFile` 只有 `deploy.ps1` 會讀；其他腳本（`new-webhook-secret.ps1`、`telegram-webhook.ps1`、`vault-key.ps1`、`dev.ps1`）
+預設使用 repo 上一層的 `secrets\gleaner.env`，所以建議照第 2 步的資料夾結構，不要改 `secretsFile`。
+
+## 6. 登入 Cloudflare 並部署
+
+```powershell
+pwsh -NoProfile -File scripts/deploy.ps1 -Login
+pwsh -NoProfile -File scripts/deploy.ps1 -DryRun
+pwsh -NoProfile -File scripts/deploy.ps1
+```
+
+`-DryRun` 只檢查設定與打包，不上傳。第一次部署時若帳號還沒有 `workers.dev` 子網域，Wrangler 會提示到
+Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網址填進設定檔的 `workerUrl`。
+
+## 7. 開啟 Obsidian 同步（選用）
+
+1. 在 Cloudflare Dashboard 的 R2 建立 bucket（名稱同 `r2Bucket`），並建立 R2 API token 給 Remotely Save 使用。
+2. 設定匯出的加密金鑰（密碼要和 Remotely Save 的加密密碼相同，畫面上不顯示）：
+
+   ```powershell
+   pwsh -NoProfile -File scripts/vault-key.ps1
+   ```
+
+3. 設定檔改成 `"obsidianSync": true`，重新部署。
+4. 在電腦與手機的 Obsidian 安裝 Remotely Save，選 S3 相容儲存、填 R2 的端點與 token，Remote Base Directory 填 `vaultBase`，
+   開啟加密並填同一個密碼。細節見 [ADR 0003](../adr/0003-obsidian-sync-via-remotely-save-r2.md) 與 [ADR 0004](../adr/0004-worker-exports-cards-to-r2.md)。
+
+## 8. 設定 Telegram webhook
+
+```powershell
+pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<子網域>.workers.dev/telegram/webhook
+```
+
+設定後在 Telegram 傳 `/help` 給 Bot，會列出所有指令；傳 `/status` 確認 Notion 與分類的狀態。
+轉傳一個連結，Bot 回覆「已存入」，Notion 收件匣就會多一頁。

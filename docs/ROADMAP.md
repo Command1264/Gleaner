@@ -236,7 +236,7 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
 ## 維運與重構（2026-11-30～12-01）
 
 起因：2026-11-30 補讀時一個沒有索引的查詢用完 Durable Object 每天 500 萬列的讀取額度，收件與回覆整晚停擺。
-各版本與回退方式見[回退](runbooks/rollback.md)「正式版本紀錄」。
+各版本與回退方式見[回退](runbooks/rollback.zh-TW.md)「正式版本紀錄」。
 
 1. ✅ 索引與用量保護：schema v9 索引；用量計量、80% 提醒、95% 只保留收件與回覆、`/usage`（schema v10、v11，架構第 3 節「用量與熔斷」）。
 2. ✅ egm 審查第一階段修正（#36～#48，PR #59）。
@@ -264,7 +264,7 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
 ## 1.0.0 公開發布（2026-12-03 使用者決定）✅
 
 使用者決定把 Gleaner 公開在 GitHub 並發布 1.0.0。決定：授權 Apache-2.0；版本號採語意化版本，發版流程見
-[發版與升級](runbooks/release.md)；README 開頭是英文簡介，其餘文件維持繁體中文；公開方式是另開一個只有整理好的 1.0.0 commit 的公開 repo，
+[發版與升級](runbooks/release.zh-TW.md)；README 開頭是英文簡介，其餘文件維持繁體中文；公開方式是另開一個只有整理好的 1.0.0 commit 的公開 repo，
 現有 repo 改名為封存。
 
 1. ✅ 跨版本部署通知：CHANGELOG 每個正式版本一段，跳過幾版升級時合併成一則通知，截斷時附 Releases 連結。

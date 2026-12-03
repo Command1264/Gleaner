@@ -446,7 +446,7 @@ D1 先前停用是因為每日額度用完。依官方定價頁，D1 Free 的額
 
 沿用舊原型 SQLite schema v2 的概念（`prototype/node-inbox/src/store.mjs`），實作時以 migration 版本管理。
 migration 必須只增不改（新表、索引、可為 NULL 或有預設值的欄位），程式碼遇到較新的 schema 只記警告、照常運作，
-這樣才能隨時回退到舊版本（[回退](runbooks/rollback.md)）：
+這樣才能隨時回退到舊版本（[回退](runbooks/rollback.zh-TW.md)）：
 
 - `updates`：`update_id` 主鍵，收件時間。只做去重，不存原文；保留 30 天（Telegram 最多重送 24 小時內的更新），
   alarm 一天最多清一次。
@@ -492,7 +492,7 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   已存大小最多每 10 分鐘加總一次、中間的寫入直接累加；新卡片決定路徑時只查同一個檔名開頭的路徑（issue #37）。
 - **回滾與 schema**：2026-11-30 夜間重構之前的程式（含目前回退點 7266e3f4 之前的版本）看到比自己新的 schema 版本會停止（`unsupported_schema_version`），
   整個收件匣會無法使用，所以不能回到比資料庫 schema 舊的那些版本。之後的版本遇到較新的 schema 只記警告、照常運作（migration 必須只增不改），
-  可以用 [回退](runbooks/rollback.md) 回到上一版。
+  可以用 [回退](runbooks/rollback.zh-TW.md) 回到上一版。
 
 ### 3.3 限額與預算
 
@@ -849,7 +849,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
    直到使用者確認新系統穩定）。
 
 測試視窗的逐步做法、誰執行哪一步與回滾方式見 [正式 Bot 測試視窗](runbooks/bot-test-window.md)。
-部署用 `scripts/deploy.ps1`（從憑證檔上傳 6 個變數，`NOTION_DATA_SOURCE_ID` 由參數指定；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ps1` 設定；回退用 `-Rollback`，見 [回退](runbooks/rollback.md)），webhook 用 `scripts/telegram-webhook.ps1`
+部署用 `scripts/deploy.ps1`（從憑證檔上傳 6 個變數，`NOTION_DATA_SOURCE_ID` 由參數指定；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ps1` 設定；回退用 `-Rollback`，見 [回退](runbooks/rollback.zh-TW.md)），webhook 用 `scripts/telegram-webhook.ps1`
 （只由使用者執行），webhook secret 用 `scripts/new-webhook-secret.ps1` 產生。
 
 舊 SQLite 的資料不搬移：新系統以 Notion 頁面上的 `Key` 找到既有頁面並繼續追加，舊的完成紀錄留在舊資料庫。

@@ -5,7 +5,7 @@
 用使用者看得懂的話，不照抄 commit 訊息。
 
 發版時把「未發布」改成「## X.Y.Z（YYYY-MM-DD）」，再新增一段空的「未發布」；GitHub Release 的內容取自這一段
-（見 [發版與升級](docs/runbooks/release.md)）。
+（見 [發版與升級](docs/runbooks/release.zh-TW.md)）。
 
 部署後 Bot 會在 Telegram 靜音通知變更：上次通知之後的每個正式版本，加上「未發布」裡還沒通知過的項目，
 合併成一則；太長時截斷並附上 GitHub Release 的連結。

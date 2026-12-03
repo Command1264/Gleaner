@@ -1,5 +1,5 @@
 {
-  "// 說明": "複製成 gleaner.config.json（放在 repo 根目錄，不會提交進 git），再改成自己的值。各項說明見 docs/runbooks/install.md。",
+  "// 說明": "複製成 gleaner.config.json（放在 repo 根目錄，不會提交進 git），再改成自己的值。各項說明見 docs/runbooks/install.zh-TW.md（英文版 install.md）。",
   "notionDataSource": "<Notion 收件匣的 data source ID>",
   "classify": true,
   "autoOrganize": false,
