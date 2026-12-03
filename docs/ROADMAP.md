@@ -261,7 +261,7 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
    `/usage` 摘要與明細都有進度條、取不到匯出服務時說明（#148，PR #158）。
 13. ✅ 讀不到的網站改向 Exa 拿內容，各 API key 失效時降級並通知（#140，PR #161，2026-12-03 部署）。
 
-## 1.0.0 公開發布（2026-12-03 使用者決定）🔄
+## 1.0.0 公開發布（2026-12-03 使用者決定）✅
 
 使用者決定把 Gleaner 公開在 GitHub 並發布 1.0.0。決定：授權 Apache-2.0；版本號採語意化版本，發版流程見
 [發版與升級](runbooks/release.md)；README 開頭是英文簡介，其餘文件維持繁體中文；公開方式是另開一個只有整理好的 1.0.0 commit 的公開 repo，
@@ -271,6 +271,6 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
 2. ✅ 部署設定檔 `gleaner.config.json`，Obsidian 同步（R2）可以關閉。
 3. ✅ 授權、版本號、拿掉寫死的個人設定；安裝、升級與發版文件。
 4. ✅ 公開前的檢查：新 repo 只有一個整理好的 commit，舊 repo 的 Issue 與 PR 不會帶過來；目前檔案再掃一次憑證與個人資料（2026-12-03，乾淨）。
-5. 🔄 舊 repo 改名為 `Gleaner-archive`、建立新 repo、搬移未關閉的 issue（成為 #1～#4）✅；打 `v1.0.0` tag、建立 GitHub Release、改成公開（每一步先取得使用者同意）。
+5. ✅ 舊 repo 改名為 `Gleaner-archive`、建立新 repo、搬移未關閉的 issue（成為 #1～#4）、打 `v1.0.0` tag、建立 GitHub Release、改成公開（2026-12-03，每一步經使用者同意並由使用者執行）。
 
 之後的版本：本地部署（#1）、跨平台部署腳本（#2）。
