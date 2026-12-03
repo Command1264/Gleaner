@@ -1,18 +1,21 @@
-# 發版與升級
+# Releases and upgrades
 
-版本號採用[語意化版本](https://semver.org/lang/zh-TW/)：`主版本.次版本.修補版本`。
+**English** | [繁體中文](release.zh-TW.md)
 
-| 改哪一位 | 什麼時候 |
+Version numbers follow [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`.
+
+| Part that changes | When |
 |---|---|
-| 主版本 | 升級時要自己動手改東西，例如設定檔或 Notion 欄位的格式變了 |
-| 次版本 | 新功能，舊設定照常能用 |
-| 修補版本 | 只有修正 |
+| MAJOR | You must change something yourself to upgrade, for example the config file format or Notion columns |
+| MINOR | New features; your existing settings keep working |
+| PATCH | Fixes only |
 
-## 升級（使用者）
+## Upgrade (users)
 
-1. 看 [CHANGELOG](../../CHANGELOG.md) 或 [Releases](https://github.com/Command1264/Gleaner/releases) 中，
-   目前版本之後每一版的內容。主版本變了的話，照該版的說明先改設定。
-2. 取得新版本並重新部署：
+1. Read every version after your current one in the [CHANGELOG](../../CHANGELOG.md) (Chinese) or on
+   [Releases](https://github.com/Command1264/Gleaner/releases). If the MAJOR version changed, change your settings
+   as that version describes first.
+2. Get the new version and deploy again:
 
    ```powershell
    git fetch --tags
@@ -21,28 +24,34 @@
    pwsh -NoProfile -File scripts/deploy.ps1
    ```
 
-   `v1.1.0` 換成要升級到的版本。設定檔與憑證檔不在 git 裡，升級不會動到它們。
-3. 部署後 Bot 會在 Telegram 靜音送出一則通知，列出上次通知之後每一版的新功能與修正；太長時截斷並附上 Releases 的連結。
+   Replace `v1.1.0` with the version you upgrade to. The config file and the credentials file are not in git,
+   so upgrading does not change them.
+3. After the deploy, the bot silently sends one Telegram message with the new features and fixes of every version
+   since the last notice. A long message is cut short and ends with a link to Releases.
 
-Worker 的資料庫結構（schema）在新版本第一次執行時自動升級，而且只增不改，所以可以直接跨好幾版升級。
-升級後有問題，用 `deploy.ps1 -Versions` 找到之前的版本 ID，再用 `-Rollback` 回去（見 [回退](rollback.md)）。
+The Worker's database schema upgrades itself the first time the new version runs, and migrations only add things.
+So you can upgrade across several versions at once. If the new version has problems, find the earlier version ID with
+`deploy.ps1 -Versions` and go back with `-Rollback` (see [Rollback](rollback.md)).
 
-## 發版（維護者）
+## Release (maintainers)
 
-平常在 `develop` 開發，每個會改變 Bot 行為的 PR 在 CHANGELOG 的「未發布」寫一兩行。要發版時：
+Development happens on `develop`. Every PR that changes bot behavior adds one or two lines under 「未發布」 (unreleased)
+in the CHANGELOG. To release:
 
-1. 開一個 PR 到 `develop`：
-   - CHANGELOG 的「## 未發布」改成「## X.Y.Z（YYYY-MM-DD）」，上面再加一段空的「## 未發布」（含「### 新功能」「### 修正」）。
-   - `package.json` 與 `package-lock.json` 的版本改成 X.Y.Z（`npm version X.Y.Z --no-git-tag-version`）。
-2. 合併後，開 PR 把 `develop` 合併到 `main`。
-3. 在 `main` 的合併 commit 上打 tag 並建立 GitHub Release，內容是 CHANGELOG 的那一段：
+1. Open a PR to `develop`:
+   - Rename 「## 未發布」 in the CHANGELOG to 「## X.Y.Z（YYYY-MM-DD）」, and add a new empty 「## 未發布」 section above it
+     (with 「### 新功能」 and 「### 修正」).
+   - Set the version in `package.json` and `package-lock.json` to X.Y.Z (`npm version X.Y.Z --no-git-tag-version`).
+2. After it is merged, open a PR that merges `develop` into `main`.
+3. Tag the merge commit on `main` and create a GitHub Release with that CHANGELOG section as the notes:
 
    ```powershell
    git tag -a vX.Y.Z -m "Gleaner X.Y.Z"
    git push origin vX.Y.Z
-   gh release create vX.Y.Z --title "Gleaner X.Y.Z" --notes-file <CHANGELOG 那一段存成的檔案>
+   gh release create vX.Y.Z --title "Gleaner X.Y.Z" --notes-file <file with that CHANGELOG section>
    ```
 
-4. 部署到自己的環境，確認 Bot 的通知標題是「已更新到 X.Y.Z」。
+4. Deploy to your own environment and check that the bot's notice title says 「已更新到 X.Y.Z」 (updated to X.Y.Z).
 
-更新 `main`、打 tag、建立 Release 都屬於 L4，Agent 每一步都要先取得擁有者的同意（全域規則「自主等級與授權」）。
+Updating `main`, tagging and creating a Release are L4 actions: an AI agent must get the owner's approval
+for each step (global rules, "autonomy levels and authorization").
