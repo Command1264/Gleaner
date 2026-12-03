@@ -25,7 +25,7 @@
 - 每 15 分鐘 Cron 掃描卡片資料庫，只匯出有變更的卡片；`/export` 立即掃描一次。`/status` 最後一行是匯出狀態。
 - 檔案在 R2 bucket `gleaner-vault` 的 `<vault 資料夾>/` 底下，名稱與內容都用 RClone Crypt 加密（和 Remotely Save 相同）。
   vault 資料夾正式用 `Gleaner`，測試用 `gleaner-test`；就是 Remotely Save 設定裡的 Remote Base Directory。
-- vault 裡的位置：卡片 `Gleaner/卡片/`、分類筆記 `Gleaner/分類/`（第一次匯出時建立，之後不覆寫）、圖片 `Gleaner/附件/`。
+- vault 裡的位置：卡片 `Gleaner/卡片/`、圖片 `Gleaner/附件/`。分類寫在卡片的 `tags`（`分類/…`），沒有分類筆記。
   卡片改標題時檔名不變；卡片在 Notion 進垃圾桶時，R2 上的卡片與圖片會刪除。
 - 圖片加密超過 Workers 免費方案的 CPU 限制時，試 3 次後只留在 Notion 卡片頁，Obsidian 卡片寫「這張圖只在 Notion 卡片頁」；
   之後每天自動重試一次，`/export` 立即重試，升級 Workers Paid 後會自動補齊。

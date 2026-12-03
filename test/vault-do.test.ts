@@ -8,7 +8,7 @@ import { CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault
 import type { VaultDO } from "../src/vault-do.ts";
 import { MAX_BLOCK_CALLS, NotionCards } from "../src/notion-cards.ts";
 import { deriveVaultKey, passwordFromStdin, vaultCipher } from "../src/vault-crypt.ts";
-import { CATEGORY_DIR, categoryNotes } from "../src/core/cards.ts";
+import { RENDER_VERSION } from "../src/vault-do.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 
 const t = (text: string) => ({ plain_text: text, annotations: {} });
@@ -72,6 +72,7 @@ class FakeBucket {
   objects = new Map<string, Uint8Array>();
   async put(key: string, bytes: ArrayBuffer | Uint8Array) { this.objects.set(key, new Uint8Array(bytes)); }
   async delete(keys: string | string[]) { for (const k of ([] as string[]).concat(keys)) this.objects.delete(k); }
+  async head(key: string) { const o = this.objects.get(key); return o ? { size: o.byteLength } : null; }
 }
 
 const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
@@ -200,7 +201,7 @@ describe("VaultDO 匯出", () => {
       await run();
       const files = await read();
       const md = text(files["Gleaner/卡片/Von Miller 宣布加盟.md"]);
-      expect(parseFrontmatter(md)).toMatchObject({ 分類: "[[生活與其他]]", 來源Key: ["key-Von Miller 宣布加盟"], notion: "p1" });
+      expect(parseFrontmatter(md)).toMatchObject({ 分類: "生活與其他", 來源Key: ["key-Von Miller 宣布加盟"], notion: "p1" });
       expect(md).toContain("Von Miller 宣布加盟 的摘要。");
       expect(vault.stats()).toMatchObject({ cards: 1, pending: 0, degraded: 0 });
     });
@@ -333,14 +334,52 @@ describe("VaultDO 匯出", () => {
     });
   });
 
-  it("分類筆記第一次匯出時建立，之後不重寫", async () => {
-    await setup(async ({ vault, read, run }) => {
-      vault.setMeta("notes_done", 0);
-      await run(100);
-      const files = await read();
-      expect(Object.keys(files).filter((k) => k.startsWith(`${CATEGORY_DIR}/`)).length).toBe(categoryNotes().length);
+  it("舊版建立的分類筆記從 R2 刪掉；妳在 Obsidian 改過（大小不同）的保留", async () => {
+    await setup(async ({ vault, bucket, run }) => {
+      const notes: Array<[string, string]> = [["Gleaner/分類/前端與設計.md", "前端。\n"], ["Gleaner/分類/Gleaner 分類樹.md", "總覽。\n"]];
+      for (const [path, body] of notes) {
+        const { key, size } = await vault.put(path, new TextEncoder().encode(body));
+        vault.sql.exec("INSERT INTO vault_notes (path, r2_key, bytes) VALUES (?, ?, ?)", path, key, size);
+      }
+      const key = (path: string) => vault.sql.exec<{ r2_key: string }>("SELECT r2_key FROM vault_notes WHERE path = ?", path).one().r2_key;
+      const [untouched, edited] = [key(notes[0][0]), key(notes[1][0])];
+      bucket.objects.set(edited, new Uint8Array(500));
+      vault.setMeta("render_version", "1");
+      await vault.checkConfig();
+      await run();
+      expect(bucket.objects.has(untouched)).toBe(false);
+      expect(bucket.objects.has(edited)).toBe(true);
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_notes").one().n).toBe(0);
+      expect(vault.meta("notes_done")).toBe("1");
+    });
+  });
+
+  it("可能同主題的卡片在內文連到它的 Obsidian 檔案；還沒匯出的不連", async () => {
+    await setup(async ({ vault, notion, read, text, run }) => {
+      notion.add("p1", "甲卡片");
+      notion.add("p2", "乙卡片", { over: { 可能同主題: { type: "relation", relation: [{ id: "p1" }, { id: "p9" }] } } });
       await vault.scan(); await run();
-      expect(Object.keys(await read()).length).toBe(categoryNotes().length);
+      const md = text((await read())["Gleaner/卡片/乙卡片.md"]);
+      expect(md).toContain("- [[Gleaner/卡片/甲卡片]]");
+      expect(md).not.toContain("p9");
+    });
+  });
+
+  it("匯出格式升級：已匯出的卡片重新讀 Notion 並重寫（路徑不變）", async () => {
+    await setup(async ({ vault, notion, read, text, run }) => {
+      notion.add("p1", "甲卡片");
+      await vault.scan(); await run();
+      expect(vault.meta("render_version")).toBe(RENDER_VERSION);
+      notion.pages.get("p1")!.properties.標籤 = { multi_select: [{ name: "Prompt" }] }; // Notion 沒有標成改過
+      vault.setMeta("render_version", "1");
+      const before = notion.calls;
+      await vault.checkConfig();
+      await run();
+      expect(notion.calls - before).toBe(2); // 讀頁面與內文，不重新掃描
+      const files = await read();
+      expect(Object.keys(files)).toEqual(["Gleaner/卡片/甲卡片.md"]);
+      expect(parseFrontmatter(text(files["Gleaner/卡片/甲卡片.md"]))).toMatchObject({ tags: ["分類/生活與其他", "Prompt"] });
+      expect(vault.meta("render_version")).toBe(RENDER_VERSION);
     });
   });
 });
@@ -387,7 +426,7 @@ describe("審查回饋（2026-11-30）", () => {
       const files = await read("Gleaner");
       expect(files["Gleaner/卡片/卡片.md"]).toBeDefined();
       expect(files["Gleaner/附件/卡片-1.png"]).toBeDefined();
-      expect(Object.keys(files).filter((k) => k.startsWith(`${CATEGORY_DIR}/`)).length).toBe(categoryNotes().length);
+      expect(Object.keys(files).filter((k) => k.startsWith("Gleaner/分類/"))).toEqual([]);
     });
   });
 
