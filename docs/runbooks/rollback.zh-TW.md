@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `c5ab3be1-02a8-40ea-b921-95699c6805fd` | 2026-12-03 | 公開 repo PR #8：分享連結的追蹤參數在寫入 Notion 前去掉；Threads、X 貼文只看帳號與代碼 | 回到 `9f71bfd3`：沒有 schema 變更；這段期間建立的頁面與卡片 Key 是去掉追蹤參數的網址，舊版重新分享同一則貼文時對不上（會另開一頁） |
 | `9f71bfd3-e248-42ef-a734-d79c9e2c7b98` | 2026-12-03 | PR #167：1.0.0 準備（跨版本部署通知、部署設定檔與 Obsidian 同步開關、授權與文件） | 回到 `f6680e51`：沒有 schema 變更；新增的 meta `deploy_release` 舊版不讀。舊版只讀 CHANGELOG「未發布」，下一次部署的通知會寫成「只更新設定」。舊版的 deploy.ps1 沒有設定檔，回退後照舊用命令列參數部署 |
 | `f6680e51-679d-4bd3-a129-23f7762a09f5` | 2026-12-03 | PR #163：Instagram 的 Reel 與貼文只看代碼（/reel/、/reels/、/tv/ 統一，去掉查詢參數） | 回到 `e82fc8d1`：沒有 schema 變更；Instagram 的 Key 回到含查詢參數的網址，這段期間建立的 Instagram 頁面與卡片在舊版重新分享時對不上（會另開一頁） |
 | `e82fc8d1-6180-4be9-8e81-0c17c57e6271` | 2026-12-03 | PR #161（#140）：讀不到的網站改向 Exa 拿內容（選用 secret `EXA_API_KEY`）；Exa、YouTube、Claude 的 key 失效或額度用完時降級並通知 | 回到 `25af52f0`：沒有 schema 變更；新增的 meta `service:*`、`alert_service:*` 舊版不讀。讀不到的網站回到標「待人工補充」；Claude key 失效時自動整理回到逐則失敗 5 次。`EXA_API_KEY` 留在 Cloudflare 也無妨 |
