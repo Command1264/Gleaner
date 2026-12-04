@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `49b02b87-458b-4429-986f-9eb605ea5e95` | 2026-12-05 | 公開 repo PR #43：`/audit` 判斷與套用改在背景跑，回覆重試不再等套用完 | 回到 `f0521689`：沒有 schema 變更；舊版 alarm 又會等套用完，套用中修改訊息失敗時要等套用完才重試 |
 | `f0521689-90b0-4067-97c7-59f98bb6bce5` | 2026-12-05 | 公開 repo PR #41：`/audit` 套用中按「下一批」不等套用完；看過與套用後的紀錄失敗會重試；進度改寫成「已檢查 N 張」 | 回到 `3da0f11e`：InboxDO schema v17 只新增 `audit_batches.applied_marked`，舊版忽略；舊版按鈕又會等套用完才回應，記錄失敗不重試 |
 | `3da0f11e-9092-41b8-9bdc-d0080d44a992` | 2026-12-05 | 公開 repo PR #38：`/audit` 批次佇列（背景預先判斷、「全部套用」變成「正在套用…」、「下一批」開新訊息），修正套用過的卡片又出現 | 回到 `2b2e5bf1`：InboxDO schema v16（`audit_runs`、`audit_batches`、`audit_judged`）與 VaultDO 新增的表（`vault_audit_groups`、`vault_audit_rank`）、欄位（`vault_cards.text_hash`、`vault_audit.text_hash`／`labels`／`applied`）只增不改，舊版忽略；新版記的判斷紀錄 `hash` 是空字串，舊版看不懂，判斷過的卡片可能再出現一次；新版送出的 /audit 按鈕在舊版回「已經套用、取消或過期」，重傳 `/audit` 即可 |
 | `2b2e5bf1-2955-4089-a476-8c7dd7a01092` | 2026-12-04 | 公開 repo PR #36：`/audit` 先回「正在檢查」「正在套用」，完成後改同一則訊息 | 回到 `c08fa4e3`：沒有 schema 變更；回退時若有 `/audit` 正停在「正在…」，那則不會再更新，重傳 `/audit` 即可 |
