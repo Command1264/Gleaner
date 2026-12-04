@@ -27,13 +27,19 @@ const RANK_CALLS_PER_RUN = 60;
 const RUN_KEY = "audit_run";
 /** 有批次的畫面正在送出、這次沒排入：稍後再排一次。 */
 const DIRTY_KEY = "audit_dirty";
+/** 記錄到 VaultDO 失敗後，這個時間（秒）之後再試。 */
+const MARK_RETRY_KEY = "audit_mark_retry";
+const MARK_RETRY_SECONDS = 60;
+/** 還沒記到 VaultDO 的批次：看過的還沒記，或套用成功的筆數比已記的多（不分是哪一次 /audit）。 */
+const UNMARKED = `message_id IS NOT NULL AND ((marked = 0 AND state IN ('shown', 'applying', 'applied', 'cancelled', 'skipped'))
+  OR (SELECT count(*) FROM json_each(results) WHERE json_extract(value, '$.result') = 'applied') > applied_marked)`;
 
 type Candidate = AuditCandidate & { hash: string };
 type RunRow = { id: number; message_id: string; job: string | null; phase: string; cards: number; vectors: number; judged: number;
   total: number };
 type BatchRow = { id: number; run: number; seq: number; message_id: string | null; state: string; candidates: string | null;
   changes: string | null; note: string | null; results: string; todo: string; apply_reply: string | null; advanced: number;
-  marked: number; view: string | null; settled: number; shown_at: number };
+  marked: number; view: string | null; settled: number; shown_at: number; applied_marked: number };
 interface View { text: string; buttons: CommandButton[] }
 
 const sameLabels = (a: Labels, b: Labels): boolean => a.category === b.category
@@ -297,16 +303,20 @@ export class Audit {
 
   // ── 背景工作（要等 VaultDO、Claude 或 Notion） ─────────────────────────────
 
-  /** 排名、判斷、套用、記下看過的卡片，再把畫面排入。套用與判斷各自同時只跑一個，彼此不用等。 */
+  /**
+   * 排名、判斷、套用、記下看過的卡片，再把畫面排入並送出。套用與判斷各自同時只跑一個，彼此不用等：
+   * 哪一個先做完就先更新畫面，下一批判斷好了不用等上一批套用完（2026-12-05 使用者回報）。
+   */
   async fill(): Promise<void> {
     const { host } = this;
     this.queue();
-    await Promise.all([
-      host.replies.exclusive("audit-apply", () => this.applyAll()),
-      host.replies.exclusive("audit-judge", () => this.judgeNext()),
-    ]);
-    await host.replies.exclusive("audit-mark", () => this.markShown());
-    this.render();
+    const then = async (name: string, work: () => Promise<void>) => {
+      await host.replies.exclusive(name, work);
+      await host.replies.exclusive("audit-mark", () => this.markShown());
+      this.render();
+      await host.replies.flushReplies({ commandsOnly: true });
+    };
+    await Promise.all([then("audit-apply", () => this.applyAll()), then("audit-judge", () => this.judgeNext())]);
   }
 
   /** 還有背景工作時馬上醒來（排名、範圍內還沒判斷的批次、套用中斷、還沒記的看過、畫面要重排）。 */
@@ -315,12 +325,10 @@ export class Audit {
     const run = this.run();
     if (host.store.meta(DIRTY_KEY)) return [now + 1];
     if (host.sql.exec("SELECT 1 FROM audit_batches WHERE state = 'applying' LIMIT 1").toArray().length) return [now];
-    if (!run) return [];
-    if (run.phase === "ranking") return [now];
-    if (run.phase === "ready" && this.waitingBatch(run)) return [now];
-    if (host.sql.exec(`SELECT 1 FROM audit_batches WHERE run = ? AND marked = 0 AND state IN ('shown', 'applying', 'applied',
-      'cancelled', 'skipped') LIMIT 1`, run.id).toArray().length) return [now];
-    return [];
+    if (run?.phase === "ranking") return [now];
+    if (run?.phase === "ready" && this.waitingBatch(run)) return [now];
+    // 沒有進行中的稽核時，之前稽核還沒記到 VaultDO 的紀錄也要補記。
+    return this.markWakeAt(now);
   }
 
   /** 範圍內（最新顯示那批之後 AUDIT_LEAD 批）最前面還沒判斷的批次。 */
@@ -466,22 +474,53 @@ export class Audit {
    * 給使用者看過的批次：記在 VaultDO（文字與標籤沒變就不再列出）。只列向量候選的批次不記。
    * 失敗只記 log：最多之後又列出同一張。
    */
+  /** 還有沒記到 VaultDO 的批次時何時醒來（失敗後等 MARK_RETRY_SECONDS）。 */
+  private markWakeAt(now: number): number[] {
+    if (!this.host.sql.exec(`SELECT 1 FROM audit_batches WHERE ${UNMARKED} LIMIT 1`).toArray().length) return [];
+    return [Math.max(now, this.host.store.meta(MARK_RETRY_KEY))];
+  }
+
+  /**
+   * 把給使用者看過的卡片（看的時候的分類標籤）與套用成功的卡片（套用後的分類標籤）記到 VaultDO，之後不再列為候選。
+   * 記成功才標記完成；失敗（例如 VaultDO 逾時）留著，MARK_RETRY_SECONDS 後再試，不會遺失而要使用者再審一次。
+   * 兩種紀錄在 VaultDO 不互相覆蓋，順序不拘；重送也沒關係。
+   */
   private async markShown(): Promise<void> {
     const { host } = this;
-    const rows = host.sql.exec<BatchRow>(`SELECT * FROM audit_batches WHERE marked = 0 AND message_id IS NOT NULL
-      AND state IN ('shown', 'applying', 'applied', 'cancelled', 'skipped')`).toArray();
+    if (host.clock() < host.store.meta(MARK_RETRY_KEY)) return;
+    const rows = host.sql.exec<BatchRow>(`SELECT * FROM audit_batches WHERE ${UNMARKED} ORDER BY id`).toArray();
     for (const b of rows) {
-      host.sql.exec("UPDATE audit_batches SET marked = 1 WHERE id = ?", b.id);
-      if (b.note || b.changes === null) continue;
-      await this.mark(parse<Candidate[]>(b.candidates, []).map((c) => ({ id: c.id, category: c.category, tags: c.tags })));
+      if (!b.marked && b.state !== "waiting" && b.state !== "judged") {
+        const seen = b.note || b.changes === null ? []
+          : parse<Candidate[]>(b.candidates, []).map((c) => ({ id: c.id, category: c.category, tags: c.tags }));
+        if (!await this.mark(seen)) return;
+        host.sql.exec("UPDATE audit_batches SET marked = 1 WHERE id = ?", b.id);
+      }
+      const changes = this.changesOf(b);
+      const applied = this.resultsOf(b).filter((r) => r.result === "applied");
+      if (applied.length > b.applied_marked) {
+        const marks = applied.flatMap((r) => {
+          const c = changes[r.n - 1];
+          return c ? [{ id: c.pageId, ...c.to, applied: true }] : [];
+        });
+        if (!await this.mark(marks)) return;
+        host.sql.exec("UPDATE audit_batches SET applied_marked = ? WHERE id = ? AND applied_marked < ?",
+          applied.length, b.id, applied.length);
+      }
     }
   }
 
-  private async mark(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void> {
-    if (!marks.length || !this.host.vault) return;
-    await this.host.vault.markAudited(marks).then(released, (error: unknown) => {
+  /** 記到 VaultDO；成功（或沒有要記的）回 true。失敗時排定重試時間、回 false。 */
+  private async mark(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<boolean> {
+    if (!marks.length || !this.host.vault) return true;
+    try {
+      released(await this.host.vault.markAudited(marks));
+      return true;
+    } catch (error) {
       log("WARN", "audit_mark_failed", { status: statusOf(error) });
-    });
+      this.host.store.setMeta(MARK_RETRY_KEY, this.host.clock() + MARK_RETRY_SECONDS);
+      return false;
+    }
   }
 
   /**
@@ -498,7 +537,7 @@ export class Audit {
       const results = this.resultsOf(b);
       const todo = parse<number[]>(b.todo, []);
       const now: ApplyResult[] = [];
-      const marks: Array<{ id: string; category: string; tags: string[]; applied: boolean }> = [];
+      let count = 0;
       while (todo.length) {
         const n = todo[0];
         const c = changes[n - 1];
@@ -510,18 +549,17 @@ export class Audit {
         results.push(r);
         now.push(r);
         todo.shift();
-        if (result === "applied" && c) marks.push({ id: c.pageId, ...c.to, applied: true });
+        if (result === "applied") count++;
         host.sql.exec("UPDATE audit_batches SET results = ?, todo = ? WHERE id = ?", JSON.stringify(results), JSON.stringify(todo), b.id);
       }
       const all = changes.every((_, i) => results.some((r) => r.n === i + 1));
       this.update(b.id, { state: all ? "applied" : "shown", apply_reply: null });
-      // 套用後另外記新的分類與標籤：匯出更新前後都不會又被列為候選。
-      await this.mark(marks);
+      // 套用後的新分類與標籤由 markShown 記到 VaultDO（fill 在套用後接著跑；失敗會重試）。
       if (b.apply_reply) {
         host.sql.exec("UPDATE replies SET text = ?, state = 'pending', next_at = 0 WHERE message_id = ?",
           auditApplyText(now), b.apply_reply);
       }
-      log("INFO", "audit_applied", { count: marks.length });
+      log("INFO", "audit_applied", { count });
       this.render();
     }
   }

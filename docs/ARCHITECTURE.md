@@ -724,6 +724,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
       舊訊息收起按鈕，沒套用的標「（這批沒有套用。）」；還在套用的照常套用完。
     - 背景先判斷到目前顯示那批之後 2 批（`AUDIT_LEAD`）。按「全部套用」用條件式 UPDATE 認領（只有 `state='shown'` 的那一次成功），
       「下一批」用 `advanced` 0→1 認領，連按或同時按都只觸發一次；套用、判斷、記錄各用 `Replies.exclusive` 只跑一個。
+    - 按鈕的後續工作在背景跑，webhook 回應不等套用（Telegram 等回應才送下一個按鈕事件）；套用與判斷各自做完就更新畫面並送出，
+      下一批不用等上一批套用完。舊訊息在按了「下一批」後馬上收起「下一批」按鈕（套用中只留「正在套用…」）。
     - `/audit apply 1 3`（別名「套用」）、`/audit cancel` 作用在最新一批。新的 `/audit` 收起舊稽核的按鈕；改版前的舊按鈕回「請重新傳 /audit」。
   - 套用：每筆先讀 Notion 目前的分類與標籤，已經是建議值就算已更新，和稽核時不同就略過（不覆蓋使用者的修改）；
     寫入後讀回一致才算「已更新」。每筆結果寫完才換下一筆，中斷後接著做不會套兩次。Obsidian 由下一次匯出更新。
@@ -732,7 +734,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     一次執行最多 60 步，沒排完由下一次 alarm 接著做；排名中途卡片設定重設時舊工作作廢（`audit_job`）。
   - 記錄：顯示過的批次記在 VaultDO `vault_audit`（`text_hash` 加上判斷時的分類與標籤 `labels`；套用成功的另記 `applied`），
     文字沒變且分類標籤等於其中一個就不再列為候選，所以套用後、Notion 匯出前也不會再出現。兩種紀錄以任一順序寫入都不互相覆蓋（套用可能比看過的紀錄先完成），文字變了才清掉。向量中心仍用全部卡片算。
-    `vault_cards.text_hash` 快取文字雜湊。只列向量候選時不記。
+    `vault_cards.text_hash` 快取文字雜湊。只列向量候選時不記。記錄寫到 VaultDO 成功才算完成（`audit_batches.marked`、
+    `applied_marked`，schema v17）；失敗 1 分鐘後重試，沒有進行中的稽核時也會補記。
   - 快取：每張卡片的 Claude 判斷存在 InboxDO `audit_judged`（文字雜湊加分類標籤為鍵），重新 `/audit` 時內容沒變就不再問 Claude。
   - 費用記在每月預算的「稽核」（`claude_audit_usd`），`/usage` 的 Claude 明細分開列；Cloudflare 明細列已算向量的張數與今天的 Neurons。
   - 自動整理寫卡片前也用卡片向量找相似卡片（#26、#29，見「自動整理」的可能同主題）；查詢文字的 Neurons 一樣記在卡片向量。
