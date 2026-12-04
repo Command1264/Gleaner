@@ -9,6 +9,7 @@ import type { Labels } from "../src/core/audit.ts";
 import type { AuditCandidate } from "../src/core/vectors.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { BOT_COMMANDS, HELP_TEXT } from "../src/telegram.ts";
+import { ApiError } from "../src/http.ts";
 
 const OWNER = 42;
 const START = 1800000000;
@@ -32,7 +33,13 @@ class FakeTelegram {
     this.log.push({ kind: "send", id, text });
     return id;
   }
+  /** 接下來幾次編輯回 429（Telegram 要求稍後再試，同一個聊天連續送太快時會發生）。 */
+  failEdits = 0;
   async edit(_chat: number, text: string, messageId: number, buttons?: Buttons) {
+    if (this.failEdits > 0) {
+      this.failEdits--;
+      throw new ApiError("too_many_requests", 429, 1);
+    }
     this.edits.push({ text, messageId, buttons });
     this.log.push({ kind: "edit", id: messageId, text });
     return messageId;
@@ -152,10 +159,17 @@ async function setup({ classifier = true } = {}) {
     },
     /** 等立刻回覆跑完（不跑 alarm）。 */
     settle() {
-      return runInDurableObject(stub, async (instance) => { await instance.replying; });
+      return runInDurableObject(stub, async (instance) => {
+        do {
+          await instance.replying;
+          await Promise.all([...instance.auditing]);
+          await instance.replies.idle();
+        } while (instance.auditing.size);
+      });
     },
     async drain() {
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 40; i++) {
+        await t.settle();
         const at = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
         if (at === null || at > clock.now * 1000) return;
         await runInDurableObject(stub, (instance) => instance.alarm());
@@ -551,6 +565,37 @@ describe("/audit", () => {
     release();
     await t.settle();
     await t.drain();
+    expect(t.message(0)!.text).toContain("已更新 2 張");
+    expect(t.message(0)!.buttons ?? []).toEqual([]);
+  });
+
+  it("套用中按「下一批」、收起舊訊息按鈕的編輯被要求稍後再試：重試不等套用完，舊訊息很快只剩「正在套用…」", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    t.auditor.changes.set("卡片21", P1_TO);
+    await t.share("/audit");
+    await t.drain();
+    const next = t.button(0, "下一批");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const setLabels = t.cards.setLabels.bind(t.cards);
+    t.cards.setLabels = async (id, labels) => { await gate; return setLabels(id, labels); };
+    await t.press(t.button(0, "全部套用"));
+    await runInDurableObject(t.stub, async (instance) => { await instance.replying; });
+    t.telegram.failEdits = 1;
+    await t.press(next);
+    await runInDurableObject(t.stub, async (instance) => { await instance.replying; });
+    expect(t.message(1)!.text).toContain("1. 卡片21");
+    expect(texts(t.message(0)!.buttons)).toEqual(["正在套用…", "下一批"]);
+    // 2 秒後的 alarm 重試編輯：不能等到套用完（Notion 還卡著）。
+    t.clock.now += 2;
+    await runInDurableObject(t.stub, (instance) => instance.alarm());
+    expect(t.cards.writes).toEqual([]);
+    expect(texts(t.message(0)!.buttons)).toEqual(["正在套用…"]);
+    release();
+    await t.settle();
+    await t.drain();
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p1", "p3"]);
     expect(t.message(0)!.text).toContain("已更新 2 張");
     expect(t.message(0)!.buttons ?? []).toEqual([]);
   });
