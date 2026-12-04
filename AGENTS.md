@@ -33,6 +33,8 @@
 
 - 修改收件、儲存、重試或 Notion 寫入：[架構](docs/ARCHITECTURE.md)。
 - 判斷某平台能取得哪些內容、Cloudflare／Notion 限額：[平台能力查證](docs/research/platform-capabilities.md)。
+- 查 Cloudflare 後台（Workers Logs 的 `cpuTimeMs`、錯誤、用量）：用使用者電腦上的 Chrome（Claude in Chrome），
+  內建瀏覽器沒有登入；只讀，不改設定（2026-12-04 使用者指示）。
 - 分類、標籤或整理流程：[分類樹](docs/TAXONOMY.md)。
 - 參考或移植舊原型行為：[原型匯入紀錄](prototype/node-inbox/IMPORT.md)。
 - 準備合併會改變 Bot 行為的 PR：在 [CHANGELOG](CHANGELOG.md) 的「未發布」寫給使用者看的一兩行（部署後 Bot 會通知，格式見該檔開頭）。
