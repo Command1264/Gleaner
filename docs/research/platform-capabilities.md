@@ -106,6 +106,8 @@
   輸出 `{ shape, data: number[][] }`。模型頁沒寫輸出維度（BAAI 的模型說明是 1024），程式以實際回傳的長度為準。
   定價 1,075 Neurons／百萬輸入 token；Gleaner 把字元數當 token 數估算（中文偏高、偏安全）。
   來源：https://developers.cloudflare.com/workers-ai/models/bge-m3/ 、https://developers.cloudflare.com/workers-ai/platform/pricing/
+- `/audit` 的相似度計算（實測，2026-12-04，版本 `ef17c7f2`）：VaultDO `auditCandidates` 比對 319 張卡片，
+  Workers Logs `cpuTimeMs` 112、`wallTimeMs` 160、`outcome: ok`。免費方案官方 CPU 上限是 10 ms，超過沒被擋不代表保證（同 F6 的加密實測）。
 - R2 Free（Standard 儲存）：10 GB-month；Class A 100 萬／月；Class B 1,000 萬／月；egress 免費。
   來源：https://developers.cloudflare.com/r2/pricing/
 
