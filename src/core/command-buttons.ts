@@ -53,3 +53,6 @@ export const auditButtons = (messageNumber: number): CommandButton[] => [
   { text: "全部套用", data: commandData("audit", "apply-all", messageNumber) },
   { text: "不套用", data: commandData("audit", "cancel", messageNumber), sameRow: true },
 ];
+/** /audit 的「下一批」（#30）：重新稽核，略過判斷過的卡片。 */
+export const auditNextButton = (messageNumber: number): CommandButton =>
+  ({ text: "下一批", data: commandData("audit", "next", messageNumber) });

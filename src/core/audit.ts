@@ -14,6 +14,8 @@ export const AUDIT_CANDIDATES = 20;
 export const AUDIT_PROPOSAL_SECONDS = 7 * 86_400;
 /** 稽核建議文字裡的套用說明（有這句才附「全部套用」「不套用」按鈕）。 */
 export const AUDIT_APPLY_HINT = "按下面的「全部套用」";
+/** 還有沒判斷的卡片時的說明（有這句才附「下一批」按鈕，#30）。 */
+export const AUDIT_NEXT_HINT = "按「下一批」";
 /** 稽核用的模型：判斷標籤是否合適，Sonnet 就夠（2026-12-04 使用者同意）。 */
 export const AUDIT_MODEL = "claude-sonnet-5-5";
 
@@ -112,6 +114,19 @@ function coverage({ cards, done }: { cards: number; done: number }): string[] {
   return lines;
 }
 
+/** 分批進度（#30）：判斷過的卡片內容與標籤沒變就不再判斷，每批 AUDIT_CANDIDATES 張。 */
+function progress({ judged, remaining }: { judged: number; remaining: number }): string {
+  return remaining > 0 ? `已判斷 ${judged} 張可疑的卡片，還有 ${remaining} 張還沒判斷。`
+    : `已判斷 ${judged} 張可疑的卡片，全部判斷完了（卡片內容、標籤或分類改了才會再判斷）。`;
+}
+
+/** 還有沒判斷的卡片時，「下一批」的說明（#30）。 */
+export function auditNextLines(remaining: number): string[] {
+  return remaining > 0
+    ? ["", `${AUDIT_NEXT_HINT}繼續檢查下 ${Math.min(remaining, AUDIT_CANDIDATES)} 張（這批沒套用的建議之後不會再列出）。`]
+    : [];
+}
+
 /** 一筆修改的說明（只列有變的部分）。 */
 function changeLines(c: AuditChange): string[] {
   const lines: string[] = [];
@@ -121,19 +136,22 @@ function changeLines(c: AuditChange): string[] {
   return lines;
 }
 
-/** /audit 的稽核建議。 */
-export function auditProposalText(changes: readonly AuditChange[], stats: { cards: number; done: number; candidates: number }): string {
-  const head = ["標籤與分類稽核", ...coverage(stats)];
+/** /audit 的稽核建議。judged：連這批在內已判斷的卡片數；remaining：還沒判斷的可疑卡片（#30）。 */
+export function auditProposalText(changes: readonly AuditChange[],
+  stats: { cards: number; done: number; candidates: number; judged: number; remaining: number }): string {
+  const head = ["標籤與分類稽核", ...coverage(stats), progress(stats)];
+  if (!stats.candidates) return [...head, "這次沒有新的可疑卡片。"].join("\n");
   if (!changes.length) {
-    return [...head, `向量找到 ${stats.candidates} 張候選，Claude 判斷後沒有建議修改的卡片。`].join("\n");
+    return [...head, `這批 ${stats.candidates} 張候選，Claude 判斷後沒有建議修改的卡片。`, ...auditNextLines(stats.remaining)].join("\n");
   }
   return [
     ...head,
-    `向量找到 ${stats.candidates} 張候選，Claude 建議修改 ${changes.length} 張：`,
+    `這批 ${stats.candidates} 張候選，Claude 建議修改 ${changes.length} 張：`,
     "",
     ...changes.flatMap((c, i) => [`${i + 1}. ${c.title}`, ...changeLines(c)]),
     "",
     `${AUDIT_APPLY_HINT}改 Notion；只套用其中幾筆請傳「/audit apply 1 3」（編號用空白分開）。不套用就按「不套用」或不理它。`,
+    ...auditNextLines(stats.remaining),
   ].join("\n");
 }
 
@@ -156,14 +174,15 @@ export function auditCandidatesText(candidates: readonly AuditCandidate[], stats
 /** 套用一筆的結果：applied 已改並讀回確認；changed Notion 上已經改過（略過）；failed 寫入或讀回失敗。 */
 export interface ApplyResult { n: number; title: string; result: "applied" | "changed" | "failed" }
 
-/** 套用的結果。 */
-export function auditApplyText(results: readonly ApplyResult[]): string {
+/** 套用的結果。remaining：還沒判斷的可疑卡片，大於 0 時提示「下一批」（#30）。 */
+export function auditApplyText(results: readonly ApplyResult[], remaining = 0): string {
   const of = (kind: ApplyResult["result"]) => results.filter((r) => r.result === kind);
   const lines = [`已更新 ${of("applied").length} 張卡片的標籤或分類（Notion 讀回確認）。Obsidian 最多 15 分鐘內會更新。`];
   const changed = of("changed");
   if (changed.length) lines.push("", "略過（稽核建議之後 Notion 上已經改過，沒有覆蓋）：", ...changed.map((r) => `${r.n}. ${r.title}`));
   const failed = of("failed");
   if (failed.length) lines.push("", "失敗（Notion 寫入或讀回不符，請稍後再傳 /audit）：", ...failed.map((r) => `${r.n}. ${r.title}`));
+  lines.push(...auditNextLines(remaining));
   return lines.join("\n");
 }
 
