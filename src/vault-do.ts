@@ -122,13 +122,16 @@ const SCHEMA = `
     attempts INTEGER NOT NULL DEFAULT 0,
     last_at REAL NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS vault_notes (path TEXT PRIMARY KEY, r2_key TEXT NOT NULL);
+  -- 從 Obsidian 刪掉的卡片與時間：/export 回報「上次回報之後刪除幾張」用；回報過的下次 /export 時清掉。
+  CREATE TABLE IF NOT EXISTS vault_deleted (page_id TEXT PRIMARY KEY, at REAL NOT NULL);
   -- 每一步都會依狀態或卡片找圖片與卡片；沒有索引時讀取列數隨卡片與圖片總數成長（#37）。
   CREATE INDEX IF NOT EXISTS vault_images_page ON vault_images(page_id);
   CREATE INDEX IF NOT EXISTS vault_images_state ON vault_images(state);
   CREATE INDEX IF NOT EXISTS vault_cards_state ON vault_cards(state, next_at);`;
 
 // 已部署的資料表後來加的欄位（SQLite 沒有 ADD COLUMN IF NOT EXISTS，先查欄位再加）。
-const ADDED_COLUMNS = [["vault_cards", "bytes"], ["vault_images", "bytes"], ["vault_notes", "bytes"]];
+// vault_cards.first_at：第一次寫進 R2 的時間（秒），分辨 /export 回報的「新增」與「修改」；這欄加上之前就匯出過的卡片是 0。
+const ADDED_COLUMNS = [["vault_cards", "bytes"], ["vault_images", "bytes"], ["vault_notes", "bytes"], ["vault_cards", "first_at"]];
 function migrate(sql: Pick<SqlStorage, "exec">): void {
   for (const [table, column] of ADDED_COLUMNS) {
     const has = sql.exec(`PRAGMA table_info(${table})`).toArray().some((c) => c.name === column);
@@ -295,7 +298,11 @@ export class VaultDO extends DurableObject<Env> {
     const startedAt = this.clock();
     const n = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM vault_images WHERE state = 'degraded'").one().n;
     const blocked = Number(this.meta("delete_blocked") ?? 0);
+    // 這次回報從上次 /export 回報完成時算起（包含之間定時匯出做掉的變動）；之前的刪除紀錄已經回報過，清掉。
+    const summarySince = Number(this.meta("summary_end") ?? startedAt);
     this.ctx.storage.transactionSync(() => {
+      this.setMeta("summary_since", summarySince);
+      this.sql.exec("DELETE FROM vault_deleted WHERE at <= ?", summarySince);
       this.sql.exec("UPDATE vault_images SET state = 'pending', attempts = ? WHERE state = 'degraded'", IMAGE_MAX_ATTEMPTS - 1);
       this.sql.exec("UPDATE vault_cards SET state = 'pending', attempts = 0, next_at = 0 WHERE state = 'failed'");
       if (confirmDelete && blocked) this.setMeta("delete_confirmed", 1);
@@ -320,9 +327,18 @@ export class VaultDO extends DurableObject<Env> {
   exportProgress(since: number): {
     ready: boolean; scanned: boolean; done: number; pendingCards: number; pendingImages: number; failed: number; paused: string | null;
     lastExport: { at: number; cards: number; images: number } | null; stalled: "usage" | "failing" | null;
+    summary: { added: number; modified: number; deleted: number };
   } {
     const count = (sql: string, ...args: unknown[]): number => this.sql.exec<{ n: number }>(sql, ...args).one().n;
+    const s = Number(this.meta("summary_since") ?? this.meta("summary_end") ?? 0);
     return {
+      // 上次 /export 回報之後的變動：first_at 晚於起點的是新增，其餘這段時間寫過的是修改（2026-12-04）。
+      summary: {
+        added: count("SELECT count(*) AS n FROM vault_cards WHERE state IN ('done', 'incomplete') AND first_at > ?", s),
+        modified: count(`SELECT count(*) AS n FROM vault_cards WHERE state IN ('done', 'incomplete')
+          AND exported_at > ? AND first_at <= ?`, s, s),
+        deleted: count("SELECT count(*) AS n FROM vault_deleted WHERE at > ?", s),
+      },
       ready: this.ready(),
       scanned: this.meta("scan_due") !== "1" && Number(this.meta("last_scan_at") ?? 0) >= since,
       done: count("SELECT count(*) AS n FROM vault_cards WHERE state IN ('done', 'incomplete') AND exported_at >= ?", since),
@@ -409,6 +425,8 @@ export class VaultDO extends DurableObject<Env> {
       return;
     }
     if (!more) this.finishRun();
+    // /export 追蹤的這一輪做完：下一次 /export 的回報從這裡算起。
+    if (!more && Number(this.meta("notify_until") ?? 0)) this.setMeta("summary_end", this.clock());
     await this.notifyProgress(more);
     if (more) await this.setAlarmAt(Math.ceil((this.clock() + STEP_SECONDS) * 1000));
   }
@@ -449,6 +467,8 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 設定改了（換 vault 資料夾、卡片資料庫或金鑰）：舊的 R2 物件不能再用，全部重新匯出。 */
   async checkConfig(): Promise<void> {
+    // 第一次跑（部署這個功能後）：/export 回報的「上次回報之後」從這時開始算。
+    if (this.meta("summary_end") === null) this.setMeta("summary_end", this.clock());
     const fingerprint = await sha256(this.fingerprintSource);
     const previous = this.meta("config");
     if (previous === fingerprint) return this.checkRenderVersion();
@@ -743,8 +763,11 @@ export class VaultDO extends DurableObject<Env> {
     const card = JSON.parse(row.card) as ExportCard;
     const markdown = fillImages(cardMarkdown(card, row.body, this.relatedPaths(card.related ?? [])), images);
     const { key, size } = await this.put(row.path, new TextEncoder().encode(markdown));
-    this.sql.exec(`UPDATE vault_cards SET r2_key = ?, bytes = ?, exported_at = ?, state = 'done'
-      WHERE page_id = ? AND state = 'render'`, key, size, this.clock(), pageId);
+    // 還沒寫過 R2（r2_key 是 NULL）的是新卡片：記下第一次匯出的時間（SET 裡的欄位都是更新前的值）。
+    const now = this.clock();
+    this.sql.exec(`UPDATE vault_cards SET r2_key = ?, bytes = ?, exported_at = ?, state = 'done',
+      first_at = CASE WHEN r2_key IS NULL THEN ? ELSE first_at END
+      WHERE page_id = ? AND state = 'render'`, key, size, now, now, pageId);
   }
 
   /** 可能同主題的卡片在 vault 裡的路徑（不含 .md）；還沒匯出或已刪除的不連。 */
@@ -821,7 +844,10 @@ export class VaultDO extends DurableObject<Env> {
       ...this.sql.exec<{ r2_key: string | null }>("SELECT r2_key FROM vault_images WHERE page_id = ?", pageId).toArray().map((r) => r.r2_key),
     ].filter((key): key is string => Boolean(key));
     if (keys.length) await this.target().bucket.delete(keys);
+    const exported = this.sql.exec<{ r2_key: string | null }>("SELECT r2_key FROM vault_cards WHERE page_id = ?", pageId).one().r2_key;
     this.ctx.storage.transactionSync(() => {
+      // 只記 Obsidian 裡真的有過的卡片（寫過 R2）。
+      if (exported) this.sql.exec("INSERT OR REPLACE INTO vault_deleted (page_id, at) VALUES (?, ?)", pageId, this.clock());
       this.sql.exec("DELETE FROM vault_images WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_cards WHERE page_id = ?", pageId);
     });

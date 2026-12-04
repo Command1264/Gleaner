@@ -124,6 +124,40 @@ describe("/export 進度通知（#86）", () => {
   });
 });
 
+describe("/export 回報上次回報之後的新增、修改、刪除（2026-12-04）", () => {
+  it("包含定時匯出先做掉的變動；回報完成後下一次從這裡重新算", async () => {
+    await setup(async ({ vault, notion, clock, run }) => {
+      notion.add("p1", "一");
+      notion.add("p2", "二");
+      clock.now += 1;
+      await vault.exportNow();
+      await vault.work();
+      await run();
+      await vault.work();
+      expect(vault.exportProgress(0).summary).toEqual({ added: 2, modified: 0, deleted: 0 });
+      // 定時匯出（沒有 /export）先處理掉的變動：改 p1、加 p3、刪 p2。
+      clock.now += 900;
+      notion.pages.get("p1")!.edited = "2026-11-30T00:05:00.000Z";
+      notion.add("p3", "三");
+      notion.pages.delete("p2");
+      await vault.scan();
+      await run();
+      clock.now += 900;
+      await vault.exportNow();
+      await vault.work();
+      await run();
+      await vault.work();
+      expect(vault.exportProgress(0).summary).toEqual({ added: 1, modified: 1, deleted: 1 });
+      // 上一次 /export 已經回報過：沒有新變動時三項都是 0。
+      clock.now += 900;
+      await vault.exportNow();
+      await vault.work();
+      await run();
+      expect(vault.exportProgress(0).summary).toEqual({ added: 0, modified: 0, deleted: 0 });
+    });
+  });
+});
+
 describe("/export 的開始時間（#86）", () => {
   it("回傳 VaultDO 自己的開始時間；立刻跑完的掃描算在這次 /export 裡", async () => {
     await setup(async ({ vault, notion, clock }) => {
