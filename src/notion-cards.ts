@@ -15,6 +15,7 @@ export interface CardPage {
   properties: CardPageProperties;
   in_trash?: boolean;
   last_edited_time?: unknown;
+  created_time?: unknown;
 }
 
 /** 讀取內容時的區塊：清單項目的子區塊會一起附上（children）。 */

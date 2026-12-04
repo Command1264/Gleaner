@@ -56,7 +56,7 @@ class FakeCards {
     this.calls++;
     if (this.failPage) throw new ApiError("remote_error", 500);
     const p = this.pages.get(id);
-    return p ? { id, properties: p.properties, last_edited_time: p.edited, in_trash: false } : null;
+    return p ? { id, properties: p.properties, last_edited_time: p.edited, created_time: "2026-11-30T07:53:04.000Z", in_trash: false } : null;
   }
   async blocks(id: string) { this.calls++; return { blocks: this.pages.get(id)!.blocks, truncated: false }; }
   async imageUrl(blockId: string) {
@@ -202,6 +202,8 @@ describe("VaultDO 匯出", () => {
       const files = await read();
       const md = text(files["Gleaner/卡片/Von Miller 宣布加盟.md"]);
       expect(parseFrontmatter(md)).toMatchObject({ 分類: "生活與其他", 來源Key: ["key-Von Miller 宣布加盟"], notion: "p1" });
+      // 建立時間用頁面自己的建立時間（有秒數），依設定的時區（Notion 的日期欄位會捨去秒數）。
+      expect(parseFrontmatter(md)).toMatchObject({ 建立: "2026-11-30T15:53:04" });
       expect(md).toContain("Von Miller 宣布加盟 的摘要。");
       expect(vault.stats()).toMatchObject({ cards: 1, pending: 0, degraded: 0 });
     });

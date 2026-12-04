@@ -706,7 +706,7 @@ export class VaultDO extends DurableObject<Env> {
       attempts, this.clock() + backoff(attempts, { base: 30, max: MAX_BACKOFF_SECONDS }), pageId);
     const page = await this.notion.page(pageId);
     if (!page) { this.sql.exec("UPDATE vault_cards SET state = 'delete' WHERE page_id = ?", pageId); return; }
-    const card = cardFromProperties(pageId, page.properties, this.timeZone);
+    const card = cardFromProperties(pageId, page.properties, this.timeZone, page.created_time);
     if (!card) {
       // 欄位不完整（例如還沒選分類）：先不匯出，等下次編輯後的掃描。
       this.sql.exec("UPDATE vault_cards SET state = 'incomplete', attempts = 0, edited = ? WHERE page_id = ?",
