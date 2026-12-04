@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `c08fa4e3-9bc8-4238-8a72-e7337379e26f` | 2026-12-04 | 公開 repo PR #34：`/audit` 分批，記下判斷過的卡片，用「下一批」繼續（#30） | 回到 `4b4dfcc7`：VaultDO 新增的 `vault_audit` 表與 InboxDO 的 meta（`audit_remaining`、`audit_next`）只增不改，舊版忽略；`/audit` 回到每次重看最可疑的 20 張 |
 | `4b4dfcc7-d478-44f6-89b0-29c032ffe2e5` | 2026-12-04 | 公開 repo PR #32：自動整理改用卡片向量找相似卡片（可能同主題與標籤參考，#26、#29） | 回到 `ef17c7f2`：沒有 schema 變更；InboxDO 新增的 meta（`organize_columns_at`、`organize_related_column`）舊版忽略，舊版會重新讀全部卡片清單 |
 | `ef17c7f2-0ce8-43c3-875f-b9e8ab625d29` | 2026-12-04 | 公開 repo PR #27：卡片向量（bge-m3，存在 VaultDO）與 `/audit` 標籤分類稽核；`/usage` 列稽核費用與向量 Neurons | 回到 `658a1fd6`：VaultDO 新增的 `vault_vectors` 表與 InboxDO 的稽核 meta 只增不改，舊版忽略；`/audit` 變成未知指令，BotFather 選單要改回七行 |
 | `658a1fd6-e9f1-40de-a71c-f7b8a91b5ba5` | 2026-12-04 | 公開 repo PR #24：Obsidian 的「建立」改用 Notion 頁面的建立時間（created_time），保留秒數 | 回到 `726a4e55`：沒有 schema 變更；之後重新匯出的卡片「建立」秒數變回 00 |
