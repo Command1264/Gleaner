@@ -40,6 +40,10 @@ type ReplyRow = {
   last_at: number;
 };
 
+// 送出順序：新回覆先送（使用者等著看），再改既有的訊息；/audit「下一批」的新訊息（:b<批次編號>）排在修改之後，
+// 先收起舊訊息的按鈕再顯示下一批（2026-12-05 使用者要求）。
+const SEND_ORDER = "CASE WHEN r.telegram_id IS NOT NULL THEN 1 WHEN r.message_id GLOB '*:b[0-9]*' THEN 2 ELSE 0 END";
+
 // 回覆一律接在原訊息下：訊息 ID 是「chat:message_id」（編輯提醒多一個「:edit」；/audit 的下一批是「:b<批次編號>」，
 // 接在 /audit 那則指令下），與聊天不符時拒絕，不改發成一般訊息。
 function replyTarget(row: Pick<ReplyRow, "message_id" | "chat_id">): number {
@@ -198,7 +202,7 @@ export class Replies {
     if (host.store.pausedUntil("telegram_pause") > now || limit <= 0) return 0;
     const rows = host.sql.exec<ReplyRow>(`SELECT r.* FROM replies r JOIN messages m ON m.id = r.message_id
       WHERE r.state = 'pending' AND r.text != '' AND r.next_at <= ?${commandsOnly ? ` AND m.kind NOT IN ${BATCH_KINDS}` : ""}
-      ORDER BY r.telegram_id IS NOT NULL, r.rowid LIMIT ${limit}`, now).toArray();
+      ORDER BY ${SEND_ORDER}, r.rowid LIMIT ${limit}`, now).toArray();
     for (const row of rows) {
       if (row.attempts >= MAX_ATTEMPTS) {
         host.sql.exec("UPDATE replies SET state = 'blocked', reason = 'reply_attempts_exhausted' WHERE message_id = ?",

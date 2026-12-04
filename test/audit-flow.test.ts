@@ -503,6 +503,18 @@ describe("/audit", () => {
     expect(texts(t.message(2)!.buttons)).not.toContain("下一批");
   });
 
+  it("按「下一批」：先改舊訊息收起按鈕，再發新訊息", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    await t.share("/audit");
+    await t.drain();
+    const before = t.telegram.log.length;
+    await t.press(t.button(0, "下一批"));
+    const order = t.telegram.log.slice(before).map((e) => `${e.kind}:${e.id}`);
+    expect(order.slice(0, 2)).toEqual(["edit:901", "send:902"]);
+    expect(t.telegram.edits.at(-1)!.buttons ?? []).toEqual([]);
+  });
+
   it("下一批還沒準備好：新訊息先顯示「正在準備下一批」，準備好再換上", async () => {
     const t = await setup();
     t.vault.candidates = candidates(45);
@@ -585,13 +597,17 @@ describe("/audit", () => {
     t.telegram.failEdits = 1;
     await t.press(next);
     await runInDurableObject(t.stub, async (instance) => { await instance.replying; });
-    expect(t.message(1)!.text).toContain("1. 卡片21");
+    // 先改舊訊息（收起按鈕）被要求稍後再試：整個聊天暫停 1 秒，新訊息也一起等。
     expect(texts(t.message(0)!.buttons)).toEqual(["正在套用…", "下一批"]);
-    // 2 秒後的 alarm 重試編輯：不能等到套用完（Notion 還卡著）。
+    expect(t.telegram.sent).toHaveLength(1);
+    // 2 秒後的 alarm 重試：不能等到套用完（Notion 還卡著）；一樣先收起按鈕，再發新訊息。
     t.clock.now += 2;
+    const before = t.telegram.log.length;
     await runInDurableObject(t.stub, (instance) => instance.alarm());
     expect(t.cards.writes).toEqual([]);
     expect(texts(t.message(0)!.buttons)).toEqual(["正在套用…"]);
+    expect(t.message(1)!.text).toContain("1. 卡片21");
+    expect(t.telegram.log.slice(before).map((e) => `${e.kind}:${e.id}`)).toEqual(["edit:901", "send:902"]);
     release();
     await t.settle();
     await t.drain();
