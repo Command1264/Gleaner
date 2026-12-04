@@ -58,10 +58,12 @@ const DATE = /^\d{4}-\d{2}-\d{2}/u;
 /**
  * Notion 卡片頁的欄位 → 匯出需要的值。分類或建議缺漏時回 null（不匯出不完整的卡片）。
  * timeZone：部署設定的時區（GLEANER_TIMEZONE），日期時間依它轉成本地時間。
+ * pageCreated：頁面自己的建立時間（Notion 的 created_time，有秒數）。Notion 日期欄位會把秒數捨去（2026-12-04 實測），
+ * 所以和「建立日期」同一天時，建立時間改用它；不同天（手動改過建立日期）照欄位。
  * obsidianPath：整理工具寫進 Notion 的「Obsidian路徑」（不含 .md）；沒有就是 null，由匯出決定路徑。
  */
 export function cardFromProperties(pageId: string, props: CardPageProperties | null | undefined,
-  timeZone: string = DEFAULT_TIME_ZONE): ExportCard | null {
+  timeZone: string = DEFAULT_TIME_ZONE, pageCreated?: unknown): ExportCard | null {
   const category = props?.分類?.select?.name;
   const adoption = props?.建議?.select?.name;
   if (!category || !adoption) return null;
@@ -71,6 +73,10 @@ export function cardFromProperties(pageId: string, props: CardPageProperties | n
     // 有時間的值（Notion 可能換成 UTC）轉成設定時區的「YYYY-MM-DDTHH:mm:ss」，Obsidian 的 frontmatter 認得這種日期時間。
     return start.length > 10 ? localTimeText(start, timeZone).replace(" ", "T") : start.slice(0, 10);
   };
+  const fieldCreated = date(props?.建立日期);
+  const exact = typeof pageCreated === "string" && DATE.test(pageCreated)
+    ? localTimeText(pageCreated, timeZone).replace(" ", "T") : "";
+  const created = exact.length > 10 && exact.slice(0, 10) === fieldCreated.slice(0, 10) ? exact : fieldCreated;
   const path = plain(props?.Obsidian路徑).trim();
   const status = props?.連結狀態?.select?.name;
   return {
@@ -81,7 +87,7 @@ export function cardFromProperties(pageId: string, props: CardPageProperties | n
     tags: (props?.標籤?.multi_select ?? []).map((o) => o.name).filter((name): name is string => Boolean(name)),
     urls: lines(props?.來源網址),
     keys: lines(props?.來源Key),
-    created: date(props?.建立日期),
+    created,
     updated: date(props?.更新日期),
     linkStatus: status !== undefined && LINK_STATUSES.includes(status) ? status : "正常",
     confidence: typeof props?.分類信心?.number === "number" ? props.分類信心.number : null,

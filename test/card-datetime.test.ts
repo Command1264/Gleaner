@@ -69,3 +69,25 @@ describe("卡片的日期欄位", () => {
     expect(exported.updated).toBe("2026-12-05");
   });
 });
+
+describe("匯出到 Obsidian 的建立時間", () => {
+  // Notion 日期欄位會把秒數捨去（2026-12-04 實測：寫入 17:24:5x+08:00，讀回 09:24:00.000Z），
+  // 頁面自己的建立時間有秒數，同一天時改用它。
+  const props = (created: string) => ({ 分類: { select: { name: "生活與其他" } }, 建議: { select: { name: "不適用" } },
+    建立日期: { date: { start: created } }, 更新日期: { date: { start: "2026-12-04T09:24:00.000Z" } } });
+
+  it("頁面建立時間和建立日期同一天：用頁面建立時間（有秒數）", () => {
+    const card = cardFromProperties("p1", props("2026-12-04T09:24:00.000Z"), "Asia/Taipei", "2026-12-04T09:24:57.226Z")!;
+    expect(card.created).toBe("2026-12-04T17:24:57");
+    expect(card.updated).toBe("2026-12-04T17:24:00");
+  });
+
+  it("只有日期的舊卡片也用頁面建立時間", () => {
+    expect(cardFromProperties("p1", props("2026-11-30"), "Asia/Taipei", "2026-11-30T07:53:04.000Z")!.created).toBe("2026-11-30T15:53:04");
+  });
+
+  it("不是同一天（手動改過建立日期）或沒有頁面建立時間：用欄位的值", () => {
+    expect(cardFromProperties("p1", props("2026-11-01"), "Asia/Taipei", "2026-11-30T07:53:04.000Z")!.created).toBe("2026-11-01");
+    expect(cardFromProperties("p1", props("2026-11-30"), "Asia/Taipei")!.created).toBe("2026-11-30");
+  });
+});
