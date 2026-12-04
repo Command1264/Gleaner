@@ -259,6 +259,54 @@ describe("/audit", () => {
     expect(t.telegram.answers.filter((a) => a.includes("正在套用") || a.includes("已經套用"))).toHaveLength(1);
   });
 
+  it("按鈕還沒消失前再按：各種組合都不會重複寫入或重複發訊息", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(65);
+    t.auditor.changes.set("卡片21", P1_TO);
+    t.auditor.changes.set("卡片41", P3_TO);
+    await t.share("/audit");
+    await t.drain();
+    // 第一批：「不套用」連按、同時按，之後按「全部套用」都不寫入。
+    const cancel = t.button(0, "不套用");
+    const apply0 = t.button(0, "全部套用");
+    await runInDurableObject(t.stub, (inbox) => Promise.all([inbox.pressButton("c1", cancel), inbox.pressButton("c2", cancel)]));
+    await t.press(cancel);
+    await t.press(apply0);
+    await t.drain();
+    expect(t.cards.writes).toEqual([]);
+    expect(t.message(0)!.text).toContain("不套用");
+    // 「下一批」同時按兩次：只發一則新訊息。
+    const next0 = t.button(0, "下一批");
+    await runInDurableObject(t.stub, (inbox) => Promise.all([inbox.pressButton("n1", next0), inbox.pressButton("n2", next0)]));
+    await t.drain();
+    expect(t.telegram.sent).toHaveLength(2);
+    // 第二批：套用中按「不套用」「正在套用…」「全部套用」都不影響，照樣套用完一次。
+    const apply1 = t.button(1, "全部套用");
+    const cancel1 = t.button(1, "不套用");
+    let busy = "";
+    t.cards.before = () => { busy ||= t.button(1, "正在套用…"); };
+    await t.press(apply1);
+    await t.press(cancel1);
+    await t.settle();
+    await t.press(busy);
+    await t.press(apply1);
+    await t.drain();
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p21"]);
+    expect(t.message(1)!.text).toContain("已更新");
+    // 第三批：先按「下一批」跳過，舊訊息上的「全部套用」再按也不寫入。
+    const next1 = t.button(1, "下一批");
+    await t.press(next1);
+    await t.drain();
+    const skipApply = t.button(2, "全部套用");
+    const next2 = t.button(2, "下一批");
+    await t.press(next2);
+    await t.press(skipApply);
+    await t.drain();
+    expect(t.cards.writes).toHaveLength(1);
+    expect(t.message(2)!.text).toContain("這批沒有套用");
+    expect(t.telegram.sent).toHaveLength(4);
+  });
+
   it("套用可以重做：Notion 上已經是建議的值就算已更新，不重寫（中斷後接著做不會出錯）", async () => {
     const t = await setup();
     await t.share("/audit");
