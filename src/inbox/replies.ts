@@ -3,9 +3,9 @@ import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
 import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
-import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, auditButtons, backfillConfirmButton,
-  exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
-import { AUDIT_APPLY_HINT } from "../core/audit.ts";
+import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, auditButtons, auditNextButton,
+  backfillConfirmButton, exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
+import { AUDIT_APPLY_HINT, AUDIT_NEXT_HINT } from "../core/audit.ts";
 import { formatLocal, type TimeContext } from "../core/time.ts";
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
@@ -231,8 +231,11 @@ export class Replies {
     if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number);
     if (kind === "export") return text.includes(EXPORT_CONFIRM_HINT) ? [exportConfirmButton(number)] : [];
     if (kind === "backfill") return text === BACKFILL_CONFIRM_TEXT ? [backfillConfirmButton(number)] : [];
-    // /audit 的稽核建議（#14）：還是目前有效的那份時才附「全部套用」「不套用」。
-    if (kind === "audit") return text.includes(AUDIT_APPLY_HINT) && host.audit.isCurrent(messageId) ? auditButtons(number) : [];
+    // /audit 的稽核建議（#14）：還是目前有效的那份時才附「全部套用」「不套用」；還有沒判斷的卡片時附「下一批」（#30）。
+    if (kind === "audit") {
+      return [...(text.includes(AUDIT_APPLY_HINT) && host.audit.isCurrent(messageId) ? auditButtons(number) : []),
+        ...(text.includes(AUDIT_NEXT_HINT) && host.audit.isNext(messageId) ? [auditNextButton(number)] : [])];
+    }
     if (!["links", "no_url", "media"].includes(kind)) return [];
     const reply = this.batchReply(messageId);
     return reply.text === text ? reply.buttons : [];
@@ -263,6 +266,12 @@ export class Replies {
       return "";
     }
     if (press.kind === "audit") {
+      // 「下一批」（#30）：只有最新帶這個按鈕的那則有效；在同一則訊息重新稽核（略過判斷過的卡片）。
+      if (press.action === "next") {
+        if (!host.audit.isNext(id)) return "這個按鈕已經不能用了；要繼續檢查請傳 /audit。";
+        reset("/audit");
+        return "開始檢查下一批。";
+      }
       // 只對目前有效的那份稽核建議有效：已套用、取消、過期或有更新的一份時，舊訊息的按鈕不能用。
       if (!host.audit.isCurrent(id)) return "這份稽核建議已經套用、取消或過期了；要重新檢查請傳 /audit。";
       reset(press.action === "apply-all" ? "/audit apply all" : "/audit cancel");

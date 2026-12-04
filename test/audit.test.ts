@@ -1,6 +1,6 @@
 // /audit：標籤與分類稽核（#14，2026-12-04 使用者同意）。向量找候選 → Claude Sonnet 判斷 → 稽核建議 → 使用者同意才改 Notion。
 import { describe, expect, it } from "vitest";
-import { AUDIT_MAX, auditApplyText, auditArgs, auditCandidatesText, auditPrompt, auditProposalText, parseAudit }
+import { AUDIT_MAX, AUDIT_NEXT_HINT, auditApplyText, auditArgs, auditCandidatesText, auditPrompt, auditProposalText, parseAudit }
   from "../src/core/audit.ts";
 import type { AuditCandidate } from "../src/core/vectors.ts";
 
@@ -51,7 +51,7 @@ describe("回覆文字", () => {
     to: { category: "AI開發／多Agent與Harness", tags: ["多 Agent"] }, reason: "談多 Agent 協作" };
 
   it("稽核建議：編號、改了什麼、理由，以及怎麼套用", () => {
-    const text = auditProposalText([change], { cards: 316, done: 316, candidates: 20 });
+    const text = auditProposalText([change], { cards: 316, done: 316, candidates: 20, judged: 20, remaining: 0 });
     expect(text).toContain("檢查了 316 張卡片");
     expect(text).toContain("1. 卡片1");
     expect(text).toContain("標籤：娛樂 → 多 Agent");
@@ -62,7 +62,7 @@ describe("回覆文字", () => {
   });
 
   it("沒有建議時說明；還有卡片沒算向量時註明", () => {
-    const text = auditProposalText([], { cards: 316, done: 300, candidates: 20 });
+    const text = auditProposalText([], { cards: 316, done: 300, candidates: 20, judged: 20, remaining: 0 });
     expect(text).toContain("沒有建議修改的卡片");
     expect(text).toContain("16 張卡片的向量還沒算好");
   });
@@ -96,5 +96,25 @@ describe("/audit 的參數", () => {
     expect(auditArgs("/audit apply")).toEqual({ kind: "apply", numbers: "all" });
     expect(auditArgs("/audit cancel")).toEqual({ kind: "cancel" });
     expect(auditArgs("/audit 不套用")).toEqual({ kind: "cancel" });
+  });
+});
+
+describe("/audit 分批（#30）", () => {
+  const change = { pageId: "p1", title: "卡片1", from: { category: "生活與其他", tags: ["娛樂"] },
+    to: { category: "生活與其他", tags: ["投資"] }, reason: "談投資" };
+
+  it("還有沒判斷的卡片時寫出進度與「下一批」；全部判斷完時說明", () => {
+    const more = auditProposalText([change], { cards: 319, done: 319, candidates: 20, judged: 40, remaining: 35 });
+    expect(more).toContain("已判斷 40 張可疑的卡片，還有 35 張還沒判斷");
+    expect(more).toContain(AUDIT_NEXT_HINT);
+    expect(more).toContain("沒套用的建議之後不會再列出");
+    const none = auditProposalText([], { cards: 319, done: 319, candidates: 20, judged: 60, remaining: 0 });
+    expect(none).toContain("全部判斷完了");
+    expect(none).not.toContain(AUDIT_NEXT_HINT);
+  });
+
+  it("套用結果也提示「下一批」（還有沒判斷的卡片時）", () => {
+    expect(auditApplyText([{ n: 1, title: "卡片1", result: "applied" }], 12)).toContain(AUDIT_NEXT_HINT);
+    expect(auditApplyText([{ n: 1, title: "卡片1", result: "applied" }], 0)).not.toContain(AUDIT_NEXT_HINT);
   });
 });

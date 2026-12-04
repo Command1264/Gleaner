@@ -29,14 +29,23 @@ class FakeTelegram {
     return messageId;
   }
   async notify() { return 800; }
-  async answer() {}
+  answers: string[] = [];
+  async answer(_id: string, text: string) { this.answers.push(text); }
 }
 const candidate = (n: number): AuditCandidate => ({ id: `p${n}`, title: `卡片${n}`, category: "生活與其他", tags: ["娛樂"],
   text: `卡片${n}\n摘要`, suggestTags: ["多 Agent"], suggestCategories: ["AI開發／多Agent與Harness"], score: 0.3 });
 class FakeVault {
   candidates: AuditCandidate[] = [candidate(1), candidate(2), candidate(3)];
   done = 3;
-  async auditCandidates(limit: number) { return { cards: 3, done: this.done, candidates: this.candidates.slice(0, limit) }; }
+  judged = 0;
+  remaining = 0;
+  calls = 0;
+  marked: Array<{ id: string; category: string; tags: string[] }> = [];
+  async auditCandidates(limit: number) {
+    this.calls++;
+    return { cards: 3, done: this.done, judged: this.judged, remaining: this.remaining, candidates: this.candidates.slice(0, limit) };
+  }
+  async markAudited(marks: Array<{ id: string; category: string; tags: string[] }>) { this.marked.push(...marks); }
   async stats() { return { ready: true }; }
 }
 class FakeAuditor {
@@ -203,6 +212,64 @@ describe("/audit", () => {
     const id = await t.share("/audit");
     await t.drain();
     expect(replyTo(t, id)!.text).toContain("向量找到的候選");
+  });
+
+  it("Claude 判斷過的候選都記成已判斷（目前的標籤）；只列候選時不記", async () => {
+    const t = await setup();
+    await t.share("/audit");
+    await t.drain();
+    expect(t.vault.marked.map((m) => m.id)).toEqual(["p1", "p2", "p3"]);
+    expect(t.vault.marked[0]).toEqual({ id: "p1", category: "生活與其他", tags: ["娛樂"] });
+    const u = await setup();
+    await runInDurableObject(u.stub, (instance) => { instance.budgetUsd = 0; });
+    await u.share("/audit");
+    await u.drain();
+    expect(u.vault.marked).toEqual([]);
+  });
+
+  it("還有沒判斷的卡片時附「下一批」；按下去在同一則訊息判斷下一批", async () => {
+    const t = await setup();
+    t.vault.remaining = 5;
+    const id = await t.share("/audit");
+    await t.drain();
+    expect(replyTo(t, id)!.buttons?.map((b) => b.text)).toEqual(["全部套用", "不套用", "下一批"]);
+    t.vault.judged = 3;
+    t.vault.remaining = 0;
+    await t.press(`audit:next:${id}`);
+    await t.drain();
+    expect(t.auditor.calls).toBe(2);
+    const edit = t.telegram.edits.at(-1)!;
+    expect(edit.text).toContain("全部判斷完了");
+    expect(edit.buttons?.map((b) => b.text)).toEqual(["全部套用", "不套用"]);
+  });
+
+  it("全部套用後：套用成功的卡片記成新標籤；還有沒判斷的卡片時結果也附「下一批」", async () => {
+    const t = await setup();
+    t.vault.remaining = 5;
+    const id = await t.share("/audit");
+    await t.drain();
+    t.vault.marked = [];
+    await t.press(`audit:apply-all:${id}`);
+    await t.drain();
+    expect(t.vault.marked).toEqual([
+      { id: "p1", category: "AI開發／多Agent與Harness", tags: ["多 Agent"] },
+      { id: "p3", category: "生活與其他", tags: ["投資"] },
+    ]);
+    const edit = t.telegram.edits.at(-1)!;
+    expect(edit.text).toContain("已更新 2 張");
+    expect(edit.buttons?.map((b) => b.text)).toEqual(["下一批"]);
+  });
+
+  it("「下一批」只對最新的那則有效", async () => {
+    const t = await setup();
+    t.vault.remaining = 5;
+    const first = await t.share("/audit");
+    await t.drain();
+    await t.share("/audit");
+    await t.drain();
+    await t.press(`audit:next:${first}`);
+    expect(t.telegram.answers.at(-1)).toContain("不能用");
+    expect(t.auditor.calls).toBe(2);
   });
 
   it("還沒有向量時說明稍後再試", async () => {

@@ -186,7 +186,10 @@ export interface VaultClient {
   exportNow(options: { confirmDelete: boolean }): Promise<ExportResult>;
   stats(): Promise<VaultStats>;
   /** /audit 的向量候選（#14）。 */
-  auditCandidates(limit: number): Promise<{ cards: number; done: number; candidates: AuditCandidate[] }>;
+  auditCandidates(limit: number): Promise<{ cards: number; done: number; judged: number; remaining: number;
+    candidates: AuditCandidate[] }>;
+  /** /audit 判斷過的卡片（#30）：分類與標籤是判斷時（或套用後）的值。 */
+  markAudited(marks: Array<{ id: string; category: string; tags: string[] }>): Promise<void>;
   /** 自動整理寫卡片前找相似卡片（#26）；Workers AI 沒開或用量到 95% 時為 null。 */
   similarCards(text: string, limit: number): Promise<{ cards: SimilarCard[] } | null>;
 }

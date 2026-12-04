@@ -159,3 +159,8 @@ export function nearestCards<T extends { vector: Float32Array }>(query: Float32A
 
 /** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度。 */
 export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number }
+
+/** /audit 判斷紀錄比對用的文字（#30）：轉向量的文字雜湊加上分類與標籤（標籤排序，順序不同視為相同）。 */
+export function auditMarkText(textHash: string, category: string, tags: readonly string[]): string {
+  return [textHash, category, ...[...tags].sort()].join("\n");
+}

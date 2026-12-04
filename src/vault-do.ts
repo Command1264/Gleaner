@@ -23,8 +23,8 @@ import { timeZoneFromEnv } from "./core/time.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
 import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
-import { EMBED_BATCH, EMBED_MODEL, auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, nearestCards, normalize }
-  from "./core/vectors.ts";
+import { EMBED_BATCH, EMBED_MODEL, auditCandidates, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, nearestCards,
+  normalize } from "./core/vectors.ts";
 import type { AuditCandidate, AuditCard, SimilarCard } from "./core/vectors.ts";
 import type { AiBinding } from "./llm.ts";
 
@@ -134,6 +134,7 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS vault_deleted (page_id TEXT PRIMARY KEY, at REAL NOT NULL);
   -- 卡片向量（#14）：「標題＋摘要＋重點」的 bge-m3 向量（Float32 位元組）與那段文字的雜湊；文字改了才重算。
   CREATE TABLE IF NOT EXISTS vault_vectors (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, vec BLOB NOT NULL, at REAL NOT NULL);
+  CREATE TABLE IF NOT EXISTS vault_audit (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, at REAL NOT NULL);
   -- 每一步都會依狀態或卡片找圖片與卡片；沒有索引時讀取列數隨卡片與圖片總數成長（#37）。
   CREATE INDEX IF NOT EXISTS vault_images_page ON vault_images(page_id);
   CREATE INDEX IF NOT EXISTS vault_images_state ON vault_images(state);
@@ -498,6 +499,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_images");
         this.sql.exec("DELETE FROM vault_cards");
         this.sql.exec("DELETE FROM vault_vectors");
+        this.sql.exec("DELETE FROM vault_audit");
         this.stored = null;
         this.setMeta("notes_done", 0);
         this.setMeta("delete_blocked", 0);
@@ -642,19 +644,48 @@ export class VaultDO extends DurableObject<Env> {
    * Telegram /audit（RPC，#14）：用卡片向量找出標籤或分類可能標錯的卡片（最多 limit 張）。
    * 回傳卡片數與已有向量的張數：還有卡片沒算向量時，候選只從算好的卡片裡找。
    */
-  async auditCandidates(limit = 20): Promise<{ cards: number; done: number; candidates: AuditCandidate[] }> {
+  async auditCandidates(limit = 20): Promise<{ cards: number; done: number; judged: number; remaining: number;
+    candidates: AuditCandidate[] }> {
     this.meter.request(0);
     const rows = await this.vectorRows();
     const vectors = new Map(this.sql.exec<{ page_id: string; hash: string; vec: ArrayBuffer }>(
       "SELECT page_id, hash, vec FROM vault_vectors").toArray().map((r) => [r.page_id, r]));
+    const marks = new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_audit").toArray()
+      .map((r) => [r.page_id, r.hash]));
     const cards: AuditCard[] = [];
+    const judged = new Set<string>();
     for (const r of rows) {
       const v = vectors.get(r.page_id);
       if (!v || v.hash !== r.hash) continue;
       cards.push({ id: r.page_id, title: r.card.title, category: r.card.category, tags: r.card.tags, text: r.text,
         vector: decodeVector(v.vec) });
+      const mark = marks.get(r.page_id);
+      if (mark && mark === await sha256(auditMarkText(r.hash, r.card.category, r.card.tags))) judged.add(r.page_id);
     }
-    return { cards: rows.length, done: cards.length, candidates: auditCandidates(cards, { limit }) };
+    // 中心用全部卡片算；判斷過、內容與標籤都沒變的卡片不再列為候選（#30）。
+    const open = auditCandidates(cards, { limit: cards.length }).filter((c) => !judged.has(c.id));
+    return { cards: rows.length, done: cards.length, judged: judged.size, remaining: Math.max(0, open.length - limit),
+      candidates: open.slice(0, limit) };
+  }
+
+  /**
+   * /audit 判斷過的卡片（RPC，#30）：記下卡片目前的文字雜湊與判斷時的分類、標籤。之後文字、分類或標籤改了才會再列為候選。
+   * 套用稽核建議時記的是新的分類與標籤（匯出更新之前和目前的不同，照樣列出）。沒有向量的卡片不記。
+   */
+  async markAudited(marks: Array<{ id: string; category: string; tags: string[] }>): Promise<void> {
+    this.meter.request(0);
+    if (!marks.length) return;
+    const ids = new Set(marks.map((m) => m.id));
+    const hashes = new Map((await this.vectorRows()).filter((r) => ids.has(r.page_id)).map((r) => [r.page_id, r.hash]));
+    const now = this.clock();
+    const rows = await Promise.all(marks.filter((m) => hashes.has(m.id))
+      .map(async (m) => [m.id, await sha256(auditMarkText(hashes.get(m.id)!, m.category, m.tags))] as const));
+    this.ctx.storage.transactionSync(() => {
+      for (const [id, hash] of rows) {
+        this.sql.exec(`INSERT INTO vault_audit (page_id, hash, at) VALUES (?, ?, ?)
+          ON CONFLICT(page_id) DO UPDATE SET hash = excluded.hash, at = excluded.at`, id, hash, now);
+      }
+    });
   }
 
   /**
@@ -995,6 +1026,7 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM vault_images WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_cards WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_vectors WHERE page_id = ?", pageId);
+      this.sql.exec("DELETE FROM vault_audit WHERE page_id = ?", pageId);
     });
     // 刪除不常見：已存大小下次重算，暫停中的匯出才能立刻恢復。
     this.stored = null;

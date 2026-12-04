@@ -1,7 +1,7 @@
 // /audit：標籤與分類稽核（#14，2026-12-04 使用者同意）。InboxDO 這一側：向 VaultDO 要向量候選、請 Claude Sonnet 判斷、
 // 存稽核建議；使用者按「全部套用」或傳「/audit apply 1 3」才改 Notion，寫入後讀回確認再回覆（只在確認後說「已更新」）。
-import { AUDIT_CANDIDATES, AUDIT_PROPOSAL_SECONDS, type AuditChange, type ApplyResult, type Labels, auditApplyText, auditArgs,
-  auditCandidatesText, auditPrompt, auditProposalText, parseAudit } from "../core/audit.ts";
+import { AUDIT_CANDIDATES, AUDIT_NEXT_HINT, AUDIT_PROPOSAL_SECONDS, type AuditChange, type ApplyResult, type Labels, auditApplyText,
+  auditArgs, auditCandidatesText, auditNextLines, auditPrompt, auditProposalText, parseAudit } from "../core/audit.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
 import type { InboxHost } from "./host.ts";
@@ -11,6 +11,10 @@ import { statusOf } from "./store.ts";
 interface Proposal { id: string; at: number; changes: AuditChange[]; applied?: number[] }
 
 const PROPOSAL_KEY = "audit_proposal";
+/** 上次稽核時還沒判斷的可疑卡片數（#30）：套用、取消的回覆也提示「下一批」。 */
+const REMAINING_KEY = "audit_remaining";
+/** 目前帶「下一批」按鈕的那則訊息（#30）：只有它的按鈕有效。 */
+const NEXT_KEY = "audit_next";
 export const AUDIT_CANCEL_TEXT = "已取消這份稽核建議，不套用；Notion 沒有變更。";
 export const AUDIT_NONE_TEXT = "沒有可以套用的稽核建議（已經套用、取消，或超過 7 天）；請重新傳 /audit。";
 
@@ -41,6 +45,11 @@ export class Audit {
     return this.proposal()?.id === messageId;
   }
 
+  /** 這則訊息的「下一批」按鈕還有效嗎（#30）：只有最新帶這個按鈕的那則有效。 */
+  isNext(messageId: string): boolean {
+    return this.host.store.metaText(NEXT_KEY) === messageId;
+  }
+
   /** 還沒決定文字的 /audit 回覆：依參數重新稽核、套用或取消，再填入回覆。 */
   async fill(): Promise<void> {
     const { host } = this;
@@ -52,6 +61,9 @@ export class Audit {
       const text = args.kind === "run" ? await this.run(row.message_id)
         : args.kind === "cancel" ? this.cancel()
           : await this.apply(args.numbers);
+      // 「下一批」只對最新帶這句說明的那則有效；重新稽核沒有下一批時，舊訊息的按鈕也失效。
+      if (text.includes(AUDIT_NEXT_HINT)) host.store.setMeta(NEXT_KEY, row.message_id);
+      else if (args.kind === "run") host.store.setMeta(NEXT_KEY, "");
       host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", text, row.message_id);
     }
   }
@@ -59,12 +71,13 @@ export class Audit {
   private cancel(): string {
     const had = this.proposal() !== null;
     this.host.store.setMeta(PROPOSAL_KEY, "");
-    return had ? AUDIT_CANCEL_TEXT : AUDIT_NONE_TEXT;
+    return had ? [AUDIT_CANCEL_TEXT, ...auditNextLines(this.host.store.meta(REMAINING_KEY))].join("\n") : AUDIT_NONE_TEXT;
   }
 
   /** 重新稽核：向量候選 → Claude 判斷 → 稽核建議。不能用 Claude 時只列候選。 */
   private async run(messageId: string): Promise<string> {
     const { host } = this;
+    host.store.setMeta(REMAINING_KEY, 0);
     if (!host.vault) return "卡片匯出沒有開啟，沒有卡片向量可以稽核。";
     const found = await host.vault.auditCandidates(AUDIT_CANDIDATES).then(released, (error: unknown) => {
       log("WARN", "audit_candidates_failed", { status: statusOf(error) });
@@ -72,7 +85,8 @@ export class Audit {
     });
     if (!found) return "暫時讀不到卡片向量，稍後再傳 /audit。";
     if (!found.done) return "卡片向量還沒算好（每 15 分鐘的匯出會順便計算），稍後再傳 /audit。";
-    const stats = { cards: found.cards, done: found.done, candidates: found.candidates.length };
+    const stats = { cards: found.cards, done: found.done, candidates: found.candidates.length,
+      judged: found.judged + found.candidates.length, remaining: found.remaining };
     if (!found.candidates.length) return auditProposalText([], stats);
     const reason = !host.auditor || !host.classifier ? "沒有設定 Claude"
       : host.governor.claudePaused() ? "Claude 暫停中（額度用完或金鑰失效）"
@@ -89,6 +103,9 @@ export class Audit {
       log("WARN", "audit_model_failed", { status: statusOf(error) });
       return auditCandidatesText(found.candidates, found, "Claude 這次判斷失敗");
     }
+    // 這批都判斷過了（不論要不要改、之後套不套用）：內容與標籤沒變就不再列為候選（#30）。
+    await this.mark(found.candidates.map((c) => ({ id: c.id, category: c.category, tags: c.tags })));
+    host.store.setMeta(REMAINING_KEY, found.remaining);
     host.store.setMeta(PROPOSAL_KEY, changes.length ? JSON.stringify({ id: messageId, at: host.clock(), changes }) : "");
     log("INFO", "audit_proposed", { count: changes.length });
     return auditProposalText(changes, stats);
@@ -113,6 +130,7 @@ export class Audit {
     host.store.setMeta(PROPOSAL_KEY, applied.length >= proposal.changes.length ? ""
       : JSON.stringify({ ...proposal, applied }));
     const results: ApplyResult[] = [];
+    const marks: Array<{ id: string; category: string; tags: string[] }> = [];
     for (const n of picked) {
       const c = proposal.changes[n - 1];
       const result = await this.applyOne(c).catch((error: unknown) => {
@@ -120,9 +138,20 @@ export class Audit {
         return "failed" as const;
       });
       results.push({ n, title: c.title, result });
+      if (result === "applied") marks.push({ id: c.pageId, ...c.to });
     }
-    log("INFO", "audit_applied", { count: results.filter((r) => r.result === "applied").length });
-    return auditApplyText(results);
+    // 套用後記新的分類與標籤：匯出更新之後才不會又被列為候選（#30）。
+    await this.mark(marks);
+    log("INFO", "audit_applied", { count: marks.length });
+    return auditApplyText(results, host.store.meta(REMAINING_KEY));
+  }
+
+  /** 記下判斷過的卡片（#30）。失敗只記 log：最多下一批又列出同一張。 */
+  private async mark(marks: Array<{ id: string; category: string; tags: string[] }>): Promise<void> {
+    if (!marks.length || !this.host.vault) return;
+    await this.host.vault.markAudited(marks).then(released, (error: unknown) => {
+      log("WARN", "audit_mark_failed", { status: statusOf(error) });
+    });
   }
 
   private async applyOne(c: AuditChange): Promise<ApplyResult["result"]> {

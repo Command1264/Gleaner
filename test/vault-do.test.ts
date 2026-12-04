@@ -693,6 +693,33 @@ describe("卡片向量（#14）", () => {
     });
   });
 
+  it("/audit 分批（#30）：判斷過的卡片在文字與標籤不變時略過，算進已判斷；記的標籤和目前不同時照樣列出", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      Object.assign(vault, { ai: fakeAi() });
+      const tags = (names: string[]) => ({ 標籤: { multi_select: names.map((name) => ({ name })) } });
+      for (const n of [1, 2, 3]) notion.add(`d${n}`, `開發工具${n}`, { over: tags(["開發"]) });
+      for (const n of [1, 2, 3]) notion.add(`h${n}`, `健康飲食${n}`, { over: tags(["健康"]) });
+      notion.add("x", "開發框架", { over: tags(["健康"]) });
+      notion.add("y", "健康食譜", { over: tags(["開發"]) });
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      const first = await vault.auditCandidates(1);
+      expect(first).toMatchObject({ cards: 8, done: 8, judged: 0, remaining: 1 });
+      const a = first.candidates[0];
+      await vault.markAudited([{ id: a.id, category: a.category, tags: a.tags }]);
+      const second = await vault.auditCandidates(1);
+      expect(second).toMatchObject({ judged: 1, remaining: 0 });
+      const b = second.candidates[0];
+      expect(b.id).not.toBe(a.id);
+      await vault.markAudited([{ id: b.id, category: b.category, tags: b.tags }]);
+      expect(await vault.auditCandidates(5)).toMatchObject({ candidates: [], judged: 2, remaining: 0 });
+      // 套用後記的是新標籤：Notion 改好、匯出更新之前，目前的標籤還是舊的，照樣列出。
+      await vault.markAudited([{ id: "x", category: "生活與其他", tags: ["開發"] }]);
+      expect((await vault.auditCandidates(5)).candidates.map((c) => c.id)).toEqual(["x"]);
+    });
+  });
+
   it("找相似卡片（#26）：查詢文字轉成向量，回最像的卡片；用量記在 Workers AI 與卡片向量；到 95% 時回 null", async () => {
     await setup(async ({ vault, notion, run }) => {
       const ai = fakeAi();
