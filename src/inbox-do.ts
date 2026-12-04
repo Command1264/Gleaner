@@ -250,6 +250,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       }
       // 寫入確認後的回覆先送，不等分類（分類可能要等模型幾十秒，#41）。兩次送出共用每次 alarm 的回覆上限。
       this.replies.refreshReplies();
+      this.audit.queue();
       let replyBudget = REPLIES_PER_RUN - (await this.replies.flushReplies());
       // 補讀舊頁排在收件與分類之後：這次 alarm 沒寫事件、也沒有新分享等著分類時才做一頁（subrequest 上限）。
       const classifyDue = this.classify.classifyDue(this.clock());

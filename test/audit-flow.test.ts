@@ -52,12 +52,15 @@ class FakeAuditor {
   name = "anthropic:claude-sonnet-5-5";
   calls = 0;
   fail = false;
+  /** 呼叫模型前執行（測試用來檢查這時已經回覆了什麼）。 */
+  before: () => void = () => {};
   items: unknown[] = [
     { n: 1, change: true, category: "AI開發／多Agent與Harness", tags: ["多 Agent"], reason: "談多 Agent" },
     { n: 2, change: false, category: "生活與其他", tags: ["娛樂"], reason: "標對了" },
     { n: 3, change: true, category: "生活與其他", tags: ["投資"], reason: "談投資" },
   ];
   async write() {
+    this.before();
     this.calls++;
     if (this.fail) throw new Error("model_down");
     return { raw: JSON.stringify({ items: this.items }), costUsd: 0.05, cache: { read: 0, write: 100 } };
@@ -115,7 +118,14 @@ async function setup({ classifier = true } = {}) {
   };
 }
 
-const replyTo = (t: Awaited<ReturnType<typeof setup>>, id: number) => t.telegram.sent.find((s) => s.replyTo === id);
+/** 回覆這則指令的訊息目前的樣子：先送出的「正在檢查…」，之後被編輯成結果（取最後一次編輯）。 */
+const replyTo = (t: Awaited<ReturnType<typeof setup>>, id: number) => {
+  const index = t.telegram.sent.findIndex((s) => s.replyTo === id);
+  if (index < 0) return undefined;
+  const messageId = 901 + index;
+  const edit = t.telegram.edits.filter((e) => e.messageId === messageId).at(-1);
+  return edit ? { ...t.telegram.sent[index], text: edit.text, buttons: edit.buttons } : t.telegram.sent[index];
+};
 
 describe("/audit", () => {
   it("是指令，也列在說明與指令選單", () => {
@@ -270,6 +280,39 @@ describe("/audit", () => {
     await t.press(`audit:next:${first}`);
     expect(t.telegram.answers.at(-1)).toContain("不能用");
     expect(t.auditor.calls).toBe(2);
+  });
+
+  it("指令一送出就先回覆「正在檢查」，Claude 判斷完再改同一則訊息（#30 之後，2026-12-04 使用者要求）", async () => {
+    const t = await setup();
+    let seen: string[] = [];
+    t.auditor.before = () => { seen = t.telegram.sent.map((s) => s.text); };
+    const id = await t.share("/audit");
+    await t.drain();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toContain("正在檢查");
+    expect(t.telegram.sent.filter((s) => s.replyTo === id)).toHaveLength(1);
+    expect(t.telegram.sent[0].buttons ?? []).toEqual([]);
+    expect(replyTo(t, id)!.text).toContain("1. 卡片1");
+  });
+
+  it("按「下一批」「全部套用」：先把同一則改成「正在…」、拿掉按鈕，完成後再改成結果", async () => {
+    const t = await setup();
+    t.vault.remaining = 5;
+    const id = await t.share("/audit");
+    await t.drain();
+    let edits: Array<{ text: string; buttons?: unknown[] }> = [];
+    t.auditor.before = () => { edits = [...t.telegram.edits]; };
+    await t.press(`audit:next:${id}`);
+    await t.drain();
+    expect(edits.at(-1)!.text).toContain("正在檢查");
+    expect(edits.at(-1)!.buttons ?? []).toEqual([]);
+    const before = t.telegram.edits.length;
+    await t.press(`audit:apply-all:${id}`);
+    await t.drain();
+    const after = t.telegram.edits.slice(before);
+    expect(after[0].text).toContain("正在套用");
+    expect(after.at(-1)!.text).toContain("已更新");
+    expect(t.telegram.sent).toHaveLength(1);
   });
 
   it("還沒有向量時說明稍後再試", async () => {

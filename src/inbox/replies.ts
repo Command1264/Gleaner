@@ -5,7 +5,7 @@ import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryTe
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
 import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, auditButtons, auditNextButton,
   backfillConfirmButton, exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
-import { AUDIT_APPLY_HINT, AUDIT_NEXT_HINT } from "../core/audit.ts";
+import { AUDIT_APPLY_HINT, AUDIT_NEXT_HINT, AUDIT_WORKING_TEXTS } from "../core/audit.ts";
 import { formatLocal, type TimeContext } from "../core/time.ts";
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
@@ -114,6 +114,8 @@ export class Replies {
     try {
       await this.prepareStatus();
       await this.prepareExport();
+      // /audit 先回「正在檢查…」（使用者送出的指令都要立刻有回覆），判斷完再改同一則。
+      this.host.audit.queue();
       await this.flushReplies({ commandsOnly: true });
       // /audit 要等 Claude 判斷（幾十秒），排在其他指令的回覆送出之後。
       await this.prepareAudit();
@@ -301,6 +303,8 @@ export class Replies {
     const { host } = this;
     if (["backfill", "export"].some((kind) => host.store.metaText(`${kind}_reply`) === messageId)) return false;
     const { kind } = host.sql.exec<{ kind: string }>("SELECT kind FROM messages WHERE id = ?", messageId).one();
+    // /audit 的「正在…」之後還要換成結果：停在 sent，fill 才能用索引找到它（不掃全部歷史回覆）。
+    if (kind === "audit") return !AUDIT_WORKING_TEXTS.includes(sentText ?? "");
     if (!["links", "no_url", "media"].includes(kind)) return true;
     // 送出途中同一批可能又併入訊息：文字已經和送出的不同就還不能收尾，之後再編輯（#46）。
     const reply = this.batchReply(messageId);

@@ -1,7 +1,8 @@
 // /audit：標籤與分類稽核（#14，2026-12-04 使用者同意）。InboxDO 這一側：向 VaultDO 要向量候選、請 Claude Sonnet 判斷、
 // 存稽核建議；使用者按「全部套用」或傳「/audit apply 1 3」才改 Notion，寫入後讀回確認再回覆（只在確認後說「已更新」）。
-import { AUDIT_CANDIDATES, AUDIT_NEXT_HINT, AUDIT_PROPOSAL_SECONDS, type AuditChange, type ApplyResult, type Labels, auditApplyText,
-  auditArgs, auditCandidatesText, auditNextLines, auditPrompt, auditProposalText, parseAudit } from "../core/audit.ts";
+import { AUDIT_APPLYING_TEXT, AUDIT_CANDIDATES, AUDIT_NEXT_HINT, AUDIT_PROPOSAL_SECONDS, AUDIT_RUNNING_TEXT, type AuditChange,
+  type ApplyResult, type Labels, auditApplyText, auditArgs, auditCandidatesText, auditNextLines, auditPrompt, auditProposalText,
+  parseAudit } from "../core/audit.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
 import type { InboxHost } from "./host.ts";
@@ -50,21 +51,41 @@ export class Audit {
     return this.host.store.metaText(NEXT_KEY) === messageId;
   }
 
-  /** 還沒決定文字的 /audit 回覆：依參數重新稽核、套用或取消，再填入回覆。 */
-  async fill(): Promise<void> {
+  /**
+   * 還沒決定文字的 /audit 回覆：取消立刻填入結果；稽核與套用先填「正在…」（先送出或編輯），之後由 fill 換成結果。
+   * 在送出回覆之前呼叫。
+   */
+  queue(): void {
     const { host } = this;
     const rows = host.sql.exec<{ message_id: string; raw_text: string }>(`SELECT r.message_id, m.raw_text FROM replies r
       JOIN messages m ON m.id = r.message_id
       WHERE m.kind = 'audit' AND r.state = 'pending' AND r.text = ''`).toArray();
     for (const row of rows) {
       const args = auditArgs(row.raw_text);
-      const text = args.kind === "run" ? await this.run(row.message_id)
-        : args.kind === "cancel" ? this.cancel()
-          : await this.apply(args.numbers);
+      const text = args.kind === "cancel" ? this.cancel() : args.kind === "run" ? AUDIT_RUNNING_TEXT : AUDIT_APPLYING_TEXT;
+      host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", text, row.message_id);
+    }
+  }
+
+  /**
+   * 顯示「正在…」的 /audit 回覆：依參數重新稽核或套用，換成結果（改同一則訊息）。
+   * 送出「正在…」後回覆停在 sent（replyFinal），所以只查 pending／sent，走 replies_ready 索引；正在送出的那則等送完再做。
+   */
+  async fill(): Promise<void> {
+    const { host } = this;
+    this.queue();
+    const rows = host.sql.exec<{ message_id: string; raw_text: string }>(`SELECT r.message_id, m.raw_text FROM replies r
+      JOIN messages m ON m.id = r.message_id
+      WHERE m.kind = 'audit' AND r.state IN ('pending', 'sent') AND r.text IN (?, ?)`, AUDIT_RUNNING_TEXT, AUDIT_APPLYING_TEXT)
+      .toArray();
+    for (const row of rows) {
+      const args = auditArgs(row.raw_text);
+      const text = args.kind === "apply" ? await this.apply(args.numbers) : await this.run(row.message_id);
       // 「下一批」只對最新帶這句說明的那則有效；重新稽核沒有下一批時，舊訊息的按鈕也失效。
       if (text.includes(AUDIT_NEXT_HINT)) host.store.setMeta(NEXT_KEY, row.message_id);
       else if (args.kind === "run") host.store.setMeta(NEXT_KEY, "");
-      host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", text, row.message_id);
+      host.sql.exec(`UPDATE replies SET text = ?, state = 'pending', next_at = 0, attempts = 0, reason = NULL
+        WHERE message_id = ?`, text, row.message_id);
     }
   }
 
