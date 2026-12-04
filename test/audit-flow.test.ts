@@ -437,7 +437,7 @@ describe("/audit", () => {
     await t.press(t.button(1, "下一批"));
     await t.drain();
     expect(t.telegram.sent).toHaveLength(3);
-    expect(t.message(2)!.text).toContain("全部判斷完了");
+    expect(t.message(2)!.text).toContain("全部檢查完了");
     expect(texts(t.message(2)!.buttons)).not.toContain("下一批");
   });
 

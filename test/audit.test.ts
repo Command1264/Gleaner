@@ -105,11 +105,11 @@ describe("/audit 分批（#30）", () => {
 
   it("還有沒判斷的卡片時寫出進度與「下一批」；全部判斷完時說明", () => {
     const more = auditProposalText([change], { cards: 319, done: 319, candidates: 20, judged: 40, remaining: 35 });
-    expect(more).toContain("已判斷 40 張可疑的卡片，還有 35 張還沒判斷");
+    expect(more).toContain("已檢查 40 張（向量挑出、Claude 看過），還有 35 張還沒檢查");
     expect(more).toContain(AUDIT_NEXT_HINT);
     expect(more).toContain("沒套用的建議之後不會再列出");
     const none = auditProposalText([], { cards: 319, done: 319, candidates: 20, judged: 60, remaining: 0 });
-    expect(none).toContain("全部判斷完了");
+    expect(none).toContain("全部檢查完了");
     expect(none).not.toContain(AUDIT_NEXT_HINT);
   });
 
