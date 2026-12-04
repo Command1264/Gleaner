@@ -11,7 +11,7 @@ import { noteText } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
 import { buildOrganizePrompt, draftToCard, parseDraft, relatedIds } from "../core/organize.ts";
 import type { CardSummary, OrganizeInput } from "../core/organize.ts";
-import { formatLocal } from "../core/time.ts";
+import { formatLocal, localIso } from "../core/time.ts";
 import { resetAt } from "../core/usage.ts";
 import { MAX_NOTION_FILE_BYTES } from "../core/message.ts";
 import { readKind } from "../core/understand.ts";
@@ -269,13 +269,14 @@ export class Organize {
     return cards;
   }
 
+  /** 現在的本地時間（含時差、精確到秒），寫進卡片的建立與更新日期。 */
   private today(): string {
-    return formatLocal(this.host.clock(), this.host.timeZone).slice(0, 10);
+    return localIso(this.host.clock(), this.host.timeZone);
   }
 
   private shareOf(event: EventRow): CardShare {
     const seconds = Date.parse(event.shared_at) / 1000;
-    return { sharedAt: formatLocal(Number.isFinite(seconds) ? seconds : this.host.clock(), this.host.timeZone).slice(0, 10),
+    return { sharedAt: localIso(Number.isFinite(seconds) ? seconds : this.host.clock(), this.host.timeZone),
       note: noteText(event.raw_text) };
   }
 
