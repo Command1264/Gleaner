@@ -731,7 +731,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     向量中心（每步 32 張，存 `vault_audit_groups`）、每張卡片的分數（每步 4 張，存 `vault_audit_rank`）；實測每步中位數約 1.5 ms、最多約 6 ms。
     一次執行最多 60 步，沒排完由下一次 alarm 接著做；排名中途卡片設定重設時舊工作作廢（`audit_job`）。
   - 記錄：顯示過的批次記在 VaultDO `vault_audit`（`text_hash` 加上判斷時的分類與標籤 `labels`；套用成功的另記 `applied`），
-    文字沒變且分類標籤等於其中一個就不再列為候選，所以套用後、Notion 匯出前也不會再出現。向量中心仍用全部卡片算。
+    文字沒變且分類標籤等於其中一個就不再列為候選，所以套用後、Notion 匯出前也不會再出現。兩種紀錄以任一順序寫入都不互相覆蓋（套用可能比看過的紀錄先完成），文字變了才清掉。向量中心仍用全部卡片算。
     `vault_cards.text_hash` 快取文字雜湊。只列向量候選時不記。
   - 快取：每張卡片的 Claude 判斷存在 InboxDO `audit_judged`（文字雜湊加分類標籤為鍵），重新 `/audit` 時內容沒變就不再問 Claude。
   - 費用記在每月預算的「稽核」（`claude_audit_usd`），`/usage` 的 Claude 明細分開列；Cloudflare 明細列已算向量的張數與今天的 Neurons。

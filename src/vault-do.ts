@@ -845,15 +845,20 @@ export class VaultDO extends DurableObject<Env> {
       const hash = card.text_hash ?? await textHash((JSON.parse(card.card) as ExportCard).title, card.body);
       rows.push({ id: m.id, hash, key: labelsKey(m.category, m.tags), applied: Boolean(m.applied) });
     }
+    // 「看過」與「套用」的紀錄可能以任一順序寫入（套用可能比看過的紀錄先完成）：文字沒變時兩欄互不覆蓋，
+    // 文字變了才清掉另一欄（舊文字的判斷不再算數）。
     this.ctx.storage.transactionSync(() => {
       for (const r of rows) {
         if (r.applied) {
           this.sql.exec(`INSERT INTO vault_audit (page_id, hash, text_hash, labels, applied, at) VALUES (?, '', ?, NULL, ?, ?)
-            ON CONFLICT(page_id) DO UPDATE SET applied = excluded.applied, at = excluded.at`, r.id, r.hash, r.key, now);
+            ON CONFLICT(page_id) DO UPDATE SET hash = '',
+              labels = CASE WHEN vault_audit.text_hash = excluded.text_hash THEN vault_audit.labels END,
+              text_hash = excluded.text_hash, applied = excluded.applied, at = excluded.at`, r.id, r.hash, r.key, now);
         } else {
           this.sql.exec(`INSERT INTO vault_audit (page_id, hash, text_hash, labels, applied, at) VALUES (?, '', ?, ?, NULL, ?)
-            ON CONFLICT(page_id) DO UPDATE SET hash = '', text_hash = excluded.text_hash, labels = excluded.labels, applied = NULL,
-              at = excluded.at`, r.id, r.hash, r.key, now);
+            ON CONFLICT(page_id) DO UPDATE SET hash = '',
+              applied = CASE WHEN vault_audit.text_hash = excluded.text_hash THEN vault_audit.applied END,
+              text_hash = excluded.text_hash, labels = excluded.labels, at = excluded.at`, r.id, r.hash, r.key, now);
         }
       }
     });

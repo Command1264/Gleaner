@@ -763,6 +763,24 @@ describe("卡片向量（#14）", () => {
     });
   });
 
+  it("/audit 判斷紀錄：套用比「看過」的紀錄先寫入時，套用後的標籤不會被蓋掉（匯出更新後也不再列出）", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      await auditCards(vault, notion, run);
+      const r = await rankAll(vault);
+      const b = (await vault.auditPage(r.job, 0, 5))![1];
+      await vault.markAudited([{ id: b.id, category: "生活與其他", tags: ["娛樂"], applied: true }]);
+      await vault.markAudited([{ id: b.id, category: b.category, tags: b.tags }]);
+      const page = notion.pages.get(b.id)!;
+      page.properties = { ...page.properties, 標籤: { multi_select: [{ name: "娛樂" }] } };
+      page.edited = "2026-12-02T00:00:00.000Z";
+      vault.setMeta("scan_due", 1);
+      await run(500);
+      const after = await rankAll(vault);
+      expect(after.stats!.judged).toBe(1);
+      expect((await vault.auditPage(after.job, 0, 5))!.map((c) => c.id)).not.toContain(b.id);
+    });
+  });
+
   it("/audit 判斷紀錄：之後使用者自己改了別的標籤，重新列為候選", async () => {
     await setup(async ({ vault, notion, run }) => {
       await auditCards(vault, notion, run);
