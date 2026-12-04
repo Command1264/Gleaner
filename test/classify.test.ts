@@ -100,6 +100,8 @@ describe("分類純函式", () => {
   it("提示詞列出全部分類與既有標籤，沒有資料就不放那一行", () => {
     const { system, user } = buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: ["MCP", "測試"] });
     for (const [name] of CATEGORIES) expect(system).toContain(name);
+    // 2026-12-04：ArtCraft（取代 Adobe 的創作套件）被分到生活與其他；創作軟體屬內容創作。
+    expect(system).toContain("- 內容創作：寫作、影音製作、修圖剪輯與設計等創作軟體");
     expect(user).toBe("網址：https://a.com\n既有標籤：MCP、測試");
     // Claude 用的分段：既有標籤在前（可快取），這筆素材的內容在後。
     expect(buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: ["MCP", "測試"] }).userParts)
