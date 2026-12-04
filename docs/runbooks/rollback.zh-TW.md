@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `ef17c7f2-0ce8-43c3-875f-b9e8ab625d29` | 2026-12-04 | 公開 repo PR #27：卡片向量（bge-m3，存在 VaultDO）與 `/audit` 標籤分類稽核；`/usage` 列稽核費用與向量 Neurons | 回到 `658a1fd6`：VaultDO 新增的 `vault_vectors` 表與 InboxDO 的稽核 meta 只增不改，舊版忽略；`/audit` 變成未知指令，BotFather 選單要改回七行 |
 | `658a1fd6-e9f1-40de-a71c-f7b8a91b5ba5` | 2026-12-04 | 公開 repo PR #24：Obsidian 的「建立」改用 Notion 頁面的建立時間（created_time），保留秒數 | 回到 `726a4e55`：沒有 schema 變更；之後重新匯出的卡片「建立」秒數變回 00 |
 | `726a4e55-5543-4efa-8096-6ab09b91064b` | 2026-12-04 | 公開 repo PR #22：卡片的建立、更新與分享時間精確到秒，用設定的時區（Notion 存本地時間加時差，Obsidian frontmatter 寫 `YYYY-MM-DDTHH:mm:ss`） | 回到 `92e40237`：沒有 schema 變更；舊版讀到含時間的卡片日期只取日期部分，新卡片又只寫日期，已寫入的時間不受影響 |
 | `92e40237-8a37-4771-afc9-ef6a4d187b2f` | 2026-12-04 | 公開 repo PR #19（#2）：部署與工具腳本改用 Node.js（`npm run deploy`），macOS／Linux 也能部署；Worker 程式沒有變更（只有測試與 CHANGELOG） | 回到 `0f0e9727`：沒有 schema 或 Worker 行為變更；回退用 `npm run deploy -- --rollback --version <ID>`，舊的 `deploy.ps1 -Rollback` 這一版也還能用 |
