@@ -9,7 +9,7 @@ import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Organize } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
-import type { CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
+import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
   from "./inbox/host.ts";
 import { LANE_COUNT, type LaneClient, Lanes } from "./inbox/lanes.ts";
 import { Domains, FORCE_BLOCK_PREFIX, UNALLOW_PREFIX, UNBLOCK_PREFIX } from "./inbox/domains.ts";
@@ -25,7 +25,9 @@ import { Schedule } from "./inbox/schedule.ts";
 import { MetaStore } from "./inbox/store.ts";
 import { EVENTS_PER_RUN, Writer } from "./inbox/writer.ts";
 import { migrate } from "./inbox-schema.ts";
-import { cardWriterFromEnv, classifierFromEnv } from "./llm.ts";
+import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv } from "./llm.ts";
+import { Audit } from "./inbox/audit.ts";
+import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
 import { vaultClient } from "./vault-client.ts";
@@ -83,6 +85,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
   vault: VaultClient | null;
   cardWriter: CardWriterClient | null;
   cards: CardsClient | null;
+  /** /audit（#14）：判斷標籤的模型與改卡片標籤的 Notion client；沒有設定時為 null。 */
+  auditor: CardWriterClient | null;
+  auditCards: AuditCardsClient | null;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients: LaneClient[] | null;
   readonly inboxId: string;
@@ -105,6 +110,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly domains = new Domains(this);
   readonly services = new Services(this);
   readonly releases = new Releases(this);
+  readonly audit = new Audit(this);
 
   constructor(ctx: DurableObjectState, rawEnv: InboxEnv) {
     super(ctx, rawEnv);
@@ -142,6 +148,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
     this.cards = this.cardWriter
       ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone }) : null;
+    // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
+    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
+    this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
+      ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
+      : null;
     this.inboxId = ctx.id.toString();
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
@@ -256,6 +267,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.replies.refreshReplies();
       await this.replies.prepareStatus();
       await this.replies.prepareExport();
+      await this.replies.prepareAudit();
       if (!this.governor.paused("core")) await this.replies.refreshProgressReplies();
       if (replyBudget > 0) replyBudget -= await this.replies.flushReplies({ limit: replyBudget });
       await this.organize.retryNotices();

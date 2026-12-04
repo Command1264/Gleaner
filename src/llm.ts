@@ -253,6 +253,17 @@ export function cardWriterFromEnv(env: (Partial<Env> & { GLEANER_ORGANIZE_MODEL?
 }
 
 /**
+ * /audit 判斷標籤與分類的模型（#14，2026-12-04 使用者同意用 Sonnet）。有 Claude 金鑰、自動分類開啟時才有：
+ * 花費記在分類的每月預算裡（Governor 只在分類開啟時管預算）。model、schema 由呼叫端傳入（core/audit.ts），llm.ts 不依賴稽核流程。
+ */
+export function auditorFromEnv(env: Partial<Env> | null | undefined, model: string, schema: Record<string, unknown>,
+  { fetch }: { fetch?: typeof globalThis.fetch } = {}): CardWriter | null {
+  if (env?.GLEANER_CLASSIFY !== "1" || !env.ANTHROPIC_API_KEY) return null;
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: ORGANIZE_TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
+  return new CardWriter(client, model, schema);
+}
+
+/**
  * 依序呼叫多個模型。allowPaid = false（本月花費到上限）時跳過付費模型。
  * 全部失敗時丟出狀態 503 的 ApiError（不沿用 429：那會被當成 Notion 限流而暫停整個佇列），附上已花的費用。
  */

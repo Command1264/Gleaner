@@ -4,13 +4,13 @@
 // 重算回覆並編輯同一則訊息（Telegram 限 64 bytes，所以只放短代號與數字）。
 
 /** 有按鈕的指令（/block 的「移除」用自己的 unblock: 格式，#115）。 */
-export type ButtonCommand = "usage" | "export" | "backfill";
+export type ButtonCommand = "usage" | "export" | "backfill" | "audit";
 /** 回覆下方的一個按鈕；sameRow 接在前一個按鈕的同一列（與 telegram.ts 的 ReplyButton 相同）。 */
 export interface CommandButton { text: string; data: string; sameRow?: boolean }
 /** 按下的指令按鈕。messageNumber 是使用者那則指令訊息的 Telegram message_id。 */
 export interface CommandPress { kind: ButtonCommand; action: string; messageNumber: number }
 
-const DATA = /^(usage|export|backfill):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
+const DATA = /^(usage|export|backfill|audit):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
 
 export const commandData = (kind: ButtonCommand, action: string, messageNumber: number): string =>
   `${kind}:${action}:${messageNumber}`;
@@ -48,3 +48,8 @@ export const exportConfirmButton = (messageNumber: number): CommandButton =>
   ({ text: "確認刪除", data: commandData("export", "confirm-delete", messageNumber) });
 export const backfillConfirmButton = (messageNumber: number): CommandButton =>
   ({ text: "確認補讀", data: commandData("backfill", "confirm", messageNumber) });
+/** /audit 提案的「全部套用」與「不套用」（#14）。 */
+export const auditButtons = (messageNumber: number): CommandButton[] => [
+  { text: "全部套用", data: commandData("audit", "apply-all", messageNumber) },
+  { text: "不套用", data: commandData("audit", "cancel", messageNumber), sameRow: true },
+];

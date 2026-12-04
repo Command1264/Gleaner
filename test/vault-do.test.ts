@@ -591,3 +591,105 @@ describe("自動整理用的卡片清單（階段 (e) 第 4 步）", () => {
     });
   });
 });
+
+describe("卡片向量（#14）", () => {
+  // 假的 bge-m3：依文字裡有沒有「開發」「健康」決定方向，記下每次送出的文字。
+  const fakeAi = () => {
+    const calls: string[][] = [];
+    return { calls, run: async (_model: string, input: Record<string, unknown>) => {
+      const texts = input.text as string[];
+      calls.push(texts);
+      return { shape: [texts.length, 2], data: texts.map((t) => t.includes("健康") ? [0.05, 1] : [1, 0.05]) };
+    } };
+  };
+
+  it("匯出之後算向量；文字沒變不重算，改了才重算；刪除卡片時刪向量", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      const ai = fakeAi();
+      Object.assign(vault, { ai });
+      notion.add("p1", "開發工具");
+      notion.add("p2", "健康飲食");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(ai.calls).toHaveLength(1);
+      expect(ai.calls[0].sort()).toEqual(["健康飲食\n健康飲食 的摘要。", "開發工具\n開發工具 的摘要。"]);
+      expect(await vault.vectorCounts()).toEqual({ cards: 2, done: 2 });
+      // /usage 的卡片向量：張數與今天算向量用掉的 Neurons。
+      expect(vault.stats().vectors).toMatchObject({ cards: 2, done: 2 });
+      expect(vault.stats().vectors!.neuronsToday).toBeGreaterThan(0);
+
+      // 沒改內容的重新匯出（例如改標籤）：不重算。
+      vault.setMeta("vectors_due", 1);
+      await run();
+      expect(ai.calls).toHaveLength(1);
+
+      // 改了標題：只重算這張。
+      notion.edit("p1", "開發框架");
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(ai.calls).toHaveLength(2);
+      expect(ai.calls[1]).toEqual(["開發框架\n開發框架 的摘要。"]);
+
+      notion.pages.delete("p2");
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(await vault.vectorCounts()).toEqual({ cards: 1, done: 1 });
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_vectors").one().n).toBe(1);
+    });
+  });
+
+  it("用量記在 Workers AI；模型失敗時不影響匯出，10 分鐘後再試", async () => {
+    await setup(async ({ vault, notion, run, read }) => {
+      let fail = true;
+      const ai = fakeAi();
+      Object.assign(vault, { ai: { run: async (m: string, i: Record<string, unknown>) => {
+        if (fail) throw new Error("boom");
+        return ai.run(m, i);
+      } } });
+      notion.add("p1", "開發工具");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(Object.keys(await read())).toContain("Gleaner/卡片/開發工具.md");
+      expect(await vault.vectorCounts()).toEqual({ cards: 1, done: 0 });
+      expect(vault.meter.totals(vault.clock()).ai_neurons).toBeGreaterThan(0);
+      fail = false;
+      await run();
+      expect(await vault.vectorCounts()).toEqual({ cards: 1, done: 0 });
+      Object.assign(vault, { clock: () => 1800000000 + 601 });
+      await run();
+      expect(await vault.vectorCounts()).toEqual({ cards: 1, done: 1 });
+    });
+  });
+
+  it("Workers AI 用量到 95% 時先不算向量", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      const ai = fakeAi();
+      Object.assign(vault, { ai });
+      vault.exchangeUsage({ ai_neurons: 9_600 });
+      notion.add("p1", "開發工具");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(ai.calls).toHaveLength(0);
+    });
+  });
+
+  it("/audit 的候選：內容離自己的標籤遠的卡片", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      Object.assign(vault, { ai: fakeAi() });
+      const tags = (names: string[]) => ({ 標籤: { multi_select: names.map((name) => ({ name })) } });
+      for (const n of [1, 2, 3]) notion.add(`d${n}`, `開發工具${n}`, { over: tags(["開發"]) });
+      for (const n of [1, 2, 3]) notion.add(`h${n}`, `健康飲食${n}`, { over: tags(["健康"]) });
+      notion.add("x", "開發框架", { over: tags(["健康"]) });
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      const audit = await vault.auditCandidates(5);
+      expect(audit).toMatchObject({ cards: 7, done: 7 });
+      expect(audit.candidates.map((c) => c.id)).toEqual(["x"]);
+      expect(audit.candidates[0]).toMatchObject({ title: "開發框架", tags: ["健康"], suggestTags: ["開發"] });
+    });
+  });
+});

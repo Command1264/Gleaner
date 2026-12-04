@@ -28,6 +28,9 @@ export interface UsageRow extends UsageMetric {
 }
 
 /** R2 的用量（VaultDO 計算）。 */
+/** 卡片向量（#14，VaultDO.stats）：卡片數、已算向量的張數、今天（UTC）算向量用掉的 Neurons。 */
+export interface VectorStats { cards: number; done: number; neuronsToday: number }
+
 export interface R2Usage {
   puts: number;
   putLimit: number;
@@ -47,6 +50,8 @@ export interface CacheKindStats { calls: number; hits: number; readTokens: numbe
  */
 export interface ClassifyUsage {
   spendUsd: number; budgetUsd: number; hasFree: boolean; cache?: CacheStats; organizeUsd?: number;
+  /** 本月 /audit 的花費（#14，包含在 spendUsd 裡）。 */
+  auditUsd?: number;
   /** 下一次預算換月日「MM/DD」（#151 的換月日，#148 顯示在進度條旁）。 */
   resetLabel?: string;
   /** 本月向 Exa 讀了幾篇被擋的網站（#140）；沒有設定 Exa 時沒有這個欄位。 */
@@ -54,10 +59,10 @@ export interface ClassifyUsage {
   cacheByKind?: Record<ClaudeKind, CacheKindStats>;
 }
 
-/** Claude 呼叫的兩種用途。 */
-export type ClaudeKind = "classify" | "organize";
-export const CLAUDE_KINDS: readonly ClaudeKind[] = ["classify", "organize"];
-const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", organize: "整理" };
+/** Claude 呼叫的用途：分類、自動整理、標籤與分類稽核（/audit，#14）。 */
+export type ClaudeKind = "classify" | "organize" | "audit";
+export const CLAUDE_KINDS: readonly ClaudeKind[] = ["classify", "organize", "audit"];
+const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", organize: "整理", audit: "稽核" };
 
 /**
  * 只為用量歷史記錄的項目（2026-12-02 使用者要求）：每天一列，和 USAGE_METRICS 存在同一張 usage 表，不參與熔斷。
@@ -72,6 +77,8 @@ export const HISTORY_KEYS = {
   saved: (k: ClaudeKind) => `cache_${k}_saved_usd`,
   r2Puts: "r2_puts",
   r2StoredMb: "r2_stored_mb",
+  // 卡片向量（#14）用掉的 Neurons（也算在 ai_neurons 裡）。
+  embedNeurons: "ai_embed_neurons",
 } as const;
 /** usage 表保留的天數（約 13 個月，2026-12-02 使用者同意；之前是 62 天）。 */
 export const HISTORY_RETENTION_DAYS = 400;
@@ -247,16 +254,27 @@ function r2Lines(vault: { usage?: R2Usage | null } | null, vaultMissing = false)
   return lines;
 }
 
+/** 卡片向量（#14）：已算向量的卡片數與今天算向量用掉的 Neurons（已算在 Workers AI 裡）。 */
+function vectorLines(vault: { vectors?: VectorStats | null } | null): string[] {
+  const v = vault?.vectors;
+  if (!v) return [];
+  const neurons = v.neuronsToday > 0 ? `；今天約 ${amount(v.neuronsToday)} Neurons（已算在 Workers AI 裡）` : "";
+  return [`卡片向量：已算 ${amount(v.done)}／${amount(v.cards)} 張${neurons}`];
+}
+
 /** Claude 分類費用：Gleaner 自訂的每月上限（GLEANER_MONTHLY_BUDGET_USD），到上限後改用免費模型或停止分類。 */
 function classifyLines(classify: ClassifyUsage | null): string[] {
   if (!classify) return [];
   const { spendUsd, budgetUsd, hasFree } = classify;
   const organize = classify.organizeUsd;
-  const line = organize === undefined
-    ? `Claude 分類費用（Gleaner 自訂上限）：約 US$${spendUsd.toFixed(2)}／US$${budgetUsd}（${percent(spendUsd, budgetUsd)}%）`
-    // 自動整理和分類共用每月上限（ADR 0005），分開列出各花多少。
-    : `Claude 費用（分類＋自動整理，Gleaner 自訂上限）：約 US$${spendUsd.toFixed(2)}／US$${budgetUsd}（${percent(spendUsd, budgetUsd)}%）`
-      + `，其中分類 US$${(spendUsd - organize).toFixed(2)}、整理 US$${organize.toFixed(2)}`;
+  const audit = classify.auditUsd ?? 0;
+  const total = `約 US$${spendUsd.toFixed(2)}／US$${budgetUsd}（${percent(spendUsd, budgetUsd)}%）`;
+  // 自動整理、/audit 和分類共用每月上限（ADR 0005、#14），分開列出各花多少。
+  const parts = [`分類 US$${(spendUsd - (organize ?? 0) - audit).toFixed(2)}`,
+    ...(organize === undefined ? [] : [`整理 US$${organize.toFixed(2)}`]), ...(audit > 0 ? [`稽核 US$${audit.toFixed(2)}`] : [])];
+  const line = parts.length === 1
+    ? `Claude 分類費用（Gleaner 自訂上限）：${total}`
+    : `Claude 費用（${organize === undefined ? "" : "分類＋自動整理，"}Gleaner 自訂上限）：${total}，其中${parts.join("、")}`;
   const lines = [line, ...cacheLines(classify.cache, classify.cacheByKind)];
   if (spendUsd < budgetUsd) return lines;
   return [...lines, hasFree ? "Claude：已到上限，本月改用免費模型分類" : "Claude：已到上限，本月停止自動分類"];
@@ -286,7 +304,7 @@ function cacheKindText(c: CacheKindStats): string {
 /** /usage 各畫面的輸入：Cloudflare 各項、R2（VaultDO）、Claude 費用（沒開自動分類時為 null）與時區。 */
 export interface UsageInput {
   rows: UsageRow[];
-  vault: { usage?: R2Usage | null } | null;
+  vault: { usage?: R2Usage | null; vectors?: VectorStats | null } | null;
   /** 有開匯出、但這次沒取到 VaultDO 的用量（#148）。 */
   vaultMissing?: boolean;
   classify?: ClassifyUsage | null;
@@ -376,6 +394,7 @@ export function usageCloudflareText({ rows, vault, vaultMissing = false, at }: U
     `每月（下次重置：${resetText("month", at)}）`,
     ...monthly,
     ...r2Lines(vault, vaultMissing),
+    ...vectorLines(vault),
     "",
     `狀態：${state}`,
   ].join("\n");
@@ -462,10 +481,11 @@ function cacheOf(totals: Record<string, number>, k: ClaudeKind): CacheKindStats 
 
 /** 一段期間的 Claude 花費與快取（分類加整理）。 */
 function claudeOf(totals: Record<string, number>) {
-  const spend = { classify: totals[HISTORY_KEYS.spend("classify")] ?? 0, organize: totals[HISTORY_KEYS.spend("organize")] ?? 0 };
-  const cache = { classify: cacheOf(totals, "classify"), organize: cacheOf(totals, "organize") };
-  return { spend, cache, total: spend.classify + spend.organize, calls: cache.classify.calls + cache.organize.calls,
-    hits: cache.classify.hits + cache.organize.hits, saved: cache.classify.savedUsd + cache.organize.savedUsd };
+  const spend = Object.fromEntries(CLAUDE_KINDS.map((k) => [k, totals[HISTORY_KEYS.spend(k)] ?? 0])) as Record<ClaudeKind, number>;
+  const cache = Object.fromEntries(CLAUDE_KINDS.map((k) => [k, cacheOf(totals, k)])) as Record<ClaudeKind, CacheKindStats>;
+  const sum = (f: (k: ClaudeKind) => number) => CLAUDE_KINDS.reduce((n, k) => n + f(k), 0);
+  return { spend, cache, total: sum((k) => spend[k]), calls: sum((k) => cache[k].calls), hits: sum((k) => cache[k].hits),
+    saved: sum((k) => cache[k].savedUsd) };
 }
 
 /** 占每日免費額度最高的一項（看最高單日）。 */
@@ -561,10 +581,14 @@ export function usageDetailText({ rows, period, vaultMissing = false }: {
     lines.push("", "每月上限的項目", ...usageRows(s.totals).filter((r) => r.period === "month").map(metricLine));
   }
   lines.push("", `R2 寫入：${amount(s.totals[HISTORY_KEYS.r2Puts] ?? 0)} 次`);
+  // 卡片向量（#14）：Workers AI 的 Neurons 裡有多少是算向量用的。
+  const embed = s.totals[HISTORY_KEYS.embedNeurons] ?? 0;
+  if (embed > 0) lines.push(`卡片向量：約 ${amount(embed)} Neurons（已算在 Workers AI 裡）`);
   if (s.stored) lines.push(`R2 儲存：約 ${mb(s.stored.mb)}（${dayLabel(s.stored.day)} 的紀錄）`);
   const c = claudeOf(s.totals);
   if (c.total > 0 || c.calls > 0) {
-    lines.push("", `Claude 費用：約 US$${c.total.toFixed(2)}（分類 US$${c.spend.classify.toFixed(2)}、整理 US$${c.spend.organize.toFixed(2)}）`);
+    const audit = c.spend.audit > 0 ? `、稽核 US$${c.spend.audit.toFixed(2)}` : "";
+    lines.push("", `Claude 費用：約 US$${c.total.toFixed(2)}（分類 US$${c.spend.classify.toFixed(2)}、整理 US$${c.spend.organize.toFixed(2)}${audit}）`);
     for (const k of CLAUDE_KINDS) if (c.cache[k].calls) lines.push(`提示快取（${KIND_LABEL[k]}）：${cacheKindText(c.cache[k])}`);
   }
   return lines.join("\n");

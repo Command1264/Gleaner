@@ -17,12 +17,15 @@ import type { CardSummary } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
-import { backoff } from "./http.ts";
+import { backoff, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
 import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
+import { EMBED_BATCH, EMBED_MODEL, auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, normalize } from "./core/vectors.ts";
+import type { AuditCandidate, AuditCard } from "./core/vectors.ts";
+import type { AiBinding } from "./llm.ts";
 
 export const SCAN_INTERVAL_SECONDS = 15 * 60;
 export const IMAGE_MAX_ATTEMPTS = 3;
@@ -44,6 +47,9 @@ const STEP_SECONDS = 1;
 // 已存大小（加總三張表）最多每 10 分鐘重算一次（#37）。
 const STORED_BYTES_SECONDS = 600;
 const MAX_BACKOFF_SECONDS = 3600;
+// 算向量失敗時隔多久再試（#14）：失敗不影響匯出，下次掃描或 /export 之後再補。
+const VECTOR_RETRY_SECONDS = 600;
+const EMBED_TIMEOUT_MS = 60_000;
 
 /** VaultDO 呼叫 InboxDO 的 RPC（只列用到的方法，不直接 import InboxDO）。 */
 export interface InboxStub {
@@ -125,6 +131,8 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS vault_notes (path TEXT PRIMARY KEY, r2_key TEXT NOT NULL);
   -- 從 Obsidian 刪掉的卡片與時間：/export 回報「上次回報之後刪除幾張」用；回報過的下次 /export 時清掉。
   CREATE TABLE IF NOT EXISTS vault_deleted (page_id TEXT PRIMARY KEY, at REAL NOT NULL);
+  -- 卡片向量（#14）：「標題＋摘要＋重點」的 bge-m3 向量（Float32 位元組）與那段文字的雜湊；文字改了才重算。
+  CREATE TABLE IF NOT EXISTS vault_vectors (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, vec BLOB NOT NULL, at REAL NOT NULL);
   -- 每一步都會依狀態或卡片找圖片與卡片；沒有索引時讀取列數隨卡片與圖片總數成長（#37）。
   CREATE INDEX IF NOT EXISTS vault_images_page ON vault_images(page_id);
   CREATE INDEX IF NOT EXISTS vault_images_state ON vault_images(state);
@@ -172,6 +180,8 @@ export class VaultDO extends DurableObject<Env> {
   fingerprintSource: string;
   // 卡片的建立、更新時間依部署設定的時區寫進 frontmatter。
   timeZone: string;
+  // 算卡片向量的 Workers AI（#14）；自動分類沒開（GLEANER_CLASSIFY 不是 1）或沒有 binding 時為 null，不算向量。
+  ai: AiBinding | null;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
   declare selfBreak: { at: number; until: number } | null | undefined;
@@ -194,6 +204,7 @@ export class VaultDO extends DurableObject<Env> {
     this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID);
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
     this.timeZone = timeZoneFromEnv(env);
+    this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
     // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
     this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY ?? ""}`;
   }
@@ -371,6 +382,7 @@ export class VaultDO extends DurableObject<Env> {
       lastScanAt: Number(this.meta("last_scan_at") ?? 0) || null,
       usage: { puts: this.usagePuts(), putLimit: PUT_LIMIT, storedBytes: this.storedBytes(),
         storageLimit: STORAGE_LIMIT_BYTES, paused: this.pausedReason() },
+      vectors: this.vectorStats(),
     };
   }
 
@@ -484,6 +496,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_notes");
         this.sql.exec("DELETE FROM vault_images");
         this.sql.exec("DELETE FROM vault_cards");
+        this.sql.exec("DELETE FROM vault_vectors");
         this.stored = null;
         this.setMeta("notes_done", 0);
         this.setMeta("delete_blocked", 0);
@@ -521,7 +534,8 @@ export class VaultDO extends DurableObject<Env> {
     const paused = this.pausedReason();
     if (paused) { await this.notifyPaused(paused); return false; }
     try {
-      return await this.writeStep(now);
+      if (await this.writeStep(now)) return true;
+      return await this.vectorStep(now);
     } catch (error) {
       if (!(error instanceof UsagePaused)) throw error;
       await this.notifyPaused(error.reason);
@@ -542,6 +556,104 @@ export class VaultDO extends DurableObject<Env> {
     const waiting = this.sql.exec<{ at: number | null }>("SELECT min(next_at) AS at FROM vault_cards WHERE state = 'pending'").one().at;
     if (waiting !== null) await this.setAlarmAt(Math.ceil(Math.max(waiting, now + STEP_SECONDS) * 1000));
     return false;
+  }
+
+  /** 用量是否到了 Workers AI 的 95%（和 InboxDO 合計）：到了就先不算向量，等每天的額度重置。 */
+  aiBreak(now: number): boolean {
+    return breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now).groups.includes("ai");
+  }
+
+  /** 目前每張卡片要轉成向量的文字、雜湊與已存的向量雜湊（刪除中與還沒讀過 Notion 的卡片不算）。 */
+  async vectorRows(): Promise<Array<{ page_id: string; card: ExportCard; text: string; hash: string; stored: string | null }>> {
+    const rows = this.sql.exec<{ page_id: string; card: string; body: string; stored: string | null }>(`SELECT c.page_id, c.card, c.body,
+      v.hash AS stored FROM vault_cards c LEFT JOIN vault_vectors v ON v.page_id = c.page_id
+      WHERE c.card IS NOT NULL AND c.body IS NOT NULL AND c.state != 'delete'`).toArray();
+    return Promise.all(rows.map(async (r) => {
+      const card = JSON.parse(r.card) as ExportCard;
+      const text = embedText(card.title, r.body);
+      return { page_id: r.page_id, card, text, hash: await sha256(`${EMBED_MODEL}\n${text}`), stored: r.stored };
+    }));
+  }
+
+  /**
+   * 算卡片向量（#14）：匯出的工作都做完之後，一次最多 EMBED_BATCH 張；文字沒變的不重算。
+   * 失敗不影響匯出：隔 VECTOR_RETRY_SECONDS 再試。還有要算的回傳 true。
+   */
+  async vectorStep(now: number): Promise<boolean> {
+    if (!this.ai || this.meta("vectors_due") === "0") return false;
+    if (Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
+    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored !== r.hash);
+    if (!todo.length) { this.setMeta("vectors_due", 0); return false; }
+    const batch = todo.slice(0, EMBED_BATCH);
+    const texts = batch.map((r) => r.text);
+    // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
+    const neurons = embedNeurons(texts);
+    this.meter.add("ai_neurons", neurons);
+    this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+    let vectors: number[][];
+    try {
+      const result = await withTimeout(this.ai.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+      const data = result?.data;
+      if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
+        throw new Error("invalid_embedding");
+      }
+      vectors = data as number[][];
+    } catch (error) {
+      this.setMeta("vector_retry_at", now + VECTOR_RETRY_SECONDS);
+      log("WARN", "vault_embed_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0, count: texts.length });
+      return false;
+    }
+    this.ctx.storage.transactionSync(() => {
+      batch.forEach((r, i) => this.sql.exec(`INSERT INTO vault_vectors (page_id, hash, vec, at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(page_id) DO UPDATE SET hash = excluded.hash, vec = excluded.vec, at = excluded.at`,
+        r.page_id, r.hash, encodeVector(normalize(vectors[i])), now));
+    });
+    log("INFO", "vault_embedded", { count: batch.length });
+    return todo.length > batch.length;
+  }
+
+  /**
+   * /usage 的卡片向量（#14）：卡片數、有向量的張數（不重算雜湊，卡片剛改過時可能多算幾張）、今天（UTC）用掉的 Neurons。
+   * 沒有開啟 Workers AI 時為 null。
+   */
+  vectorStats(): { cards: number; done: number; neuronsToday: number } | null {
+    if (!this.ai) return null;
+    const count = (sql: string): number => this.sql.exec<{ n: number }>(sql).one().n;
+    const now = this.clock();
+    const today = periodId("day", now);
+    const neuronsToday = this.meter.history(today, today, now).filter((r) => r.metric === HISTORY_KEYS.embedNeurons)
+      .reduce((n, r) => n + r.amount, 0);
+    return {
+      cards: count("SELECT count(*) AS n FROM vault_cards WHERE card IS NOT NULL AND body IS NOT NULL AND state != 'delete'"),
+      done: count(`SELECT count(*) AS n FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
+        WHERE c.card IS NOT NULL AND c.body IS NOT NULL AND c.state != 'delete'`),
+      neuronsToday,
+    };
+  }
+
+  /** 精確的向量張數（比對文字雜湊，文字改過、還沒重算的不算）；測試與除錯用。 */
+  async vectorCounts(): Promise<{ cards: number; done: number }> {
+    const rows = await this.vectorRows();
+    return { cards: rows.length, done: rows.filter((r) => r.stored === r.hash).length };
+  }
+
+  /**
+   * Telegram /audit（RPC，#14）：用卡片向量找出標籤或分類可能標錯的卡片（最多 limit 張）。
+   * 回傳卡片數與已有向量的張數：還有卡片沒算向量時，候選只從算好的卡片裡找。
+   */
+  async auditCandidates(limit = 20): Promise<{ cards: number; done: number; candidates: AuditCandidate[] }> {
+    this.meter.request(0);
+    const rows = await this.vectorRows();
+    const vectors = new Map(this.sql.exec<{ page_id: string; hash: string; vec: ArrayBuffer }>(
+      "SELECT page_id, hash, vec FROM vault_vectors").toArray().map((r) => [r.page_id, r]));
+    const cards: AuditCard[] = [];
+    for (const r of rows) {
+      const v = vectors.get(r.page_id);
+      if (!v || v.hash !== r.hash) continue;
+      cards.push({ id: r.page_id, title: r.card.title, category: r.card.category, tags: r.card.tags, text: r.text,
+        vector: decodeVector(v.vec) });
+    }
+    return { cards: rows.length, done: cards.length, candidates: auditCandidates(cards, { limit }) };
   }
 
   /** 還停在「處理中」的圖片：上一次執行被中止（多半是 CPU 超限），算失敗一次。 */
@@ -730,6 +842,8 @@ export class VaultDO extends DurableObject<Env> {
       if (stale.length) this.stored = null;
       this.sql.exec(`UPDATE vault_cards SET path = ?, body = ?, card = ?, edited = ?, state = 'render', attempts = 0
         WHERE page_id = ?`, path, body, JSON.stringify(card), String(page.last_edited_time ?? ""), pageId);
+      // 卡片內容可能改了：之後檢查向量要不要重算（文字沒變就不算）。
+      this.setMeta("vectors_due", 1);
       // 圖片檔名用這張卡片的流水號：拿掉圖片後新加的圖片不會和舊檔同名（不重用號碼）。
       let next = this.sql.exec<{ n: number }>("SELECT coalesce(max(n), 0) AS n FROM vault_images WHERE page_id = ?", pageId).one().n;
       for (const b of images) {
@@ -854,6 +968,7 @@ export class VaultDO extends DurableObject<Env> {
       if (exported) this.sql.exec("INSERT OR REPLACE INTO vault_deleted (page_id, at) VALUES (?, ?)", pageId, this.clock());
       this.sql.exec("DELETE FROM vault_images WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_cards WHERE page_id = ?", pageId);
+      this.sql.exec("DELETE FROM vault_vectors WHERE page_id = ?", pageId);
     });
     // 刪除不常見：已存大小下次重算，暫停中的匯出才能立刻恢復。
     this.stored = null;

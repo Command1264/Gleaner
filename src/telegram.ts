@@ -18,6 +18,8 @@ export const HELP_TEXT = [
     + "「/block 網域」手動加入，「/block remove 網域」（移除）手動移除；"
     + "白名單上的網站不會被列入：「/block allow 網域」（允許）加入，「/block unallow 網域」（取消允許）移出",
   "/export　立即把卡片匯出到 Obsidian（平常每 15 分鐘自動匯出）；刪除保護擋下時，按「確認刪除」或傳「/export confirm-delete」（確認刪除）",
+  "/audit　標籤與分類稽核：用卡片向量找出可能標錯的卡片，請 Claude 判斷後列出建議修改；"
+    + "按「全部套用」才改 Notion，只套用其中幾筆傳「/audit apply 1 3」（套用），不套用就按「不套用」",
   "/retry　把需要人工檢查的網址與分類失敗的網址重新排入佇列",
   "/backfill　補讀：把收件匣所有「待整理」的頁面重新讀一次（網址影片轉逐字稿），重新判斷分類、建議、摘要與標籤；"
     + "會花模型費用，按「確認補讀」才開始（打字：「/backfill confirm」（確認））",
@@ -30,6 +32,7 @@ export const BOT_COMMANDS: Array<[command: string, description: string]> = [
   ["usage", "查看免費額度與 Claude 的用量"],
   ["block", "查看與管理讀不到的網站"],
   ["export", "立即把卡片匯出到 Obsidian"],
+  ["audit", "檢查卡片的標籤與分類，列出建議修改"],
   ["retry", "重新寫入需要人工檢查的網址"],
   ["backfill", "重新讀一次所有待整理的頁面（會先確認）"],
   ["help", "使用說明與指令列表"],
