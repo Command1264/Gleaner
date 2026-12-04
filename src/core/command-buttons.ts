@@ -48,11 +48,18 @@ export const exportConfirmButton = (messageNumber: number): CommandButton =>
   ({ text: "確認刪除", data: commandData("export", "confirm-delete", messageNumber) });
 export const backfillConfirmButton = (messageNumber: number): CommandButton =>
   ({ text: "確認補讀", data: commandData("backfill", "confirm", messageNumber) });
-/** /audit 提案的「全部套用」與「不套用」（#14）。 */
-export const auditButtons = (messageNumber: number): CommandButton[] => [
-  { text: "全部套用", data: commandData("audit", "apply-all", messageNumber) },
-  { text: "不套用", data: commandData("audit", "cancel", messageNumber), sameRow: true },
+/**
+ * /audit 一批稽核建議的按鈕（#14、#30；2026-12-04 改成每批各自的按鈕）。最後一段是那一批的編號（不是訊息編號）。
+ * 「全部套用」按下後變成「正在套用…」（再按沒有作用），套用狀態顯示在按鈕上。
+ * #30 之前送出的按鈕（apply-all、cancel、next，最後一段是訊息編號）回覆請重新傳 /audit。
+ */
+export const AUDIT_LEGACY_ACTIONS: readonly string[] = ["apply-all", "cancel", "next"];
+export const auditApplyButtons = (batch: number): CommandButton[] => [
+  { text: "全部套用", data: commandData("audit", "b-apply", batch) },
+  { text: "不套用", data: commandData("audit", "b-cancel", batch), sameRow: true },
 ];
-/** /audit 的「下一批」（#30）：重新稽核，略過判斷過的卡片。 */
-export const auditNextButton = (messageNumber: number): CommandButton =>
-  ({ text: "下一批", data: commandData("audit", "next", messageNumber) });
+export const auditBusyButton = (batch: number): CommandButton =>
+  ({ text: "正在套用…", data: commandData("audit", "b-busy", batch) });
+/** /audit 的「下一批」（#30）：另發一則新訊息顯示下一批（2026-12-04 使用者同意）。 */
+export const auditNextButton = (batch: number): CommandButton =>
+  ({ text: "下一批", data: commandData("audit", "b-next", batch) });

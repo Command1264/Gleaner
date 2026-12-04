@@ -16,7 +16,8 @@ export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): VaultClie
     exportProgress: (since) => limit(stub.exportProgress(since)),
     exportNow: (options) => limit(stub.exportNow(options)),
     stats: () => limit(stub.stats()),
-    auditCandidates: (n) => limit(stub.auditCandidates(n)),
+    auditRank: (job) => limit(stub.auditRank(job)),
+    auditPage: (job, offset, n) => limit(stub.auditPage(job, offset, n)),
     markAudited: (marks) => limit(stub.markAudited(marks)),
     similarCards: (text, n) => limit(stub.similarCards(text, n)),
   };

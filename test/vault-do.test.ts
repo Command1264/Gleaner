@@ -4,7 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/http.ts";
 import { periodId, resetAt } from "../src/core/usage.ts";
-import { CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault-do.ts";
+import { AUDIT_RANK_CHUNK, CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault-do.ts";
 import type { VaultDO } from "../src/vault-do.ts";
 import { MAX_BLOCK_CALLS, NotionCards } from "../src/notion-cards.ts";
 import { deriveVaultKey, vaultCipher } from "../src/vault-crypt.ts";
@@ -676,47 +676,117 @@ describe("卡片向量（#14）", () => {
     });
   });
 
-  it("/audit 的候選：內容離自己的標籤遠的卡片", async () => {
+  /** /audit 的排名分很多步做（每步的 CPU 都很小）：一直呼叫到完成，回傳結果與呼叫次數。 */
+  async function rankAll(vault: VaultDO) {
+    let r = await vault.auditRank(null);
+    let calls = 1;
+    while (!r.finished) {
+      r = await vault.auditRank(r.job);
+      calls++;
+      if (calls > 500) throw new Error("rank_did_not_finish");
+    }
+    return { ...r, calls };
+  }
+
+  async function auditCards(vault: VaultDO, notion: FakeCards, run: (max?: number) => Promise<number>, extra = 0) {
+    Object.assign(vault, { ai: fakeAi() });
+    const tags = (names: string[]) => ({ 標籤: { multi_select: names.map((name) => ({ name })) } });
+    for (const n of [1, 2, 3]) notion.add(`d${n}`, `開發工具${n}`, { over: tags(["開發"]) });
+    for (const n of [1, 2, 3]) notion.add(`h${n}`, `健康飲食${n}`, { over: tags(["健康"]) });
+    notion.add("x", "開發框架", { over: tags(["健康"]) });
+    notion.add("y", "健康食譜", { over: tags(["開發"]) });
+    for (let n = 0; n < extra; n++) notion.add(`e${n}`, `開發筆記${n}`, { over: tags(["開發"]) });
+    await vault.scan();
+    vault.setMeta("scan_due", 1);
+    await run(500);
+  }
+
+  it("/audit 的候選（#14）：分很多步排名，內容離自己的標籤遠的卡片排在前面；分頁讀出內容", async () => {
     await setup(async ({ vault, notion, run }) => {
-      Object.assign(vault, { ai: fakeAi() });
-      const tags = (names: string[]) => ({ 標籤: { multi_select: names.map((name) => ({ name })) } });
-      for (const n of [1, 2, 3]) notion.add(`d${n}`, `開發工具${n}`, { over: tags(["開發"]) });
-      for (const n of [1, 2, 3]) notion.add(`h${n}`, `健康飲食${n}`, { over: tags(["健康"]) });
-      notion.add("x", "開發框架", { over: tags(["健康"]) });
-      await vault.scan();
-      vault.setMeta("scan_due", 1);
-      await run();
-      const audit = await vault.auditCandidates(5);
-      expect(audit).toMatchObject({ cards: 7, done: 7 });
-      expect(audit.candidates.map((c) => c.id)).toEqual(["x"]);
-      expect(audit.candidates[0]).toMatchObject({ title: "開發框架", tags: ["健康"], suggestTags: ["開發"] });
+      await auditCards(vault, notion, run);
+      const r = await rankAll(vault);
+      expect(r.stats).toMatchObject({ cards: 8, vectors: 8, judged: 0, total: 2 });
+      const page = await vault.auditPage(r.job, 0, 1);
+      expect(page!.map((c) => c.id)).toHaveLength(1);
+      expect(page![0]).toMatchObject({ suggestTags: [expect.any(String)] });
+      expect(page![0].hash).toMatch(/^[0-9a-f]{64}$/u);
+      const both = await vault.auditPage(r.job, 0, 5);
+      expect(both!.map((c) => c.id).sort()).toEqual(["x", "y"]);
+      expect(both!.find((c) => c.id === "x")).toMatchObject({ title: "開發框架", tags: ["健康"], suggestTags: ["開發"] });
     });
   });
 
-  it("/audit 分批（#30）：判斷過的卡片在文字與標籤不變時略過，算進已判斷；記的標籤和目前不同時照樣列出", async () => {
+  it("/audit 排名每一步只處理少量卡片（CPU 10 毫秒上限，2026-12-04 使用者要求）", async () => {
     await setup(async ({ vault, notion, run }) => {
-      Object.assign(vault, { ai: fakeAi() });
-      const tags = (names: string[]) => ({ 標籤: { multi_select: names.map((name) => ({ name })) } });
-      for (const n of [1, 2, 3]) notion.add(`d${n}`, `開發工具${n}`, { over: tags(["開發"]) });
-      for (const n of [1, 2, 3]) notion.add(`h${n}`, `健康飲食${n}`, { over: tags(["健康"]) });
-      notion.add("x", "開發框架", { over: tags(["健康"]) });
-      notion.add("y", "健康食譜", { over: tags(["開發"]) });
-      await vault.scan();
-      vault.setMeta("scan_due", 1);
-      await run();
-      const first = await vault.auditCandidates(1);
-      expect(first).toMatchObject({ cards: 8, done: 8, judged: 0, remaining: 1 });
-      const a = first.candidates[0];
+      await auditCards(vault, notion, run, 30);
+      const r = await rankAll(vault);
+      expect(r.stats!.cards).toBe(38);
+      // 每一步最多 AUDIT_RANK_CHUNK 張：38 張卡片至少要分成 ceil(38 / 16) + 1 步以上。
+      expect(r.calls).toBeGreaterThan(Math.ceil(38 / AUDIT_RANK_CHUNK) + 1);
+    });
+  });
+
+  it("新的排名開始後，舊的排名讀不到（回 null）；舊的 job 繼續呼叫也不會重新開始", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      await auditCards(vault, notion, run);
+      const first = await rankAll(vault);
+      const second = await rankAll(vault);
+      expect(second.job).not.toBe(first.job);
+      expect(await vault.auditPage(first.job, 0, 5)).toBeNull();
+      expect(await vault.auditRank(first.job)).toMatchObject({ finished: true, stale: true });
+      expect(await vault.auditPage(second.job, 0, 5)).toHaveLength(2);
+    });
+  });
+
+  it("/audit 判斷紀錄：給妳看過的卡片在文字與標籤不變時略過；套用後記的新標籤在匯出更新前後都算看過", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      await auditCards(vault, notion, run);
+      const r = await rankAll(vault);
+      const [a, b] = (await vault.auditPage(r.job, 0, 5))!;
       await vault.markAudited([{ id: a.id, category: a.category, tags: a.tags }]);
-      const second = await vault.auditCandidates(1);
-      expect(second).toMatchObject({ judged: 1, remaining: 0 });
-      const b = second.candidates[0];
-      expect(b.id).not.toBe(a.id);
+      const second = await rankAll(vault);
+      expect(second.stats).toMatchObject({ judged: 1, total: 1 });
+      expect((await vault.auditPage(second.job, 0, 5))!.map((c) => c.id)).toEqual([b.id]);
+      // 套用了建議（新標籤）：匯出還沒更新、目前還是舊標籤時，也不能再列出（使用者 2026-12-04 回報）。
       await vault.markAudited([{ id: b.id, category: b.category, tags: b.tags }]);
-      expect(await vault.auditCandidates(5)).toMatchObject({ candidates: [], judged: 2, remaining: 0 });
-      // 套用後記的是新標籤：Notion 改好、匯出更新之前，目前的標籤還是舊的，照樣列出。
-      await vault.markAudited([{ id: "x", category: "生活與其他", tags: ["開發"] }]);
-      expect((await vault.auditCandidates(5)).candidates.map((c) => c.id)).toEqual(["x"]);
+      await vault.markAudited([{ id: b.id, category: "生活與其他", tags: ["娛樂"], applied: true }]);
+      expect((await rankAll(vault)).stats).toMatchObject({ judged: 2, total: 0 });
+      // 匯出更新成套用後的標籤：一樣算看過。
+      const page = notion.pages.get(b.id)!;
+      page.properties = { ...page.properties, 標籤: { multi_select: [{ name: "娛樂" }] } };
+      page.edited = "2026-12-02T00:00:00.000Z";
+      vault.setMeta("scan_due", 1);
+      await run(500);
+      const after = await rankAll(vault);
+      expect(after.stats!.judged).toBe(2);
+      expect((await vault.auditPage(after.job, 0, 5))!.map((c) => c.id)).not.toContain(b.id);
+    });
+  });
+
+  it("/audit 判斷紀錄：套用比「看過」的紀錄先寫入時，套用後的標籤不會被蓋掉（匯出更新後也不再列出）", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      await auditCards(vault, notion, run);
+      const r = await rankAll(vault);
+      const b = (await vault.auditPage(r.job, 0, 5))![1];
+      await vault.markAudited([{ id: b.id, category: "生活與其他", tags: ["娛樂"], applied: true }]);
+      await vault.markAudited([{ id: b.id, category: b.category, tags: b.tags }]);
+      const page = notion.pages.get(b.id)!;
+      page.properties = { ...page.properties, 標籤: { multi_select: [{ name: "娛樂" }] } };
+      page.edited = "2026-12-02T00:00:00.000Z";
+      vault.setMeta("scan_due", 1);
+      await run(500);
+      const after = await rankAll(vault);
+      expect(after.stats!.judged).toBe(1);
+      expect((await vault.auditPage(after.job, 0, 5))!.map((c) => c.id)).not.toContain(b.id);
+    });
+  });
+
+  it("/audit 判斷紀錄：之後使用者自己改了別的標籤，重新列為候選", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      await auditCards(vault, notion, run);
+      await vault.markAudited([{ id: "x", category: "生活與其他", tags: ["娛樂"] }]);
+      const r = await rankAll(vault);
+      expect((await vault.auditPage(r.job, 0, 5))!.map((c) => c.id)).toContain("x");
     });
   });
 

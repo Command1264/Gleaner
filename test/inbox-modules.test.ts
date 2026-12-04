@@ -234,6 +234,7 @@ describe("schedule：合併各模組的醒來時間", () => {
       classify: { classifyReady: () => true, wakeAt: () => classify }, backfill: { wakeAt: () => [] },
       organize: { ready: () => false, wakeAt: () => [], noticeWakeAt: () => [] },
       lanes: { enabled: () => false, wakeAt: () => [] },
+      audit: { wakeAt: () => [] },
     };
     // 只有 Schedule 用到的欄位，不是完整的 InboxHost。
     return { schedule: new Schedule(host as unknown as InboxHost), calls };

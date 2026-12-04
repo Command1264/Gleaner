@@ -3,9 +3,8 @@ import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
 import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
-import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, auditButtons, auditNextButton,
-  backfillConfirmButton, exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
-import { AUDIT_APPLY_HINT, AUDIT_NEXT_HINT, AUDIT_WORKING_TEXTS } from "../core/audit.ts";
+import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, backfillConfirmButton,
+  exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
 import { formatLocal, type TimeContext } from "../core/time.ts";
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
@@ -41,9 +40,10 @@ type ReplyRow = {
   last_at: number;
 };
 
-// 回覆一律接在原訊息下：訊息 ID 是「chat:message_id」（編輯提醒多一個「:edit」），與聊天不符時拒絕，不改發成一般訊息。
+// 回覆一律接在原訊息下：訊息 ID 是「chat:message_id」（編輯提醒多一個「:edit」；/audit 的下一批是「:b<批次編號>」，
+// 接在 /audit 那則指令下），與聊天不符時拒絕，不改發成一般訊息。
 function replyTarget(row: Pick<ReplyRow, "message_id" | "chat_id">): number {
-  const match = /^([1-9]\d*):([1-9]\d*)(?::edit)?$/u.exec(row.message_id);
+  const match = /^([1-9]\d*):([1-9]\d*)(?::edit|:b[1-9]\d*)?$/u.exec(row.message_id);
   if (!match || Number(match[1]) !== row.chat_id) throw new ApiError("invalid_reply_target", 400);
   return Number(match[2]);
 }
@@ -114,10 +114,10 @@ export class Replies {
     try {
       await this.prepareStatus();
       await this.prepareExport();
-      // /audit 先回「正在檢查…」（使用者送出的指令都要立刻有回覆），判斷完再改同一則。
+      // /audit 先回「正在檢查…」、按鈕先變成「正在套用…」（使用者送出的指令都要立刻有回覆），判斷或套用完再改同一則。
       this.host.audit.queue();
       await this.flushReplies({ commandsOnly: true });
-      // /audit 要等 Claude 判斷（幾十秒），排在其他指令的回覆送出之後。
+      // /audit 要等 Claude 判斷或 Notion 寫入（幾秒到幾十秒），排在其他指令的回覆送出之後。
       await this.prepareAudit();
       await this.flushReplies({ commandsOnly: true });
     } catch (error) {
@@ -233,11 +233,8 @@ export class Replies {
     if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number);
     if (kind === "export") return text.includes(EXPORT_CONFIRM_HINT) ? [exportConfirmButton(number)] : [];
     if (kind === "backfill") return text === BACKFILL_CONFIRM_TEXT ? [backfillConfirmButton(number)] : [];
-    // /audit 的稽核建議（#14）：還是目前有效的那份時才附「全部套用」「不套用」；還有沒判斷的卡片時附「下一批」（#30）。
-    if (kind === "audit") {
-      return [...(text.includes(AUDIT_APPLY_HINT) && host.audit.isCurrent(messageId) ? auditButtons(number) : []),
-        ...(text.includes(AUDIT_NEXT_HINT) && host.audit.isNext(messageId) ? [auditNextButton(number)] : [])];
-    }
+    // /audit 一批稽核建議的按鈕（#14、#30）：依那一批目前的狀態（套用中、還能套用、有沒有下一批）。
+    if (kind === "audit") return host.audit.buttons(messageId);
     if (!["links", "no_url", "media"].includes(kind)) return [];
     const reply = this.batchReply(messageId);
     return reply.text === text ? reply.buttons : [];
@@ -250,6 +247,8 @@ export class Replies {
    */
   pressCommand(press: CommandPress): string {
     const { host } = this;
+    // /audit 的按鈕帶的是批次編號（#30 之後），由 Audit 處理。
+    if (press.kind === "audit") return host.audit.press(press);
     const id = `${host.owner ?? 0}:${press.messageNumber}`;
     const row = host.sql.exec<{ kind: string; text: string; state: string; telegram_id: number | null }>(`SELECT m.kind,
         r.text, r.state, r.telegram_id FROM messages m JOIN replies r ON r.message_id = m.id WHERE m.id = ?`, id).toArray()[0];
@@ -266,18 +265,6 @@ export class Replies {
       if (press.action !== "now" && usageQuery(raw).kind === "now") return "這個按鈕已經不能用了。";
       reset(raw);
       return "";
-    }
-    if (press.kind === "audit") {
-      // 「下一批」（#30）：只有最新帶這個按鈕的那則有效；在同一則訊息重新稽核（略過判斷過的卡片）。
-      if (press.action === "next") {
-        if (!host.audit.isNext(id)) return "這個按鈕已經不能用了；要繼續檢查請傳 /audit。";
-        reset("/audit");
-        return "開始檢查下一批。";
-      }
-      // 只對目前有效的那份稽核建議有效：已套用、取消、過期或有更新的一份時，舊訊息的按鈕不能用。
-      if (!host.audit.isCurrent(id)) return "這份稽核建議已經套用、取消或過期了；要重新檢查請傳 /audit。";
-      reset(press.action === "apply-all" ? "/audit apply all" : "/audit cancel");
-      return press.action === "apply-all" ? "開始套用。" : "";
     }
     if (press.kind === "export") {
       if (press.action !== "confirm-delete" || !row.text.includes(EXPORT_CONFIRM_HINT)) {
@@ -303,8 +290,6 @@ export class Replies {
     const { host } = this;
     if (["backfill", "export"].some((kind) => host.store.metaText(`${kind}_reply`) === messageId)) return false;
     const { kind } = host.sql.exec<{ kind: string }>("SELECT kind FROM messages WHERE id = ?", messageId).one();
-    // /audit 的「正在…」之後還要換成結果：停在 sent，fill 才能用索引找到它（不掃全部歷史回覆）。
-    if (kind === "audit") return !AUDIT_WORKING_TEXTS.includes(sentText ?? "");
     if (!["links", "no_url", "media"].includes(kind)) return true;
     // 送出途中同一批可能又併入訊息：文字已經和送出的不同就還不能收尾，之後再編輯（#46）。
     const reply = this.batchReply(messageId);
@@ -394,9 +379,9 @@ export class Replies {
     return usageSummaryText(input);
   }
 
-  /** 還沒決定文字的 /audit 回覆（#14）：稽核、套用或取消。 */
+  /** /audit（#14、#30）：排名、請 Claude 判斷、套用；套用與判斷各自同時只跑一個，彼此不用等。 */
   async prepareAudit(): Promise<void> {
-    await this.exclusive("audit", () => this.host.audit.fill());
+    await this.host.audit.fill();
   }
 
   /** 還沒決定文字的 /export 回覆：請 VaultDO 立即匯出一次，再填入回覆。 */

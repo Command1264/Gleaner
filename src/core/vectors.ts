@@ -84,30 +84,38 @@ export interface AuditCandidate {
 export const AUDIT_MIN_GROUP = 3;
 
 /** 一個標籤或分類：所屬卡片向量的總和與它的長度平方（算相似度只要內積，不必每次正規化）。 */
-interface Group { sum: Float32Array; count: number; norm2: number }
+export interface Group { sum: Float32Array; count: number; norm2: number }
+/** 標籤與分類的中心（VaultDO 分段計算時存在 SQLite，#30 之後）。 */
+export interface Groups { tags: Map<string, Group>; categories: Map<string, Group> }
 
-function groups(cards: readonly AuditCard[], keys: (c: AuditCard) => string[], dims: number): Map<string, Group> {
-  const map = new Map<string, Group>();
-  for (const c of cards) {
-    for (const key of keys(c)) {
-      const g = map.get(key) ?? { sum: new Float32Array(dims), count: 0, norm2: 0 };
-      for (let i = 0; i < dims; i++) g.sum[i] += c.vector[i];
-      g.count += 1;
-      map.set(key, g);
+/** 把一張卡片的向量加進它的標籤與分類（分段計算：每次加一批卡片）。 */
+export function addToGroups(groups: Groups, card: Pick<AuditCard, "category" | "tags" | "vector">): void {
+  const add = (map: Map<string, Group>, key: string) => {
+    const g = map.get(key) ?? { sum: new Float32Array(card.vector.length), count: 0, norm2: 0 };
+    if (g.sum.length !== card.vector.length) return;
+    for (let i = 0; i < g.sum.length; i++) g.sum[i] += card.vector[i];
+    g.count += 1;
+    map.set(key, g);
+  };
+  for (const tag of card.tags) add(groups.tags, tag);
+  add(groups.categories, card.category);
+}
+
+/** 加完全部卡片後：太小的組（少於 AUDIT_MIN_GROUP 張）拿掉，算長度平方。 */
+export function finishGroups(groups: Groups): void {
+  for (const map of [groups.tags, groups.categories]) {
+    for (const [key, g] of map) {
+      if (g.count < AUDIT_MIN_GROUP) map.delete(key);
+      else g.norm2 = dot(g.sum, g.sum);
     }
   }
-  for (const [key, g] of map) {
-    if (g.count < AUDIT_MIN_GROUP) map.delete(key);
-    else g.norm2 = dot(g.sum, g.sum);
-  }
-  return map;
 }
 
 /**
  * 卡片和一組中心的餘弦相似度；卡片屬於這組時先扣掉自己（不然自己會把中心拉近）。
  * 卡片向量已正規化：cos(v, S) = v·S ／ |S|；扣掉自己是 (v·S − 1) ／ √(|S|² − 2 v·S + 1)。
  */
-function similarity(card: AuditCard, g: Group, own: boolean): number {
+function similarity(card: Pick<AuditCard, "vector">, g: Group, own: boolean): number {
   const d = dot(card.vector, g.sum);
   const self = own ? dot(card.vector, card.vector) : 0;
   const norm2 = own ? g.norm2 - 2 * d + self : g.norm2;
@@ -115,11 +123,12 @@ function similarity(card: AuditCard, g: Group, own: boolean): number {
 }
 
 /** 和自己的組比，其他組近多少；回傳差距與比較近的其他組（近的在前）。 */
-function compare(card: AuditCard, own: string[], all: Map<string, Group>): { gap: number; closer: string[] } {
-  const owned = own.filter((k) => all.has(k));
+function compare(card: Pick<AuditCard, "vector">, own: string[], all: Map<string, Group>): { gap: number; closer: string[] } {
+  const owned = own.filter((k) => all.has(k) && all.get(k)!.sum.length === card.vector.length);
   if (!owned.length) return { gap: 0, closer: [] };
   const worst = Math.min(...owned.map((k) => similarity(card, all.get(k)!, true)));
-  const others = [...all].filter(([k]) => !own.includes(k)).map(([k, g]) => [k, similarity(card, g, false)] as const)
+  const others = [...all].filter(([k, g]) => !own.includes(k) && g.sum.length === card.vector.length)
+    .map(([k, g]) => [k, similarity(card, g, false)] as const)
     .filter(([, s]) => s > worst).sort((a, b) => b[1] - a[1]);
   return { gap: others.length ? others[0][1] - worst : 0, closer: others.slice(0, 3).map(([k]) => k) };
 }
@@ -131,18 +140,24 @@ function compare(card: AuditCard, own: string[], all: Map<string, Group>): { gap
 export function auditCandidates(cards: readonly AuditCard[], { limit = 20 }: { limit?: number } = {}): AuditCandidate[] {
   const dims = cards[0]?.vector.length ?? 0;
   const usable = cards.filter((c) => c.vector.length === dims && dims > 0);
-  const tags = groups(usable, (c) => c.tags, dims);
-  const categories = groups(usable, (c) => [c.category], dims);
+  const groups: Groups = { tags: new Map(), categories: new Map() };
+  for (const c of usable) addToGroups(groups, c);
+  finishGroups(groups);
   const out: AuditCandidate[] = [];
   for (const c of usable) {
-    const t = compare(c, c.tags, tags);
-    const k = compare(c, [c.category], categories);
-    const score = Math.max(t.gap, k.gap);
-    if (score <= 0) continue;
-    out.push({ id: c.id, title: c.title, category: c.category, tags: c.tags, text: c.text,
-      suggestTags: t.closer, suggestCategories: k.closer, score });
+    const scored = scoreCard(c, groups);
+    if (scored) out.push({ id: c.id, title: c.title, category: c.category, tags: c.tags, text: c.text, ...scored });
   }
   return out.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/** 一張卡片的可疑程度：離自己的標籤或分類比離別的遠時回傳差距與比較近的標籤、分類；不可疑時為 null。 */
+export function scoreCard(card: Pick<AuditCard, "category" | "tags" | "vector">, groups: Groups):
+  { score: number; suggestTags: string[]; suggestCategories: string[] } | null {
+  const t = compare(card, card.tags, groups.tags);
+  const k = compare(card, [card.category], groups.categories);
+  const score = Math.max(t.gap, k.gap);
+  return score > 0 ? { score, suggestTags: t.closer, suggestCategories: k.closer } : null;
 }
 
 /**
@@ -160,7 +175,12 @@ export function nearestCards<T extends { vector: Float32Array }>(query: Float32A
 /** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度。 */
 export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number }
 
-/** /audit 判斷紀錄比對用的文字（#30）：轉向量的文字雜湊加上分類與標籤（標籤排序，順序不同視為相同）。 */
+/** 分類與標籤合成一個字串（標籤排序，順序不同視為相同）：/audit 判斷紀錄與判斷快取比對用。 */
+export function labelsKey(category: string, tags: readonly string[]): string {
+  return [category, ...[...tags].sort()].join("\n");
+}
+
+/** /audit 判斷紀錄比對用的文字（#30，舊格式的紀錄）：轉向量的文字雜湊加上分類與標籤（標籤排序，順序不同視為相同）。 */
 export function auditMarkText(textHash: string, category: string, tags: readonly string[]): string {
   return [textHash, category, ...[...tags].sort()].join("\n");
 }

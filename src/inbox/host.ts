@@ -185,11 +185,13 @@ export interface VaultClient {
   exportProgress(since: number): Promise<ExportProgress | null>;
   exportNow(options: { confirmDelete: boolean }): Promise<ExportResult>;
   stats(): Promise<VaultStats>;
-  /** /audit 的向量候選（#14）。 */
-  auditCandidates(limit: number): Promise<{ cards: number; done: number; judged: number; remaining: number;
-    candidates: AuditCandidate[] }>;
-  /** /audit 判斷過的卡片（#30）：分類與標籤是判斷時（或套用後）的值。 */
-  markAudited(marks: Array<{ id: string; category: string; tags: string[] }>): Promise<void>;
+  /** /audit 的分段排名（#14、#30 之後）：一直呼叫到 finished；job 為 null 時開始新的排名。 */
+  auditRank(job: string | null): Promise<{ job: string; finished: false } | { job: string; finished: true; stale?: boolean;
+    stats?: { cards: number; vectors: number; judged: number; total: number } }>;
+  /** 排好的候選，從 offset 開始最多 limit 張；job 不是目前的排名時為 null。 */
+  auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null>;
+  /** /audit 給使用者看過的卡片（#30）：分類與標籤是看的時候的值；applied 是套用後的新值。 */
+  markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
   /** 自動整理寫卡片前找相似卡片（#26）；Workers AI 沒開或用量到 95% 時為 null。 */
   similarCards(text: string, limit: number): Promise<{ cards: SimilarCard[] } | null>;
 }
