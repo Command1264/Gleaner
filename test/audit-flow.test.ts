@@ -72,7 +72,15 @@ class FakeVault {
   async auditPage(job: string, offset: number, limit: number) {
     return job === `j${this.jobs}` ? this.candidates.slice(offset, offset + limit) : null;
   }
-  async markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>) { this.marked.push(...marks); }
+  /** 記錄失敗幾次（模擬 VaultDO 逾時）。 */
+  markFails = 0;
+  async markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>) {
+    if (this.markFails > 0) {
+      this.markFails--;
+      throw new Error("vault_timeout");
+    }
+    this.marked.push(...marks);
+  }
   async stats() { return { ready: true }; }
 }
 const P1_TO: Labels = { category: "AI開發／多Agent與Harness", tags: ["多 Agent"] };
@@ -367,6 +375,31 @@ describe("/audit", () => {
     expect(u.vault.marked).toEqual([]);
   });
 
+  it("記錄失敗（VaultDO 逾時）不算記過：1 分鐘後重試，看過與套用後的紀錄都不會遺失（不用再審一次）", async () => {
+    const t = await setup();
+    t.vault.markFails = 1;
+    await t.share("/audit");
+    await t.drain();
+    expect(t.vault.marked).toEqual([]);
+    t.clock.now += 61;
+    await t.drain();
+    expect(t.vault.marked.map((m) => m.id)).toEqual(["p1", "p2", "p3"]);
+    t.vault.marked = [];
+    t.vault.markFails = 1;
+    await t.press(t.button(0, "全部套用"));
+    await t.settle();
+    await t.drain();
+    expect(t.message(0)!.text).toContain("已更新 2 張");
+    expect(t.vault.marked).toEqual([]);
+    t.clock.now += 61;
+    await t.drain();
+    expect(t.vault.marked).toEqual([{ id: "p1", ...P1_TO, applied: true }, { id: "p3", ...P3_TO, applied: true }]);
+    // 記過就不再重送。
+    t.clock.now += 61;
+    await t.drain();
+    expect(t.vault.marked).toHaveLength(2);
+  });
+
   it("事先準備後面 2 批：第一批出現後，第 2、3 批在背景請 Claude 判斷；按「下一批」再多準備一批", async () => {
     const t = await setup();
     t.vault.candidates = candidates(90);
@@ -404,7 +437,7 @@ describe("/audit", () => {
     await t.press(t.button(1, "下一批"));
     await t.drain();
     expect(t.telegram.sent).toHaveLength(3);
-    expect(t.message(2)!.text).toContain("全部判斷完了");
+    expect(t.message(2)!.text).toContain("全部檢查完了");
     expect(texts(t.message(2)!.buttons)).not.toContain("下一批");
   });
 
@@ -444,6 +477,34 @@ describe("/audit", () => {
     expect(t.message(0)!.buttons ?? []).toEqual([]);
     expect(t.message(1)!.text).toContain("1. 卡片21");
     expect(texts(t.message(1)!.buttons)).toEqual(["全部套用", "不套用", "下一批"]);
+  });
+
+  it("按鈕不等套用完才回應（Telegram 等回應才送下一個按鈕）：套用中按「下一批」馬上出新訊息，舊訊息只剩「正在套用…」", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    t.auditor.changes.set("卡片21", P1_TO);
+    await t.share("/audit");
+    await t.drain();
+    const next = t.button(0, "下一批");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    t.cards.before = () => {};
+    const slowSet = t.cards.setLabels.bind(t.cards);
+    t.cards.setLabels = async (id, labels) => { await gate; return slowSet(id, labels); };
+    // 一個按鈕處理完（webhook 回應）才處理下一個：pressButton 必須在套用完成前就回來。
+    await t.press(t.button(0, "全部套用"));
+    expect(t.cards.writes).toEqual([]);
+    expect(texts(t.message(0)!.buttons)).toEqual(["正在套用…", "下一批"]);
+    await t.press(next);
+    await runInDurableObject(t.stub, async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(t.cards.writes).toEqual([]);
+    expect(t.message(1)!.text).toContain("1. 卡片21");
+    expect(texts(t.message(0)!.buttons)).toEqual(["正在套用…"]);
+    release();
+    await t.settle();
+    await t.drain();
+    expect(t.message(0)!.text).toContain("已更新 2 張");
+    expect(t.message(0)!.buttons ?? []).toEqual([]);
   });
 
   it("再傳 /audit：舊訊息拿掉按鈕；已經請 Claude 判斷過、內容沒變的卡片不再花錢判斷", async () => {

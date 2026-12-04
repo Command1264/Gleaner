@@ -129,8 +129,9 @@ function coverage({ cards, done }: { cards: number; done: number }): string[] {
 
 /** 分批進度（#30）：判斷過的卡片內容與標籤沒變就不再判斷，每批 AUDIT_CANDIDATES 張。 */
 function progress({ judged, remaining }: { judged: number; remaining: number }): string {
-  return remaining > 0 ? `已判斷 ${judged} 張可疑的卡片，還有 ${remaining} 張還沒判斷。`
-    : `已判斷 ${judged} 張可疑的卡片，全部判斷完了（卡片內容、標籤或分類改了才會再判斷）。`;
+  // 「已檢查」是累計檢查過的卡片，不是現在還有問題的卡片（2026-12-05 使用者覺得「可疑」容易誤會）。
+  return remaining > 0 ? `已檢查 ${judged} 張（向量挑出、Claude 看過），還有 ${remaining} 張還沒檢查。`
+    : `已檢查 ${judged} 張（向量挑出、Claude 看過），全部檢查完了（卡片內容、標籤或分類改了才會再檢查）。`;
 }
 
 /** 還有沒判斷的卡片時，「下一批」的說明（#30）。 */

@@ -303,7 +303,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const command = parseCommandPress(data);
     if (command) {
       await this.answerButton(callbackId, this.replies.pressCommand(command));
-      await this.replies.replyNow();
+      // 背景執行，不拖住 webhook：Telegram 等這個回應才送下一個按鈕，/audit 套用要等 Notion 好幾秒，
+      // 等完才回應的話，套用中按「下一批」要等套用完才有反應（2026-12-05 使用者回報）。
+      this.replying = this.replies.replyNow();
+      this.ctx.waitUntil(this.replying);
       await this.schedule.scheduleAt(this.clock());
       this.meter.flush(this.clock());
       return;

@@ -200,6 +200,9 @@ export const MIGRATIONS: readonly string[] = [
    CREATE INDEX audit_batches_state ON audit_batches(state);
    CREATE INDEX audit_batches_message ON audit_batches(message_id);
    CREATE TABLE audit_judged (page_id TEXT PRIMARY KEY, key TEXT NOT NULL, change TEXT, at REAL NOT NULL);`,
+  // v17（2026-12-05 使用者回報）：套用後的分類標籤記到 VaultDO 成功了幾筆（results 裡 applied 的筆數）；
+  // 記錄失敗時留著重試，不會遺失（否則匯出後卡片又出現，要使用者再審一次）。
+  "ALTER TABLE audit_batches ADD COLUMN applied_marked INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /**
