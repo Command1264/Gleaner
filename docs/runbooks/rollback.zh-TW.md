@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `726a4e55-5543-4efa-8096-6ab09b91064b` | 2026-12-04 | 公開 repo PR #22：卡片的建立、更新與分享時間精確到秒，用設定的時區（Notion 存本地時間加時差，Obsidian frontmatter 寫 `YYYY-MM-DDTHH:mm:ss`） | 回到 `92e40237`：沒有 schema 變更；舊版讀到含時間的卡片日期只取日期部分，新卡片又只寫日期，已寫入的時間不受影響 |
 | `92e40237-8a37-4771-afc9-ef6a4d187b2f` | 2026-12-04 | 公開 repo PR #19（#2）：部署與工具腳本改用 Node.js（`npm run deploy`），macOS／Linux 也能部署；Worker 程式沒有變更（只有測試與 CHANGELOG） | 回到 `0f0e9727`：沒有 schema 或 Worker 行為變更；回退用 `npm run deploy -- --rollback --version <ID>`，舊的 `deploy.ps1 -Rollback` 這一版也還能用 |
 | `0f0e9727-56f1-4a92-9d9e-e326ff929367` | 2026-12-04 | 公開 repo PR #17：/export 完成時列出上次回報之後的新增、修改、刪除張數（VaultDO 加 `vault_cards.first_at` 欄位與 `vault_deleted` 表，只增不改） | 回到 `109dd822`：/export 又只顯示這次匯出的進度條；新欄位與新表舊版不讀也不更新，之後再升級時，回退期間的變動不會算進摘要 |
 | `109dd822-1616-4b8d-be6e-71ff717db83a` | 2026-12-04 | 公開 repo PR #15：自動整理的標籤與分類說明加入稽核的判斷原則（依主題、不看字面；創作軟體歸內容創作） | 回到 `24984120`：沒有 schema 變更，只是提示詞文字；這段期間整理的卡片不受影響 |
