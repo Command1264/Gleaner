@@ -8,19 +8,25 @@ import type { AuditCandidate } from "./vectors.ts";
 
 /** 一次稽核建議最多幾筆（Telegram 訊息不要太長，也方便逐筆看）。 */
 export const AUDIT_MAX = 10;
-/** 送給模型判斷的候選數。 */
+/** 一批的候選數（送給模型判斷、給使用者看的單位）。 */
 export const AUDIT_CANDIDATES = 20;
+/** 事先準備幾批（2026-12-04 使用者同意）：使用者看到第 N 批時，第 N+1、N+2 批已經在背景請 Claude 判斷。 */
+export const AUDIT_LEAD = 2;
 /** 稽核建議有效多久（秒）：太舊的稽核建議，卡片可能已經改過。 */
 export const AUDIT_PROPOSAL_SECONDS = 7 * 86_400;
 /** 稽核建議文字裡的套用說明（有這句才附「全部套用」「不套用」按鈕）。 */
 export const AUDIT_APPLY_HINT = "按下面的「全部套用」";
 /**
- * 稽核與套用要等 Claude 或 Notion（幾秒到一分鐘）：指令一送出就先回這句，完成後改同一則訊息（2026-12-04 使用者要求：
- * 使用者送出的每個指令都要立刻有回覆）。按「下一批」「全部套用」時也先把那則改成這句、拿掉按鈕。
+ * 稽核要等 Claude（幾秒到一分鐘）：指令一送出就先回這句，完成後改同一則訊息（2026-12-04 使用者要求：
+ * 使用者送出的每個指令都要立刻有回覆）。
  */
 export const AUDIT_RUNNING_TEXT = "正在檢查標籤與分類：用卡片向量找候選，再請 Claude 判斷，大約要 1 分鐘；完成後會更新這則訊息。";
+/** 按「下一批」時下一批還沒判斷好：新訊息先顯示這句，準備好再換上。 */
+export const AUDIT_PREPARING_TEXT = "正在準備下一批：請 Claude 判斷這批可疑的卡片，準備好會更新這則訊息。";
+/** 打字的「/audit apply」先回這句，套用完換成結果（按鈕的套用狀態顯示在按鈕上）。 */
 export const AUDIT_APPLYING_TEXT = "正在套用稽核建議到 Notion，寫入後讀回確認；完成後會更新這則訊息。";
-export const AUDIT_WORKING_TEXTS: readonly string[] = [AUDIT_RUNNING_TEXT, AUDIT_APPLYING_TEXT];
+/** 換到下一批（或重新傳 /audit）時，沒套用的那批加註這句。 */
+export const AUDIT_SKIPPED_TEXT = "（這批沒有套用。）";
 /** 還有沒判斷的卡片時的說明（有這句才附「下一批」按鈕，#30）。 */
 export const AUDIT_NEXT_HINT = "按「下一批」";
 /** 稽核用的模型：判斷標籤是否合適，Sonnet 就夠（2026-12-04 使用者同意）。 */
@@ -94,8 +100,8 @@ function validTags(tags: unknown): tags is string[] {
   return !(tags.includes(OTHER_TAG) && tags.length > 1);
 }
 
-/** 解析模型的回應：只留下要改、合規則、而且和原本不同的建議，最多 AUDIT_MAX 筆。讀不懂時丟出錯誤。 */
-export function parseAudit(raw: unknown, candidates: readonly AuditCandidate[]): AuditChange[] {
+/** 解析模型的回應：只留下要改、合規則、而且和原本不同的建議，最多 max 筆。讀不懂時丟出錯誤。 */
+export function parseAudit(raw: unknown, candidates: readonly AuditCandidate[], max = AUDIT_MAX): AuditChange[] {
   const data = (typeof raw === "string" ? JSON.parse(raw) : raw) as { items?: unknown } | null;
   if (!Array.isArray(data?.items)) throw new Error("invalid_audit_response");
   const out: AuditChange[] = [];
@@ -111,7 +117,7 @@ export function parseAudit(raw: unknown, candidates: readonly AuditCandidate[]):
     out.push({ pageId: c.id, title: c.title, from: { category: c.category, tags: [...c.tags] },
       to: { category, tags: item.tags }, reason: String(item.reason ?? "").trim() });
   }
-  return out.slice(0, AUDIT_MAX);
+  return out.slice(0, max);
 }
 
 /** 「檢查了幾張」與「還有幾張沒算向量」的說明。 */
@@ -143,22 +149,27 @@ function changeLines(c: AuditChange): string[] {
   return lines;
 }
 
-/** /audit 的稽核建議。judged：連這批在內已判斷的卡片數；remaining：還沒判斷的可疑卡片（#30）。 */
+/**
+ * /audit 的稽核建議。judged：連這批在內已判斷的卡片數；remaining：還沒判斷的可疑卡片（#30）。
+ * apply：還能套用時寫出套用說明；next：有「下一批」按鈕時寫出說明（預設還有沒判斷的卡片就寫）。
+ */
 export function auditProposalText(changes: readonly AuditChange[],
-  stats: { cards: number; done: number; candidates: number; judged: number; remaining: number }): string {
+  stats: { cards: number; done: number; candidates: number; judged: number; remaining: number },
+  { apply = true, next = stats.remaining > 0 }: { apply?: boolean; next?: boolean } = {}): string {
   const head = ["標籤與分類稽核", ...coverage(stats), progress(stats)];
+  const nextLines = next ? auditNextLines(stats.remaining) : [];
   if (!stats.candidates) return [...head, "這次沒有新的可疑卡片。"].join("\n");
   if (!changes.length) {
-    return [...head, `這批 ${stats.candidates} 張候選，Claude 判斷後沒有建議修改的卡片。`, ...auditNextLines(stats.remaining)].join("\n");
+    return [...head, `這批 ${stats.candidates} 張候選，Claude 判斷後沒有建議修改的卡片。`, ...nextLines].join("\n");
   }
   return [
     ...head,
     `這批 ${stats.candidates} 張候選，Claude 建議修改 ${changes.length} 張：`,
     "",
     ...changes.flatMap((c, i) => [`${i + 1}. ${c.title}`, ...changeLines(c)]),
-    "",
-    `${AUDIT_APPLY_HINT}改 Notion；只套用其中幾筆請傳「/audit apply 1 3」（編號用空白分開）。不套用就按「不套用」或不理它。`,
-    ...auditNextLines(stats.remaining),
+    ...(apply ? ["", `${AUDIT_APPLY_HINT}改 Notion；只套用其中幾筆請傳「/audit apply 1 3」（編號用空白分開）。不套用就按「不套用」或不理它。`]
+      : []),
+    ...nextLines,
   ].join("\n");
 }
 

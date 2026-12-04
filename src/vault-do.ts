@@ -23,12 +23,28 @@ import { timeZoneFromEnv } from "./core/time.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
 import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
-import { EMBED_BATCH, EMBED_MODEL, auditCandidates, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, nearestCards,
-  normalize } from "./core/vectors.ts";
-import type { AuditCandidate, AuditCard, SimilarCard } from "./core/vectors.ts";
+import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
+  labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
+import type { AuditCandidate, Groups, SimilarCard } from "./core/vectors.ts";
 import type { AiBinding } from "./llm.ts";
 
 export const SCAN_INTERVAL_SECONDS = 15 * 60;
+/**
+ * /audit 排名每一步最多評分幾張卡片（#30 之後）：每張卡片要和每個標籤、分類的中心算內積（約 75 × 1024 次乘加）。
+ * 本機實測（320 張、75 組）4 張一步：中位數 1.5 毫秒、剛啟動還沒最佳化時最多約 5.6 毫秒；16 張一步最多 13 毫秒。
+ * 每步的 CPU 都要低於免費方案的 10 毫秒（2026-12-04 使用者要求）。
+ */
+export const AUDIT_RANK_CHUNK = 4;
+/** 每一步最多把幾張卡片加進中心（每張只加 4～6 次向量；32 張一步本機最多約 4 毫秒，含讀寫中心）。 */
+const AUDIT_GROUP_CHUNK = 32;
+/** 每一步最多補算幾張卡片的文字雜湊。 */
+const AUDIT_HASH_CHUNK = 16;
+
+/** /audit 排名的統計：卡片數、向量算好的張數、看過而略過的張數、排進候選的張數。 */
+export interface AuditRankStats { cards: number; vectors: number; judged: number; total: number }
+export type AuditRankResult = { job: string; finished: false }
+  | { job: string; finished: true; stale?: boolean; stats?: AuditRankStats };
+type RankRow = { page_id: string; card: string; text_hash: string | null; vhash: string | null; vec: ArrayBuffer | null };
 export const IMAGE_MAX_ATTEMPTS = 3;
 export const CARD_MAX_ATTEMPTS = 5;
 export const DEGRADED_RETRY_SECONDS = 24 * 3600;
@@ -135,6 +151,10 @@ const SCHEMA = `
   -- 卡片向量（#14）：「標題＋摘要＋重點」的 bge-m3 向量（Float32 位元組）與那段文字的雜湊；文字改了才重算。
   CREATE TABLE IF NOT EXISTS vault_vectors (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, vec BLOB NOT NULL, at REAL NOT NULL);
   CREATE TABLE IF NOT EXISTS vault_audit (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, at REAL NOT NULL);
+  -- /audit 分段排名（#30 之後）：標籤（t:）與分類（c:）的中心，以及排好的候選；新的 /audit 開始時清空。
+  CREATE TABLE IF NOT EXISTS vault_audit_groups (key TEXT PRIMARY KEY, sum BLOB NOT NULL, count INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS vault_audit_rank (page_id TEXT PRIMARY KEY, score REAL NOT NULL, tags TEXT NOT NULL,
+    categories TEXT NOT NULL);
   -- 每一步都會依狀態或卡片找圖片與卡片；沒有索引時讀取列數隨卡片與圖片總數成長（#37）。
   CREATE INDEX IF NOT EXISTS vault_images_page ON vault_images(page_id);
   CREATE INDEX IF NOT EXISTS vault_images_state ON vault_images(state);
@@ -142,11 +162,16 @@ const SCHEMA = `
 
 // 已部署的資料表後來加的欄位（SQLite 沒有 ADD COLUMN IF NOT EXISTS，先查欄位再加）。
 // vault_cards.first_at：第一次寫進 R2 的時間（秒），分辨 /export 回報的「新增」與「修改」；這欄加上之前就匯出過的卡片是 0。
-const ADDED_COLUMNS = [["vault_cards", "bytes"], ["vault_images", "bytes"], ["vault_notes", "bytes"], ["vault_cards", "first_at"]];
+// vault_cards.text_hash：轉向量的文字的雜湊（匯出時算好，/audit 排名不必每張重算）；NULL 是還沒算。
+// vault_audit 的 text_hash、labels、applied（#30 之後）：看的時候的文字雜湊與分類標籤、套用後的分類標籤；舊格式的紀錄只有 hash。
+const COUNT = "INTEGER NOT NULL DEFAULT 0";
+const ADDED_COLUMNS = [["vault_cards", "bytes", COUNT], ["vault_images", "bytes", COUNT], ["vault_notes", "bytes", COUNT],
+  ["vault_cards", "first_at", COUNT], ["vault_cards", "text_hash", "TEXT"], ["vault_audit", "text_hash", "TEXT"],
+  ["vault_audit", "labels", "TEXT"], ["vault_audit", "applied", "TEXT"]];
 function migrate(sql: Pick<SqlStorage, "exec">): void {
-  for (const [table, column] of ADDED_COLUMNS) {
+  for (const [table, column, type] of ADDED_COLUMNS) {
     const has = sql.exec(`PRAGMA table_info(${table})`).toArray().some((c) => c.name === column);
-    if (!has) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+    if (!has) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 }
 
@@ -167,6 +192,9 @@ async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+/** 卡片轉向量的文字的雜湊（模型名稱也算進去：換模型就要重算）。 */
+const textHash = (title: string, body: string): Promise<string> => sha256(`${EMBED_MODEL}\n${embedText(title, body)}`);
 
 export class VaultDO extends DurableObject<Env> {
   meter: UsageMeter;
@@ -500,6 +528,9 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_cards");
         this.sql.exec("DELETE FROM vault_vectors");
         this.sql.exec("DELETE FROM vault_audit");
+        this.sql.exec("DELETE FROM vault_audit_groups");
+        this.sql.exec("DELETE FROM vault_audit_rank");
+        this.setMeta("audit_job", "");
         this.stored = null;
         this.setMeta("notes_done", 0);
         this.setMeta("delete_blocked", 0);
@@ -568,13 +599,14 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 目前每張卡片要轉成向量的文字、雜湊與已存的向量雜湊（刪除中與還沒讀過 Notion 的卡片不算）。 */
   async vectorRows(): Promise<Array<{ page_id: string; card: ExportCard; text: string; hash: string; stored: string | null }>> {
-    const rows = this.sql.exec<{ page_id: string; card: string; body: string; stored: string | null }>(`SELECT c.page_id, c.card, c.body,
-      v.hash AS stored FROM vault_cards c LEFT JOIN vault_vectors v ON v.page_id = c.page_id
+    const rows = this.sql.exec<{ page_id: string; card: string; body: string; text_hash: string | null; stored: string | null }>(
+      `SELECT c.page_id, c.card, c.body, c.text_hash, v.hash AS stored FROM vault_cards c LEFT JOIN vault_vectors v ON v.page_id = c.page_id
       WHERE c.card IS NOT NULL AND c.body IS NOT NULL AND c.state != 'delete'`).toArray();
+    // 文字雜湊匯出時就算好（text_hash）；這欄加上之前匯出的卡片才在這裡算。
     return Promise.all(rows.map(async (r) => {
       const card = JSON.parse(r.card) as ExportCard;
       const text = embedText(card.title, r.body);
-      return { page_id: r.page_id, card, text, hash: await sha256(`${EMBED_MODEL}\n${text}`), stored: r.stored };
+      return { page_id: r.page_id, card, text, hash: r.text_hash ?? await sha256(`${EMBED_MODEL}\n${text}`), stored: r.stored };
     }));
   }
 
@@ -641,49 +673,188 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
-   * Telegram /audit（RPC，#14）：用卡片向量找出標籤或分類可能標錯的卡片（最多 limit 張）。
-   * 回傳卡片數與已有向量的張數：還有卡片沒算向量時，候選只從算好的卡片裡找。
+   * Telegram /audit 的排名（RPC，#14、#30 之後）：用卡片向量找出標籤或分類可能標錯的卡片，依可疑程度排好存在 vault_audit_rank。
+   * 每次呼叫只做一小步（補算文字雜湊、加一批卡片到標籤與分類的中心、或評分一批卡片），每步的 CPU 都遠低於免費方案的
+   * 10 毫秒（2026-12-04 使用者要求）；InboxDO 一直呼叫到 finished。job 為 null 時開始新的排名（舊的作廢）；
+   * 傳入的 job 不是目前這一個時回 stale（舊的 /audit 停下來，不重新開始）。
+   * 給使用者看過、文字與標籤都沒變的卡片不列入（算進 judged）；套用後記的新標籤在匯出更新前後都算看過。
    */
-  async auditCandidates(limit = 20): Promise<{ cards: number; done: number; judged: number; remaining: number;
-    candidates: AuditCandidate[] }> {
+  async auditRank(job: string | null): Promise<AuditRankResult> {
     this.meter.request(0);
-    const rows = await this.vectorRows();
-    const vectors = new Map(this.sql.exec<{ page_id: string; hash: string; vec: ArrayBuffer }>(
-      "SELECT page_id, hash, vec FROM vault_vectors").toArray().map((r) => [r.page_id, r]));
-    const marks = new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_audit").toArray()
-      .map((r) => [r.page_id, r.hash]));
-    const cards: AuditCard[] = [];
-    const judged = new Set<string>();
-    for (const r of rows) {
-      const v = vectors.get(r.page_id);
-      if (!v || v.hash !== r.hash) continue;
-      cards.push({ id: r.page_id, title: r.card.title, category: r.card.category, tags: r.card.tags, text: r.text,
-        vector: decodeVector(v.vec) });
-      const mark = marks.get(r.page_id);
-      if (mark && mark === await sha256(auditMarkText(r.hash, r.card.category, r.card.tags))) judged.add(r.page_id);
+    const current = this.meta("audit_job") ?? "";
+    if (job !== null && job !== current) return { job: current, finished: true, stale: true };
+    if (job === null) {
+      const id = crypto.randomUUID();
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("DELETE FROM vault_audit_groups");
+        this.sql.exec("DELETE FROM vault_audit_rank");
+        this.setMeta("audit_job", id);
+        this.setMeta("audit_phase", "hash");
+        this.setMeta("audit_cursor", "");
+        this.setMeta("audit_stats", JSON.stringify({ cards: 0, vectors: 0, judged: 0 }));
+      });
+      return { job: id, finished: false };
     }
-    // 中心用全部卡片算；判斷過、內容與標籤都沒變的卡片不再列為候選（#30）。
-    const open = auditCandidates(cards, { limit: cards.length }).filter((c) => !judged.has(c.id));
-    return { cards: rows.length, done: cards.length, judged: judged.size, remaining: Math.max(0, open.length - limit),
-      candidates: open.slice(0, limit) };
+    const phase = this.meta("audit_phase");
+    if (phase === "hash") await this.rankHashes();
+    else if (phase === "groups") this.rankGroups();
+    else if (phase === "score") await this.rankScores();
+    if (this.meta("audit_phase") !== "done") return { job, finished: false };
+    const stats = JSON.parse(this.meta("audit_stats") ?? "{}") as Omit<AuditRankStats, "total">;
+    const total = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM vault_audit_rank").one().n;
+    return { job, finished: true, stats: { ...stats, total } };
+  }
+
+  /** 排名第 1 段：補算還沒有文字雜湊的卡片（這欄加上之前匯出的卡片；之後匯出時就會算好）。 */
+  private async rankHashes(): Promise<void> {
+    const rows = this.sql.exec<{ page_id: string; card: string; body: string }>(`SELECT page_id, card, body FROM vault_cards
+      WHERE card IS NOT NULL AND body IS NOT NULL AND state != 'delete' AND text_hash IS NULL LIMIT ${AUDIT_HASH_CHUNK}`).toArray();
+    const hashes = await Promise.all(rows.map((r) => textHash((JSON.parse(r.card) as ExportCard).title, r.body)));
+    this.ctx.storage.transactionSync(() => {
+      rows.forEach((r, i) => this.sql.exec("UPDATE vault_cards SET text_hash = ? WHERE page_id = ?", hashes[i], r.page_id));
+      if (rows.length < AUDIT_HASH_CHUNK) this.setMeta("audit_phase", "groups");
+    });
+  }
+
+  /** 排名要讀的卡片：依 page_id 分段讀，每段 limit 張。 */
+  private rankRows(limit: number): RankRow[] {
+    return this.sql.exec<RankRow>(`SELECT c.page_id, c.card, c.text_hash, v.hash AS vhash, v.vec FROM vault_cards c
+      LEFT JOIN vault_vectors v ON v.page_id = c.page_id
+      WHERE c.card IS NOT NULL AND c.body IS NOT NULL AND c.state != 'delete' AND c.page_id > ?
+      ORDER BY c.page_id LIMIT ${limit}`, this.meta("audit_cursor") ?? "").toArray();
+  }
+
+  /** 存在 SQLite 的標籤與分類中心（key 前綴 t: 標籤、c: 分類）。 */
+  private loadGroups(): Groups {
+    const groups: Groups = { tags: new Map(), categories: new Map() };
+    for (const r of this.sql.exec<{ key: string; sum: ArrayBuffer; count: number }>("SELECT key, sum, count FROM vault_audit_groups")) {
+      (r.key.startsWith("t:") ? groups.tags : groups.categories).set(r.key.slice(2), { sum: decodeVector(r.sum), count: r.count, norm2: 0 });
+    }
+    return groups;
+  }
+
+  /** 排名第 2 段：把一段卡片的向量加進標籤與分類的中心；全部加完後拿掉太小的組。 */
+  private rankGroups(): void {
+    const rows = this.rankRows(AUDIT_GROUP_CHUNK);
+    const groups = this.loadGroups();
+    const stats = JSON.parse(this.meta("audit_stats") ?? "{}") as Omit<AuditRankStats, "total">;
+    for (const r of rows) {
+      stats.cards += 1;
+      if (!r.vec || !r.text_hash || r.vhash !== r.text_hash) continue;
+      stats.vectors += 1;
+      const card = JSON.parse(r.card) as ExportCard;
+      addToGroups(groups, { category: card.category, tags: card.tags, vector: decodeVector(r.vec) });
+    }
+    const last = rows.at(-1)?.page_id;
+    this.ctx.storage.transactionSync(() => {
+      if (rows.length < AUDIT_GROUP_CHUNK) {
+        finishGroups(groups);
+        this.sql.exec("DELETE FROM vault_audit_groups");
+        this.setMeta("audit_phase", "score");
+        this.setMeta("audit_cursor", "");
+      } else {
+        this.setMeta("audit_cursor", last);
+      }
+      for (const [prefix, map] of [["t:", groups.tags], ["c:", groups.categories]] as const) {
+        for (const [key, g] of map) {
+          this.sql.exec(`INSERT INTO vault_audit_groups (key, sum, count) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET sum = excluded.sum, count = excluded.count`, prefix + key, encodeVector(g.sum), g.count);
+        }
+      }
+      this.setMeta("audit_stats", JSON.stringify(stats));
+    });
+  }
+
+  /** 排名第 3 段：評分一段卡片；給使用者看過、文字與標籤都沒變的略過（算進 judged）。 */
+  private async rankScores(): Promise<void> {
+    const rows = this.rankRows(AUDIT_RANK_CHUNK);
+    const groups = this.loadGroups();
+    finishGroups(groups);
+    const stats = JSON.parse(this.meta("audit_stats") ?? "{}") as Omit<AuditRankStats, "total">;
+    const scored: Array<{ id: string; score: number; tags: string[]; categories: string[] }> = [];
+    for (const r of rows) {
+      if (!r.vec || !r.text_hash || r.vhash !== r.text_hash) continue;
+      const card = JSON.parse(r.card) as ExportCard;
+      if (await this.seen(r.page_id, r.text_hash, card.category, card.tags)) {
+        stats.judged += 1;
+        continue;
+      }
+      const s = scoreCard({ category: card.category, tags: card.tags, vector: decodeVector(r.vec) }, groups);
+      if (s) scored.push({ id: r.page_id, score: s.score, tags: s.suggestTags, categories: s.suggestCategories });
+    }
+    const last = rows.at(-1)?.page_id;
+    this.ctx.storage.transactionSync(() => {
+      for (const c of scored) {
+        this.sql.exec("INSERT OR REPLACE INTO vault_audit_rank (page_id, score, tags, categories) VALUES (?, ?, ?, ?)",
+          c.id, c.score, JSON.stringify(c.tags), JSON.stringify(c.categories));
+      }
+      if (rows.length < AUDIT_RANK_CHUNK) this.setMeta("audit_phase", "done");
+      else this.setMeta("audit_cursor", last);
+      this.setMeta("audit_stats", JSON.stringify(stats));
+    });
   }
 
   /**
-   * /audit 判斷過的卡片（RPC，#30）：記下卡片目前的文字雜湊與判斷時的分類、標籤。之後文字、分類或標籤改了才會再列為候選。
-   * 套用稽核建議時記的是新的分類與標籤（匯出更新之前和目前的不同，照樣列出）。沒有向量的卡片不記。
+   * 這張卡片給使用者看過、之後沒變嗎：文字雜湊相同，而且分類與標籤是看的時候的值，或套用稽核建議後的新值
+   * （匯出更新前後都算，使用者 2026-12-04 回報套用過的卡片又出現）。舊格式的紀錄（#30）比對雜湊。
    */
-  async markAudited(marks: Array<{ id: string; category: string; tags: string[] }>): Promise<void> {
+  private async seen(pageId: string, hash: string, category: string, tags: string[]): Promise<boolean> {
+    const mark = this.sql.exec<{ hash: string; text_hash: string | null; labels: string | null; applied: string | null }>(
+      "SELECT hash, text_hash, labels, applied FROM vault_audit WHERE page_id = ?", pageId).toArray()[0];
+    if (!mark) return false;
+    const key = labelsKey(category, tags);
+    if (mark.text_hash === hash && (mark.labels === key || mark.applied === key)) return true;
+    return Boolean(mark.hash) && mark.hash === await sha256(auditMarkText(hash, category, tags));
+  }
+
+  /**
+   * 排好的候選（RPC）：從 offset 開始最多 limit 張，附內容與文字雜湊。job 不是目前的排名、或還沒排完時回 null。
+   * 排名之後被刪掉的卡片略過（不重排，後面的頁不會錯開）。
+   */
+  async auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null> {
+    this.meter.request(0);
+    if (job !== this.meta("audit_job") || this.meta("audit_phase") !== "done") return null;
+    const rows = this.sql.exec<{ page_id: string; score: number; tags: string; categories: string; card: string | null;
+      body: string | null; text_hash: string | null }>(`SELECT r.page_id, r.score, r.tags, r.categories, c.card, c.body, c.text_hash
+      FROM vault_audit_rank r LEFT JOIN vault_cards c ON c.page_id = r.page_id
+      ORDER BY r.score DESC, r.page_id LIMIT ? OFFSET ?`, Math.max(0, Math.floor(limit)), Math.max(0, Math.floor(offset))).toArray();
+    const out: Array<AuditCandidate & { hash: string }> = [];
+    for (const r of rows) {
+      if (!r.card || r.body === null || !r.text_hash) continue;
+      const card = JSON.parse(r.card) as ExportCard;
+      out.push({ id: r.page_id, title: card.title, category: card.category, tags: card.tags, text: embedText(card.title, r.body),
+        suggestTags: JSON.parse(r.tags) as string[], suggestCategories: JSON.parse(r.categories) as string[], score: r.score,
+        hash: r.text_hash });
+    }
+    return out;
+  }
+
+  /**
+   * /audit 給使用者看過的卡片（RPC，#30）：記下卡片目前的文字雜湊與看的時候的分類、標籤；applied 是套用稽核建議後的新值
+   * （和看的時候的值一起保留）。之後文字、分類或標籤改成別的才會再列為候選。沒有內容的卡片不記。
+   */
+  async markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void> {
     this.meter.request(0);
     if (!marks.length) return;
-    const ids = new Set(marks.map((m) => m.id));
-    const hashes = new Map((await this.vectorRows()).filter((r) => ids.has(r.page_id)).map((r) => [r.page_id, r.hash]));
     const now = this.clock();
-    const rows = await Promise.all(marks.filter((m) => hashes.has(m.id))
-      .map(async (m) => [m.id, await sha256(auditMarkText(hashes.get(m.id)!, m.category, m.tags))] as const));
+    const rows: Array<{ id: string; hash: string; key: string; applied: boolean }> = [];
+    for (const m of marks) {
+      const card = this.sql.exec<{ card: string | null; body: string | null; text_hash: string | null }>(
+        "SELECT card, body, text_hash FROM vault_cards WHERE page_id = ?", m.id).toArray()[0];
+      if (!card?.card || card.body === null) continue;
+      const hash = card.text_hash ?? await textHash((JSON.parse(card.card) as ExportCard).title, card.body);
+      rows.push({ id: m.id, hash, key: labelsKey(m.category, m.tags), applied: Boolean(m.applied) });
+    }
     this.ctx.storage.transactionSync(() => {
-      for (const [id, hash] of rows) {
-        this.sql.exec(`INSERT INTO vault_audit (page_id, hash, at) VALUES (?, ?, ?)
-          ON CONFLICT(page_id) DO UPDATE SET hash = excluded.hash, at = excluded.at`, id, hash, now);
+      for (const r of rows) {
+        if (r.applied) {
+          this.sql.exec(`INSERT INTO vault_audit (page_id, hash, text_hash, labels, applied, at) VALUES (?, '', ?, NULL, ?, ?)
+            ON CONFLICT(page_id) DO UPDATE SET applied = excluded.applied, at = excluded.at`, r.id, r.hash, r.key, now);
+        } else {
+          this.sql.exec(`INSERT INTO vault_audit (page_id, hash, text_hash, labels, applied, at) VALUES (?, '', ?, ?, NULL, ?)
+            ON CONFLICT(page_id) DO UPDATE SET hash = '', text_hash = excluded.text_hash, labels = excluded.labels, applied = NULL,
+              at = excluded.at`, r.id, r.hash, r.key, now);
+        }
       }
     });
   }
@@ -894,11 +1065,12 @@ export class VaultDO extends DurableObject<Env> {
       .filter((r) => !current.has(r.block_id));
     const staleKeys = stale.map((r) => r.r2_key).filter((key): key is string => Boolean(key));
     if (staleKeys.length) await this.target().bucket.delete(staleKeys);
+    const hash = await textHash(card.title, body);
     this.ctx.storage.transactionSync(() => {
       for (const r of stale) this.sql.exec("DELETE FROM vault_images WHERE block_id = ?", r.block_id);
       if (stale.length) this.stored = null;
-      this.sql.exec(`UPDATE vault_cards SET path = ?, body = ?, card = ?, edited = ?, state = 'render', attempts = 0
-        WHERE page_id = ?`, path, body, JSON.stringify(card), String(page.last_edited_time ?? ""), pageId);
+      this.sql.exec(`UPDATE vault_cards SET path = ?, body = ?, card = ?, edited = ?, state = 'render', attempts = 0, text_hash = ?
+        WHERE page_id = ?`, path, body, JSON.stringify(card), String(page.last_edited_time ?? ""), hash, pageId);
       // 卡片內容可能改了：之後檢查向量要不要重算（文字沒變就不算）。
       this.setMeta("vectors_due", 1);
       // 圖片檔名用這張卡片的流水號：拿掉圖片後新加的圖片不會和舊檔同名（不重用號碼）。
