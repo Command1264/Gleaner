@@ -117,11 +117,21 @@ export class Replies {
       // /audit 先回「正在檢查…」、按鈕先變成「正在套用…」（使用者送出的指令都要立刻有回覆），判斷或套用完再改同一則。
       this.host.audit.queue();
       await this.flushReplies({ commandsOnly: true });
-      // /audit 要等 Claude 判斷或 Notion 寫入（幾秒到幾十秒），排在其他指令的回覆送出之後。
+    } catch (error) {
+      log("WARN", "reply_now_failed", { status: statusOf(error) });
+    }
+  }
+
+  /**
+   * /audit 的背景工作（排名、Claude 判斷、Notion 套用，幾秒到幾十秒）：呼叫的人放在背景跑，不等它。
+   * 立刻回覆與 alarm 都不能被它卡住，否則套用中按「下一批」時，舊訊息的編輯一失敗就要等套用完才重試（2026-12-05 使用者回報）。
+   */
+  async replyAudit(): Promise<void> {
+    try {
       await this.prepareAudit();
       await this.flushReplies({ commandsOnly: true });
     } catch (error) {
-      log("WARN", "reply_now_failed", { status: statusOf(error) });
+      log("WARN", "reply_audit_failed", { status: statusOf(error) });
     }
   }
 
@@ -130,6 +140,25 @@ export class Replies {
    * 正在跑的那次在開始時就決定好要處理哪些回覆，後到的指令（例如 /status 後緊接著 /usage）要靠再跑一次才會被處理，
    * 不能直接略過、等到下一次 alarm（審查 ⑥）。
    */
+  /** 和 exclusive 一樣同名只跑一個，但正在跑時只要求它再跑一次、不等它（背景工作用）。 */
+  async kick(name: string, work: () => Promise<void>): Promise<void> {
+    if (this.running.has(name)) {
+      this.again.set(name, work);
+      return;
+    }
+    await this.exclusive(name, work);
+  }
+
+  /** 同名的工作正在跑。 */
+  isRunning(name: string): boolean {
+    return this.running.has(name);
+  }
+
+  /** 等所有正在跑的準備工作做完（測試用）。 */
+  async idle(): Promise<void> {
+    while (this.running.size) await Promise.allSettled([...this.running.values()]);
+  }
+
   async exclusive(name: string, work: () => Promise<void>): Promise<void> {
     const current = this.running.get(name);
     if (current) {

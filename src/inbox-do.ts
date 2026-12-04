@@ -93,6 +93,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly inboxId: string;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
+  /** 背景跑的 /audit 工作（測試用來等它做完）。 */
+  readonly auditing = new Set<Promise<void>>();
+
+  /** 在背景跑，不等它；Durable Object 會等它做完才休眠。 */
+  private background(work: Promise<void>): void {
+    this.auditing.add(work);
+    void work.finally(() => this.auditing.delete(work));
+    this.ctx.waitUntil(work);
+  }
 
   // 各模組在呼叫時才讀上面的欄位，測試可以在建構之後換掉 notion、telegram、clock 等。
   readonly store = new MetaStore(this);
@@ -188,6 +197,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       if (result.status === "accepted" && share && COMMAND_KINDS.has(share.kind)) {
         this.replying = this.replies.replyNow();
         this.ctx.waitUntil(this.replying);
+        this.background(this.replying.then(() => this.replies.replyAudit()));
       } else if (this.immediateWrite && result.status === "accepted" && share) {
         // 分享立刻寫進收件匣並回「已存入」，不等 alarm：alarm 可能正在等分類或整理的模型（#86 第二段）。
         this.ctx.waitUntil(this.writeNow());
@@ -268,7 +278,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.replies.refreshReplies();
       await this.replies.prepareStatus();
       await this.replies.prepareExport();
-      await this.replies.prepareAudit();
+      // /audit 的判斷與套用在背景跑，alarm 不等（套用要等 Notion，不能卡住回覆的重試）。
+      this.background(this.replies.replyAudit());
       if (!this.governor.paused("core")) await this.replies.refreshProgressReplies();
       if (replyBudget > 0) replyBudget -= await this.replies.flushReplies({ limit: replyBudget });
       await this.organize.retryNotices();
@@ -307,6 +318,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       // 等完才回應的話，套用中按「下一批」要等套用完才有反應（2026-12-05 使用者回報）。
       this.replying = this.replies.replyNow();
       this.ctx.waitUntil(this.replying);
+      this.background(this.replying.then(() => this.replies.replyAudit()));
       await this.schedule.scheduleAt(this.clock());
       this.meter.flush(this.clock());
       return;

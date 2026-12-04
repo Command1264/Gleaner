@@ -30,6 +30,8 @@ const DIRTY_KEY = "audit_dirty";
 /** 記錄到 VaultDO 失敗後，這個時間（秒）之後再試。 */
 const MARK_RETRY_KEY = "audit_mark_retry";
 const MARK_RETRY_SECONDS = 60;
+/** 背景工作正在跑時，備用的 alarm 在幾秒後。 */
+const BACKGROUND_CHECK_SECONDS = 60;
 /** 還沒記到 VaultDO 的批次：看過的還沒記，或套用成功的筆數比已記的多（不分是哪一次 /audit）。 */
 const UNMARKED = `message_id IS NOT NULL AND ((marked = 0 AND state IN ('shown', 'applying', 'applied', 'cancelled', 'skipped'))
   OR (SELECT count(*) FROM json_each(results) WHERE json_extract(value, '$.result') = 'applied') > applied_marked)`;
@@ -310,11 +312,16 @@ export class Audit {
   async fill(): Promise<void> {
     const { host } = this;
     this.queue();
+    // 已經在跑的工作只要求它再跑一次、不等它（kick）：誰都不會被正在套用的 Notion 寫入卡住。
+    // 資料安全靠認領（條件式 UPDATE）與同名工作只跑一個；做完排下一次 alarm 接著做剩下的。
     const then = async (name: string, work: () => Promise<void>) => {
-      await host.replies.exclusive(name, work);
-      await host.replies.exclusive("audit-mark", () => this.markShown());
+      await host.replies.kick(name, work);
+      await host.replies.kick("audit-mark", () => this.markShown());
       this.render();
       await host.replies.flushReplies({ commandsOnly: true });
+      // 還有工作就排 alarm；只能提早（scheduleAt），不能用 scheduleNext 重算，否則會刪掉別的模組剛排好的 alarm。
+      const at = this.wakeAt(host.clock());
+      if (at.length) await host.schedule.scheduleAt(Math.min(...at));
     };
     await Promise.all([then("audit-apply", () => this.applyAll()), then("audit-judge", () => this.judgeNext())]);
   }
@@ -324,9 +331,14 @@ export class Audit {
     const { host } = this;
     const run = this.run();
     if (host.store.meta(DIRTY_KEY)) return [now + 1];
-    if (host.sql.exec("SELECT 1 FROM audit_batches WHERE state = 'applying' LIMIT 1").toArray().length) return [now];
-    if (run?.phase === "ranking") return [now];
-    if (run?.phase === "ready" && this.waitingBatch(run)) return [now];
+    // 工作已經在背景跑時不必馬上醒來（做完會自己排下一次），否則 alarm 會一直立刻醒來空轉；
+    // 只排 BACKGROUND_CHECK_SECONDS 後備用：背景工作中途被回收時，由那次 alarm 接著做。
+    const soon = (name: string) => host.replies.isRunning(name) ? now + BACKGROUND_CHECK_SECONDS : now;
+    if (host.sql.exec("SELECT 1 FROM audit_batches WHERE state = 'applying' LIMIT 1").toArray().length) {
+      return [soon("audit-apply")];
+    }
+    if (run?.phase === "ranking") return [soon("audit-judge")];
+    if (run?.phase === "ready" && this.waitingBatch(run)) return [soon("audit-judge")];
     // 沒有進行中的稽核時，之前稽核還沒記到 VaultDO 的紀錄也要補記。
     return this.markWakeAt(now);
   }
@@ -477,7 +489,8 @@ export class Audit {
   /** 還有沒記到 VaultDO 的批次時何時醒來（失敗後等 MARK_RETRY_SECONDS）。 */
   private markWakeAt(now: number): number[] {
     if (!this.host.sql.exec(`SELECT 1 FROM audit_batches WHERE ${UNMARKED} LIMIT 1`).toArray().length) return [];
-    return [Math.max(now, this.host.store.meta(MARK_RETRY_KEY))];
+    const at = Math.max(now, this.host.store.meta(MARK_RETRY_KEY));
+    return [this.host.replies.isRunning("audit-mark") ? Math.max(at, now + BACKGROUND_CHECK_SECONDS) : at];
   }
 
   /**
