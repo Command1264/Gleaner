@@ -50,7 +50,11 @@ async function setup(fn: (ctx: Ctx) => Promise<void>) {
     const notion = new FakeCards();
     const bucket = new FakeBucket();
     const inbox = new FakeInbox();
-    Object.assign(vault, { missing: [], cipher: vaultCipher(key), base: "gleaner-test", bucket, notion, inbox, clock: () => clock.now });
+    // 假時鐘在過去（2026-11-30），排的 alarm 會被真的執行環境立刻觸發，在背景跑匯出、印 log，
+    // 測試檔結束後還在印就變成 Vitest 的 unhandled error（CI 的 Ubuntu 上出現過）。這個檔案的測試都手動呼叫 work／step，
+    // 所以讓真的 alarm 什麼都不做；setAlarmAt 照常執行，寫入次數的計算不變。
+    Object.assign(vault, { missing: [], cipher: vaultCipher(key), base: "gleaner-test", bucket, notion, inbox, clock: () => clock.now,
+      alarm: async () => {} });
     vault.setMeta("notes_done", 1);
     await vault.checkConfig();
     const run = async () => { for (let i = 0; i < 200; i++) if (!(await vault.step())) return; throw new Error("loop"); };
