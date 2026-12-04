@@ -165,21 +165,7 @@ describe("第 3 段：卡片圖片的讀回", () => {
   });
 });
 
-describe("第 4 段：卡片清單與欄位檢查", () => {
-  it("summaries 分頁讀全部卡片，略過垃圾桶與沒有分類的卡片", async () => {
-    let n = 0;
-    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => (++n === 1
-      ? { results: [{ id: "c1", properties: pageProps(card({ title: "甲" })) }, { id: "c2", in_trash: true, properties: pageProps(card()) }],
-        has_more: true, next_cursor: "cur" }
-      : { results: [{ id: "c3", properties: { Name: { title: rt("沒有分類") } } }, { id: "c4", properties: pageProps(card({ title: "乙", tags: ["投資"] })) }],
-        has_more: false }));
-    expect(await client.summaries()).toEqual([
-      { id: "c1", title: "甲", category: "生活與其他", tags: ["健康"], keys: ["x:1", "media:2"] },
-      { id: "c4", title: "乙", category: "生活與其他", tags: ["投資"], keys: ["x:1", "media:2"] },
-    ]);
-    expect(calls[1].body).toMatchObject({ start_cursor: "cur" });
-  });
-
+describe("第 4 段：欄位檢查", () => {
   it("columns：卡片資料庫有「可能同主題」關聯欄位、「分類信心」數字欄位才算（一次查詢）", async () => {
     const yes = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }),
       () => ({ properties: { 可能同主題: { type: "relation" }, 分類信心: { type: "number" } } }));

@@ -692,4 +692,34 @@ describe("卡片向量（#14）", () => {
       expect(audit.candidates[0]).toMatchObject({ title: "開發框架", tags: ["健康"], suggestTags: ["開發"] });
     });
   });
+
+  it("找相似卡片（#26）：查詢文字轉成向量，回最像的卡片；用量記在 Workers AI 與卡片向量；到 95% 時回 null", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      const ai = fakeAi();
+      Object.assign(vault, { ai });
+      notion.add("d1", "開發工具");
+      notion.add("h1", "健康飲食");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      const before = vault.meter.totals(vault.clock()).ai_neurons;
+      const found = await vault.similarCards("健康的吃法", 1);
+      expect(found!.cards.map((c) => c.id)).toEqual(["h1"]);
+      expect(found!.cards[0]).toMatchObject({ title: "健康飲食", category: "生活與其他", tags: [] });
+      expect(found!.cards[0].score).toBeGreaterThan(0.9);
+      expect(ai.calls.at(-1)).toEqual(["健康的吃法"]);
+      expect(vault.meter.totals(vault.clock()).ai_neurons).toBeGreaterThan(before);
+      vault.exchangeUsage({ ai_neurons: 9_600 });
+      expect(await vault.similarCards("健康", 1)).toBeNull();
+    });
+  });
+
+  it("找相似卡片：沒有開啟 Workers AI 時回 null；模型回傳格式不對時丟出錯誤", async () => {
+    await setup(async ({ vault }) => {
+      Object.assign(vault, { ai: null });
+      expect(await vault.similarCards("健康", 3)).toBeNull();
+      Object.assign(vault, { ai: { run: async () => ({ data: [] }) } });
+      await expect(vault.similarCards("健康", 3)).rejects.toThrow("invalid_embedding");
+    });
+  });
 });

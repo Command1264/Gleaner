@@ -213,16 +213,14 @@ export class CardWriter {
   }
 
   /**
-   * 寫一張卡片。system（卡片寫法）與 shared（既有卡片清單的快照）各標 1 小時快取；page（這筆收件）每次不同，不快取。
+   * 寫一張卡片。system（卡片寫法）標 1 小時快取；page（這筆收件與相似卡片，#26）每次不同，不快取。
    */
-  async write({ system, shared = null, page }: { system: string; shared?: string | null; page: string }): Promise<DraftOutput> {
+  async write({ system, page }: { system: string; page: string }): Promise<DraftOutput> {
     return claudeResult(await callClaude(this.client, {
       model: this.model,
       max_tokens: ORGANIZE_MAX_TOKENS,
       system: [{ type: "text", text: system, cache_control: EPHEMERAL }],
-      messages: [{ role: "user", content: shared
-        ? [{ type: "text", text: shared, cache_control: EPHEMERAL }, { type: "text", text: page }]
-        : page }],
+      messages: [{ role: "user", content: page }],
       output_config: { effort: "low", format: { type: "json_schema", schema: this.schema } },
     }), this.model);
   }
