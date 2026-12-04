@@ -144,3 +144,18 @@ export function auditCandidates(cards: readonly AuditCard[], { limit = 20 }: { l
   }
   return out.sort((a, b) => b.score - a.score).slice(0, limit);
 }
+
+/**
+ * 找最相似的卡片（#26，「可能同主題」與建卡片時參考的標籤）：query 與卡片向量都已正規化，用內積當餘弦相似度；
+ * 依相似度由高到低，最多 limit 張。維度和查詢不同的卡片（換過模型、還沒重算）略過。
+ */
+export function nearestCards<T extends { vector: Float32Array }>(query: Float32Array, cards: readonly T[], limit: number):
+  Array<T & { score: number }> {
+  return cards.filter((c) => c.vector.length === query.length && query.length > 0)
+    .map((c) => ({ ...c, score: dot(query, c.vector) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+}
+
+/** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度。 */
+export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number }

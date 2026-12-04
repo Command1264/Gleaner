@@ -98,18 +98,23 @@ class FakeCards {
   deleted: string[] = [];
   async deleteBlock(id: string) { this.deleted.push(id); }
   async trashPage(id: string) { this.cards.get(id)!.trashed = true; }
-  /** 卡片資料庫有沒有「可能同主題」欄位；existing 是 Notion 上原本就有的卡片（不是這次測試建立的）。 */
+  /** 卡片資料庫有沒有「可能同主題」欄位。 */
   related = true;
-  existing: Array<{ id: string; title: string; tags: string[] }> = [];
-  summaryCalls = 0;
   /** 卡片資料庫有沒有「分類信心」欄位（#107）。 */
   confidenceColumn = true;
-  async columns() { return { related: this.related, confidence: this.confidenceColumn }; }
-  async summaries() {
-    this.summaryCalls++;
-    const made = [...this.cards.entries()].filter(([, c]) => !c.trashed)
-      .map(([id, c]) => ({ id, title: c.card.title, tags: c.card.tags ?? [] }));
-    return [...this.existing, ...made].map((c) => ({ ...c, category: "生活與其他", keys: [] }));
+  columnCalls = 0;
+  async columns() { this.columnCalls++; return { related: this.related, confidence: this.confidenceColumn }; }
+}
+
+/** 假的 VaultDO 相似卡片查詢（#26）：回傳設定好的卡片，記下查詢文字。 */
+class FakeSimilar {
+  cards: Array<{ id: string; title: string; category: string; tags: string[]; score: number }> = [];
+  calls: Array<{ text: string; limit: number }> = [];
+  fail = false;
+  async similarCards(text: string, limit: number) {
+    this.calls.push({ text, limit });
+    if (this.fail) throw new Error("vault_timeout");
+    return { cards: this.cards.slice(0, limit) };
   }
 }
 
@@ -172,6 +177,7 @@ async function setup({ organize = true, lanes = 0 } = {}) {
   const model = new FakeModel();
   const telegram = new FakeTelegram();
   const files = new FakeFiles();
+  const similar = new FakeSimilar();
   const stub = env.INBOX.get(env.INBOX.newUniqueId());
   const clock = { now: START };
   await runInDurableObject(stub, (instance) => {
@@ -181,10 +187,12 @@ async function setup({ organize = true, lanes = 0 } = {}) {
         starts.push(job);
       } })) : null,
       fetchMeta: async () => ({ kind: "html", title: "MCP 工具", description: "簡介", body: "正文", author: "", skipped: null }) });
+    // 只換掉相似卡片查詢，其他 VaultDO 呼叫照舊。
+    Object.assign(instance, { vault: { ...instance.vault!, similarCards: (text: string, limit: number) => similar.similarCards(text, limit) } });
   });
   let nextUpdate = 1;
   return {
-    stub, notion, cards, writer, model, telegram, clock, files, starts,
+    stub, notion, cards, writer, model, telegram, clock, files, starts, similar,
     photo(caption: string, size = 1000) {
       const id = nextUpdate++;
       const update = { update_id: id, message: { message_id: id, date: clock.now, from: { id: OWNER },
@@ -234,7 +242,7 @@ describe("自動整理：新卡片", () => {
       sources: [{ key: expect.any(String), url: "https://example.com/tool", author: "Alice", note: "推薦這個", sharedAt: "2027-01-15T16:00:00+08:00" }],
       created: "2027-01-15T16:00:00+08:00", linkStatus: "正常" });
     expect(t.writer.calls[0].page).toContain("網頁正文（節錄，自動擷取）：正文");
-    expect(t.writer.calls[0].page).not.toContain("既有卡片");
+    expect(t.writer.calls[0].page).toContain("（沒有找到相似的卡片）");
     expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
     expect(await organizeState(t)).toEqual([{ state: "done", reason: null, attempts: 1, input: 0 }]);
     const [row] = await t.sql("SELECT card_page_id, inbox_page_id, action, notice_state FROM organized");
@@ -757,48 +765,72 @@ describe("自動整理：圖片（第 3 段）", () => {
   });
 });
 
-describe("自動整理：可能同主題（第 4 段）", () => {
-  it("既有卡片的快照放在快取段；模型回答的編號換成卡片 ID 寫進卡片，不存在的編號丟掉", async () => {
+describe("自動整理：可能同主題（第 4 段，#26 改用卡片向量）", () => {
+  it("用收件內容向 VaultDO 找最像的 10 張，附分類與標籤交給模型；回答的編號換成卡片 ID，不存在的丟掉", async () => {
     const t = await setup();
-    t.cards.existing = [{ id: "old-1", title: "Notion MCP 設定", tags: ["MCP"] }, { id: "old-2", title: "別的主題", tags: ["投資"] }];
+    t.similar.cards = [{ id: "old-1", title: "Notion MCP 設定", category: "自動化與MCP", tags: ["MCP"], score: 0.8 },
+      { id: "old-2", title: "別的主題", category: "生活與其他", tags: ["投資"], score: 0.3 }];
     t.writer.drafts.push(draft({ related: ["C1", "C99"] }));
     await t.share("https://example.com/tool");
     await t.drain();
-    expect(t.writer.calls[0].shared).toContain("- C1 Notion MCP 設定｜MCP");
-    expect(t.writer.calls[0].page).not.toContain("Notion MCP 設定");
+    expect(t.similar.calls).toHaveLength(1);
+    expect(t.similar.calls[0].limit).toBe(10);
+    expect(t.similar.calls[0].text).toContain("一個 MCP server。");
+    expect(t.similar.calls[0].text).toContain("正文");
+    expect(t.writer.calls[0].page).toContain("- C1 Notion MCP 設定｜自動化與MCP｜MCP");
+    expect(t.writer.calls[0].page).toContain("- C2 別的主題｜生活與其他｜投資");
     expect([...t.cards.cards.values()][0].card.related).toEqual(["old-1"]);
   });
 
-  it("一小時內的下一則沿用同一份快照（快取不失效），新建的卡片放在不快取的最後一段", async () => {
+  it("一小時內自動整理建立、還沒算向量的卡片用 R 編號列在後面；向量已經找到的不重複列", async () => {
     const t = await setup();
-    t.cards.existing = [{ id: "old-1", title: "Notion MCP 設定", tags: ["MCP"] }];
     await t.share("https://example.com/a");
     await t.drain();
     t.advance(600);
     t.writer.drafts.push(draft({ title: "第二張", related: ["R1"] }));
     await t.share("https://example.com/b");
     await t.drain();
-    expect(t.cards.summaryCalls).toBe(1);
-    expect(t.writer.calls[1].shared).toBe(t.writer.calls[0].shared);
-    expect(t.writer.calls[1].page).toContain("- R1 好用的 MCP server｜MCP");
+    expect(t.writer.calls[1].page).toContain("- R1 好用的 MCP server｜自動化與MCP｜MCP");
     expect([...t.cards.cards.values()][1].card.related).toEqual(["card-1"]);
-    // 超過一小時沒有呼叫：快取已過期，重讀快照（這時剛才的卡片已在清單裡）。
-    t.advance(4000);
+    // 向量已經算好、查得到的卡片只列在 C。
+    t.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
     await t.share("https://example.com/c");
     await t.drain();
-    expect(t.cards.summaryCalls).toBe(2);
-    expect(t.writer.calls[2].shared).toContain("好用的 MCP server");
+    expect(t.writer.calls[2].page).toContain("- C1 好用的 MCP server");
+    expect(t.writer.calls[2].page).not.toContain("- R1 好用的 MCP server");
+    // 超過一小時：不再列在 R（應該已經有向量）。
+    t.similar.cards = [];
+    t.advance(4000);
+    await t.share("https://example.com/d");
+    await t.drain();
+    expect(t.writer.calls[3].page).not.toContain("- R");
   });
 
-  it("卡片資料庫還沒有「可能同主題」欄位：不放清單、不寫欄位", async () => {
+  it("VaultDO 找不到（逾時或失敗）：這張卡片不找可能同主題，照常寫卡片", async () => {
+    const t = await setup();
+    t.similar.fail = true;
+    t.writer.drafts.push(draft({ related: ["C1"] }));
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.writer.calls[0].page).not.toContain("既有卡片");
+    const [entry] = [...t.cards.cards.values()];
+    expect(entry.card.related).toBeUndefined();
+    expect(await organizeState(t)).toEqual([{ state: "done", reason: null, attempts: 1, input: 0 }]);
+  });
+
+  it("卡片資料庫還沒有「可能同主題」欄位：不查相似卡片、不寫欄位；欄位一天查一次", async () => {
     const t = await setup();
     t.cards.related = false;
     t.writer.drafts.push(draft({ related: ["C1"] }));
     await t.share("https://example.com/tool");
     await t.drain();
-    expect(t.writer.calls[0].shared).toBeNull();
-    expect(t.cards.summaryCalls).toBe(0);
+    expect(t.similar.calls).toHaveLength(0);
+    expect(t.writer.calls[0].page).not.toContain("既有卡片");
     expect([...t.cards.cards.values()][0].card.related).toBeUndefined();
+    t.advance(3600);
+    await t.share("https://example.com/b");
+    await t.drain();
+    expect(t.cards.columnCalls).toBe(1);
   });
 });
 

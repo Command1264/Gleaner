@@ -23,8 +23,9 @@ import { timeZoneFromEnv } from "./core/time.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
 import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
-import { EMBED_BATCH, EMBED_MODEL, auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, normalize } from "./core/vectors.ts";
-import type { AuditCandidate, AuditCard } from "./core/vectors.ts";
+import { EMBED_BATCH, EMBED_MODEL, auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, nearestCards, normalize }
+  from "./core/vectors.ts";
+import type { AuditCandidate, AuditCard, SimilarCard } from "./core/vectors.ts";
 import type { AiBinding } from "./llm.ts";
 
 export const SCAN_INTERVAL_SECONDS = 15 * 60;
@@ -654,6 +655,31 @@ export class VaultDO extends DurableObject<Env> {
         vector: decodeVector(v.vec) });
     }
     return { cards: rows.length, done: cards.length, candidates: auditCandidates(cards, { limit }) };
+  }
+
+  /**
+   * 自動整理寫卡片前找相似卡片（RPC，#26、#29）：把查詢文字轉成向量，和已算好的卡片向量比，回最像的 limit 張。
+   * 沒有開啟 Workers AI、或 Workers AI 用量到 95% 時回 null（這張卡片不找「可能同主題」）；模型失敗時丟出錯誤。
+   * 不比對文字雜湊：卡片剛改過、還沒重算時用舊向量，只是參考。
+   */
+  async similarCards(text: string, limit: number): Promise<{ cards: SimilarCard[] } | null> {
+    this.meter.request(0);
+    const now = this.clock();
+    if (!this.ai || this.aiBreak(now)) return null;
+    // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
+    const neurons = embedNeurons([text]);
+    this.meter.add("ai_neurons", neurons);
+    this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+    const result = await withTimeout(this.ai.run(EMBED_MODEL, { text: [text] }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+    const data = result?.data;
+    if (!Array.isArray(data) || data.length !== 1 || !Array.isArray(data[0]) || !data[0].length) throw new Error("invalid_embedding");
+    const rows = this.sql.exec<{ page_id: string; card: string; vec: ArrayBuffer }>(`SELECT c.page_id, c.card, v.vec
+      FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
+      WHERE c.card IS NOT NULL AND c.state != 'delete'`).toArray()
+      .map((r) => ({ id: r.page_id, card: JSON.parse(r.card) as ExportCard, vector: decodeVector(r.vec) }));
+    const cards = nearestCards(normalize(data[0] as number[]), rows, limit)
+      .map(({ id, card, score }) => ({ id, title: card.title, category: card.category, tags: card.tags, score }));
+    return { cards };
   }
 
   /** 還停在「處理中」的圖片：上一次執行被中止（多半是 CPU 超限），算失敗一次。 */

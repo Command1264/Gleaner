@@ -9,9 +9,8 @@ import type { ReadItem } from "../core/understand.ts";
 import type { R2Usage, UsageHistoryRow, VectorStats } from "../core/usage.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import type { Card } from "../core/cards.ts";
-import type { CardSummary } from "../core/organize.ts";
 import type { Labels } from "../core/audit.ts";
-import type { AuditCandidate } from "../core/vectors.ts";
+import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
 import type { Audit } from "./audit.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
@@ -77,7 +76,6 @@ export interface CardsClient {
   appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
   touchCard(cardId: string, date: string): Promise<void>;
   trashPage(page: string): Promise<void>;
-  summaries(): Promise<CardSummary[]>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;
   deleteBlock(id: string): Promise<void>;
 }
@@ -91,7 +89,7 @@ export interface AuditCardsClient {
 /** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
 export interface CardWriterClient {
   name: string;
-  write(prompt: { system: string; shared?: string | null; page: string }): Promise<DraftOutput>;
+  write(prompt: { system: string; page: string }): Promise<DraftOutput>;
   shorten(title: string, max: number): Promise<DraftOutput>;
 }
 
@@ -189,6 +187,8 @@ export interface VaultClient {
   stats(): Promise<VaultStats>;
   /** /audit 的向量候選（#14）。 */
   auditCandidates(limit: number): Promise<{ cards: number; done: number; candidates: AuditCandidate[] }>;
+  /** 自動整理寫卡片前找相似卡片（#26）；Workers AI 沒開或用量到 95% 時為 null。 */
+  similarCards(text: string, limit: number): Promise<{ cards: SimilarCard[] } | null>;
 }
 
 /** READY_SQL 的一列：到期、輪得到的事件，連同訊息與來源。 */

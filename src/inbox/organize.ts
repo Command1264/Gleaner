@@ -9,7 +9,8 @@ import { OTHER_TAG, shareLine, validateCard } from "../core/cards.ts";
 import type { Card, CardShare, CardTranscript } from "../core/cards.ts";
 import { noteText } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
-import { buildOrganizePrompt, draftToCard, parseDraft, relatedIds } from "../core/organize.ts";
+import { RECENT_CARDS, RECENT_CARD_SECONDS, SIMILAR_CARDS, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, similarText }
+  from "../core/organize.ts";
 import type { CardSummary, OrganizeInput } from "../core/organize.ts";
 import { formatLocal, localIso } from "../core/time.ts";
 import { resetAt } from "../core/usage.ts";
@@ -19,6 +20,7 @@ import type { CardImages } from "../core/card-blocks.ts";
 import { ApiError } from "../http.ts";
 import { type CacheUsage, chargedCaches } from "../llm.ts";
 import { log } from "../log.ts";
+import { released } from "../rpc.ts";
 import { STATUS_OPT_OUT } from "../notion.ts";
 import { MEDIA_WAIT_REASON } from "../reader.ts";
 import { type FetchProblem, SITE_WAIT_REASON, problemText, siteWaitText } from "../core/fetch-problem.ts";
@@ -36,10 +38,8 @@ export const CREATE_INDEX_WAIT_SECONDS = 120;
 const CREATE_MARKER = /^create:pending@(\d+(?:\.\d+)?)$/u;
 // 每張卡片最多放幾張圖片：每張要向 Telegram 取檔、下載，再上傳 Notion（約 4 個 subrequest），每次 alarm 最多 50 個。
 export const MAX_CARD_IMAGES = 4;
-// 既有卡片清單的快照（「可能同主題」用）放在快取前綴裡：只在快取已經過期（上次呼叫超過 1 小時）
-// 或快照超過一天時重讀，避免每多一張卡片就讓快取失效。之後新增的卡片放在不快取的最後一段。
-const SNAPSHOT_IDLE_SECONDS = 3600;
-const SNAPSHOT_MAX_AGE_SECONDS = 86400;
+/** 卡片資料庫有沒有「可能同主題」「分類信心」欄位：多久重新查一次。 */
+const COLUMNS_MAX_AGE_SECONDS = 86400;
 /** 「復原」的有效期：Notion 垃圾桶保留 30 天，超過就還原不了（ADR 0005）。 */
 export const UNDO_SECONDS = 30 * 86400;
 /** 回覆按鈕的 callback_data：undo:<organized.id>。 */
@@ -291,12 +291,11 @@ export class Organize {
     const input: OrganizeInput = { ...seed, sharedAt: latest.sharedAt ?? this.today(), note: latest.note ?? seed.note,
       ...(shares.length > 1 ? { shares } : {}), today: this.today() };
     at("cards");
-    const list = await this.cardList();
+    const list = await this.similar(input);
     at("model");
     const prompt = buildOrganizePrompt({ input, ...(list ?? {}) });
-    const out = await writer.write({ system: prompt.system, shared: prompt.shared, page: prompt.page });
+    const out = await writer.write({ system: prompt.system, page: prompt.page });
     host.governor.claudeOk();
-    host.store.setMeta("organize_last_call", host.clock());
     this.spend(out.costUsd, out.cache);
     const parsed = parseDraft(out.raw);
     if (!parsed.ok) throw new ApiError("draft_invalid", 502);
@@ -366,34 +365,38 @@ export class Organize {
   }
 
   /**
-   * 「可能同主題」用的既有卡片清單：快照（快取段）與快照之後由這裡新建的卡片（不快取）。
-   * 卡片資料庫還沒有「可能同主題」欄位時回 null（不放清單，也不寫欄位）。
+   * 「可能同主題」與標籤參考用的相似卡片（#26、#29，2026-12-04 使用者同意）：VaultDO 用向量找最像的 SIMILAR_CARDS 張，
+   * 加上一小時內由這裡新建、可能還沒算向量的卡片。卡片資料庫還沒有「可能同主題」欄位，或 VaultDO 找不到
+   * （沒開、逾時、Workers AI 用量到 95%）時回 null：這張卡片不找「可能同主題」，照常寫卡片。
    */
-  private async cardList(): Promise<{ cards: CardSummary[]; recent: CardSummary[] } | null> {
+  private async similar(input: OrganizeInput): Promise<{ similar: CardSummary[]; recent: CardSummary[] } | null> {
     const { host } = this;
-    const cards = this.cards();
     const { store } = host;
     const now = host.clock();
-    const at = store.meta("organize_cards_at");
-    const stale = !at || now - store.meta("organize_last_call") > SNAPSHOT_IDLE_SECONDS || now - at > SNAPSHOT_MAX_AGE_SECONDS;
-    if (stale) {
-      const columns = await cards.columns();
-      const ready = columns.related;
-      // 「分類信心」欄位（#107）：和卡片清單一起更新，寫卡片時看這個值決定要不要寫。
+    if (!store.meta("organize_columns_at") || now - store.meta("organize_columns_at") > COLUMNS_MAX_AGE_SECONDS) {
+      const columns = await this.cards().columns();
+      store.setMeta("organize_related_column", columns.related ? 1 : 0);
+      // 「分類信心」欄位（#107）：寫卡片時看這個值決定要不要寫。
       store.setMeta("organize_confidence_column", columns.confidence ? 1 : 0);
-      const list = ready ? await cards.summaries() : [];
-      store.setMeta("organize_cards", JSON.stringify(ready ? list.map(({ id, title, tags }) => ({ id, title, tags })) : null));
-      store.setMeta("organize_cards_at", now);
+      store.setMeta("organize_columns_at", now);
     }
-    const snapshot = JSON.parse(store.metaText("organize_cards") || "null") as Array<Pick<CardSummary, "id" | "title" | "tags">> | null;
-    if (!snapshot) return null;
-    const known = new Set(snapshot.map((c) => c.id));
+    if (!store.meta("organize_related_column")) return null;
+    const found = host.vault ? await host.vault.similarCards(similarText(input), SIMILAR_CARDS).then(released, (error: unknown) => {
+      log("WARN", "organize_similar_failed", { status: error instanceof ApiError ? error.status : 0 });
+      return null;
+    }) : null;
+    if (!found) return null;
+    const summary = (c: { id: string; title: string; category: string; tags: string[] }): CardSummary =>
+      ({ id: c.id, title: c.title, category: c.category, tags: c.tags, keys: [] });
+    const similar = found.cards.map(summary);
+    const known = new Set(similar.map((c) => c.id));
     const recent = host.sql.exec<{ card_page_id: string; card: string }>(`SELECT card_page_id, card FROM organized
-      WHERE action = 'new' AND undone_at IS NULL AND at >= ? ORDER BY id`, store.meta("organize_cards_at")).toArray()
-      .filter((r) => !known.has(r.card_page_id))
-      .map((r) => { const c = JSON.parse(r.card) as OrganizedCard; return { id: r.card_page_id, title: c.title ?? "", tags: c.tags ?? [] }; });
-    const full = (c: Pick<CardSummary, "id" | "title" | "tags">): CardSummary => ({ ...c, category: "", keys: [] });
-    return { cards: snapshot.map(full), recent: recent.map(full) };
+      WHERE action = 'new' AND undone_at IS NULL AND at >= ? ORDER BY id DESC LIMIT ?`, now - RECENT_CARD_SECONDS,
+      RECENT_CARDS + known.size).toArray()
+      .filter((r) => !known.has(r.card_page_id)).slice(0, RECENT_CARDS).reverse()
+      .map((r) => { const c = JSON.parse(r.card) as OrganizedCard;
+        return summary({ id: r.card_page_id, title: c.title ?? "", category: c.category ?? "", tags: c.tags ?? [] }); });
+    return { similar, recent };
   }
 
   /** 同一個來源再分享：在原卡片來源底下加分享紀錄、更新日期，記錄加了哪些區塊（復原用）。 */

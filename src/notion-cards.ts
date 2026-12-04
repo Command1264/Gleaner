@@ -5,7 +5,6 @@ import { Notion } from "./notion.ts";
 import { cardApiProperties, cardBlocks, inlineRich } from "./core/card-blocks.ts";
 import type { CardImages } from "./core/card-blocks.ts";
 import type { Card } from "./core/cards.ts";
-import type { CardSummary } from "./core/organize.ts";
 import type { Labels } from "./core/audit.ts";
 import { cardFromProperties } from "./core/vault-card.ts";
 import type { CardPageProperties } from "./core/vault-card.ts";
@@ -62,28 +61,6 @@ export class NotionCards extends Notion {
       if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
     } while (cursor);
     return cards;
-  }
-
-  /**
-   * 全部卡片的摘要（ID、標題、分類、標籤、來源 Key），給自動整理判斷「可能同主題」（第 4 段）。
-   * 直接讀 Notion（ADR 0004 的唯一來源）：VaultDO 的匯出最多晚 15 分鐘，本機驗收時也沒有匯出資料。每頁 100 張。
-   */
-  async summaries(): Promise<CardSummary[]> {
-    const out: CardSummary[] = [];
-    let cursor: string | null | undefined;
-    do {
-      const data = await this.call<ListData<{ id?: unknown; in_trash?: boolean; properties?: CardPageProperties } | null>>(
-        `data_sources/${this.source}/query`, "POST", { page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) });
-      if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
-      for (const page of data.results) {
-        if (typeof page?.id !== "string" || page.in_trash) continue;
-        const card = cardFromProperties(page.id, page.properties);
-        if (card?.title) out.push({ id: page.id, title: card.title, category: card.category, tags: card.tags, keys: card.keys });
-      }
-      cursor = data.has_more ? data.next_cursor : null;
-      if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
-    } while (cursor);
-    return out;
   }
 
   /**

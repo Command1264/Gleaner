@@ -1,6 +1,6 @@
 // 卡片向量（#14，2026-12-04 使用者同意：向量存在 VaultDO，用標題＋摘要＋重點，/audit 找標籤或分類可能標錯的卡片）。
 import { describe, expect, it } from "vitest";
-import { auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, normalize } from "../src/core/vectors.ts";
+import { auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, nearestCards, normalize } from "../src/core/vectors.ts";
 
 describe("要轉成向量的文字", () => {
   it("標題＋摘要＋重點；不含來源、逐字稿與圖片", () => {
@@ -90,5 +90,22 @@ describe("/audit 的候選", () => {
     ];
     expect(auditCandidates(cards, { limit: 1 }).map((c) => c.id)).toEqual(["far"]);
     expect(auditCandidates(cards, { limit: 5 }).map((c) => c.id)).toEqual(["far", "near"]);
+  });
+});
+
+describe("找最相似的卡片（#26）", () => {
+  it("依相似度由高到低，最多 limit 張；維度不同的卡片略過", () => {
+    const query = normalize([1, 0]);
+    const cards = [
+      { id: "far", vector: normalize([0, 1]) },
+      { id: "near", vector: normalize([1, 0.1]) },
+      { id: "mid", vector: normalize([1, 1]) },
+      { id: "odd", vector: normalize([1, 0, 0]) },
+    ];
+    const found = nearestCards(query, cards, 2);
+    expect(found.map((c) => c.id)).toEqual(["near", "mid"]);
+    expect(found[0].score).toBeGreaterThan(found[1].score);
+    expect(nearestCards(query, cards, 10).map((c) => c.id)).toEqual(["near", "mid", "far"]);
+    expect(nearestCards(query, [], 5)).toEqual([]);
   });
 });
