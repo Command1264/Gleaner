@@ -7,7 +7,8 @@
 把 Gleaner 部署到自己的 Cloudflare 帳號。部署完成後，在 Telegram 轉傳給自己的 Bot 的連結與檔案，
 會存進自己的 Notion 收件匣。升級到新版本見 [發版與升級](release.zh-TW.md)。
 
-目前部署腳本只支援 Windows 的 PowerShell 7（macOS／Linux 見 issue #2）；只能部署到 Cloudflare（本地部署見 issue #1）。
+部署與設定腳本在 Windows、macOS、Linux 都能執行，只需要 Node.js；下面的命令在 repo 資料夾裡用任何終端機執行
+（PowerShell、Terminal、bash 或 zsh）。只能部署到 Cloudflare（本地部署見 issue #1）。
 
 ## 1. 準備帳號與工具
 
@@ -20,19 +21,19 @@
 | YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節 | 必要 |
 | Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類與自動整理；花 API 額度 | 開啟自動整理時必要 |
 | Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容 | 選用 |
-| Node.js 24、Git、PowerShell 7 | 部署工具 | 必要 |
+| Node.js 24、Git | 部署工具 | 必要 |
 
 ## 2. 取得程式
 
 建議的資料夾結構：憑證放在 repo 外，不會被提交。
 
 ```
-Gleaner\
-  repo\      ← git clone 到這裡
-  secrets\   ← 憑證檔 gleaner.env 與 Wrangler 登入資料
+Gleaner/
+  repo/      ← git clone 到這裡
+  secrets/   ← 憑證檔 gleaner.env 與 Wrangler 登入資料
 ```
 
-```powershell
+```sh
 git clone https://github.com/Command1264/Gleaner.git repo
 cd repo
 git checkout v1.0.0
@@ -79,12 +80,12 @@ npm ci
 
 ## 4. 填寫憑證檔
 
-1. 把 [.env.example](../../.env.example) 複製成 `Gleaner\secrets\gleaner.env`，填入各項的值。
+1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
    `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）；`DB_PATH` 是舊原型用的，不用填。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
-   ```powershell
-   pwsh -NoProfile -File scripts/new-webhook-secret.ps1
+   ```sh
+   node scripts/new-webhook-secret.ts
    ```
 
 憑證檔不要提交、不要貼進聊天或 Issue。
@@ -108,22 +109,22 @@ npm ci
 | `timezone` | 顯示時間用的時區（IANA 名稱） | `Asia/Taipei` |
 | `lanes` | 同時處理幾則分享（0～3） | `3` |
 | `workerUrl` | Worker 網址；部署後立刻發部署通知。空白時由排程 15 分鐘內補送 | 空白 |
-| `secretsFile` | 憑證檔路徑；相對路徑以設定檔所在資料夾為準 | `..\secrets\gleaner.env` |
+| `secretsFile` | 憑證檔路徑；相對路徑以設定檔所在資料夾為準 | `../secrets/gleaner.env` |
 
 `obsidianSync` 是 `false` 時不綁定 R2，不必建立 bucket；但「Cloudflare 額度用完時先把分享加密暫存在 R2」的保護也一起關閉。
 
-`secretsFile` 只有 `deploy.ps1` 會讀；其他腳本（`new-webhook-secret.ps1`、`telegram-webhook.ps1`、`vault-key.ps1`、`dev.ps1`）
-預設使用 repo 上一層的 `secrets\gleaner.env`，所以建議照第 2 步的資料夾結構，不要改 `secretsFile`。
+`secretsFile` 只有部署腳本（`npm run deploy`）會讀；其他腳本（`new-webhook-secret.ts`、`telegram-webhook.ts`、`vault-key.ts`、`npm run dev`）
+預設使用 repo 上一層的 `secrets/gleaner.env`，所以建議照第 2 步的資料夾結構，不要改 `secretsFile`。
 
 ## 6. 登入 Cloudflare 並部署
 
-```powershell
-pwsh -NoProfile -File scripts/deploy.ps1 -Login
-pwsh -NoProfile -File scripts/deploy.ps1 -DryRun
-pwsh -NoProfile -File scripts/deploy.ps1
+```sh
+npm run deploy -- --login
+npm run deploy -- --dry-run
+npm run deploy
 ```
 
-`-DryRun` 只檢查設定與打包，不上傳。第一次部署時若帳號還沒有 `workers.dev` 子網域，Wrangler 會提示到
+`--login` 會開瀏覽器登入 Cloudflare；沒有瀏覽器的電腦加 `--browser=false`，自己打開印出的網址。`--dry-run` 只檢查設定與打包，不上傳。第一次部署時若帳號還沒有 `workers.dev` 子網域，Wrangler 會提示到
 Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網址填進設定檔的 `workerUrl`。
 
 ## 7. 開啟 Obsidian 同步（選用）
@@ -131,8 +132,8 @@ Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網
 1. 在 Cloudflare Dashboard 的 R2 建立 bucket（名稱同 `r2Bucket`），並建立 R2 API token 給 Remotely Save 使用。
 2. 設定匯出的加密金鑰（密碼要和 Remotely Save 的加密密碼相同，畫面上不顯示）：
 
-   ```powershell
-   pwsh -NoProfile -File scripts/vault-key.ps1
+   ```sh
+   node scripts/vault-key.ts
    ```
 
 3. 設定檔改成 `"obsidianSync": true`，重新部署。
@@ -141,8 +142,8 @@ Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網
 
 ## 8. 設定 Telegram webhook
 
-```powershell
-pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<子網域>.workers.dev/telegram/webhook
+```sh
+node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers.dev/telegram/webhook
 ```
 
 設定後在 Telegram 傳 `/help` 給 Bot，會列出所有指令；傳 `/status` 確認 Notion 與分類的狀態。

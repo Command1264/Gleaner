@@ -1,0 +1,56 @@
+# 檢查：型別、測試，以及部署腳本的 dry run（#2：Windows、macOS、Linux 都能部署）。
+# 不連 Cloudflare 帳號、不需要任何 secret：dry run 用假設定與假憑證，只打包與檢查，不上傳。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # 版本用 commit SHA 鎖定（發布滿 7 天的版本：checkout v7.0.1、setup-node v7.1.0）。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:tools
+      - run: npm test
+      - name: 部署腳本 dry run（假設定與假憑證）
+        run: |
+          fake="$RUNNER_TEMP/gleaner"
+          mkdir -p "$fake/secrets"
+          cat > "$fake/secrets/gleaner.env" <<'ENV'
+          # 假值，只給 dry run 檢查格式用
+          TELEGRAM_BOT_TOKEN=fake-ci-token
+          TELEGRAM_ALLOWED_USER_ID=42
+          TELEGRAM_WEBHOOK_SECRET=fake-ci-webhook-secret
+          NOTION_TOKEN=fake-ci-notion
+          ANTHROPIC_API_KEY=fake-ci-anthropic
+          YOUTUBE_API_KEY=fake-ci-youtube
+          ENV
+          cat > "$fake/gleaner.config.json" <<'JSON'
+          { "notionDataSource": "33333333-3333-4333-8333-333333333333", "classify": true, "secretsFile": "secrets/gleaner.env" }
+          JSON
+          npm run deploy -- --config "$fake/gleaner.config.json" --dry-run --budget-reset-day 20
+          npm run deploy -- --config "$fake/gleaner.config.json" --dry-run --auto-organize \
+            --cards-data-source 44444444-4444-4444-8444-444444444444 --vault-base gleaner-ci --lanes 0
+          npm run deploy -- --rollback --version 11111111-2222-3333-4444-555555555555 --message "CI" --dry-run
+          # 暫存 secret 與產生的 wrangler 設定都要刪掉。
+          test ! -e wrangler.deploy.json
+          if ls "$fake/secrets"/.deploy-* >/dev/null 2>&1; then echo "暫存 secret 沒有刪除"; exit 1; fi

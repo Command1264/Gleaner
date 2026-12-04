@@ -10,8 +10,9 @@
   },
   "scripts": {
     "test": "vitest run",
-    "test:tools": "node --test tools/organize/cli.test.ts tools/deploy/config.test.ts",
-    "dev": "pwsh -NoProfile -File scripts/dev.ps1",
+    "test:tools": "node --test tools/organize/cli.test.ts tools/deploy/config.test.ts tools/deploy/cli.test.ts",
+    "dev": "node scripts/dev.ts",
+    "deploy": "node scripts/deploy.ts",
     "typecheck": "tsc --noEmit -p .",
     "types": "wrangler types --strict-vars=false",
     "check": "npm run typecheck && npm test && npm run test:tools"

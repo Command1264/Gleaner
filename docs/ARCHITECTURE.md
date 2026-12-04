@@ -149,8 +149,8 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   處理時一律先以 Key 與事件標記查證，已寫入就直接完成，不會重複寫入；原本那批的回覆跟著編輯。
   回覆「已把 n 個…重新排入佇列」或「目前沒有需要人工檢查的網址」。
   開啟自動分類後，分類失敗（`blocked`）的來源也一併重新排入，回覆多一行「已把 n 個分類失敗的網址重新排入分類」。
-- **編輯過的訊息**：webhook 也接收 `edited_message`（要重新執行 `telegram-webhook.ps1 -Set`）。
-- **按鈕**：webhook 也接收 `callback_query`（自動整理的「復原」按鈕，2026-12-02 起；同樣要重新執行 `telegram-webhook.ps1 -Set`）。
+- **編輯過的訊息**：webhook 也接收 `edited_message`（要重新執行 `telegram-webhook.ts --set`）。
+- **按鈕**：webhook 也接收 `callback_query`（自動整理的「復原」按鈕，2026-12-02 起；同樣要重新執行 `telegram-webhook.ts --set`）。
   只處理擁有者在私人聊天按的按鈕；處理完一律回 200，失敗時使用者再按一次（復原的每一步都可以重做）。
   InboxDO 處理按鈕時出錯（例如額度用完），webhook 自己回應「現在無法處理，請稍後再按一次。」，按鈕不會一直轉圈（#93）。
   編輯不會重新收件，只在原訊息下回一次「編輯不會更新收件匣，請重新傳一次」；同一則訊息再編輯不重複提醒。
@@ -164,7 +164,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 
 自動分類（階段 (b)，2026-11-25 經使用者同意的規格）：
 
-- **開關**：`GLEANER_CLASSIFY=1` 且有 Workers AI binding（`AI`）才開啟；預設關閉，部署時以 `deploy.ps1 -Classify` 開啟。
+- **開關**：`GLEANER_CLASSIFY=1` 且有 Workers AI binding（`AI`）才開啟；預設關閉，部署時以 `npm run deploy -- --classify` 開啟。
   寫入目標的收件匣要先有分類欄位，缺少時分類轉 `blocked`（`notion_fields_missing`），收件照常。
 - **何時分類**：事件寫入並讀回確認後，若來源從沒分類過，或這次分享帶了新備註（網址以外的文字），
   就把來源排入分類（`sources.classify_state = pending`）；單純再轉傳不重新分類。Bot 回覆不等分類。
@@ -234,7 +234,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   避免相簿（多個附件）加上分類與整理在同一次執行裡超過 50 個 subrequest（每次 RPC 的額度見 ADR 0006，未查證）。
   通道已關掉（回退到 `GLEANER_LANES=0`）或同一個來源正在別的通道跑時，遲到的回呼不做事並收回租約。
   正在跑的回覆寫「正在整理成卡片…」，還沒輪到的寫「排隊中，前面還有 N 則」。`GLEANER_LANES=0` 時沿用下一段的排隊說明。
-  通道數：`wrangler.jsonc` 預設 3、`deploy.ps1 -Lanes` 每次部署都會設定；變數完全沒設定時（例如測試）程式當成 0（`src/inbox-do.ts`）。
+  通道數：`wrangler.jsonc` 預設 3、`npm run deploy -- --lanes` 每次部署都會設定；變數完全沒設定時（例如測試）程式當成 0（`src/inbox-do.ts`）。
 - **排隊說明**（#86）：自動整理還在等的分享回覆寫「正在整理成卡片…（前面還有 N 則）」，N 是第一次分享比它早、還在等分類或整理的來源數；
   不估計時間（讀影片與模型時間差很多）。
 - **讀什麼**：網址、所有分享的備註（去重、最多 1,500 字），以及公開的標題與簡介：一般網頁讀 `og:title`／
@@ -303,7 +303,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     或網域在黑名單上時，分類前先呼叫 Exa 的 `/contents`（`src/platforms/exa.ts`，內文最多 8,000 字）。讀到就照常分類與整理，
     不標「待人工補充」；網域照樣記一次拒絕（黑名單仍可避免之後直接讀）。每次呼叫記進用量歷史 `exa_pages`，`/usage` 的 Claude 明細列出本月篇數。
   - 外部服務降級（#140，`src/inbox/services.ts`，meta `service:<名稱>`）：API key 沒設定、失效或額度用完時不卡住。
-    Exa：沒設定 `EXA_API_KEY`（選用 secret，`deploy.ps1` 有寫才上傳）時不呼叫；401／403／402 時暫停 6 小時並通知一次，
+    Exa：沒設定 `EXA_API_KEY`（選用 secret，部署腳本有寫才上傳）時不呼叫；401／403／402 時暫停 6 小時並通知一次，
     期間照原本標「待人工補充」，到期再試；其他錯誤（限流、伺服器錯誤、這一頁讀不到）只這一則改標待人工補充。
     YouTube Data API：失敗時本來就改用 oEmbed（只有標題與作者），現在記下狀態碼並通知一次。
     Claude：key 失效（401／403）和額度用完（402，#151）一樣暫停付費模型 6 小時，分類改用免費模型、自動整理暫停且不算失敗次數。
@@ -321,7 +321,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 是 0.05 倍，定價頁 2026-12-01 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
   - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。
   - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。
-  - 本機測試（`scripts/dev.ps1 -Classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `-UseClaude`（2026-11-29 使用者決定）。
+  - 本機測試（`npm run dev -- --classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `--use-claude`（2026-11-29 使用者決定）。
   - Claude API key 被拒（401 失效或過期、403 沒有權限）時，Bot 另發一則失敗通知，說明改用哪個模型與換 key 的步驟；
     同一個狀態只提醒一次，Claude 再次成功後清除，之後又被拒會再提醒（`meta.claude_auth`、`alert_claude`）。
     程式不查 key 的到期日：一般 API key 查不到，要另一把 Admin API key；到期前的提醒交給 Anthropic 寄給建立者的信
@@ -577,7 +577,7 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   被明確拒絕（4xx）才還原、之後重送：429 依 Retry-After 暫停 Telegram，其他拒絕等滿 `ALERT_INTERVAL_SECONDS` 再送（重送規則都在 `notifyOwner`，2026-12-02）。
   R2 暫停的原因與恢復方式只有一份（`core/usage.ts` 的 `R2_PAUSE`），通知與 `/status`、`/export` 共用。VaultDO 到 R2 自訂上限時不直接發 Telegram，
   改呼叫 InboxDO 的 `reportVaultPause`（「月份:原因」），由下一次 alarm 通知一次（meta `usage_note:r2`，issue #51）。
-- **部署通知（#124，2026-12-03）**：`scripts/deploy.ps1` 部署或回退成功後呼叫 `POST /deployed`（標頭 `X-Gleaner-Deploy-Secret`，
+- **部署通知（#124，2026-12-03）**：`scripts/deploy.ts` 部署或回退成功後呼叫 `POST /deployed`（標頭 `X-Gleaner-Deploy-Secret`，
   值是 Telegram webhook 的 secret，由腳本從憑證檔讀），Worker 立刻把 Version metadata 的版本 ID 與建立時間交給 InboxDO 的 RPC
   `announceVersion`（平台查證 D8）。腳本帶上剛部署的版本 ID（標頭 `X-Gleaner-Expected-Version`，部署取自 wrangler 輸出的
   「Current Version ID」，回退用 `-Version`）；回應的是還沒換掉的舊版本時，沒有 `/deployed` 的舊版本回 404、有的回 409
@@ -693,7 +693,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 正式卡片寫到 `Gleaner/`，測試卡片寫到 `gleaner-test/`（`GLEANER_VAULT_BASE`，即 Remotely Save 的 Remote Base Directory）；
     卡片的寫法改變時（`RENDER_VERSION`），已匯出的卡片重新讀 Notion 並重寫一次，路徑不變。
   - 加密：RClone Crypt（`@fyears/rclone-crypt`，檔名 base64、每層資料夾各自加密，與 Remotely Save 相同；`src/vault-crypt.ts`）。
-    Worker 只存推導好的金鑰 `GLEANER_VAULT_KEY`（`scripts/vault-key.ps1` 在使用者電腦推導並設定）；金鑰、bucket、卡片資料庫或
+    Worker 只存推導好的金鑰 `GLEANER_VAULT_KEY`（`scripts/vault-key.ts` 在使用者電腦推導並設定）；金鑰、bucket、卡片資料庫或
     vault 資料夾缺一項就不匯出，絕不寫明文（Remotely Save 會解不開，內容也會外洩）。
   - 圖片：每次重新讀圖片區塊取得 Notion 的短期網址，只收 https 的 png／jpeg／gif／webp、5 MiB 以內。開始前先記「處理中」並計一次嘗試，
     CPU 超限被中止時下一次執行看到還在處理中就算失敗；3 次後降級成只在 Notion 卡片頁，每天重試一次，`/export` 立即重試；
@@ -778,7 +778,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     `organized.undone_at` 記下時間、來源的整理狀態改成 `skipped:undone`，回覆改成「已復原」並拿掉按鈕。
     按下按鈕時先回應（不用呼叫 Notion 就能回答的情況直接說明，例如已復原、過期、整理收尾中、Notion 限流；要復原時回「正在復原…」），
     再做 Notion 的步驟，結果顯示在回覆的編輯；途中再按一次回「正在復原，請稍候。」；失敗時另發一則訊息請使用者再按一次（#93）。第 5 步之前 Bot 的收件回覆仍是「已存入」。
-  - 本機驗收：`scripts/dev.ps1 -Acceptance -Classify -AutoOrganize -AcceptanceCardsDataSource <測試卡片>`；
+  - 本機驗收：`npm run dev -- --acceptance --classify --auto-organize --acceptance-cards-data-source <測試卡片>`；
     驗收模式沒有指定測試卡片資料庫時不自動整理，絕不寫正式卡片資料庫。
   零件（第 1 段）：
   - 分工：模型只寫標題、標籤、摘要、重點、原作者與轉載者（結構化輸出，標籤只能從清單選）；分類與建議沿用分類結果；
@@ -818,7 +818,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 
 本機 `wrangler dev` 的做法（2026-11-24 以 Wrangler 4.167.0 確認）：
 
-- `scripts/dev.ps1` 檢查憑證檔在 repo 外、repo 根目錄沒有 `.dev.vars`／`.env`，只列出已填與缺少的**變數名稱**，
+- `scripts/dev.ts` 檢查憑證檔在 repo 外、repo 根目錄沒有 `.dev.vars`／`.env`，只列出已填與缺少的**變數名稱**，
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
 - `wrangler.jsonc` 的 `secrets.required` 列出 8 個變數（2026-11-29 加上 `ANTHROPIC_API_KEY`，之後加上 `YOUTUBE_API_KEY` 與 `GLEANER_VAULT_KEY`）。依 Wrangler 原始碼，有這個設定時只載入列出的名稱，
@@ -826,11 +826,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - 腳本把 Wrangler 的全域設定（`XDG_CONFIG_HOME`）、dev registry（`WRANGLER_REGISTRY_PATH`）與 log
   （`WRANGLER_LOG_PATH`）導到專案內被 Git 忽略的 `.wrangler\`，並設 `WRANGLER_SEND_METRICS=false`，
   避免寫入使用者設定資料夾。這些只設定在腳本的程序，不改使用者或系統環境變數。
-- 只檢查名稱：`pwsh -NoProfile -File scripts/dev.ps1 -CheckOnly`。
+- 只檢查名稱：`npm run dev -- --check-only`。
 - 注意：有 `secrets.required` 時 Wrangler 也會讀程序環境中同名的變數（啟動畫面顯示 `Using secrets defined in process.env`）。
   不要在使用者或系統環境變數設定這些名稱，以免和憑證檔衝突（兩者誰優先未確認）。
 
-本機驗收模式（2026-11-24）：`scripts/dev.ps1 -Acceptance -AcceptanceDataSource <測試 data source ID>`。
+本機驗收模式（2026-11-24）：`npm run dev -- --acceptance --acceptance-data-source <測試 data source ID>`。
 
 - 關掉 Telegram（不發回覆與通知）；Notion 只寫入參數指定的測試 data source，不使用憑證檔裡的 `NOTION_DATA_SOURCE_ID`；
   憑證檔裡只會用到 `NOTION_TOKEN`。設定不完整時 Worker 拒絕啟動，不退回正式設定（`src/config.ts` 的 `runtimeEnv`）。
@@ -864,8 +864,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
    直到使用者確認新系統穩定）。
 
 測試視窗的逐步做法、誰執行哪一步與回滾方式見 [正式 Bot 測試視窗](runbooks/bot-test-window.md)。
-部署用 `scripts/deploy.ps1`（從憑證檔上傳 6 個變數，`NOTION_DATA_SOURCE_ID` 由參數指定；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ps1` 設定；回退用 `-Rollback`，見 [回退](runbooks/rollback.zh-TW.md)），webhook 用 `scripts/telegram-webhook.ps1`
-（只由使用者執行），webhook secret 用 `scripts/new-webhook-secret.ps1` 產生。
+部署用 `scripts/deploy.ts`（`npm run deploy`，從憑證檔上傳 6 個變數，`NOTION_DATA_SOURCE_ID` 由參數指定；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ts` 設定；回退用 `--rollback`，見 [回退](runbooks/rollback.zh-TW.md)），webhook 用 `scripts/telegram-webhook.ts`
+（只由使用者執行），webhook secret 用 `scripts/new-webhook-secret.ts` 產生。
 
 舊 SQLite 的資料不搬移：新系統以 Notion 頁面上的 `Key` 找到既有頁面並繼續追加，舊的完成紀錄留在舊資料庫。
 切換的每一步都需要使用者明確授權。

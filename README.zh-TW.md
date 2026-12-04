@@ -9,7 +9,7 @@
 
 - **狀態**：1.0.0，作者每天使用。授權為 [Apache-2.0](LICENSE)。
 - **語言**：Bot 的回覆與程式註解是繁體中文；README 與安裝、升級、回退文件有英文與繁體中文兩版，其他文件只有繁體中文。
-- **平台**：只能部署到 Cloudflare；部署腳本目前需要 Windows 的 PowerShell 7（本地部署見 issue #1；macOS／Linux 腳本見 issue #2）。
+- **平台**：只能部署到 Cloudflare（本地部署見 issue #1）；部署與設定腳本只需要 Node.js，Windows、macOS、Linux 都能執行。
 
 ## 功能（1.0.0）
 
@@ -44,9 +44,9 @@
 | [src/](src/) | Cloudflare Worker 與 Durable Object：`InboxDO`（收件、分類、整理、回覆）、`VaultDO`（匯出到 R2）、`LaneDO`（同時處理的通道） |
 | [CHANGELOG.md](CHANGELOG.md) | 給使用者看的變更紀錄；部署後 Bot 送出還沒通知過的版本與項目 |
 | [test/](test/) | Worker 測試，在本機 workerd 執行 |
-| [scripts/](scripts/) | 本機 `wrangler dev`（`dev.ps1`）、部署與回退（`deploy.ps1`）、webhook 與金鑰設定，都讀 repo 外的憑證檔 |
+| [scripts/](scripts/) | 本機 `wrangler dev`（`dev.ts`）、部署與回退（`deploy.ts`）、webhook 與金鑰設定，都讀 repo 外的憑證檔；`.ps1` 只把參數轉給 `.ts`，下一個版本移除 |
 | [tools/organize/](tools/organize/) | 整理收件匣用的本機工具（連結檢查、提案文字、Notion 卡片內容） |
-| [tools/deploy/](tools/deploy/) | 部署設定檔的檢查與產生 wrangler 設定（`deploy.ps1` 呼叫） |
+| [tools/deploy/](tools/deploy/) | 部署設定檔的檢查，以及 `scripts/` 各腳本共用的邏輯 |
 | [.claude/skills/](.claude/skills/) | Claude Code Skill：`/gleaner-organize` 整理收件匣 |
 | [docs/runbooks/](docs/runbooks/) | 操作步驟：安裝、發版與升級、整理收件匣、正式 Bot 測試視窗、回退 |
 | [prototype/node-inbox/](prototype/node-inbox/IMPORT.md) | 舊 Node.js 原型（歷史基線與移植來源，不是雲端實作） |
@@ -63,11 +63,11 @@ npm test
 
 `npm run check` 一次跑完型別檢查（`tsc`）、Worker 測試與工具測試（`tools/organize/`、`tools/deploy/`）。
 
-本機啟動（讀 repo 外的 `secrets\gleaner.env`，只印變數名稱）：
+本機啟動（讀 repo 外的 `secrets/gleaner.env`，只印變數名稱）：
 
-```powershell
-pwsh -NoProfile -File scripts/dev.ps1 -CheckOnly
-pwsh -NoProfile -File scripts/dev.ps1
+```sh
+npm run dev -- --check-only
+npm run dev
 ```
 
 ## 執行舊原型的測試

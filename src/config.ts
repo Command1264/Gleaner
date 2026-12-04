@@ -32,7 +32,7 @@ export function ownerId(env: Partial<Env> | null | undefined): number | null {
   return Number.isSafeInteger(id) ? id : null;
 }
 
-// 本機驗收模式（只由 scripts/dev.ps1 -Acceptance 開啟；部署的 Worker 沒有這些變數）：
+// 本機驗收模式（只由 npm run dev -- --acceptance 開啟；部署的 Worker 沒有這些變數）：
 // 關掉 Telegram，寫入目標固定成指定的測試 data source，合成更新用下面兩個本機專用的假值。
 export const ACCEPTANCE_OWNER = "1000000001";
 export const ACCEPTANCE_WEBHOOK_SECRET = "gleaner-local-acceptance";

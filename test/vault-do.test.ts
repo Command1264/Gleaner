@@ -7,7 +7,7 @@ import { periodId, resetAt } from "../src/core/usage.ts";
 import { CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault-do.ts";
 import type { VaultDO } from "../src/vault-do.ts";
 import { MAX_BLOCK_CALLS, NotionCards } from "../src/notion-cards.ts";
-import { deriveVaultKey, passwordFromStdin, vaultCipher } from "../src/vault-crypt.ts";
+import { deriveVaultKey, vaultCipher } from "../src/vault-crypt.ts";
 import { RENDER_VERSION } from "../src/vault-do.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 
@@ -563,12 +563,6 @@ describe("NotionCards.blocks", () => {
 });
 
 describe("vault-crypt", () => {
-  it("設定腳本傳來的密碼只去掉 PowerShell 加的最後一個換行，其他空白保留", () => {
-    expect(passwordFromStdin("pässwörd 1 \r\n")).toBe("pässwörd 1 ");
-    expect(passwordFromStdin("pw\n")).toBe("pw");
-    expect(passwordFromStdin(" pw ")).toBe(" pw ");
-  });
-
   it("每層資料夾各自加密（與 Remotely Save 相同），金鑰長度不對時回 null", async () => {
     const cipher = vaultCipher(await deriveVaultKey("pw"))!;
     const name = await cipher.name("Gleaner/卡片/x.md");

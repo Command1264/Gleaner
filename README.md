@@ -10,8 +10,8 @@ classifies it, and can turn it into Notion cards that sync to Obsidian. It runs 
 - **Status**: 1.0.0, used daily by its author. Licensed under [Apache-2.0](LICENSE).
 - **Language**: the bot replies and the code comments are in Traditional Chinese. This README and the install,
   upgrade and rollback guides are in English and Traditional Chinese; the other docs are in Traditional Chinese only.
-- **Platform**: deploys to Cloudflare only. The deploy scripts need PowerShell 7 on Windows for now
-  (local deployment: issue #1; macOS/Linux scripts: issue #2).
+- **Platform**: deploys to Cloudflare only (local deployment: issue #1). The deploy and setup scripts need only
+  Node.js and run on Windows, macOS and Linux.
 
 ## Features (1.0.0)
 
@@ -57,9 +57,9 @@ development repository, not to this one.
 | [src/](src/) | Cloudflare Worker and Durable Objects: `InboxDO` (inbox, classification, organizing, replies), `VaultDO` (export to R2), `LaneDO` (parallel lanes) |
 | [CHANGELOG.md](CHANGELOG.md) | User-facing changes; after a deploy the bot sends the versions and items not announced yet |
 | [test/](test/) | Worker tests, run locally in workerd |
-| [scripts/](scripts/) | Local `wrangler dev` (`dev.ps1`), deploy and rollback (`deploy.ps1`), webhook and key setup; all read the credentials file outside the repository |
+| [scripts/](scripts/) | Local `wrangler dev` (`dev.ts`), deploy and rollback (`deploy.ts`), webhook and key setup; all read the credentials file outside the repository. The `.ps1` files only forward to the `.ts` scripts and will be removed in the next version |
 | [tools/organize/](tools/organize/) | Local tools for organizing the inbox (link checks, proposal text, Notion card content) |
-| [tools/deploy/](tools/deploy/) | Checks the deploy config and generates the Wrangler config (called by `deploy.ps1`) |
+| [tools/deploy/](tools/deploy/) | Deploy config checks and shared logic of the scripts in `scripts/` |
 | [.claude/skills/](.claude/skills/) | Claude Code skill `/gleaner-organize` for organizing the inbox |
 | [docs/runbooks/](docs/runbooks/) | Procedures: install, releases and upgrades, rollback (English and Chinese); organizing the inbox, production bot test window (Chinese) |
 | [prototype/node-inbox/](prototype/node-inbox/IMPORT.md) | Old Node.js prototype (historical baseline, not the cloud implementation) |
@@ -76,11 +76,11 @@ npm test
 
 `npm run check` runs the type check (`tsc`), the Worker tests and the tool tests (`tools/organize/`, `tools/deploy/`).
 
-Start locally (reads `secrets\gleaner.env` outside the repository and prints only the variable names):
+Start locally (reads `secrets/gleaner.env` outside the repository and prints only the variable names):
 
-```powershell
-pwsh -NoProfile -File scripts/dev.ps1 -CheckOnly
-pwsh -NoProfile -File scripts/dev.ps1
+```sh
+npm run dev -- --check-only
+npm run dev
 ```
 
 ## Run the old prototype tests
