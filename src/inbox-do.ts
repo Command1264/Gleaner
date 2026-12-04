@@ -50,7 +50,7 @@ export { EXPORT_PROGRESS_SECONDS, PROGRESS_EDIT_SECONDS, REPLIES_PER_RUN } from 
 export { MAX_ATTEMPTS } from "./inbox/store.ts";
 export { EVENTS_PER_RUN, NOTION_DOWN_RECHECK_SECONDS, TELEGRAM_FILE_ATTEMPTS, UPLOAD_REUSE_SECONDS } from "./inbox/writer.ts";
 
-/** 本機驗收才有的設定（scripts/dev.ps1 -Acceptance 以 --var 傳入；部署的 Worker 沒有）。 */
+/** 本機驗收才有的設定（npm run dev -- --acceptance 以 --var 傳入；部署的 Worker 沒有）。 */
 type InboxEnv = Env & AcceptanceVars;
 
 /** alarm 失敗時記進 log 的狀態：錯誤代碼或類型名稱。 */

@@ -17,21 +17,22 @@ Version numbers follow [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.
    as that version describes first.
 2. Get the new version and deploy again:
 
-   ```powershell
+   ```sh
    git fetch --tags
    git checkout v1.1.0
    npm ci
-   pwsh -NoProfile -File scripts/deploy.ps1
+   npm run deploy
    ```
 
    Replace `v1.1.0` with the version you upgrade to. The config file and the credentials file are not in git,
-   so upgrading does not change them.
+   so upgrading does not change them. Before 1.1.0 the deploy command was `pwsh -NoProfile -File scripts/deploy.ps1`;
+   it still works in 1.1.0 (it passes its parameters to `npm run deploy`) and will be removed in the next version.
 3. After the deploy, the bot silently sends one Telegram message with the new features and fixes of every version
    since the last notice. A long message is cut short and ends with a link to Releases.
 
 The Worker's database schema upgrades itself the first time the new version runs, and migrations only add things.
 So you can upgrade across several versions at once. If the new version has problems, find the earlier version ID with
-`deploy.ps1 -Versions` and go back with `-Rollback` (see [Rollback](rollback.md)).
+`npm run deploy -- --versions` and go back with `--rollback` (see [Rollback](rollback.md)).
 
 ## Release (maintainers)
 

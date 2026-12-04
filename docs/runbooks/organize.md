@@ -43,11 +43,11 @@ token 與加密密碼只輸入到 Cloudflare、Remotely Save 與金鑰腳本，�
 1. **R2**：Cloudflare 開通 R2（若要求綁付款方式，由使用者自己填）→ 建立 bucket `gleaner-vault` →
    建立只能讀寫這個 bucket 的 R2 API token（給 Remotely Save 用），記下 Access Key ID、Secret Access Key 與 S3 endpoint。
 2. **加密金鑰**：決定一組加密密碼（之後兩台裝置的 Remotely Save 都用同一組），在 repository 根目錄執行
-   `pwsh -File scripts\vault-key.ps1`，輸入兩次密碼。腳本在電腦上推導金鑰並直接設成 Worker secret `GLEANER_VAULT_KEY`，
+   `node scripts/vault-key.ts`，輸入兩次密碼。腳本在電腦上推導金鑰並直接設成 Worker secret `GLEANER_VAULT_KEY`，
    不顯示也不存檔。忘記密碼就解不開 R2 上的檔案；換密碼要先清空 R2 上的檔案再重新設定兩台裝置。
 3. **部署**（Agent 取得同意後執行）：
-   `scripts\deploy.ps1 -NotionDataSource <收件匣> -Classify -CardsDataSource <卡片資料庫> -VaultBase <Gleaner 或 gleaner-test>`。
-   自動整理（ADR 0005）再加 `-AutoOrganize`；要關掉時重新部署、不加這個參數。
+   `npm run deploy -- --notion-data-source <收件匣> --classify --cards-data-source <卡片資料庫> --vault-base <Gleaner 或 gleaner-test>`。
+   自動整理（ADR 0005）再加 `--auto-organize`；要關掉時重新部署、不加這個參數。
 4. **電腦**：Obsidian「開啟資料夾作為 vault」→ 設定 → 第三方外掛 → 安裝並啟用 Remotely Save → 服務選 S3 相容：
    - Endpoint 填 R2 的 endpoint（不要加 bucket 名稱）、區域 `us-east-1`、Access Key、Secret、儲存桶 `gleaner-vault`；S3 URL style 維持預設。
    - 「修改遠端字首路徑（實驗性質）」填 vault 資料夾（`Gleaner` 或 `gleaner-test`）並按「確認」（預設是 bucket 根目錄，不填會對不上）。
@@ -64,7 +64,7 @@ token 與加密密碼只輸入到 Cloudflare、Remotely Save 與金鑰腳本，�
 
 1. Cloudflare「R2 物件儲存 → 管理 API 權杖」撤銷外洩的權杖，建立新的（物件讀取和寫入、只限 `gleaner-vault`）。
    Worker 走 R2 binding，不受影響。
-2. 加密密碼可能也外洩時：先在 R2 刪掉 `<vault 資料夾>/` 底下的全部物件 → `pwsh -File scripts\vault-key.ps1` 設新密碼 →
+2. 加密密碼可能也外洩時：先在 R2 刪掉 `<vault 資料夾>/` 底下的全部物件 → `node scripts/vault-key.ts` 設新密碼 →
    Telegram `/export`（Worker 偵測到金鑰改變會全部重新匯出）→ 電腦與手機的 Remotely Save 換上新的 key 與密碼，再同步。
 
 ## 失敗時

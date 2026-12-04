@@ -96,21 +96,21 @@
 
 1. 列出最近的版本與部署，記下要回去的版本 ID（`Version ID` 欄；目前正在跑的是 `deployments list` 最後一筆的 100%）。
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Versions
+   ```sh
+   npm run deploy -- --versions
    ```
 
-2. 先加 `-DryRun` 看要執行的指令，確認版本 ID 正確；再拿掉 `-DryRun` 回退。`--message` 寫原因；有 `--message` 時 wrangler 不再互動確認，立刻生效。
+2. 先加 `--dry-run` 看要執行的指令，確認版本 ID 正確；再拿掉 `--dry-run` 回退。`--message` 寫原因；有 `--message` 時 wrangler 不再互動確認，立刻生效。
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Rollback -Version <完整版本 ID> --message "回退原因" -DryRun
+   ```sh
+   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因" --dry-run
    ```
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Rollback -Version <完整版本 ID> --message "回退原因"
+   ```sh
+   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因"
    ```
 
-   一定要給完整的版本 ID（`-Versions` 列出的 `Version ID`），腳本不猜「上一個版本」。
+   一定要給完整的版本 ID（`--versions` 列出的 `Version ID`），腳本不猜「上一個版本」。
 
 3. 確認：開 `https://<Worker 網址>/health` 應回 OK；在 Telegram 傳 `/status`，Bot 應在幾秒內回覆。
    目標版本有部署通知（#124 之後的版本）時，腳本回退後會通知 Worker，Bot 幾秒內靜音送出「已回退到 … 建立的版本」。

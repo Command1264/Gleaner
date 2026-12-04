@@ -18,18 +18,19 @@
    目前版本之後每一版的內容。主版本變了的話，照該版的說明先改設定。
 2. 取得新版本並重新部署：
 
-   ```powershell
+   ```sh
    git fetch --tags
    git checkout v1.1.0
    npm ci
-   pwsh -NoProfile -File scripts/deploy.ps1
+   npm run deploy
    ```
 
-   `v1.1.0` 換成要升級到的版本。設定檔與憑證檔不在 git 裡，升級不會動到它們。
+   `v1.1.0` 換成要升級到的版本。設定檔與憑證檔不在 git 裡，升級不會動到它們。1.1.0 之前的部署命令是
+   `pwsh -NoProfile -File scripts/deploy.ps1`；1.1.0 仍可使用（把參數轉給 `npm run deploy`），下一個版本移除。
 3. 部署後 Bot 會在 Telegram 靜音送出一則通知，列出上次通知之後每一版的新功能與修正；太長時截斷並附上 Releases 的連結。
 
 Worker 的資料庫結構（schema）在新版本第一次執行時自動升級，而且只增不改，所以可以直接跨好幾版升級。
-升級後有問題，用 `deploy.ps1 -Versions` 找到之前的版本 ID，再用 `-Rollback` 回去（見 [回退](rollback.zh-TW.md)）。
+升級後有問題，用 `npm run deploy -- --versions` 找到之前的版本 ID，再用 `--rollback` 回去（見 [回退](rollback.zh-TW.md)）。
 
 ## 發版（維護者）
 

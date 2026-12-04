@@ -1,10 +1,5 @@
 // 部署設定檔（gleaner.config.json）：合併設定檔與命令列參數、檢查，並產生這次部署用的 wrangler 設定。
-// scripts/deploy.ps1 呼叫這個工具；寫成 Node 方便測試，之後跨平台的部署腳本（#2）也能沿用。
-// 用法：node tools/deploy/config.ts --wrangler <wrangler.jsonc> --out <產生的設定> [--config <gleaner.config.json>] [--set 名稱=值 ...]
-// 成功時把產生的 wrangler 設定寫到 --out，並在標準輸出印出 JSON：{ notionDataSource, workerUrl, secretsFile, lines }。
-import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+// scripts/deploy.ts 使用這裡的 resolveConfig 與 deployPlan（#2）。
 
 export type DeployConfig = {
   /** Worker 寫入的 Notion 收件匣 data source ID（必填）。 */
@@ -165,50 +160,3 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   ];
   return { wrangler, vars, lines };
 }
-
-function argValues(argv: string[]): { config: string; wrangler: string; out: string; sets: Record<string, string> } {
-  const result = { config: "", wrangler: "", out: "", sets: {} as Record<string, string> };
-  for (let i = 0; i < argv.length; i++) {
-    const name = argv[i];
-    const value = argv[++i];
-    if (value === undefined) fail(`${name} 後面要有值。`);
-    if (name === "--config") result.config = value;
-    else if (name === "--wrangler") result.wrangler = value;
-    else if (name === "--out") result.out = value;
-    else if (name === "--set") {
-      const at = value.indexOf("=");
-      if (at < 1) fail(`--set 要寫成 名稱=值：${value}`);
-      result.sets[value.slice(0, at)] = value.slice(at + 1);
-    } else fail(`不認得的參數：${name}`);
-  }
-  if (!result.wrangler || !result.out) fail("需要 --wrangler 與 --out。");
-  return result;
-}
-
-/** CLI 進入點；回傳結束代碼。 */
-export function main(argv: string[]): number {
-  try {
-    const args = argValues(argv);
-    let file: unknown = {};
-    if (args.config) {
-      try {
-        file = JSON.parse(readFileSync(args.config, "utf8"));
-      } catch (error) {
-        fail(`讀不了設定檔 ${args.config}：${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    const config = resolveConfig(file, args.sets);
-    const plan = deployPlan(config, readFileSync(args.wrangler, "utf8"));
-    writeFileSync(args.out, `${JSON.stringify(plan.wrangler, null, 2)}\n`, "utf8");
-    const secretsFile = config.secretsFile && args.config && !isAbsolute(config.secretsFile)
-      ? resolve(dirname(args.config), config.secretsFile) : config.secretsFile;
-    process.stdout.write(`${JSON.stringify({ notionDataSource: config.notionDataSource, workerUrl: config.workerUrl,
-      secretsFile, obsidianSync: config.obsidianSync, lines: plan.lines })}\n`);
-    return 0;
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
-  }
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = main(process.argv.slice(2));

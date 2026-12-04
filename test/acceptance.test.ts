@@ -1,4 +1,4 @@
-// 本機驗收模式（scripts/dev.ps1 -Acceptance）：關掉 Telegram、固定寫入目標，設定不完整時拒絕啟動。
+// 本機驗收模式（npm run dev -- --acceptance）：關掉 Telegram、固定寫入目標，設定不完整時拒絕啟動。
 import { describe, expect, it } from "vitest";
 import { ACCEPTANCE_OWNER, ACCEPTANCE_WEBHOOK_SECRET, runtimeEnv } from "../src/config.ts";
 

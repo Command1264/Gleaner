@@ -43,23 +43,23 @@ so get the user's approval first, as AGENTS.md requires.)
 1. List the recent versions and deployments, and note the version ID you want to go back to (the `Version ID` column;
    the version running now is the last entry of `deployments list`, at 100%).
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Versions
+   ```sh
+   npm run deploy -- --versions
    ```
 
-2. First add `-DryRun` to see the command it will run and check the version ID. Then remove `-DryRun` to roll back.
+2. First add `--dry-run` to see the command it will run and check the version ID. Then remove `--dry-run` to roll back.
    Write the reason in `--message`; with `--message`, Wrangler does not ask for confirmation and the rollback
    takes effect at once.
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Rollback -Version <full version ID> --message "reason" -DryRun
+   ```sh
+   npm run deploy -- --rollback --version <full version ID> --message "reason" --dry-run
    ```
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Rollback -Version <full version ID> --message "reason"
+   ```sh
+   npm run deploy -- --rollback --version <full version ID> --message "reason"
    ```
 
-   Always give the full version ID (the `Version ID` from `-Versions`). The script does not guess "the previous version".
+   Always give the full version ID (the `Version ID` from `--versions`). The script does not guess "the previous version".
 
 3. Check: `https://<Worker URL>/health` returns OK, and the bot replies to `/status` in Telegram within a few seconds.
    If the target version has deploy notices, the script tells the Worker after the rollback, and the bot silently sends

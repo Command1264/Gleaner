@@ -6,7 +6,8 @@ This guide deploys Gleaner to your own Cloudflare account. When you are done, th
 to your own Telegram bot are saved in your own Notion inbox. To upgrade to a new version, see
 [Releases and upgrades](release.md).
 
-The deploy scripts support only PowerShell 7 on Windows for now (macOS/Linux: issue #2).
+The deploy and setup scripts run on Windows, macOS and Linux; they need only Node.js. Run the commands below from the
+repository folder in any terminal (PowerShell, Terminal, bash or zsh).
 Gleaner deploys only to Cloudflare (local deployment: issue #1).
 
 The bot replies in Traditional Chinese, and some Notion column names and options must be in Chinese,
@@ -23,19 +24,19 @@ exactly as listed below.
 | YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos | Yes |
 | Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification and automatic organizing; uses paid API credit | Yes, if automatic organizing is on |
 | Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading | Optional |
-| Node.js 24, Git, PowerShell 7 | Deploy tools | Yes |
+| Node.js 24, Git | Deploy tools | Yes |
 
 ## 2. Get the code
 
 Recommended folder layout. The credentials stay outside the repository, so they cannot be committed.
 
 ```
-Gleaner\
-  repo\      ← git clone here
-  secrets\   ← credentials file gleaner.env and the Wrangler login data
+Gleaner/
+  repo/      ← git clone here
+  secrets/   ← credentials file gleaner.env and the Wrangler login data
 ```
 
-```powershell
+```sh
 git clone https://github.com/Command1264/Gleaner.git repo
 cd repo
 git checkout v1.0.0
@@ -84,13 +85,13 @@ and put its data source ID in `cardsDataSource`:
 
 ## 4. Fill in the credentials file
 
-1. Copy [.env.example](../../.env.example) to `Gleaner\secrets\gleaner.env` and fill in each value.
+1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
    Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). `DB_PATH` is for the old prototype;
    leave it empty.
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
-   ```powershell
-   pwsh -NoProfile -File scripts/new-webhook-secret.ps1
+   ```sh
+   node scripts/new-webhook-secret.ts
    ```
 
 Do not commit the credentials file or paste it into chats or issues.
@@ -114,24 +115,25 @@ Copy [gleaner.config.example.json](../../gleaner.config.example.json) to `gleane
 | `timezone` | Time zone for displayed times (IANA name) | `Asia/Taipei` |
 | `lanes` | How many shares to process at the same time (0–3) | `3` |
 | `workerUrl` | Worker URL, used to send the deploy notice right after a deploy. If empty, the scheduled job sends it within 15 minutes | Empty |
-| `secretsFile` | Path of the credentials file; a relative path is relative to the config file's folder | `..\secrets\gleaner.env` |
+| `secretsFile` | Path of the credentials file; a relative path is relative to the config file's folder | `../secrets/gleaner.env` |
 
 When `obsidianSync` is `false`, no R2 bucket is bound and you do not need to create one. This also turns off
 the protection that stashes shares encrypted in R2 when the Cloudflare quota runs out.
 
-Only `deploy.ps1` reads `secretsFile`. The other scripts (`new-webhook-secret.ps1`, `telegram-webhook.ps1`,
-`vault-key.ps1`, `dev.ps1`) use `secrets\gleaner.env` one folder above the repository. Keep the folder layout
+Only the deploy script (`npm run deploy`) reads `secretsFile`. The other scripts (`new-webhook-secret.ts`,
+`telegram-webhook.ts`, `vault-key.ts`, `npm run dev`) use `secrets/gleaner.env` one folder above the repository. Keep the folder layout
 from step 2 and do not change `secretsFile`.
 
 ## 6. Sign in to Cloudflare and deploy
 
-```powershell
-pwsh -NoProfile -File scripts/deploy.ps1 -Login
-pwsh -NoProfile -File scripts/deploy.ps1 -DryRun
-pwsh -NoProfile -File scripts/deploy.ps1
+```sh
+npm run deploy -- --login
+npm run deploy -- --dry-run
+npm run deploy
 ```
 
-`-DryRun` only checks the config and builds the bundle; it uploads nothing. On the first deploy, if your account
+`--login` opens a browser to sign in to Cloudflare; on a machine without a browser, add `--browser=false` and open
+the printed URL yourself. `--dry-run` only checks the config and builds the bundle; it uploads nothing. On the first deploy, if your account
 has no `workers.dev` subdomain yet, Wrangler tells you to set one in the Cloudflare dashboard under Workers & Pages.
 After the deploy, put the URL it shows in `workerUrl` in the config file.
 
@@ -141,8 +143,8 @@ After the deploy, put the URL it shows in `workerUrl` in the config file.
 2. Set the export encryption key. It must be the same password as the Remotely Save encryption password.
    The script does not show it:
 
-   ```powershell
-   pwsh -NoProfile -File scripts/vault-key.ps1
+   ```sh
+   node scripts/vault-key.ts
    ```
 
 3. Set `"obsidianSync": true` in the config file and deploy again.
@@ -153,8 +155,8 @@ After the deploy, put the URL it shows in `workerUrl` in the config file.
 
 ## 8. Set the Telegram webhook
 
-```powershell
-pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<subdomain>.workers.dev/telegram/webhook
+```sh
+node scripts/telegram-webhook.ts --set --url https://gleaner.<subdomain>.workers.dev/telegram/webhook
 ```
 
 Then send `/help` to the bot in Telegram to list all commands, and `/status` to check Notion and classification.

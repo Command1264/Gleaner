@@ -12,7 +12,7 @@ export { InboxDO } from "./inbox-do.ts";
 export { VaultDO } from "./vault-do.ts";
 export { LaneDO } from "./lane-do.ts";
 
-/** 本機開發才有的設定（scripts/dev.ps1 以 --var 傳入；部署的 Worker 沒有）。 */
+/** 本機開發才有的設定（scripts/dev.ts 以 --var 傳入；部署的 Worker 沒有）。 */
 type WorkerEnv = Env & AcceptanceVars;
 
 const json = (body: unknown, status = 200): Response =>
@@ -26,7 +26,7 @@ const errorField = (error: unknown, field: string): unknown =>
   (error !== null && typeof error === "object" ? (error as Record<string, unknown>)[field] : undefined);
 
 /**
- * 部署腳本（scripts/deploy.ps1）部署或回退成功後呼叫：立刻比對版本、發部署通知（#124），不必等下一次排程。
+ * 部署腳本（scripts/deploy.ts）部署或回退成功後呼叫：立刻比對版本、發部署通知（#124），不必等下一次排程。
  * 用 Telegram webhook 的 secret 驗證（部署腳本從憑證檔讀，Agent 不經手）。比對本身冪等，重複呼叫不會重複通知。
  * 腳本帶上剛部署的版本 ID（X-Gleaner-Expected-Version）：回應的若是還沒換掉的舊版本，回 409 不比對，
  * 腳本再試（#137：舊版本先回應會被誤判成「版本沒變」，甚至「已回退」）。回應附 announce 的結果。
