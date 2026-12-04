@@ -14,6 +14,13 @@ export const AUDIT_CANDIDATES = 20;
 export const AUDIT_PROPOSAL_SECONDS = 7 * 86_400;
 /** 稽核建議文字裡的套用說明（有這句才附「全部套用」「不套用」按鈕）。 */
 export const AUDIT_APPLY_HINT = "按下面的「全部套用」";
+/**
+ * 稽核與套用要等 Claude 或 Notion（幾秒到一分鐘）：指令一送出就先回這句，完成後改同一則訊息（2026-12-04 使用者要求：
+ * 使用者送出的每個指令都要立刻有回覆）。按「下一批」「全部套用」時也先把那則改成這句、拿掉按鈕。
+ */
+export const AUDIT_RUNNING_TEXT = "正在檢查標籤與分類：用卡片向量找候選，再請 Claude 判斷，大約要 1 分鐘；完成後會更新這則訊息。";
+export const AUDIT_APPLYING_TEXT = "正在套用稽核建議到 Notion，寫入後讀回確認；完成後會更新這則訊息。";
+export const AUDIT_WORKING_TEXTS: readonly string[] = [AUDIT_RUNNING_TEXT, AUDIT_APPLYING_TEXT];
 /** 還有沒判斷的卡片時的說明（有這句才附「下一批」按鈕，#30）。 */
 export const AUDIT_NEXT_HINT = "按「下一批」";
 /** 稽核用的模型：判斷標籤是否合適，Sonnet 就夠（2026-12-04 使用者同意）。 */
