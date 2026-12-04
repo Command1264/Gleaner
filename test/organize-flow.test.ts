@@ -231,8 +231,8 @@ describe("自動整理：新卡片", () => {
     await t.drain();
     const [[id, { card }]] = [...t.cards.cards.entries()];
     expect(card).toMatchObject({ title: "好用的 MCP server", category: "自動化與MCP", adoption: "試用", tags: ["MCP"],
-      sources: [{ key: expect.any(String), url: "https://example.com/tool", author: "Alice", note: "推薦這個", sharedAt: "2027-01-15" }],
-      created: "2027-01-15", linkStatus: "正常" });
+      sources: [{ key: expect.any(String), url: "https://example.com/tool", author: "Alice", note: "推薦這個", sharedAt: "2027-01-15T16:00:00+08:00" }],
+      created: "2027-01-15T16:00:00+08:00", linkStatus: "正常" });
     expect(t.writer.calls[0].page).toContain("網頁正文（節錄，自動擷取）：正文");
     expect(t.writer.calls[0].page).not.toContain("既有卡片");
     expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
@@ -433,8 +433,8 @@ describe("自動整理：同一個來源再分享", () => {
     await t.drain();
     expect(t.writer.calls).toHaveLength(1);
     const [card] = [...t.cards.cards.values()];
-    expect(card.shares).toEqual([{ urls: expect.arrayContaining(["https://example.com/tool"]), line: "分享日期：2027-01-16" }]);
-    expect(card.updated).toBe("2027-01-16");
+    expect(card.shares).toEqual([{ urls: expect.arrayContaining(["https://example.com/tool"]), line: "分享時間：2027-01-16 16:00:00" }]);
+    expect(card.updated).toBe("2027-01-16T16:00:00+08:00");
     expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
     const rows = await t.sql("SELECT action, inbox_page_id, added_blocks FROM organized ORDER BY id");
     expect(rows).toEqual([
@@ -486,7 +486,7 @@ describe("自動整理：併入重試（審查 ⑧）", () => {
     await t.drain();
     const [card] = [...t.cards.cards.values()];
     expect(card.shares).toHaveLength(1);
-    expect(card.updated).toBe("2027-01-16");
+    expect(card.updated).toBe("2027-01-16T17:00:00+08:00");
     expect(await t.sql("SELECT action, added_blocks FROM organized ORDER BY id"))
       .toEqual([{ action: "new", added_blocks: "[]" }, { action: "merge", added_blocks: "[\"block-1\"]" }]);
   });

@@ -1,6 +1,7 @@
 // Notion 卡片頁 → Obsidian 卡片 Markdown（ADR 0004）。frontmatter 由 cards.ts 的 frontmatterLines 產生。
 import { CARD_DIR, LINK_STATUSES, MAINTAINED_NOTE, frontmatterLines } from "./cards.ts";
 import type { FrontmatterFields } from "./cards.ts";
+import { DEFAULT_TIME_ZONE, localTimeText } from "./time.ts";
 import { IMAGE_PLACEHOLDER } from "./notion-markdown.ts";
 import type { RichTextPart } from "./notion-markdown.ts";
 
@@ -56,15 +57,19 @@ const DATE = /^\d{4}-\d{2}-\d{2}/u;
 
 /**
  * Notion 卡片頁的欄位 → 匯出需要的值。分類或建議缺漏時回 null（不匯出不完整的卡片）。
+ * timeZone：部署設定的時區（GLEANER_TIMEZONE），日期時間依它轉成本地時間。
  * obsidianPath：整理工具寫進 Notion 的「Obsidian路徑」（不含 .md）；沒有就是 null，由匯出決定路徑。
  */
-export function cardFromProperties(pageId: string, props: CardPageProperties | null | undefined): ExportCard | null {
+export function cardFromProperties(pageId: string, props: CardPageProperties | null | undefined,
+  timeZone: string = DEFAULT_TIME_ZONE): ExportCard | null {
   const category = props?.分類?.select?.name;
   const adoption = props?.建議?.select?.name;
   if (!category || !adoption) return null;
   const date = (p: NotionProperty | undefined): string => {
     const start = p?.date?.start ?? "";
-    return DATE.test(start) ? start.slice(0, 10) : "";
+    if (!DATE.test(start)) return "";
+    // 有時間的值（Notion 可能換成 UTC）轉成設定時區的「YYYY-MM-DDTHH:mm:ss」，Obsidian 的 frontmatter 認得這種日期時間。
+    return start.length > 10 ? localTimeText(start, timeZone).replace(" ", "T") : start.slice(0, 10);
   };
   const path = plain(props?.Obsidian路徑).trim();
   const status = props?.連結狀態?.select?.name;

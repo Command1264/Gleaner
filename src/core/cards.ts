@@ -113,9 +113,10 @@ export function cardFileName(title: unknown): string {
 
 /**
  * 新卡片的 vault 相對路徑。taken：既有卡片路徑；同名（不分大小寫）時加建立日期，仍同名再加序號。
- * @param created YYYY-MM-DD
+ * @param created 建立日期或日期時間；檔名只用日期部分（時間的冒號不能當檔名）
  */
-export function cardPath(title: string, taken: Iterable<string>, created: string): string {
+export function cardPath(title: string, taken: Iterable<string>, createdAt: string): string {
+  const created = createdAt.slice(0, 10);
   const lower = new Set([...taken].map((p) => p.toLowerCase()));
   const base = cardFileName(title);
   const candidates = [base, `${base} ${created}`];
@@ -125,7 +126,11 @@ export function cardPath(title: string, taken: Iterable<string>, created: string
   return found;
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/u;
+// 日期，或含時差的日期時間（2026-12-04 起卡片的時間精確到秒，見 time.ts 的 localIso）。
+const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$/u;
+const hasTime = (value: string): boolean => value.includes("T");
+/** 日期時間字串本身的本地時間「YYYY-MM-DD HH:mm:ss」（localIso 已是設定時區的時間）；只有日期的照舊。 */
+const shareTime = (value: string): string => (hasTime(value) ? value.slice(0, 19).replace("T", " ") : value);
 
 /** 卡片資料不完整時回傳出問題的欄位名稱；空陣列代表可以寫入。 */
 export function validateCard(card: RawCard | null | undefined): string[] {
@@ -192,16 +197,18 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
 /** 一次分享的紀錄（來源底下的一行）；沒有備註也沒有日期時回空字串。 */
 function shareText(share: CardShare, text: (s: string) => string): string {
   const note = text(oneLine(share.note));
-  if (note) return `補充：${note}${share.sharedAt ? `（${share.sharedAt} 分享）` : ""}`;
-  return share.sharedAt ? `分享日期：${share.sharedAt}` : "";
+  const at = share.sharedAt ? shareTime(share.sharedAt) : "";
+  if (note) return `補充：${note}${at ? `（${at} 分享）` : ""}`;
+  if (!at) return "";
+  return hasTime(share.sharedAt!) ? `分享時間：${at}` : `分享日期：${at}`;
 }
 
 /** 併入時加在 Notion 卡片來源底下的一行（和 notionContent 的來源段落寫法相同）。 */
 export const shareLine = (share: CardShare): string => shareText(share, noAutoLink);
 
 export const linkLine = (card: Pick<Card, "linkStatus" | "updated" | "linkCheckedAt">): string | null => card.linkStatus === "失效"
-  ? `連結失效（${card.linkCheckedAt ?? card.updated}）`
-  : card.linkStatus === "未讀到" ? `這次沒讀到連結（${card.linkCheckedAt ?? card.updated}）` : null;
+  ? `連結失效（${(card.linkCheckedAt ?? card.updated).slice(0, 10)}）`
+  : card.linkStatus === "未讀到" ? `這次沒讀到連結（${(card.linkCheckedAt ?? card.updated).slice(0, 10)}）` : null;
 
 /** 卡片 frontmatter 需要的欄位。 */
 export interface FrontmatterFields {
@@ -251,9 +258,9 @@ export function notionProperties(card: Card, obsidianPath?: string | null): Reco
     來源網址: card.sources.map((s) => s.url).filter(Boolean).join("\n"),
     來源Key: card.sources.map((s) => s.key).join("\n"),
     "date:建立日期:start": card.created,
-    "date:建立日期:is_datetime": 0,
+    "date:建立日期:is_datetime": hasTime(card.created) ? 1 : 0,
     "date:更新日期:start": card.updated,
-    "date:更新日期:is_datetime": 0,
+    "date:更新日期:is_datetime": hasTime(card.updated) ? 1 : 0,
     // 不存 .md：Notion 會把「名稱.md」自動轉成 http://名稱.md 的連結（2026-11-30 測試卡片實測）。
     // 沒有路徑時不送（ADR 0004：路徑由 Worker 匯出時決定；更新卡片時不把既有值清空）。
     ...(path ? { Obsidian路徑: path } : {}),

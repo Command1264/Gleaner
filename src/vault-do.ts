@@ -19,6 +19,7 @@ import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
 import { backoff } from "./http.ts";
 import { log } from "./log.ts";
+import { timeZoneFromEnv } from "./core/time.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
 import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
@@ -169,6 +170,8 @@ export class VaultDO extends DurableObject<Env> {
   notion: NotionCards;
   fetcher: typeof fetch;
   fingerprintSource: string;
+  // 卡片的建立、更新時間依部署設定的時區寫進 frontmatter。
+  timeZone: string;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
   declare selfBreak: { at: number; until: number } | null | undefined;
@@ -190,6 +193,7 @@ export class VaultDO extends DurableObject<Env> {
     this.bucket = env.VAULT_BUCKET ?? null;
     this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID);
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
+    this.timeZone = timeZoneFromEnv(env);
     // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
     this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY ?? ""}`;
   }
@@ -702,7 +706,7 @@ export class VaultDO extends DurableObject<Env> {
       attempts, this.clock() + backoff(attempts, { base: 30, max: MAX_BACKOFF_SECONDS }), pageId);
     const page = await this.notion.page(pageId);
     if (!page) { this.sql.exec("UPDATE vault_cards SET state = 'delete' WHERE page_id = ?", pageId); return; }
-    const card = cardFromProperties(pageId, page.properties);
+    const card = cardFromProperties(pageId, page.properties, this.timeZone);
     if (!card) {
       // 欄位不完整（例如還沒選分類）：先不匯出，等下次編輯後的掃描。
       this.sql.exec("UPDATE vault_cards SET state = 'incomplete', attempts = 0, edited = ? WHERE page_id = ?",
