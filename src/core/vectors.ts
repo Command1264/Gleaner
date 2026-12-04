@@ -1,0 +1,146 @@
+// 卡片向量（#14，2026-12-04 使用者同意）：VaultDO 用 Workers AI 的 bge-m3 把「標題＋摘要＋重點」轉成向量，
+// 存在自己的資料庫（不用 Vectorize：/audit 要讀全部向量，卡片數量少，自己算就好；見 ADR 0007）。
+// 這裡只放純函式：要轉成向量的文字、向量的儲存格式、用量估算與 /audit 的候選。
+
+/** 嵌入模型。輸出維度官方頁面沒寫，以實際回傳的長度為準。 */
+export const EMBED_MODEL = "@cf/baai/bge-m3";
+/** 一次呼叫最多幾段文字（模型的 text 陣列上限是 100，2026-12-04 查證）。 */
+export const EMBED_BATCH = 20;
+/** 每張卡片送去轉向量的文字上限（字元）：摘要與重點通常不到 1,000 字。 */
+export const EMBED_TEXT_MAX = 4000;
+/** bge-m3 每百萬輸入 token 的 Neurons（Workers AI 定價頁，2026-12-04 查證）。 */
+const NEURONS_PER_MILLION_TOKENS = 1075;
+
+/**
+ * 要轉成向量的文字：標題、摘要（第一個標題之前的段落）與「重點」的每一點。
+ * 不含來源、逐字稿與圖片：逐字稿太長、雜訊多（2026-12-04 使用者同意）。
+ */
+export function embedText(title: string, body: string): string {
+  const sections = body.split(/\n(?=## )/u);
+  const summary = sections[0].split("\n").map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("!") && !l.startsWith("## ")).join("\n");
+  const points = (sections.find((s) => s.startsWith("## 重點")) ?? "").split("\n")
+    .map((l) => l.trim()).filter((l) => l.startsWith("- ")).map((l) => l.slice(2).trim());
+  return [title.trim(), summary, ...points].filter(Boolean).join("\n").slice(0, EMBED_TEXT_MAX);
+}
+
+/** 估算這批文字用掉的 Neurons：中文一個字約一個 token，以字元數當 token 數（偏高、偏安全）。 */
+export function embedNeurons(texts: readonly string[]): number {
+  return texts.reduce((n, t) => n + t.length, 0) * NEURONS_PER_MILLION_TOKENS / 1e6;
+}
+
+/** 向量存成 Float32 的位元組（SQLite BLOB）。 */
+export function encodeVector(values: ArrayLike<number>): Uint8Array {
+  return new Uint8Array(Float32Array.from(values).buffer);
+}
+
+/** SQLite 讀回的 BLOB（ArrayBuffer 或 Uint8Array）轉回向量。 */
+export function decodeVector(blob: ArrayBuffer | Uint8Array): Float32Array {
+  const bytes = blob instanceof Uint8Array ? blob : new Uint8Array(blob);
+  return new Float32Array(bytes.slice().buffer);
+}
+
+/** 正規化成長度 1（之後用內積當餘弦相似度）；零向量維持零。 */
+export function normalize(values: ArrayLike<number>): Float32Array {
+  const v = Float32Array.from(values);
+  let norm = 0;
+  for (const x of v) norm += x * x;
+  norm = Math.sqrt(norm);
+  if (norm > 0) for (let i = 0; i < v.length; i++) v[i] /= norm;
+  return v;
+}
+
+function dot(a: Float32Array, b: Float32Array): number {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s;
+}
+
+/** 稽核用的一張卡片：vector 已正規化。text 是轉向量的文字（給模型判斷用）。 */
+export interface AuditCard {
+  id: string;
+  title: string;
+  category: string;
+  tags: string[];
+  text: string;
+  vector: Float32Array;
+}
+
+/** /audit 的候選：內容離自己的標籤或分類較遠，離別的標籤或分類較近。 */
+export interface AuditCandidate {
+  id: string;
+  title: string;
+  category: string;
+  tags: string[];
+  text: string;
+  /** 比自己的標籤更近的其他標籤、分類（近的在前，各最多 3 個）。 */
+  suggestTags: string[];
+  suggestCategories: string[];
+  /** 差距：最近的其他標籤或分類，比自己最遠的標籤或分類近多少（越大越可疑）。 */
+  score: number;
+}
+
+/** 至少幾張卡片的標籤或分類才拿來比較（太少時中心不穩）。 */
+export const AUDIT_MIN_GROUP = 3;
+
+/** 一個標籤或分類：所屬卡片向量的總和與它的長度平方（算相似度只要內積，不必每次正規化）。 */
+interface Group { sum: Float32Array; count: number; norm2: number }
+
+function groups(cards: readonly AuditCard[], keys: (c: AuditCard) => string[], dims: number): Map<string, Group> {
+  const map = new Map<string, Group>();
+  for (const c of cards) {
+    for (const key of keys(c)) {
+      const g = map.get(key) ?? { sum: new Float32Array(dims), count: 0, norm2: 0 };
+      for (let i = 0; i < dims; i++) g.sum[i] += c.vector[i];
+      g.count += 1;
+      map.set(key, g);
+    }
+  }
+  for (const [key, g] of map) {
+    if (g.count < AUDIT_MIN_GROUP) map.delete(key);
+    else g.norm2 = dot(g.sum, g.sum);
+  }
+  return map;
+}
+
+/**
+ * 卡片和一組中心的餘弦相似度；卡片屬於這組時先扣掉自己（不然自己會把中心拉近）。
+ * 卡片向量已正規化：cos(v, S) = v·S ／ |S|；扣掉自己是 (v·S − 1) ／ √(|S|² − 2 v·S + 1)。
+ */
+function similarity(card: AuditCard, g: Group, own: boolean): number {
+  const d = dot(card.vector, g.sum);
+  const self = own ? dot(card.vector, card.vector) : 0;
+  const norm2 = own ? g.norm2 - 2 * d + self : g.norm2;
+  return norm2 > 1e-12 ? (d - self) / Math.sqrt(norm2) : 0;
+}
+
+/** 和自己的組比，其他組近多少；回傳差距與比較近的其他組（近的在前）。 */
+function compare(card: AuditCard, own: string[], all: Map<string, Group>): { gap: number; closer: string[] } {
+  const owned = own.filter((k) => all.has(k));
+  if (!owned.length) return { gap: 0, closer: [] };
+  const worst = Math.min(...owned.map((k) => similarity(card, all.get(k)!, true)));
+  const others = [...all].filter(([k]) => !own.includes(k)).map(([k, g]) => [k, similarity(card, g, false)] as const)
+    .filter(([, s]) => s > worst).sort((a, b) => b[1] - a[1]);
+  return { gap: others.length ? others[0][1] - worst : 0, closer: others.slice(0, 3).map(([k]) => k) };
+}
+
+/**
+ * 找出標籤或分類可能標錯的卡片：每個標籤、分類取所屬卡片向量的中心，卡片離自己的標籤（或分類）比離另一個標籤（或分類）遠，
+ * 就列為候選。依差距由大到小，最多 limit 張。向量只是相似度，候選要交給模型或使用者判斷（#14）。
+ */
+export function auditCandidates(cards: readonly AuditCard[], { limit = 20 }: { limit?: number } = {}): AuditCandidate[] {
+  const dims = cards[0]?.vector.length ?? 0;
+  const usable = cards.filter((c) => c.vector.length === dims && dims > 0);
+  const tags = groups(usable, (c) => c.tags, dims);
+  const categories = groups(usable, (c) => [c.category], dims);
+  const out: AuditCandidate[] = [];
+  for (const c of usable) {
+    const t = compare(c, c.tags, tags);
+    const k = compare(c, [c.category], categories);
+    const score = Math.max(t.gap, k.gap);
+    if (score <= 0) continue;
+    out.push({ id: c.id, title: c.title, category: c.category, tags: c.tags, text: c.text,
+      suggestTags: t.closer, suggestCategories: k.closer, score });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, limit);
+}

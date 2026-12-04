@@ -3,8 +3,9 @@ import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
 import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
-import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, backfillConfirmButton,
+import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, auditButtons, backfillConfirmButton,
   exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
+import { AUDIT_APPLY_HINT } from "../core/audit.ts";
 import { formatLocal, type TimeContext } from "../core/time.ts";
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
@@ -113,6 +114,9 @@ export class Replies {
     try {
       await this.prepareStatus();
       await this.prepareExport();
+      await this.flushReplies({ commandsOnly: true });
+      // /audit 要等 Claude 判斷（幾十秒），排在其他指令的回覆送出之後。
+      await this.prepareAudit();
       await this.flushReplies({ commandsOnly: true });
     } catch (error) {
       log("WARN", "reply_now_failed", { status: statusOf(error) });
@@ -227,6 +231,8 @@ export class Replies {
     if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number);
     if (kind === "export") return text.includes(EXPORT_CONFIRM_HINT) ? [exportConfirmButton(number)] : [];
     if (kind === "backfill") return text === BACKFILL_CONFIRM_TEXT ? [backfillConfirmButton(number)] : [];
+    // /audit 的稽核建議（#14）：還是目前有效的那份時才附「全部套用」「不套用」。
+    if (kind === "audit") return text.includes(AUDIT_APPLY_HINT) && host.audit.isCurrent(messageId) ? auditButtons(number) : [];
     if (!["links", "no_url", "media"].includes(kind)) return [];
     const reply = this.batchReply(messageId);
     return reply.text === text ? reply.buttons : [];
@@ -255,6 +261,12 @@ export class Replies {
       if (press.action !== "now" && usageQuery(raw).kind === "now") return "這個按鈕已經不能用了。";
       reset(raw);
       return "";
+    }
+    if (press.kind === "audit") {
+      // 只對目前有效的那份稽核建議有效：已套用、取消、過期或有更新的一份時，舊訊息的按鈕不能用。
+      if (!host.audit.isCurrent(id)) return "這份稽核建議已經套用、取消或過期了；要重新檢查請傳 /audit。";
+      reset(press.action === "apply-all" ? "/audit apply all" : "/audit cancel");
+      return press.action === "apply-all" ? "開始套用。" : "";
     }
     if (press.kind === "export") {
       if (press.action !== "confirm-delete" || !row.text.includes(EXPORT_CONFIRM_HINT)) {
@@ -361,11 +373,17 @@ export class Replies {
         resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
         ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),
         cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
-        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}) } : null };
+        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
+        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };
     // 第一頁是摘要，明細放在回覆下方的按鈕（#116）。
     if (query.kind === "cloudflare") return usageCloudflareText(input);
     if (query.kind === "claude") return usageClaudeText(input);
     return usageSummaryText(input);
+  }
+
+  /** 還沒決定文字的 /audit 回覆（#14）：稽核、套用或取消。 */
+  async prepareAudit(): Promise<void> {
+    await this.exclusive("audit", () => this.host.audit.fill());
   }
 
   /** 還沒決定文字的 /export 回覆：請 VaultDO 立即匯出一次，再填入回覆。 */

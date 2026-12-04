@@ -102,6 +102,10 @@
 ### B6. Workers AI 與 R2
 - Workers AI：每日 10,000 Neurons 免費，Workers Free 可用；超額需 Paid（$0.011／1,000 Neurons）。
   來源：https://developers.cloudflare.com/workers-ai/platform/pricing/
+- 嵌入模型 `@cf/baai/bge-m3`（卡片向量，#14，2026-12-04 查證）：輸入 `{ text: string[] }`，一次最多 100 段；
+  輸出 `{ shape, data: number[][] }`。模型頁沒寫輸出維度（BAAI 的模型說明是 1024），程式以實際回傳的長度為準。
+  定價 1,075 Neurons／百萬輸入 token；Gleaner 把字元數當 token 數估算（中文偏高、偏安全）。
+  來源：https://developers.cloudflare.com/workers-ai/models/bge-m3/ 、https://developers.cloudflare.com/workers-ai/platform/pricing/
 - R2 Free（Standard 儲存）：10 GB-month；Class A 100 萬／月；Class B 1,000 萬／月；egress 免費。
   來源：https://developers.cloudflare.com/r2/pricing/
 

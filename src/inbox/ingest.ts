@@ -19,7 +19,7 @@ export const UPDATE_RETENTION_SECONDS = 30 * 86400;
 export const DATA_RETENTION_SECONDS = 30 * 86400;
 const PRUNE_INTERVAL_SECONDS = 86400;
 // 指令與編輯提醒：收到就立刻回覆，不等背景工作（分類、補讀）那一輪做完。
-export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "export", "backfill", "block"]);
+export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "export", "backfill", "block", "audit"]);
 // 網址分享、媒體分享與沒有網址的訊息併入批次，一批只有一則回覆。
 const BATCHED_KINDS = ["links", "no_url", "media"];
 

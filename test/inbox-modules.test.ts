@@ -107,8 +107,8 @@ describe("governor：本月花費只讀不寫，換月由 rolloverMonth 歸零",
     expect(governor.alertBudget()).toBe(0);
     expect(Object.fromEntries(meta)).toEqual({ spend_month: "202611", spend_usd: "42", alert_budget: "80" });
     governor.rolloverMonth();
-    expect(Object.fromEntries(meta)).toEqual({ spend_month: "202612@1", spend_usd: "0", organize_spend_usd: "0", alert_budget: "0",
-      cache_calls: "0", cache_hits: "0", cache_read_tokens: "0" });
+    expect(Object.fromEntries(meta)).toEqual({ spend_month: "202612@1", spend_usd: "0", organize_spend_usd: "0", audit_spend_usd: "0",
+      alert_budget: "0", cache_calls: "0", cache_hits: "0", cache_read_tokens: "0" });
     governor.addSpend(1.5);
     expect(governor.monthSpend()).toBe(1.5);
   });

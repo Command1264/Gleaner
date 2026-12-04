@@ -158,7 +158,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **讀不到舊頁**：收件匣頁面讀取回 404 時，API 分不出「已永久刪除」與「移到 Integration 沒有權限的地方」。
   照舊開新頁，但提示改成「已讀不到：可能已永久刪除，或移到沒有權限的地方」；放進垃圾桶（`in_trash`）的提示不變。
   `sources.prior_page_removed`：0 沒有舊頁、1 在垃圾桶、2 讀不到。
-- **指令**：`/status`、`/usage`、`/block`、`/export`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
+- **指令**：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
   `BOT_COMMANDS` 為準，各指令的行為見本節後面各段）；從指令選單點選帶 Bot 名稱（`/status@Bot`）也接受。
   `/help` 列出所有指令；BotFather 的指令清單見 runbook D 段，與程式的 `BOT_COMMANDS` 一起維護。
 
@@ -195,7 +195,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **指令＋按鈕**（#117，2026-12-03 使用者決定）：Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出、帶不了參數
   （查證文件 A5），所以需要參數的動作做成回覆下方的按鈕，打字的寫法照常可用。參數以英文為主、大小寫不拘，中文保留為別名
   （`/usage history`／「歷史」、`/export confirm-delete`／「確認刪除」、`/backfill confirm`／「確認」；分享時的標題行
-  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/block`、`/export`、`/retry`、`/backfill`、`/help`
+  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/retry`、`/backfill`、`/help`
   （`BOT_COMMANDS`，BotFather 由使用者設定）。
   - 按鈕的 callback_data 是「指令:動作:使用者那則指令訊息的 message_id」（`src/core/command-buttons.ts`，64 bytes 以內）。
     按下時 `Replies.pressCommand` 把那則指令的 `messages.raw_text` 改成按鈕對應的打字寫法、回覆清空，再立刻重算並編輯同一則訊息
@@ -710,6 +710,16 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     寫入到 10 萬次（Class A 免費額度的 10%，其餘留給 Remotely Save）或儲存到 8 GB（免費額度的 80%）就暫停匯出，請 InboxDO 用 Telegram 通知一次，
     `/usage` 顯示用量；刪除照常，下個月寫入次數歸零後自動恢復。電腦與手機的操作 Worker 看不到，只靠預留的額度。
     已知上限：掃描每 100 張卡片要一次 Notion 呼叫，約 4,000 張以上會超過一次執行的 subrequest 上限，到時再改成分段掃描。
+- **卡片向量與 /audit**（#14，2026-12-04 使用者同意，ADR 0007）：
+  - VaultDO 匯出完卡片後用 Workers AI `@cf/baai/bge-m3` 算向量（標題＋摘要＋重點），存在 `vault_vectors`；
+    文字沒變不重算，卡片刪除時一起刪；Neurons 先記進用量，Workers AI 熔斷時暫停，失敗 10 分鐘後再試。
+  - `/audit`：VaultDO 算每個標籤、每個分類（至少 3 張卡片）的向量中心，找出離自己的標籤或分類比離別的遠的卡片（最多 20 張），
+    Claude Sonnet（`AUDIT_MODEL`）讀內容判斷，只列要改的，最多 10 筆（稽核建議，存在 InboxDO meta `audit_proposal`，有效 7 天）。
+    預算用完、Claude 暫停或失敗時只列向量候選，不能套用。
+  - 套用：「全部套用」按鈕（只對目前那份稽核建議有效）或 `/audit apply 1 3`（別名「套用」）；「不套用」或 `/audit cancel` 取消。
+    每筆先讀 Notion 目前的分類與標籤，和稽核時不同就略過（不覆蓋使用者的修改）；寫入後讀回一致才算「已更新」。
+    套用前先記下用掉的編號，中斷時不會套兩次。Obsidian 由下一次匯出更新。
+  - 費用記在每月預算的「稽核」（`claude_audit_usd`），`/usage` 的 Claude 明細分開列；Cloudflare 明細列已算向量的張數與今天的 Neurons。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
   403、要求登入、逾時只記「這次沒讀到」。連結失效不刪卡片，也不刪內容。
 - **提案與刪除收件匣頁面**（2026-11-30 使用者決定，取代 2026-11-24 的兩段同意）：

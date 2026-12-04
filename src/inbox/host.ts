@@ -6,10 +6,13 @@ import type { Domains } from "./domains.ts";
 import type { ClassifyResult } from "../core/classify.ts";
 import type { VaultStatus } from "../core/status-text.ts";
 import type { ReadItem } from "../core/understand.ts";
-import type { R2Usage, UsageHistoryRow } from "../core/usage.ts";
+import type { R2Usage, UsageHistoryRow, VectorStats } from "../core/usage.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import type { Card } from "../core/cards.ts";
 import type { CardSummary } from "../core/organize.ts";
+import type { Labels } from "../core/audit.ts";
+import type { AuditCandidate } from "../core/vectors.ts";
+import type { Audit } from "./audit.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
 import type { PageFields } from "../notion.ts";
@@ -77,6 +80,12 @@ export interface CardsClient {
   summaries(): Promise<CardSummary[]>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;
   deleteBlock(id: string): Promise<void>;
+}
+
+/** /audit 改卡片標籤與分類（src/notion-cards.ts 的 NotionCards，#14）。labels：卡片不存在或在垃圾桶時為 null。 */
+export interface AuditCardsClient {
+  labels(id: string): Promise<Labels | null>;
+  setLabels(id: string, labels: Labels): Promise<void>;
 }
 
 /** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
@@ -168,7 +177,7 @@ export interface ExportResult {
 }
 
 /** /status 與 /usage 用的卡片匯出計數（VaultDO.stats）。 */
-export type VaultStats = VaultStatus & { usage?: R2Usage | null };
+export type VaultStats = VaultStatus & { usage?: R2Usage | null; vectors?: VectorStats | null };
 
 /** VaultDO 的 RPC（卡片匯出到 R2，ADR 0004）。 */
 export interface VaultClient {
@@ -178,6 +187,8 @@ export interface VaultClient {
   exportProgress(since: number): Promise<ExportProgress | null>;
   exportNow(options: { confirmDelete: boolean }): Promise<ExportResult>;
   stats(): Promise<VaultStats>;
+  /** /audit 的向量候選（#14）。 */
+  auditCandidates(limit: number): Promise<{ cards: number; done: number; candidates: AuditCandidate[] }>;
 }
 
 /** READY_SQL 的一列：到期、輪得到的事件，連同訊息與來源。 */
@@ -260,6 +271,9 @@ export interface InboxHost {
   /** 自動整理（GLEANER_AUTO_ORGANIZE=1 才有）：寫卡片的模型與卡片資料庫。 */
   cardWriter: CardWriterClient | null;
   cards: CardsClient | null;
+  /** /audit（#14）：判斷標籤的模型（Claude Sonnet）與改卡片標籤的 client。 */
+  auditor: CardWriterClient | null;
+  auditCards: AuditCardsClient | null;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
   /** 這個 InboxDO 的 ID（字串），通道回呼時用。 */
@@ -279,6 +293,7 @@ export interface InboxHost {
   readonly lanes: Lanes;
   readonly domains: Domains;
   readonly services: Services;
+  readonly audit: Audit;
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
   exa: ((url: string) => Promise<ExaOutcome>) | null;
 }

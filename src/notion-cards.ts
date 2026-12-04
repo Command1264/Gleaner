@@ -6,6 +6,7 @@ import { cardApiProperties, cardBlocks, inlineRich } from "./core/card-blocks.ts
 import type { CardImages } from "./core/card-blocks.ts";
 import type { Card } from "./core/cards.ts";
 import type { CardSummary } from "./core/organize.ts";
+import type { Labels } from "./core/audit.ts";
 import { cardFromProperties } from "./core/vault-card.ts";
 import type { CardPageProperties } from "./core/vault-card.ts";
 import type { MarkdownBlock } from "./core/notion-markdown.ts";
@@ -245,6 +246,21 @@ export class NotionCards extends Notion {
   /** 更新卡片的「更新日期」（YYYY-MM-DD）。 */
   async touchCard(cardId: string, date: string): Promise<void> {
     await this.call(`pages/${cardId}`, "PATCH", { properties: { 更新日期: { date: { start: date } } } });
+  }
+
+  /** /audit（#14）：卡片目前的分類與標籤；卡片不存在或在垃圾桶時為 null。 */
+  async labels(id: string): Promise<Labels | null> {
+    const page = await this.page(id);
+    if (!page) return null;
+    const props = page.properties;
+    return { category: props?.分類?.select?.name ?? "",
+      tags: (props?.標籤?.multi_select ?? []).map((o) => o.name).filter((name): name is string => Boolean(name)) };
+  }
+
+  /** /audit 套用（#14）：只改分類與標籤（呼叫端再用 labels 讀回確認）。 */
+  async setLabels(id: string, labels: Labels): Promise<void> {
+    await this.call(`pages/${id}`, "PATCH", { properties: { 分類: { select: { name: labels.category } },
+      標籤: { multi_select: labels.tags.map((name) => ({ name })) } } });
   }
 
   /** 單一圖片區塊目前的下載網址（Notion 的檔案網址約 1 小時過期，每次匯出前重新讀）。區塊已刪除時回 null。 */
