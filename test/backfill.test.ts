@@ -661,6 +661,18 @@ describe("進度條文字", () => {
     expect(progressBar(0, 0)).toBe("██████████ 0/0（100%）");
     expect(backfillProgressText({ listing: false, total: 4, remaining: 3, written: 1, skipped: 0, blocked: 0 }))
       .toBe("補讀中：一頁一頁重新讀取並分類\n███░░░░░░░ 1/4（25%）\n已補 1・略過 0・失敗 0\n完成前會持續更新這則訊息。");
+    // 上次 /export 回報之後的變動固定列三行，沒有的寫「無」（2026-12-04）。
+    expect(exportProgressText({ scanned: true, done: 25, pendingCards: 0, summary: { added: 0, modified: 88, deleted: 0 } }))
+      .toBe("匯出完成\n██████████ 25/25（100%）\n上次 /export 回報之後 Obsidian 的變動：\n新增：無\n修改：88 張\n刪除：無\n"
+        + "Obsidian 開著時 Remotely Save 會同步下來。");
+    // 這次沒東西要匯出、但定時匯出先做掉了變動：不說「都已經是最新的、沒有需要更新的檔案」。
+    expect(exportProgressText({ scanned: true, done: 0, pendingCards: 0, summary: { added: 1, modified: 0, deleted: 2 } }))
+      .toBe("匯出完成：這段時間的變動已由定時匯出同步好。\n上次 /export 回報之後 Obsidian 的變動：\n新增：1 張\n修改：無\n刪除：2 張\n"
+        + "Obsidian 開著時 Remotely Save 會同步下來。");
+    expect(exportProgressText({ scanned: true, done: 0, pendingCards: 0, summary: { added: 0, modified: 0, deleted: 0 } }))
+      .toContain("卡片都已經是最新的");
+    expect(exportProgressText({ scanned: true, done: 0, pendingCards: 0, summary: { added: 0, modified: 0, deleted: 0 } }))
+      .toContain("新增：無\n修改：無\n刪除：無");
     expect(exportProgressText({ scanned: true, done: 0, pendingCards: 0 })).toContain("卡片都已經是最新的");
     expect(exportProgressText({ scanned: true, done: 0, pendingCards: 0 })).not.toContain("0/0");
     // 有失敗的卡片時不說「都已經是最新的」（#93）。

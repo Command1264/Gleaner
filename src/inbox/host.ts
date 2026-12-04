@@ -151,6 +151,8 @@ export interface ExportProgress {
   lastExport?: { at: number; cards: number; images: number } | null;
   /** 匯出暫時不會前進：用量熔斷（usage）或一直失敗在退避重試（failing）（#93）。 */
   stalled?: "usage" | "failing" | null;
+  /** 上次 /export 回報之後 Obsidian 新增、修改、刪除的卡片數（2026-12-04）。 */
+  summary?: { added: number; modified: number; deleted: number } | null;
 }
 
 /** /export 立即匯出的結果（VaultDO.exportNow）。 */
