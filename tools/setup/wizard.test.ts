@@ -1,0 +1,175 @@
+// tools/setup/wizard.ts 的測試：設定精靈（#51）的問答流程。答案預先排好，fetch、檔案與執行的腳本都是假的。
+// 執行：npm run test:tools
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { runWizard, setEnvValue, type WizardDeps, type WizardIO } from "./wizard.ts";
+import { CARD_FIELDS, CLASSIFY_FIELDS, INBOX_FIELDS } from "../../src/core/notion-schema.ts";
+import { readEnvValues } from "../deploy/cli.ts";
+import { parseJsonc } from "../deploy/config.ts";
+
+const INBOX = "11111111-2222-3333-4444-555555555555";
+const CARDS = "66666666-7777-8888-9999-000000000000";
+const TOKEN = "123456:telegram-secret-token";
+const NOTION = "ntn_notion_secret";
+const ANTHROPIC = "sk-ant-secret";
+const YOUTUBE = "yt-secret";
+const SECRETS = [TOKEN, NOTION, ANTHROPIC, YOUTUBE, "generated-webhook-secret"];
+const props = (fields: Record<string, string>) => Object.fromEntries(Object.entries(fields).map(([k, type]) => [k, { type }]));
+const TEMPLATE = "# 只列變數名稱\nTELEGRAM_BOT_TOKEN=\nTELEGRAM_ALLOWED_USER_ID=\nTELEGRAM_WEBHOOK_SECRET=\nANTHROPIC_API_KEY=\n" +
+  "YOUTUBE_API_KEY=\nEXA_API_KEY=\nNOTION_TOKEN=\nNOTION_DATA_SOURCE_ID=\n";
+
+function setup({ answers = [] as string[], secrets = [] as string[], files = {} as Record<string, string>,
+  routes = {} as Record<string, [number, unknown]> } = {}) {
+  const said: string[] = [];
+  const asked: string[] = [];
+  const runs: Array<{ step: string; args: string[] }> = [];
+  const store = new Map(Object.entries(files));
+  const io: WizardIO = {
+    async ask(question, fallback = "") {
+      asked.push(question);
+      if (!answers.length) throw new Error(`沒有準備的答案：${question}`);
+      return answers.shift()!.trim() || fallback;
+    },
+    async secret(question) {
+      asked.push(question);
+      if (!secrets.length) throw new Error(`沒有準備的憑證：${question}`);
+      return secrets.shift()!;
+    },
+    say(text) { said.push(text); },
+  };
+  const allRoutes: Record<string, [number, unknown]> = {
+    [`https://api.telegram.org/bot${TOKEN}/getMe`]: [200, { ok: true, result: { username: "GleanerBot" } }],
+    "https://api.telegram.org/": [401, { ok: false }],
+    "https://api.anthropic.com/v1/models": [200, { data: [] }],
+    [`https://api.notion.com/v1/data_sources/${INBOX}`]: [200, { properties: props({ ...INBOX_FIELDS, ...CLASSIFY_FIELDS }) }],
+    [`https://api.notion.com/v1/data_sources/${CARDS}`]: [200, { properties: props(CARD_FIELDS) }],
+    ...routes,
+  };
+  const fetcher = (async (input: string | URL | Request) => {
+    const url = String(input);
+    const hit = Object.entries(routes).find(([p]) => url.startsWith(p)) ?? Object.entries(allRoutes).find(([p]) => url.startsWith(p));
+    if (!hit) throw new TypeError("fetch failed");
+    return new Response(JSON.stringify(hit[1][1]), { status: hit[1][0] });
+  }) as typeof fetch;
+  const deps: WizardDeps = {
+    fetch: fetcher, locale: "zh-TW",
+    secretsFile: "/p/secrets/gleaner.env", configFile: "/p/repo/gleaner.config.json",
+    envTemplate: TEMPLATE, configComment: "複製成 gleaner.config.json",
+    readText: (path) => store.get(path) ?? null,
+    writeText: (path, text) => { store.set(path, text); },
+    randomSecret: () => "generated-webhook-secret",
+    run: async (step, args = []) => { runs.push({ step, args }); return 0; },
+  };
+  return { io, deps, said, asked, runs, store, answers, secrets };
+}
+const envOf = (t: ReturnType<typeof setup>) => readEnvValues(t.store.get("/p/secrets/gleaner.env") ?? "",
+  ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_WEBHOOK_SECRET", "NOTION_TOKEN", "ANTHROPIC_API_KEY",
+    "YOUTUBE_API_KEY", "EXA_API_KEY"]);
+const configOf = (t: ReturnType<typeof setup>) => parseJsonc(t.store.get("/p/repo/gleaner.config.json") ?? "{}") as Record<string, unknown>;
+
+test("第一次安裝：問完寫入憑證檔與設定檔，驗證過的值才寫入；畫面上不出現任何憑證", async () => {
+  const t = setup({
+    // 語言、使用者 ID、自動分類、自動整理、Obsidian、收件匣、卡片資料庫、換月日、預算、時區、同時處理數、要部署、要先登入、Worker 網址
+    answers: ["2", "987654321", "y", "y", "n", INBOX, CARDS, "20", "50", "Asia/Taipei", "3", "y", "y",
+      "https://gleaner.me.workers.dev/"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.deepEqual(envOf(t), { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: "987654321",
+    TELEGRAM_WEBHOOK_SECRET: "generated-webhook-secret", NOTION_TOKEN: NOTION, ANTHROPIC_API_KEY: ANTHROPIC,
+    YOUTUBE_API_KEY: YOUTUBE, EXA_API_KEY: "" });
+  const config = configOf(t);
+  assert.equal(config.notionDataSource, INBOX);
+  assert.equal(config.cardsDataSource, CARDS);
+  assert.equal(config.classify, true);
+  assert.equal(config.autoOrganize, true);
+  assert.equal(config.obsidianSync, false);
+  assert.equal(config.budgetResetDay, 20);
+  assert.equal(config.monthlyBudgetUsd, 50);
+  assert.equal(config.workerUrl, "https://gleaner.me.workers.dev");
+  assert.deepEqual(t.runs, [{ step: "login", args: [] }, { step: "deploy", args: [] },
+    { step: "webhook", args: ["--set", "--url", "https://gleaner.me.workers.dev/telegram/webhook"] }]);
+  const screen = [...t.said, ...t.asked].join("\n");
+  for (const secret of SECRETS) assert.ok(!screen.includes(secret), "畫面上出現了憑證");
+  assert.ok(screen.includes("@GleanerBot"));
+});
+
+test("重跑：直接按 Enter 保留原本的值（憑證不重問內容，只說已設定）；不部署時列出之後的指令", async () => {
+  const env = TEMPLATE.replace("TELEGRAM_BOT_TOKEN=", `TELEGRAM_BOT_TOKEN=${TOKEN}`)
+    .replace("TELEGRAM_ALLOWED_USER_ID=", "TELEGRAM_ALLOWED_USER_ID=42")
+    .replace("TELEGRAM_WEBHOOK_SECRET=", "TELEGRAM_WEBHOOK_SECRET=keep_me")
+    .replace("NOTION_TOKEN=", `NOTION_TOKEN=${NOTION}`).replace("ANTHROPIC_API_KEY=", `ANTHROPIC_API_KEY=${ANTHROPIC}`)
+    .replace("YOUTUBE_API_KEY=", `YOUTUBE_API_KEY=${YOUTUBE}`);
+  const config = JSON.stringify({ "// 說明": "舊的說明", notionDataSource: INBOX, classify: true, autoOrganize: false,
+    obsidianSync: false, budgetResetDay: 20, timezone: "Asia/Taipei", secretsFile: "../secrets/gleaner.env" });
+  const t = setup({
+    answers: ["1", "", "", "", "", "", "", "", "", "", "n"],
+    secrets: ["", "", "", "", ""],
+    files: { "/p/secrets/gleaner.env": env, "/p/repo/gleaner.config.json": config },
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(envOf(t).TELEGRAM_WEBHOOK_SECRET, "keep_me");
+  assert.equal(envOf(t).TELEGRAM_BOT_TOKEN, TOKEN);
+  assert.equal(envOf(t).TELEGRAM_ALLOWED_USER_ID, "42");
+  const c = configOf(t);
+  assert.equal(c["// 說明"], "舊的說明");
+  assert.equal(c.budgetResetDay, 20);
+  assert.equal(c.secretsFile, "../secrets/gleaner.env");
+  assert.deepEqual(t.runs, []);
+  assert.ok(t.said.join("\n").includes("npm run deploy"));
+});
+
+test("貼上資料庫網址：查出 data source 存它；缺欄位時列出，可以先略過", async () => {
+  const db = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const t = setup({
+    answers: ["2", "1", "y", "n", "n", `https://www.notion.so/me/Inbox-${db.replaceAll("-", "")}?v=1`, "s",
+      "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+    routes: {
+      [`https://api.notion.com/v1/data_sources/${db}`]: [404, {}],
+      [`https://api.notion.com/v1/databases/${db}`]: [200, { data_sources: [{ id: INBOX }] }],
+      [`https://api.notion.com/v1/data_sources/${INBOX}`]: [200, { properties: props(INBOX_FIELDS) }],
+    },
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  const screen = t.said.join("\n");
+  assert.ok(screen.includes("分類時間"));
+  assert.ok(screen.includes("date"));
+});
+
+test("Telegram token 錯誤時說明並重問；使用者 ID 不是數字時重問", async () => {
+  const t = setup({
+    answers: ["2", "abc", "77", "n", "n", "n", INBOX, "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: ["999:wrong", TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(envOf(t).TELEGRAM_BOT_TOKEN, TOKEN);
+  assert.equal(envOf(t).TELEGRAM_ALLOWED_USER_ID, "77");
+  assert.ok(t.said.some((s) => s.includes("token")));
+});
+
+test("設定值不合法（換月日超過 28、時區打錯）時說明並重問", async () => {
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", INBOX, "31", "5", "100", "Asia/Taipe", "Asia/Tokyo", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(configOf(t).budgetResetDay, 5);
+  assert.equal(configOf(t).timezone, "Asia/Tokyo");
+});
+
+test("部署失敗時不設定 webhook，回傳部署的結束碼", async () => {
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", INBOX, "1", "100", "Asia/Taipei", "3", "y", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  t.deps.run = async (step) => { t.runs.push({ step, args: [] }); return step === "deploy" ? 2 : 0; };
+  assert.equal(await runWizard(t.io, t.deps), 2);
+  assert.deepEqual(t.runs.map((r) => r.step), ["deploy"]);
+});
+
+test("setEnvValue：原地換值、保留註解、順序與換行；重複的行只留一行；沒有就加在最後", () => {
+  assert.equal(setEnvValue("# 註解\r\nA=1\r\nB=2\r\nA=3\r\n", "A", "x"), "# 註解\r\nA=x\r\nB=2\r\n");
+  assert.equal(setEnvValue("A=1\n", "C", "y"), "A=1\nC=y\n");
+});

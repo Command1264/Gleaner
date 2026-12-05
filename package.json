@@ -10,9 +10,10 @@
   },
   "scripts": {
     "test": "vitest run",
-    "test:tools": "node --test tools/organize/cli.test.ts tools/deploy/config.test.ts tools/deploy/cli.test.ts",
+    "test:tools": "node --test tools/organize/cli.test.ts tools/deploy/config.test.ts tools/deploy/cli.test.ts tools/setup/schema.test.ts tools/setup/checks.test.ts tools/setup/wizard.test.ts",
     "dev": "node scripts/dev.ts",
     "deploy": "node scripts/deploy.ts",
+    "setup": "node scripts/setup.ts",
     "typecheck": "tsc --noEmit -p .",
     "types": "wrangler types --strict-vars=false",
     "check": "npm run typecheck && npm test && npm run test:tools"
