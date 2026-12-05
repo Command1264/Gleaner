@@ -704,7 +704,8 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
 - Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：
   只用 Gleaner 自己的 User-Agent，不冒用其他服務的身分；影片只從 Meta 的影片主機（`fbcdn.net`、`cdninstagram.com`）下載。實測見 G12。
 - Exa 的 `/contents`（`https://api.exa.ai/contents`，2026-12-03 使用者同意，#140）：只在網站明確拒絕 Gleaner（401、403、451、
-  Cloudflare 驗證頁）或網域在黑名單上時，改向 Exa 拿這一頁的標題與內文。Exa 是有自己索引的搜尋服務，先用自己的快取，沒有才由它自己的
+  Cloudflare 驗證頁）或網域在黑名單上時，改向 Exa 拿這一頁的標題與內文；2026-12-06 起，暫時性錯誤（5xx、429、逾時）重試 3 次都失敗時也問 Exa
+  （2026-12-06 使用者同意）。Exa 是有自己索引的搜尋服務，先用自己的快取，沒有才由它自己的
   爬蟲抓；Gleaner 不登入、不帶 cookie、不冒用身分。官方文件 <https://docs.exa.ai/reference/get-contents>、價目 <https://exa.ai/pricing>
   （2026-12-03 查證）：每頁內文 US$0.001；免費方案每月 US$10 額度、不需要信用卡；額度用完回 402。
   2026-12-03 實測：HKEPC 5 篇、關鍵評論網 1 篇、INSIDE 1 篇被 Cloudflare 擋下的文章，7 篇都從 Exa 快取讀到（1,130～3,000 字），共 US$0.007。

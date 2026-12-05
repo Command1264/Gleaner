@@ -1052,7 +1052,7 @@ describe("回覆與復原（第 5 步）", () => {
 /** 預設白名單（#143）：有專門讀法的平台。 */
 const DEFAULT_ALLOW = ["youtube.com", "youtu.be", "x.com", "twitter.com", "threads.net", "threads.com", "instagram.com",
   "facebook.com", "fb.watch", "bsky.app"];
-const allowSection = (hosts = DEFAULT_ALLOW) => `\n\n白名單（不論被拒絕幾次都不會列入讀不到的網站）：${hosts.join("、")}\n`
+const allowSection = (hosts = DEFAULT_ALLOW) => `\n\n白名單（不論被拒絕幾次都不會列入讀不到的網站）： ${hosts.join(" 、 ")}\n`
   + "要加入白名單：/block allow 網域；移出：按下面的按鈕或 /block unallow 網域";
 const allowButtons = (hosts = DEFAULT_ALLOW) => hosts.map((h) => ({ text: `移出白名單 ${h}`, data: `unallow:${h}` }));
 
@@ -1072,7 +1072,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(classify).not.toHaveBeenCalled();
     expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充",
       props: { category: "待補資料", model: "gleaner:網站讀不到" } });
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站擋掉讀取（example.com 回應 HTTP 403），沒有整理成卡片："
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 擋掉讀取（回應 HTTP 403），沒有整理成卡片："
       + "已在收件匣標「待人工補充」，請在「人工補充」寫標題或重點。");
     expect(await t.sql("SELECT host, refusals, blocked_at FROM domains")).toEqual([{ host: "example.com", refusals: 1, blocked_at: null }]);
   });
@@ -1099,7 +1099,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.share("https://www.example.com/d");
     await t.drain();
     expect(calls).toHaveLength(3);
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n這個網站一直擋掉讀取（example.com，最近一次 HTTP 403），這次沒有再讀，"
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 一直擋掉讀取（最近一次 HTTP 403），這次沒有再讀，"
       + "沒有整理成卡片：已在收件匣標「待人工補充」，請在「人工補充」寫標題或重點。");
   });
 
@@ -1130,7 +1130,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.drain();
     expect(classify).not.toHaveBeenCalled();
     // START 是台北時間 01/15 16:00，10 分鐘後再讀。
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站暫時連不上（example.com 回應 HTTP 503，伺服器錯誤），"
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 暫時連不上（回應 HTTP 503，伺服器錯誤），"
       + "01/15 16:10 再讀一次（第 1／3 次重試）。");
     expect(await t.sql("SELECT classify_state, fetch_retries, classify_attempts FROM sources"))
       .toEqual([{ classify_state: "pending", fetch_retries: 1, classify_attempts: 0 }]);
@@ -1155,7 +1155,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     }
     expect(classify).not.toHaveBeenCalled();
     expect(t.notion.pages.get("page-1")).toMatchObject({ status: "待人工補充" });
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站一直連不上（example.com 最近一次回應 HTTP 503），沒有整理成卡片："
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 一直連不上（最近一次回應 HTTP 503），沒有整理成卡片："
       + "已在收件匣標「待人工補充」，請在「人工補充」寫標題或重點。");
   });
 
@@ -1164,7 +1164,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.sql(`INSERT INTO domains (host, refusals, last_status, blocked_at) VALUES ('hkepc.com', 3, 403, ${START - 86400})`);
     await t.share("/status");
     await t.drain();
-    expect(texts(t).at(-1)).toContain("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n・hkepc.com（HTTP 403，01/14 起）\n"
+    expect(texts(t).at(-1)).toContain("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n・ hkepc.com （HTTP 403，01/14 起）\n"
       + "管理清單：/block");
   });
 
@@ -1176,7 +1176,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.drain();
     const listed = t.telegram.sent.at(-1)!;
     expect(listed.text).toBe("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n"
-      + "・hkepc.com（HTTP 403，01/14 起）\n・a.com（HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
+      + "・ hkepc.com （HTTP 403，01/14 起）\n・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
     // 按鈕帶 ID 與列入時間（#136）。
     const rows = (await t.sql("SELECT rowid AS id, host, blocked_at FROM domains ORDER BY blocked_at"))
       .map((r) => ({ ...r, id: `${r.id}:${r.blocked_at}` }));
@@ -1188,7 +1188,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.drain();
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "已移除 hkepc.com，之後分享會照常讀網頁。" });
     expect(t.telegram.edits.at(-1)).toEqual({ text: "讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n"
-      + "・a.com（HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
+      + "・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
     buttons: [{ text: "移除 a.com", data: `unblock:${rows[1].id}` }, ...allowButtons()] });
     await t.run((i) => i.pressButton("cb-2", `unblock:${rows[0].id}`));
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-2", text: "這個網站已經不在清單裡了。" });
@@ -1208,7 +1208,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(texts(t).at(-1)).toBe("已把 hkepc.com 移出讀不到的網站清單，之後分享會照常讀網頁。");
     await t.share("/block Remove hkepc.com");
     await t.drain();
-    expect(texts(t).at(-1)).toBe("讀不到的網站清單裡沒有 hkepc.com。");
+    expect(texts(t).at(-1)).toBe("讀不到的網站清單裡沒有 hkepc.com 這個網域。");
     await t.share("/block hkepc.com");
     await t.share("/block 移除 hkepc.com");
     await t.drain();
@@ -1228,7 +1228,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
       t.advance(60);
     }
     expect(await t.sql("SELECT * FROM domains")).toEqual([]);
-    expect(texts(t).at(-1)).toContain("這則內容讀不到（youtube.com 回應 HTTP 403");
+    expect(texts(t).at(-1)).toContain("這則內容讀不到（網站 youtube.com 回應 HTTP 403");
   });
 
   it("沒有真的讀到內容（例如不是 HTML、轉到登入頁）：不算讀成功，不清掉拒絕次數（#136）", async () => {
@@ -1262,7 +1262,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.share("https://bit.ly/abc");
     await t.drain();
     expect(await t.sql("SELECT refusals, blocked_at FROM domains")).toEqual([{ refusals: 3, blocked_at: START - 86400 }]);
-    expect(texts(t).at(-1)).toContain("這個網站一直擋掉讀取（hkepc.com");
+    expect(texts(t).at(-1)).toContain("網站 hkepc.com 一直擋掉讀取（");
   });
 
   it("舊的「移除」按鈕：網域被移除後同一個編號給了別的網域，按舊按鈕不會刪到它（#136）", async () => {
@@ -1286,7 +1286,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
       t.advance(60);
     }
     expect(await t.sql("SELECT * FROM domains")).toEqual([]);
-    expect(texts(t).at(-1)).toContain("網站擋掉讀取（m.facebook.com 回應 HTTP 403）");
+    expect(texts(t).at(-1)).toContain("網站 m.facebook.com 擋掉讀取（回應 HTTP 403）");
   });
 
   it("/block allow 加入白名單（同時移出黑名單）、/block unallow 移出；大小寫不拘，中文別名「允許」「取消允許」（#143）", async () => {
@@ -1304,7 +1304,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(t.telegram.sent.at(-1)!.text).toBe("已把 hkepc.com 移出白名單：之後被拒絕會照常計入讀不到的網站。");
     await t.share("/block unallow hkepc.com");
     await t.drain();
-    expect(t.telegram.sent.at(-1)!.text).toBe("白名單裡沒有 hkepc.com。");
+    expect(t.telegram.sent.at(-1)!.text).toBe("白名單裡沒有 hkepc.com 這個網域。");
     await t.share("/block 允許");
     await t.drain();
     expect(t.telegram.sent.at(-1)!.text).toBe("用法：/block allow 網域，例如「/block allow hkepc.com」。");
@@ -1372,7 +1372,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.run((i) => { i.fetchMeta = fail("gone", 404); });
     await t.share("https://example.com/a");
     await t.drain();
-    expect(texts(t).at(-1)).toContain("網頁不存在或已刪除（example.com 回應 HTTP 404）");
+    expect(texts(t).at(-1)).toContain("網頁不存在或已刪除（網站 example.com 回應 HTTP 404）");
     expect(await t.sql("SELECT * FROM domains")).toEqual([]);
   });
 });
@@ -1435,6 +1435,43 @@ describe("讀不到的網站改用 Exa（#140）", () => {
     await t.drain();
     expect(asked).toEqual(["https://www.hkepc.com/1", "https://www.hkepc.com/3"]);
     expect(t.cards.cards.size).toBe(1);
+  });
+
+  it("網站暫時連不上（5xx）：先照常重試，不問 Exa；3 次重試都失敗才改向 Exa 拿內容，讀到就照常整理", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    const transient = async () => ({ kind: null, skipped: "網頁回應 502", problem: { kind: "transient", status: 502 } }) as unknown as Meta;
+    await t.run((i) => { i.fetchMeta = transient; i.exa = async (url) => { asked.push(url); return exaPage(url); }; });
+    await t.share("https://techapple.com/archives/67333");
+    await t.drain();
+    expect(asked).toEqual([]);
+    expect(await t.sql("SELECT classify_state, fetch_retries FROM sources")).toEqual([{ classify_state: "pending", fetch_retries: 1 }]);
+    for (const wait of [600, 3600]) {
+      t.advance(wait);
+      await t.drain();
+    }
+    expect(asked).toEqual([]);
+    t.advance(21600);
+    await t.drain();
+    expect(asked).toEqual(["https://techapple.com/archives/67333"]);
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.notion.pages.get("page-1")!.props.model).not.toBe("gleaner:網站讀不到");
+    expect(await t.sql("SELECT fetch_retries, fetch_problem FROM sources")).toEqual([{ fetch_retries: 0, fetch_problem: null }]);
+    expect(texts(t).at(-1)).toContain("已整理成卡片");
+  });
+
+  it("網站一直連不上、Exa 也讀不到：照原本轉人工，說明網站一直連不上", async () => {
+    const t = await setup();
+    const transient = async () => ({ kind: null, skipped: "網頁回應 502", problem: { kind: "transient", status: 502 } }) as unknown as Meta;
+    await t.run((i) => { i.fetchMeta = transient; i.exa = async () => ({ ok: false, status: 404 }); });
+    await t.share("https://techapple.com/archives/67333");
+    await t.drain();
+    for (const wait of [600, 3600, 21600]) {
+      t.advance(wait);
+      await t.drain();
+    }
+    expect(t.notion.pages.get("page-1")).toMatchObject({ status: "待人工補充" });
+    expect(texts(t).at(-1)).toContain("網站 techapple.com 一直連不上（最近一次回應 HTTP 502）");
   });
 
   it("Exa 額度用完（402）同樣暫停；暫時性錯誤（429、5xx）只這一則改標待人工補充，不暫停", async () => {

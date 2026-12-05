@@ -183,6 +183,16 @@ describe("網頁標題與簡介", () => {
     expect(urls[2]).toMatch(/^https:\/\/publish\.twitter\.com\/oembed\?/u);
   });
 
+  it("讀一般網頁送瀏覽器常見的 Accept，不混 application/json（techapple.com 對 text/html,application/json 回 502，2026-12-06 實測）", async () => {
+    const accepts: string[] = [];
+    const fetcher: typeof fetch = async (_input, init) => {
+      accepts.push(new Headers(init?.headers).get("accept") ?? "");
+      return new Response("<meta property='og:title' content='T'>", { headers: { "content-type": "text/html" } });
+    };
+    expect((await fetchMeta("https://techapple.com/archives/67333", { fetcher })).title).toBe("T");
+    expect(accepts).toEqual(["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"]);
+  });
+
   it("失敗都不丟錯：非 200、不是 HTML、逾時、沒有標題", async () => {
     expect((await fetchMeta("https://a.com", { fetcher: html("", "text/html", 404) })).skipped).toBe("網頁回應 404");
     expect((await fetchMeta("https://a.com/x.pdf", { fetcher: html("%PDF", "application/pdf") })).skipped).toBe("不是 HTML 網頁");

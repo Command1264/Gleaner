@@ -302,6 +302,13 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   - 讀不到的網站改向 Exa 拿內容（#140，2026-12-03 使用者同意，查證文件 G8）：網站明確拒絕（401、403、451、Cloudflare 驗證頁）
     或網域在黑名單上時，分類前先呼叫 Exa 的 `/contents`（`src/platforms/exa.ts`，內文最多 8,000 字）。讀到就照常分類與整理，
     不標「待人工補充」；網域照樣記一次拒絕（黑名單仍可避免之後直接讀）。每次呼叫記進用量歷史 `exa_pages`，`/usage` 的 Claude 明細列出本月篇數。
+    暫時性錯誤（5xx、429、逾時）先照常重試 3 次，重試都用完才問 Exa（2026-12-06，Exa 有自己的快取，網站一直壞也可能讀得到）；
+    還有重試次數時不問 Exa。
+  - 讀一般網頁的 `Accept` 用瀏覽器常見的值（`PAGE_ACCEPT`），平台 API 與 oEmbed 才用含 `application/json` 的 Accept：
+    techapple.com（SiteGround CDN）對 `text/html,application/json` 固定回 502，換成瀏覽器的值就是 200（2026-12-06 用 Gleaner 的 User-Agent 實測，
+    與連線來源無關，本機也一樣）。Threads 公開頁兩種 Accept 都讀得到 og 標籤。
+  - Telegram 回覆是純文字，Telegram 會自動把網域變成連結；網域緊貼中文或全形括號時，前後的字會被算進連結。
+    回覆裡的網域前後一律留半形空白（`src/core/fetch-problem.ts`、`src/inbox/domains.ts`）。
   - 外部服務降級（#140，`src/inbox/services.ts`，meta `service:<名稱>`）：API key 沒設定、失效或額度用完時不卡住。
     Exa：沒設定 `EXA_API_KEY`（選用 secret，部署腳本有寫才上傳）時不呼叫；401／403／402 時暫停 6 小時並通知一次，
     期間照原本標「待人工補充」，到期再試；其他錯誤（限流、伺服器錯誤、這一頁讀不到）只這一則改標待人工補充。

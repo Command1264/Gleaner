@@ -102,9 +102,9 @@ export class Domains {
       "SELECT rowid AS id, host, last_status, blocked_at FROM domains WHERE blocked_at IS NOT NULL ORDER BY blocked_at").toArray();
   }
 
-  /** 清單的每一行：網域、最近一次狀態碼（手動加入的寫「手動加入」）、列入日期。 */
+  /** 清單的每一行：網域、最近一次狀態碼（手動加入的寫「手動加入」）、列入日期。網域前後留空白，Telegram 的自動連結才不會連到中文。 */
   lines(): string[] {
-    return this.blocked().map((d) => `・${d.host}（${d.last_status === null ? "手動加入" : `HTTP ${d.last_status}`}，`
+    return this.blocked().map((d) => `・ ${d.host} （${d.last_status === null ? "手動加入" : `HTTP ${d.last_status}`}，`
       + `${formatLocal(d.blocked_at, this.host.timeZone).slice(5, 10).replace("-", "/")} 起）`);
   }
 
@@ -114,7 +114,7 @@ export class Domains {
     const blocked = lines.length ? [BLOCK_LIST_HEAD, ...lines, `按下面的按鈕移除。${ADD_HINT}`].join("\n") : EMPTY_LIST;
     const allow = this.allowList();
     return [blocked, "",
-      `白名單（不論被拒絕幾次都不會列入讀不到的網站）：${allow.length ? allow.join("、") : "（空的）"}`,
+      `白名單（不論被拒絕幾次都不會列入讀不到的網站）：${allow.length ? ` ${allow.join(" 、 ")}` : "（空的）"}`,
       "要加入白名單：/block allow 網域；移出：按下面的按鈕或 /block unallow 網域"].join("\n");
   }
 
@@ -153,14 +153,14 @@ export class Domains {
     if (!domain || !isDomainName(domain)) return `看不懂「${arg}」，請用網域或網址，例如「/block hkepc.com」。`;
     if (action === "remove") {
       return this.unblock(domain) ? `已把 ${domain} 移出讀不到的網站清單，之後分享會照常讀網頁。`
-        : `讀不到的網站清單裡沒有 ${domain}。`;
+        : `讀不到的網站清單裡沒有 ${domain} 這個網域。`;
     }
     if (action === "allow") {
       this.allow(domain, now);
       return `已把 ${domain} 加入白名單：不論被拒絕幾次都不會列入讀不到的網站。`;
     }
     if (action === "unallow") {
-      return this.unallow(domain, now) ? `已把 ${domain} 移出白名單：之後被拒絕會照常計入讀不到的網站。` : `白名單裡沒有 ${domain}。`;
+      return this.unallow(domain, now) ? `已把 ${domain} 移出白名單：之後被拒絕會照常計入讀不到的網站。` : `白名單裡沒有 ${domain} 這個網域。`;
     }
     // 白名單上的網域：先不封鎖，附「確定封鎖」按鈕（#143，使用者 2026-12-03 決定要二次確認）。
     if (this.allowed(domain)) return allowedPrompt(domain);

@@ -176,8 +176,10 @@ export class Classify {
             if (meta?.problem && where) problem = { ...meta.problem, host: where };
           }
         }
-        // 網站擋掉讀取（明確拒絕或黑名單，#140）：改向 Exa 拿內容。讀到就照常分類；沒設定、暫停中或失敗時照原本轉人工。
-        if (problem?.kind === "refused" && !problem.item && host.exa && !host.services.paused("exa", now)) {
+        // 網站擋掉讀取（明確拒絕或黑名單，#140），或暫時性錯誤（5xx、429、逾時）重試都用完：改向 Exa 拿內容（Exa 有自己的快取）。
+        // 讀到就照常分類；沒設定、暫停中或失敗時照原本轉人工。還有重試次數時先重試，不問 Exa。
+        const exhausted = problem?.kind === "transient" && source.fetch_retries >= SITE_RETRY_DELAYS.length;
+        if ((problem?.kind === "refused" || exhausted) && !problem?.item && host.exa && !host.services.paused("exa", now)) {
           step = "exa";
           const exa = await host.exa(sourceUrl);
           host.meter.add("exa_pages", 1);
