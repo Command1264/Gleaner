@@ -1,6 +1,6 @@
 // 自動分類（階段 (b)，架構第 3 節「自動分類」；issue #53 從 InboxDO 拆出）。
 // 抓網頁標題與簡介、讀附件 → 模型分類 → 寫回 Notion；失敗時退避重試，用完 CLASSIFY_MAX_ATTEMPTS 次轉 blocked。
-import { UNKNOWN_CATEGORY, buildPrompt, metaLines, noteText, parseResult, readingScope } from "../core/classify.ts";
+import { UNKNOWN_CATEGORY, buildPrompt, metaLines, noteText, parseResult, readingScope, splitTags } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
 import { type FetchProblem, SITE_RETRY_DELAYS, SITE_WAIT_REASON, domainHost, problemText } from "../core/fetch-problem.ts";
 import { resetAt } from "../core/usage.ts";
@@ -15,6 +15,10 @@ import { transcriptsOf } from "./organize.ts";
 import { type AtRow, retryDelay } from "./store.ts";
 
 export const CLASSIFY_MAX_ATTEMPTS = 5;
+/** 既有標籤快照（meta 表）：上次 Claude 分類呼叫的時間與當時標成快取的標籤清單。 */
+const TAG_SNAPSHOT_KEY = "classify_tag_snapshot";
+/** 快照沿用多久：1 小時快取從請求開始算，留 5 分鐘餘裕（呼叫前就記時間、時鐘誤差）。 */
+const TAG_SNAPSHOT_SECONDS = 55 * 60;
 // 媒體分享沒有網址時，提示詞裡的網址欄位。
 export const NO_URL = "（Telegram 附件，沒有網址）";
 // 媒體分享沒有說明文字時，不呼叫模型直接寫入的「閱讀範圍」（依附件種類）與「分類模型」。
@@ -264,6 +268,17 @@ export class Classify {
     }
   }
 
+  /** 既有標籤的快照（splitTags）：上次 Claude 呼叫在 TAG_SNAPSHOT_SECONDS 內才回傳，快取可能已過期時回 null。 */
+  private tagSnapshot(now: number): string[] | null {
+    try {
+      const saved = JSON.parse(this.host.store.metaText(TAG_SNAPSHOT_KEY) || "null") as { at?: unknown; tags?: unknown } | null;
+      if (typeof saved?.at !== "number" || now - saved.at >= TAG_SNAPSHOT_SECONDS) return null;
+      return Array.isArray(saved.tags) && saved.tags.every((t) => typeof t === "string") ? saved.tags : null;
+    } catch {
+      return null; // 讀不懂就當沒有快照：這次換成最新清單，下次照常記錄
+    }
+  }
+
   /**
    * 呼叫分類模型並記下花費與金鑰狀態（分類與補讀共用）。回傳模型結果，以及寫進「分類模型」的名稱：
    * 實際回答的模型（前面的模型失敗時是後面的），加上讀逐字稿與看圖用的模型。
@@ -271,9 +286,13 @@ export class Classify {
   async runClassifier({ url, notes, meta, schema, items }: ClassifyInput): Promise<{ result: ClassifyResult; model: string }> {
     const { host } = this;
     const classifier = this.classifier();
+    const now = host.clock();
+    const { cached } = splitTags(schema.tags, this.tagSnapshot(now));
     const { raw, costUsd, name, cache, failedCaches } = await classifier.classify(
-      buildPrompt({ url, notes, meta, tags: schema.tags, media: promptLines(items) }),
+      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items) }),
       { allowPaid: host.governor.paidAllowed() });
+    // Claude 有收到請求（有快取用量）才算寫入或刷新了快取；只有 Workers AI 回答時不更新快照的時間。
+    if (cache || failedCaches?.length) host.store.setMeta(TAG_SNAPSHOT_KEY, JSON.stringify({ at: now, tags: cached }));
     host.governor.addSpend(costUsd);
     for (const failed of failedCaches ?? []) host.governor.addCache(failed);
     host.governor.addCache(cache);

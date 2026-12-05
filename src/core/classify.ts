@@ -154,15 +154,29 @@ function readableUrl(url: string): string {
 }
 
 /**
- * @param input.media 附件讀到的內容（core/understand.ts 的 promptLines）
+ * 既有標籤分成「快照」與「之後新增」（2026-12-06 使用者同意）：分類每次最多新增 1 個標籤，清單一變，
+ * 標成快取的整段就要重新寫入（1 小時快取寫入是輸入單價的 2 倍）。快取還有效時沿用上次的清單（cached），
+ * 之後新增的（added，照 Notion 的順序）放在快取點之後。快照裡有標籤已經不在 Notion（刪除或改名）時不沿用。
  */
-export function buildPrompt({ url, notes, meta, tags, media = [] }: {
+export function splitTags(current: readonly string[], snapshot: readonly string[] | null): { cached: string[]; added: string[] } {
+  const now = new Set(current);
+  if (!snapshot || !snapshot.every((tag) => now.has(tag))) return { cached: [...current], added: [] };
+  const kept = new Set(snapshot);
+  return { cached: [...snapshot], added: current.filter((tag) => !kept.has(tag)) };
+}
+
+/**
+ * @param input.media 附件讀到的內容（core/understand.ts 的 promptLines）
+ * @param input.cachedTags 既有標籤的快照（splitTags 的 cached）；沒給時就是 tags。
+ */
+export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [] }: {
   url: string;
   notes: string;
   meta: LinkMeta | null;
   tags: string[];
+  cachedTags?: readonly string[];
   media?: string[];
-}): { system: string; user: string; userParts: { shared: string; page: string } } {
+}): { system: string; user: string; userParts: { shared: string; added?: string; page: string } } {
   const system = [
     "你幫使用者整理「第二大腦」收件匣。每筆素材是使用者從網路轉傳的公開內容。",
     "使用者的開發環境：Windows＋Docker Sandbox，主要用 Claude Code 與 Codex 做 AI 輔助開發。",
@@ -191,11 +205,15 @@ export function buildPrompt({ url, notes, meta, tags, media = [] }: {
   if (meta?.finalUrl && meta.finalUrl !== url) lines.push(`實際網址：${readableUrl(meta.finalUrl)}`);
   if (notes) lines.push(`使用者備註：${notes}`);
   lines.push(...metaLines(meta), ...media);
-  const usable = tags.filter((tag) => !isGenericTag(tag));
-  const shared = `既有標籤：${usable.length ? usable.join("、") : "（還沒有）"}`;
-  // user：完整文字（Workers AI 用，順序不變）。userParts：Claude 用的分段，既有標籤只在新增標籤時改變，
-  // 放在前面標成快取；這筆素材的內容每次不同，放最後（階段 e 第 3 步，ADR 0005）。
-  return { system, user: [...lines, shared].join("\n"), userParts: { shared, page: lines.join("\n") } };
+  const usableOf = (list: readonly string[]): string[] => list.filter((tag) => !isGenericTag(tag));
+  const label = (list: string[]): string => (list.length ? list.join("、") : "（還沒有）");
+  const { cached, added } = splitTags(tags, cachedTags ?? null);
+  const shared = `既有標籤：${label(usableOf(cached))}`;
+  const more = usableOf(added);
+  // user：完整文字（Workers AI 用，順序不變）。userParts：Claude 用的分段，既有標籤的快照放在前面標成快取，
+  // 快照之後新增的標籤接在後面（不快取）；這筆素材的內容每次不同，放最後（階段 e 第 3 步，ADR 0005）。
+  return { system, user: [...lines, `既有標籤：${label(usableOf(tags))}`].join("\n"),
+    userParts: { shared, ...(more.length ? { added: `既有標籤（續）：${more.join("、")}` } : {}), page: lines.join("\n") } };
 }
 
 /** 網址讀到的內容，一行一項；給分類模型，也寫進收件匣頁面。 */
