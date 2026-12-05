@@ -62,20 +62,23 @@ export function isDomainName(host: string): boolean {
     && !/^[\d.]+$/u.test(host);
 }
 
+// 網域前後一律留半形空白：回覆是純文字，Telegram 自動把網域變成連結，緊貼的中文與全形括號會被算進連結裡。
+const site = (p: FetchProblem): string => `網站 ${p.host} `;
+
 const statusText = (p: FetchProblem, last = false): string => {
   const prefix = last ? "最近一次" : "";
-  return p.status === null ? `${p.host} ${prefix}連線逾時或中斷` : `${p.host} ${prefix}回應 HTTP ${p.status}`;
+  return p.status === null ? `${prefix}連線逾時或中斷` : `${prefix}回應 HTTP ${p.status}`;
 };
 
 /** 寫進摘要與「待人工補充」回覆的原因（轉人工時）。 */
 export function problemText(p: FetchProblem): string {
-  if (p.item) return `這則內容讀不到（${statusText(p)}，可能是私人或不開放的內容）`;
-  if (p.listed) return `這個網站一直擋掉讀取（${p.host}，最近一次 HTTP ${p.status ?? "錯誤"}），這次沒有再讀`;
-  if (p.challenge) return `網站要求通過機器人驗證（${statusText(p)}）`;
-  if (p.kind === "refused") return `網站擋掉讀取（${statusText(p)}）`;
-  if (p.kind === "gone") return `網頁不存在或已刪除（${statusText(p)}）`;
-  if (p.kind === "transient") return `網站一直連不上（${statusText(p, true)}）`;
-  return `網站拒絕這個請求（${statusText(p)}）`;
+  if (p.item) return `這則內容讀不到（${site(p)}${statusText(p)}，可能是私人或不開放的內容）`;
+  if (p.listed) return `${site(p)}一直擋掉讀取（最近一次 HTTP ${p.status ?? "錯誤"}），這次沒有再讀`;
+  if (p.challenge) return `${site(p)}要求通過機器人驗證（${statusText(p)}）`;
+  if (p.kind === "refused") return `${site(p)}擋掉讀取（${statusText(p)}）`;
+  if (p.kind === "gone") return `網頁不存在或已刪除（${site(p)}${statusText(p)}）`;
+  if (p.kind === "transient") return `${site(p)}一直連不上（${statusText(p, true)}）`;
+  return `${site(p)}拒絕這個請求（${statusText(p)}）`;
 }
 
 /**
@@ -84,8 +87,8 @@ export function problemText(p: FetchProblem): string {
  * @param at 再讀的時間（使用者時區，例如「12/03 14:20」）
  */
 export function siteWaitText(p: FetchProblem, attempt: number, at: string): string {
-  const what = p.status === 429 ? `網站暫時限制讀取（${statusText(p)}，讀太頻繁）`
-    : p.status === null ? `網站暫時連不上（${statusText(p)}）`
-    : `網站暫時連不上（${statusText(p)}，伺服器錯誤）`;
+  const what = p.status === 429 ? `${site(p)}暫時限制讀取（${statusText(p)}，讀太頻繁）`
+    : p.status === null ? `${site(p)}暫時連不上（${statusText(p)}）`
+    : `${site(p)}暫時連不上（${statusText(p)}，伺服器錯誤）`;
   return `${what}，${at} 再讀一次（第 ${attempt}／${SITE_RETRY_DELAYS.length} 次重試）。`;
 }
