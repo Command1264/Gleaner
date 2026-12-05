@@ -78,6 +78,22 @@ npm ci
 | `可能同主題` | Relation（連到卡片資料庫自己），選用 |
 | `分類信心` | Number，選用 |
 
+## 捷徑：設定精靈
+
+建好 Notion 資料庫（第 3 步）後，可以用設定精靈代替手動做第 4、5、6、8 步：
+
+```sh
+npm run setup
+```
+
+精靈先問語言（English 或繁體中文），再一項一項問，並當場用唯讀的呼叫檢查：Telegram Bot token（`getMe`）、
+Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）。最後寫入憑證檔與 `gleaner.config.json`。
+重跑時直接按 Enter 保留原本的值。憑證的值不會顯示在畫面上。
+
+最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
+還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket
+並執行 `node scripts/vault-key.ts`。
+
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。

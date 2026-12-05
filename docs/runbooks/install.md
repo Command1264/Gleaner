@@ -83,6 +83,23 @@ and put its data source ID in `cardsDataSource`:
 | `可能同主題` (possibly same topic) | Relation to the cards database itself, optional |
 | `分類信心` (classification confidence) | Number, optional |
 
+## Shortcut: the setup wizard
+
+After the Notion databases exist (step 3), you can run the setup wizard instead of doing steps 4, 5, 6 and 8 by hand:
+
+```sh
+npm run setup
+```
+
+The wizard first asks for a language (English or 繁體中文). It then asks for each value and checks it on the spot
+with read-only calls: the Telegram bot token (`getMe`), the Notion databases and their columns, and the Anthropic
+API key (model list, no cost). It writes the credentials file and `gleaner.config.json`. If you run it again, press
+Enter to keep a current value. Credential values are never shown.
+
+At the end it asks whether to deploy now and set the webhook. If you answer yes, it runs the same commands as steps 6
+and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.
+Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`.
+
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.

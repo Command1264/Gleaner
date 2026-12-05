@@ -10,6 +10,7 @@ import type { NotionBlock } from "./core/notion-text.ts";
 import type { RichTextPart } from "./core/notion-markdown.ts";
 import type { ClassifyResult } from "./core/classify.ts";
 import { localTitle } from "./core/titles.ts";
+import { CLASSIFY_FIELDS, NOTION_VERSION } from "./core/notion-schema.ts";
 import { log } from "./log.ts";
 import { DEFAULT_TIME_ZONE } from "./core/time.ts";
 
@@ -54,7 +55,7 @@ export type CreateEvent = EventBlockInput & {
   album?: unknown;
 };
 
-export const NOTION_VERSION = "2026-03-11";
+export { NOTION_VERSION };
 // Status 的三個選項（#114，2026-12-03 使用者決定）：待整理＝Agent 或自動整理會處理；待人工補充＝需要使用者補充；
 // 不自動整理＝使用者按了「復原」或自己標的，自動整理與 Claude Code 備援都跳過（ADR 0005）。
 export const STATUS_NEW = "待整理";
@@ -79,10 +80,8 @@ const FINAL_URL = "實際網址";
 const SUPPLEMENT = "人工補充（工具／Skill）";
 // Notion url 屬性的長度上限（API 文件 property value limits）；超過時不寫，避免整筆寫入被拒。
 const MAX_URL_LENGTH = 2000;
-export const CLASSIFY_FIELDS = Object.freeze({
-  [CATEGORY]: "select", [ADOPTION]: "select", [SUMMARY]: "rich_text", [TAGS]: "multi_select",
-  [CONFIDENCE]: "number", [SCOPE]: "rich_text", [MODEL]: "rich_text", [CLASSIFIED_AT]: "date", [FINAL_URL]: "url",
-});
+// 分類欄位的名稱與型別定義在 core/notion-schema.ts（設定精靈 #51 共用）。
+export { CLASSIFY_FIELDS };
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
