@@ -324,7 +324,9 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   - `anthropic:`：`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
     用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 系列的思考不能關），
     不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
-    開 prompt caching（ADR 0005，2026-12-01 起；2026-12-02 改成 1 小時）：系統提示與「既有標籤」各標一個快取點放在前面，這筆素材的內容放最後；
+    開 prompt caching（ADR 0005，2026-12-01 起；2026-12-02 改成 1 小時）：系統提示與「既有標籤」各標一個快取點放在前面，這筆素材的內容放最後。
+    既有標籤用快照（2026-12-06）：上次 Claude 分類呼叫在 55 分鐘內、而且快照裡的標籤都還在 Notion 上時，沿用上次標成快取的清單，
+    之後新增的標籤以「既有標籤（續）」接在快取點之後（不快取）；模型看到的標籤與順序和 Notion 一樣。快照存在 DO 的 `meta` 表（`classify_tag_snapshot`）；
     費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 是 0.05 倍，定價頁 2026-12-01 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
   - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。
   - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。

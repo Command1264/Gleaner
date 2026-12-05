@@ -34,9 +34,10 @@ export interface AiBinding {
 }
 
 /**
- * 給分類模型的提示詞。user 是完整文字；userParts 是 Claude 用的分段：shared（既有標籤，可快取）在前、page（這筆素材）在後。
+ * 給分類模型的提示詞。user 是完整文字；userParts 是 Claude 用的分段：shared（既有標籤的快照，可快取）在前，
+ * added（快照之後新增的標籤，不快取）接著，page（這筆素材）在最後。
  */
-export interface ClassifyPrompt { system: string; user: string; userParts?: { shared: string; page: string } }
+export interface ClassifyPrompt { system: string; user: string; userParts?: { shared: string; added?: string; page: string } }
 
 /**
  * Claude 呼叫的快取用量（tokens）：read 是命中讀取，write 是這次寫入。Workers AI 沒有。
@@ -129,11 +130,13 @@ export class ClaudeModel implements ClassifierModel {
     const response = await callClaude(this.client, {
         model: this.model,
         max_tokens: CLAUDE_MAX_TOKENS,
-        // 1 小時 prompt caching（ADR 0005）：固定的系統提示與既有標籤標成快取，這筆素材的內容放最後。
-        // 前綴短於模型下限（5.5 系列 512 tokens）時不會快取，也不會出錯。
+        // 1 小時 prompt caching（ADR 0005）：固定的系統提示與既有標籤的快照標成快取；快照之後新增的標籤與
+        // 這筆素材的內容放在後面、不快取。前綴短於模型下限（5.5 系列 512 tokens）時不會快取，也不會出錯。
         system: [{ type: "text", text: system, cache_control: EPHEMERAL }],
         messages: [{ role: "user", content: userParts
-          ? [{ type: "text", text: userParts.shared, cache_control: EPHEMERAL }, { type: "text", text: userParts.page }]
+          ? [{ type: "text", text: userParts.shared, cache_control: EPHEMERAL },
+            ...(userParts.added ? [{ type: "text" as const, text: userParts.added }] : []),
+            { type: "text", text: userParts.page }]
           : user }],
         // 分類是短任務：effort 用 low 省 token；JSON 以結構化輸出保證符合 schema。
         output_config: { effort: "low", format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
