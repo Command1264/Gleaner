@@ -1,4 +1,5 @@
 // Bot 回覆：批次回覆、指令的立刻回覆、/status、/usage、/export 與進度條（架構第 1 節 #6；issue #53 從 InboxDO 拆出）。
+import { FIND_LIMIT, type FindOutcome, findQuery, findText } from "../core/find.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
 import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
@@ -118,6 +119,7 @@ export class Replies {
     try {
       await this.prepareStatus();
       await this.prepareExport();
+      await this.prepareFind();
       // /audit 先回「正在檢查…」、按鈕先變成「正在套用…」（使用者送出的指令都要立刻有回覆），判斷或套用完再改同一則。
       this.host.audit.queue();
       await this.flushReplies({ commandsOnly: true });
@@ -410,6 +412,30 @@ export class Replies {
     if (query.kind === "cloudflare") return usageCloudflareText(input);
     if (query.kind === "claude") return usageClaudeText(input);
     return usageSummaryText(input);
+  }
+
+  /** 還沒決定文字的 /find 回覆（ADR 0008）：請 VaultDO 把查詢轉成向量、找最像的卡片，再填入回覆。 */
+  async prepareFind(): Promise<void> {
+    await this.exclusive("find", () => this.fillFind());
+  }
+
+  async fillFind(): Promise<void> {
+    const { host } = this;
+    const rows = host.sql.exec<{ message_id: string; raw_text: string }>(`SELECT r.message_id, m.raw_text FROM replies r
+      JOIN messages m ON m.id = r.message_id
+      WHERE m.kind = 'find' AND r.state = 'pending' AND r.text = ''`).toArray();
+    for (const row of rows) {
+      const query = findQuery(row.raw_text);
+      let outcome: FindOutcome = { kind: "no_vault" };
+      if (host.vault) {
+        const result = await host.vault.similarCards(query, FIND_LIMIT).then(released, (error: unknown) => {
+          log("WARN", "find_failed", { status: statusOf(error) });
+          return "failed" as const;
+        });
+        outcome = result === "failed" ? { kind: "failed" } : result ? { kind: "cards", cards: result.cards } : { kind: "unavailable" };
+      }
+      host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", findText(query, outcome), row.message_id);
+    }
   }
 
   /** /audit（#14、#30）：排名、請 Claude 判斷、套用；套用與判斷各自同時只跑一個，彼此不用等。 */

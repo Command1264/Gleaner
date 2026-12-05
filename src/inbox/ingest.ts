@@ -1,5 +1,6 @@
 // 收件：在單一交易內記錄 update_id、訊息、事件與回覆，以及批次、/retry 與資料保留（架構第 1 節 #1、#2、#6；
 // issue #53 從 InboxDO 拆出）。
+import { FIND_USAGE_TEXT, findQuery } from "../core/find.ts";
 import type { ParsedShare } from "../core/message.ts";
 import { log } from "../log.ts";
 import { EDITED_TEXT, HELP_TEXT } from "../telegram.ts";
@@ -19,7 +20,7 @@ export const UPDATE_RETENTION_SECONDS = 30 * 86400;
 export const DATA_RETENTION_SECONDS = 30 * 86400;
 const PRUNE_INTERVAL_SECONDS = 86400;
 // 指令與編輯提醒：收到就立刻回覆，不等背景工作（分類、補讀）那一輪做完。
-export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "export", "backfill", "block", "audit"]);
+export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "export", "backfill", "block", "audit", "find"]);
 // 網址分享、媒體分享與沒有網址的訊息併入批次，一批只有一則回覆。
 const BATCHED_KINDS = ["links", "no_url", "media"];
 
@@ -91,7 +92,9 @@ export class Intake {
         const texts: Record<string, string> = { help: HELP_TEXT, edited: EDITED_TEXT,
           retry: share.kind === "retry" ? this.retryAll() : "",
           backfill: share.kind === "backfill" ? host.backfill.backfillCommand(share.id, share.text) : "",
-          block: share.kind === "block" ? host.domains.command(share.text, host.clock()) : "" };
+          block: share.kind === "block" ? host.domains.command(share.text, host.clock()) : "",
+          // /find 沒有查詢文字時立刻說明用法；有的話在 prepareFind 轉向量、找卡片後才決定文字。
+          find: share.kind === "find" && !findQuery(share.text) ? FIND_USAGE_TEXT : "" };
         const text = texts[share.kind];
         // last_at：進度回覆上次排入編輯的時間（第一次送出也算），用來限制編輯頻率。
         host.sql.exec("INSERT INTO replies (message_id, chat_id, text, last_at) VALUES (?, ?, ?, ?)",
