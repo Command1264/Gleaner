@@ -98,8 +98,8 @@ describe("指令按鈕的資料格式", () => {
     expect(isConfirmDelete("/export")).toBe(false);
   });
 
-  it("選單順序：/status、/usage、/block、/export、/audit、/retry、/backfill、/help；說明先寫英文、中文別名在括號", () => {
-    expect(BOT_COMMANDS.map(([c]) => c)).toEqual(["status", "usage", "block", "export", "audit", "retry", "backfill", "help"]);
+  it("選單順序：/status、/usage、/block、/export、/audit、/find、/retry、/backfill、/help；說明先寫英文、中文別名在括號", () => {
+    expect(BOT_COMMANDS.map(([c]) => c)).toEqual(["status", "usage", "block", "export", "audit", "find", "retry", "backfill", "help"]);
     expect(HELP_TEXT).toContain("「/audit apply 1 3」（套用）");
     expect(HELP_TEXT).toContain("「/usage history」（歷史）");
     expect(HELP_TEXT).toContain("「/export confirm-delete」（確認刪除）");

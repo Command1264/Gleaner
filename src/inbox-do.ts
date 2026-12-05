@@ -278,6 +278,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.replies.refreshReplies();
       await this.replies.prepareStatus();
       await this.replies.prepareExport();
+      await this.replies.prepareFind();
       // /audit 的判斷與套用在背景跑，alarm 不等（套用要等 Notion，不能卡住回覆的重試）。
       this.background(this.replies.replyAudit());
       if (!this.governor.paused("core")) await this.replies.refreshProgressReplies();

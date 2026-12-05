@@ -271,8 +271,8 @@ export function notionProperties(card: Card, obsidianPath?: string | null): Reco
   };
 }
 
-/** Notion 頁面 ID 或網址 → 網址（連接器的關聯欄位要網址）。 */
-const pageUrl = (idOrUrl: string): string =>
+/** Notion 頁面 ID 或網址 → 網址（連接器的關聯欄位要網址；/find 的連結）。 */
+export const pageUrl = (idOrUrl: string): string =>
   /^https?:\/\//u.test(idOrUrl) ? idOrUrl : `https://www.notion.so/${idOrUrl.replace(/-/gu, "")}`;
 
 // Notion-flavored Markdown 會把 <tag> 當成區塊標籤；文字裡的角括號要跳脫。
