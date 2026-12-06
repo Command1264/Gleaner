@@ -138,15 +138,19 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   vars.GLEANER_VAULT_BASE = config.obsidianSync ? config.vaultBase : "";
   wrangler.vars = vars;
   const secrets = wrangler.secrets as { required?: string[] } | undefined;
+  // repo 的 wrangler.jsonc 不綁 R2、不要求匯出金鑰（給部署按鈕用，#54）；同步開啟時在這裡加上。
+  const buckets = ((wrangler.r2_buckets as { binding: string; bucket_name: string }[] | undefined) ?? [])
+    .filter((b) => b.binding !== "VAULT_BUCKET");
+  const required = (secrets?.required ?? []).filter((name) => name !== "GLEANER_VAULT_KEY");
   if (config.obsidianSync) {
-    const buckets = wrangler.r2_buckets as { binding: string; bucket_name: string }[] | undefined;
-    if (!buckets?.length) fail("wrangler.jsonc 沒有 r2_buckets，無法開啟 Obsidian 同步。");
-    wrangler.r2_buckets = buckets.map((b) => (b.binding === "VAULT_BUCKET" ? { ...b, bucket_name: config.r2Bucket } : b));
-  } else {
-    // 不同步就不綁 R2，使用者不必建立 bucket；也不要求匯出金鑰。
-    delete wrangler.r2_buckets;
-    if (secrets?.required) secrets.required = secrets.required.filter((name) => name !== "GLEANER_VAULT_KEY");
+    buckets.push({ binding: "VAULT_BUCKET", bucket_name: config.r2Bucket });
+    required.push("GLEANER_VAULT_KEY");
   }
+  // 不同步就不綁 R2，使用者不必建立 bucket；也不要求匯出金鑰。
+  if (buckets.length) wrangler.r2_buckets = buckets;
+  else delete wrangler.r2_buckets;
+  if (secrets?.required) secrets.required = required;
+  else if (config.obsidianSync) wrangler.secrets = { ...(secrets ?? {}), required };
   const lines = [
     `Notion 寫入目標：${config.notionDataSource}`,
     `自動分類：${config.classify ? "開啟" : "關閉"}`,

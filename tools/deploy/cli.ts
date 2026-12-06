@@ -67,6 +67,15 @@ const DEPLOY_SPEC: Spec = {
 };
 
 /** scripts/deploy.ts 的參數。錯誤時丟出說明怎麼改的 Error。 */
+/**
+ * 部署按鈕（#54）建立的專案在 Cloudflare Workers Builds 建置，部署指令會用 package.json 的 deploy（npm run deploy）。
+ * 那裡沒有設定檔與憑證檔（secret 已存在 Cloudflare），所以在 Workers Builds 裡（WORKERS_CI=1）直接執行 wrangler deploy。
+ * 回傳要交給 wrangler 的參數；不在 Workers Builds 裡回傳 null。
+ */
+export function workersBuildArgs(env: Record<string, string | undefined>, argv: string[]): string[] | null {
+  return env.WORKERS_CI === "1" ? ["deploy", ...argv] : null;
+}
+
 export function parseDeployArgs(argv: string[]): DeployArgs {
   const login = argv.includes("--login");
   // --login 之後的參數全部交給 wrangler login（和舊的 deploy.ps1 -Login 一樣）。

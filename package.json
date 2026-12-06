@@ -27,5 +27,51 @@
   "dependencies": {
     "@anthropic-ai/sdk": "1.12.0",
     "@fyears/rclone-crypt": "0.0.7"
+  },
+  "cloudflare": {
+    "bindings": {
+      "TELEGRAM_BOT_TOKEN": {
+        "description": "Token of your Telegram bot, from [@BotFather](https://t.me/BotFather). No other program may poll this bot. See [step 1](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#1-prepare-accounts-and-tools)."
+      },
+      "TELEGRAM_ALLOWED_USER_ID": {
+        "description": "Your numeric Telegram user ID. The bot accepts messages only from this user."
+      },
+      "TELEGRAM_WEBHOOK_SECRET": {
+        "description": "A random string you make up: 1–256 characters, only `A-Z a-z 0-9 _ -`. Telegram sends it with each update so the Worker can check the sender."
+      },
+      "ANTHROPIC_API_KEY": {
+        "description": "Anthropic API key from [platform.claude.com](https://platform.claude.com) (API Keys page). Used for Claude classification and automatic organizing; uses paid API credit."
+      },
+      "YOUTUBE_API_KEY": {
+        "description": "YouTube Data API v3 key from Google Cloud Console. Reads the title, description and chapters of YouTube videos."
+      },
+      "NOTION_TOKEN": {
+        "description": "Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations)). Share the inbox database with this integration."
+      },
+      "NOTION_DATA_SOURCE_ID": {
+        "description": "ID of the Notion inbox (the database from [step 3](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#3-create-the-notion-databases)). Copy the database link and use the 32-character ID in it."
+      },
+      "GLEANER_CLASSIFY": {
+        "description": "`1` turns on automatic classification. The inbox needs the classification columns first. Keep `0` if you are not sure."
+      },
+      "GLEANER_AUTO_ORGANIZE": {
+        "description": "`1` turns on automatic organizing: the Worker writes classified pages into a cards database with Claude. Needs classification and a cards database. Keep `0`."
+      },
+      "GLEANER_CLASSIFY_MODELS": {
+        "description": "Classification models in the order they are tried, comma-separated `provider:model`. Keep the default."
+      },
+      "GLEANER_MONTHLY_BUDGET_USD": {
+        "description": "Monthly limit for Claude spending in US dollars. At the limit, classification uses only the free model and organizing pauses."
+      },
+      "GLEANER_BUDGET_RESET_DAY": {
+        "description": "Day of the month (1–28, UTC) when the Claude budget starts again. Set it to the day your API credit renews."
+      },
+      "GLEANER_TIMEZONE": {
+        "description": "Your time zone as an IANA name, for example `Asia/Taipei` or `Europe/London`. Used for times the bot shows."
+      },
+      "GLEANER_LANES": {
+        "description": "How many shares are classified and organized at the same time: `0` to `3`. Keep the default."
+      }
+    }
   }
 }

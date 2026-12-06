@@ -4,10 +4,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   checkDeploySecrets, configSets, deployedVersionId, formatLocalTime, hiddenInputStep, isInside, noticeText, parseDeployArgs,
-  parseDevArgs, parseWebhookArgs, readEnvValues, replaceEnvLine, scanEnvFile,
+  parseDevArgs, parseWebhookArgs, readEnvValues, replaceEnvLine, scanEnvFile, workersBuildArgs,
 } from "./cli.ts";
 
 const UUID = "11111111-2222-3333-4444-555555555555";
+
+test("在 Cloudflare Workers Builds 裡（部署按鈕，#54）直接執行 wrangler deploy；本機照常走部署腳本", () => {
+  assert.deepEqual(workersBuildArgs({ WORKERS_CI: "1" }, []), ["deploy"]);
+  assert.deepEqual(workersBuildArgs({ WORKERS_CI: "1" }, ["--dry-run"]), ["deploy", "--dry-run"]);
+  assert.equal(workersBuildArgs({}, []), null);
+  assert.equal(workersBuildArgs({ WORKERS_CI: "0", CI: "true" }, []), null);
+});
 
 test("部署參數：開關、數值與 -- 之後原樣交給 wrangler", () => {
   const a = parseDeployArgs(["--dry-run", "--budget-reset-day", "20", "--lanes=0", "--classify", "--", "--x", "y"]);

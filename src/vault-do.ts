@@ -231,7 +231,7 @@ export class VaultDO extends DurableObject<Env> {
     this.cipher = config.cipher;
     this.base = config.base;
     this.bucket = env.VAULT_BUCKET ?? null;
-    this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID);
+    this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "");
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
     this.timeZone = timeZoneFromEnv(env);
     this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;

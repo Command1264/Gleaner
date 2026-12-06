@@ -94,10 +94,32 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）。�
 還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket
 並執行 `node scripts/vault-key.ts`。
 
+## 另一種方式：Deploy to Cloudflare 按鈕（測試中）
+
+這個按鈕不需要 Node.js、Git 或終端機就能部署 Gleaner。憑證只輸入在 Cloudflare 自己的頁面，存成 Worker 的 secret，
+不會存在妳的電腦上。這條路還在測試中（Issue #54）。
+
+按鈕網址（它複製預設分支，所以下一個正式版本起才包含這些修正）：
+`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+
+流程：
+
+1. 選擇 Cloudflare 帳戶並連結 GitHub。Cloudflare 會在妳的 GitHub 建立一份 Gleaner 的複本（可以設成私人），
+   用 Workers Builds 建置並部署。之後每次推送到這份複本都會重新部署。
+2. 填寫欄位，每個欄位都有簡短說明。需要第 1 步表格裡標「必要」的項目、Anthropic API key（目前按鈕也要求），以及第 3 步建立的 Notion 收件匣。
+   設定值（`GLEANER_*`）不確定就保留預設值。
+3. 按 **部署**。
+
+目前的限制：
+
+- 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
+- 還不會自動設定 Telegram webhook：先照第 8 步做一次，或等之後的版本。
+- 還沒有自動升級：妳的複本不會自己跟上 Gleaner 的新版本。
+
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
-   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）；`DB_PATH` 是舊原型用的，不用填。
+   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。要用 Exa（選用）時，自己加一行 `EXA_API_KEY=<妳的 key>`。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
    ```sh
