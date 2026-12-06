@@ -874,8 +874,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - `scripts/dev.ts` 檢查憑證檔在 repo 外、repo 根目錄沒有 `.dev.vars`／`.env`，只列出已填與缺少的**變數名稱**，
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
-- `wrangler.jsonc` 的 `secrets.required` 列出 8 個變數（2026-11-29 加上 `ANTHROPIC_API_KEY`，之後加上 `YOUTUBE_API_KEY` 與 `GLEANER_VAULT_KEY`）。依 Wrangler 原始碼，有這個設定時只載入列出的名稱，
-  其餘環境變數不會進入 Worker 的 `env`。
+- `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 5 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
+  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 與同步用的 `GLEANER_VAULT_KEY` 不列。依 Wrangler 原始碼，
+  有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
+  `wrangler.dev.json`，把憑證檔裡有填的選用 secret 加進清單（`tools/deploy/config.ts` 的 `devWrangler`）。
 - 腳本把 Wrangler 的全域設定（`XDG_CONFIG_HOME`）、dev registry（`WRANGLER_REGISTRY_PATH`）與 log
   （`WRANGLER_LOG_PATH`）導到專案內被 Git 忽略的 `.wrangler\`，並設 `WRANGLER_SEND_METRICS=false`，
   避免寫入使用者設定資料夾。這些只設定在腳本的程序，不改使用者或系統環境變數。

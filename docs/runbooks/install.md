@@ -21,8 +21,8 @@ exactly as listed below.
 | Telegram bot (create it with [@BotFather](https://t.me/BotFather)) | Receives shares; no other program may poll the same bot token | Yes |
 | Your Telegram user ID | The bot accepts messages only from this user | Yes |
 | Notion integration ([My integrations](https://www.notion.so/profile/integrations)) | Writes to the inbox | Yes |
-| YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos | Yes |
-| Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification and automatic organizing; uses paid API credit | Yes, if automatic organizing is on |
+| YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos. Without it, only the title and author are read | Optional |
+| Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification, automatic organizing and `/audit`; uses paid API credit. Without it, classification uses only the free Workers AI model | Yes, if automatic organizing is on |
 | Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading | Optional |
 | Node.js 24, Git | Deploy tools | Yes |
 
@@ -112,8 +112,8 @@ What happens:
 
 1. Choose your Cloudflare account and connect GitHub. Cloudflare creates a copy of Gleaner in your GitHub account
    (you can make it private) and builds it with Workers Builds. Each push to that copy deploys again.
-2. Fill in the fields. Each field has a short description. You need the items marked "Yes" in step 1, an Anthropic API key
-   (the button asks for it for now) and the Notion inbox from step 3. Leave the settings (`GLEANER_*`) at their defaults if you are not sure.
+2. Fill in the fields. Each field has a short description. You need the items marked "Yes" in step 1 and the Notion inbox
+   from step 3. Leave the settings (`GLEANER_*`) at their defaults if you are not sure.
 3. Select **Deploy**.
 
 Limits for now:
@@ -122,11 +122,15 @@ Limits for now:
 - The Telegram webhook is not set automatically yet. Do step 8 once, or wait for a later version.
 - There is no automatic upgrade yet; your copy does not follow new Gleaner versions by itself.
 
+The button does not ask for the optional keys (Anthropic, YouTube, Exa). To add one later, open the Worker in the
+Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
+name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY` or `EXA_API_KEY`. Send `/status` to the bot to see which keys are missing.
+
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
-   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). To use Exa (optional), add a
-   line `EXA_API_KEY=<your key>`.
+   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). The optional keys are not in the
+   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=` (see step 1).
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
    ```sh

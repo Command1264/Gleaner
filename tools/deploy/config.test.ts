@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deployPlan, parseJsonc, resolveConfig } from "./config.ts";
+import { deployPlan, devWrangler, parseJsonc, resolveConfig } from "./config.ts";
 
 const ID = "33333333-3333-4333-8333-333333333333";
 const CARDS = "44444444-4444-4444-8444-444444444444";
@@ -127,6 +127,22 @@ test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars�
   const bindings = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
     { cloudflare?: { bindings?: Record<string, { description?: string }> } }).cloudflare?.bindings ?? {};
   for (const name of [...names, ...Object.keys(vars)]) assert.ok(bindings[name]?.description, `${name} 沒有說明`);
+});
+
+test("本機 wrangler dev：憑證檔有填的選用 secret 加進 secrets.required，Worker 才拿得到（#54）", () => {
+  const config = devWrangler(REPO_WRANGLER, ["ANTHROPIC_API_KEY", "EXA_API_KEY"]) as { secrets: { required: string[] } };
+  assert.ok(config.secrets.required.includes("ANTHROPIC_API_KEY"));
+  assert.ok(config.secrets.required.includes("EXA_API_KEY"));
+  assert.ok(!config.secrets.required.includes("YOUTUBE_API_KEY"));
+  assert.ok(config.secrets.required.includes("TELEGRAM_BOT_TOKEN"));
+  const twice = devWrangler(REPO_WRANGLER, ["TELEGRAM_BOT_TOKEN"]) as { secrets: { required: string[] } };
+  assert.equal(twice.secrets.required.filter((n) => n === "TELEGRAM_BOT_TOKEN").length, 1);
+});
+
+test("repo 的 wrangler.jsonc 不要求 Anthropic 與 YouTube key（新手模式，#54）", () => {
+  const wrangler = parseJsonc(REPO_WRANGLER) as { secrets: { required: string[] } };
+  assert.ok(!wrangler.secrets.required.includes("ANTHROPIC_API_KEY"));
+  assert.ok(!wrangler.secrets.required.includes("YOUTUBE_API_KEY"));
 });
 
 test("範本 gleaner.config.example.json 換掉預留位置後就能用", () => {

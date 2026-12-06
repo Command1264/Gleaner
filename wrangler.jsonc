@@ -6,17 +6,16 @@
   "compatibility_date": "2026-11-20",
   "observability": { "enabled": true },
   // Worker 只會拿到這裡列出的 secret；本機由 scripts/dev.ps1 以 --env-file 從 repo 外的檔案載入。
-  // 名稱與 .env.example 一致；前 5 個也列在 src/config.ts（收件必要）。ANTHROPIC_API_KEY 給分類的 Claude 模型與自動整理寫卡片用。
-  // TELEGRAM_WEBHOOK_SECRET 也用來驗證部署腳本呼叫的 POST /deployed（#124）。
+  // 名稱與 .env.example 一致，也列在 src/config.ts（收件必要）。TELEGRAM_WEBHOOK_SECRET 也用來驗證部署腳本呼叫的 POST /deployed（#124）。
+  // 選用的 ANTHROPIC_API_KEY、YOUTUBE_API_KEY、EXA_API_KEY 不列在這裡（新手模式，#54）：部署按鈕會把列出的每一項當成必填。
+  // npm run deploy 有填就上傳；npm run dev 把有填的加進清單（tools/deploy/config.ts 的 devWrangler）。
   "secrets": {
     "required": [
       "TELEGRAM_BOT_TOKEN",
       "TELEGRAM_ALLOWED_USER_ID",
       "TELEGRAM_WEBHOOK_SECRET",
       "NOTION_TOKEN",
-      "NOTION_DATA_SOURCE_ID",
-      "ANTHROPIC_API_KEY",
-      "YOUTUBE_API_KEY"
+      "NOTION_DATA_SOURCE_ID"
       // 匯出到 R2 的加密金鑰 GLEANER_VAULT_KEY（ADR 0004）不列在這裡：部署按鈕（#54）會把這裡每一項都當成必填，
       // Obsidian 同步開啟時才由 npm run deploy 加上（tools/deploy/config.ts），值用 scripts/vault-key.ts 設定。
     ]

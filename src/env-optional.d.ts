@@ -6,4 +6,7 @@ interface __BaseEnv_Env {
   GLEANER_VAULT_KEY?: string;
   GLEANER_CARDS_DATA_SOURCE_ID?: string;
   GLEANER_VAULT_BASE?: string;
+  // 新手模式（#54）：沒有 Anthropic key 時分類只用 Workers AI、不自動整理；沒有 YouTube key 時只讀 oEmbed。
+  ANTHROPIC_API_KEY?: string;
+  YOUTUBE_API_KEY?: string;
 }

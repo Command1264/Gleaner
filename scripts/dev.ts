@@ -23,14 +23,15 @@
 //
 // Workers AI 需要 Cloudflare 登入：與部署腳本共用 <專案資料夾>/secrets/wrangler-config（npm run deploy -- --login 登入過的資料）；
 // 沒有登入資料時退回專案內的 .wrangler/xdg-config。
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { DATA_SOURCE_ID, isInside, parseDevArgs, scanEnvFile } from "../tools/deploy/cli.ts";
+import { DATA_SOURCE_ID, isInside, OPTIONAL_SECRETS, parseDevArgs, scanEnvFile } from "../tools/deploy/cli.ts";
+import { devWrangler } from "../tools/deploy/config.ts";
 import { defaultSecretsFile, projectRoot, runMain, runWrangler, wranglerEnv } from "../tools/deploy/runtime.ts";
 
 // 與 wrangler.jsonc 的 secrets.required、.env.example 一致。
 const EXPECTED = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_WEBHOOK_SECRET", "NOTION_TOKEN",
-  "NOTION_DATA_SOURCE_ID", "ANTHROPIC_API_KEY", "YOUTUBE_API_KEY"];
+  "NOTION_DATA_SOURCE_ID"];
 
 async function main(): Promise<number> {
   const args = parseDevArgs(process.argv.slice(2));
@@ -89,10 +90,20 @@ async function main(): Promise<number> {
   // Wrangler 全域設定（含登入）：優先用部署腳本 --login 登入過的共用資料夾（repo 外），Workers AI 需要登入。
   const shared = join(dirname(secretsFile), "wrangler-config");
   const configHome = existsSync(shared) && statSync(shared).isDirectory() ? shared : join(projectRoot, ".wrangler", "xdg-config");
-  // 本機用 src/dev-entry.ts：與正式進入點相同，另外注入驗收用的測試影片（正式 bundle 不含 mp4，#52）。
-  const result = await runWrangler(["dev", "src/dev-entry.ts", "--env-file", secretsFile, "--var", "GLEANER_DEV_ROUTES:1",
-    ...modeArgs, ...args.passthrough], wranglerEnv(configHome));
-  return result.code;
+  // 選用的 secret（#54）不在 wrangler.jsonc 的 secrets.required：有填的加進暫時的設定檔，Worker 才拿得到；結束時刪除。
+  const generated = join(projectRoot, "wrangler.dev.json");
+  writeFileSync(generated, `${JSON.stringify(devWrangler(readFileSync(join(projectRoot, "wrangler.jsonc"), "utf8"),
+    OPTIONAL_SECRETS.filter((name) => filled.includes(name))), null, 2)}\n`, "utf8");
+  const remove = () => rmSync(generated, { force: true });
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { remove(); process.exit(130); });
+  try {
+    // 本機用 src/dev-entry.ts：與正式進入點相同，另外注入驗收用的測試影片（正式 bundle 不含 mp4，#52）。
+    const result = await runWrangler(["dev", "src/dev-entry.ts", "--config", generated, "--env-file", secretsFile,
+      "--var", "GLEANER_DEV_ROUTES:1", ...modeArgs, ...args.passthrough], wranglerEnv(configHome));
+    return result.code;
+  } finally {
+    remove();
+  }
 }
 
 runMain(main);

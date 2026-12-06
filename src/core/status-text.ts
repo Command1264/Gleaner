@@ -28,6 +28,9 @@ export interface ClassifyStatus { spendUsd: number; budgetUsd: number; [state: s
 export interface BackfillStatus { listing?: boolean; total?: number; remaining?: number; written?: number; skipped?: number; blocked?: number }
 
 /** 卡片匯出（ADR 0004）的狀態。 */
+/** 沒有設定的選用金鑰（新手模式，#54）；config.ts 的 missingKeysFromEnv 產生。 */
+export interface MissingKeys { anthropic: boolean; youtube: boolean; autoOrganize: boolean }
+
 export interface VaultStatus {
   ready: boolean;
   missing?: string[];
@@ -51,7 +54,7 @@ export interface VaultStatus {
  *   usageLine：用量摘要（core/usage.ts 的 usageSummaryLine），詳細在 /usage
  */
 export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSeconds, oldestWaitingSeconds, classify = null,
-  attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [] }: {
+  attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [], missingKeys = null }: {
   events: Record<string, number>;
   repliesNeedingCheck: number;
   notion: { state: string; seconds?: number };
@@ -65,6 +68,8 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   usageLine?: string | null;
   /** 網域黑名單（#115）：每個網站一行（Domains.lines）。 */
   blockedDomains?: string[];
+  /** 沒有設定的選用金鑰（#54）：有缺的才多一段說明少了什麼功能。 */
+  missingKeys?: MissingKeys | null;
 }): string {
   // 分段、段落之間空一行（2026-11-30 使用者要求：原本每行緊接，不好分辨）。
   const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped })];
@@ -73,10 +78,22 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   if (blockedDomains.length) {
     sections.push(["讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）", ...blockedDomains, "管理清單：/block"]);
   }
+  const keys = missingKeys ? keyLines(missingKeys) : [];
+  if (keys.length) sections.push(["選用的金鑰", ...keys]);
   sections.push(["連線", (NOTION_LINES[notion.state] ?? NOTION_LINES.unreachable)(notion.seconds ?? 0),
     repliesNeedingCheck ? `Bot 回覆：${repliesNeedingCheck} 則沒有確認送達或被拒絕，需要人工檢查。` : "Bot 回覆：正常。"]);
   if (usageLine) sections.push([usageLine]);
   return sections.map((lines) => lines.join("\n")).join("\n\n");
+}
+
+function keyLines({ anthropic, youtube, autoOrganize }: MissingKeys): string[] {
+  const lines: string[] = [];
+  if (anthropic) {
+    lines.push("Claude：沒有設定 API key（ANTHROPIC_API_KEY）。自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。");
+    if (autoOrganize) lines.push("自動整理已開啟（GLEANER_AUTO_ORGANIZE），但沒有 Claude key，不會寫卡片。");
+  }
+  if (youtube) lines.push("YouTube：沒有設定 API key（YOUTUBE_API_KEY）。YouTube 影片只讀得到標題與作者。");
+  return lines;
 }
 
 function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped }: {

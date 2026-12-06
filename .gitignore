@@ -9,6 +9,8 @@ gleaner.config*.json
 !gleaner.config.example.json
 # deploy.ps1 每次部署產生、部署完刪除的 wrangler 設定
 wrangler.deploy.json
+# npm run dev 每次產生、結束時刪除的 wrangler 設定
+wrangler.dev.json
 
 # 本機資料、備份與執行紀錄
 data/

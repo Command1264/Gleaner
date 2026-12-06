@@ -39,12 +39,6 @@
       "TELEGRAM_WEBHOOK_SECRET": {
         "description": "A random string you make up: 1–256 characters, only `A-Z a-z 0-9 _ -`. Telegram sends it with each update so the Worker can check the sender."
       },
-      "ANTHROPIC_API_KEY": {
-        "description": "Anthropic API key from [platform.claude.com](https://platform.claude.com) (API Keys page). Used for Claude classification and automatic organizing; uses paid API credit."
-      },
-      "YOUTUBE_API_KEY": {
-        "description": "YouTube Data API v3 key from Google Cloud Console. Reads the title, description and chapters of YouTube videos."
-      },
       "NOTION_TOKEN": {
         "description": "Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations)). Share the inbox database with this integration."
       },

@@ -159,6 +159,28 @@ test("設定值不合法（換月日超過 28、時區打錯）時說明並重�
   assert.equal(configOf(t).timezone, "Asia/Tokyo");
 });
 
+test("新手模式（#54）：沒開自動整理時 Anthropic 與 YouTube key 都能略過，並說明少了什麼", async () => {
+  const t = setup({
+    answers: ["2", "1", "y", "n", "n", INBOX, "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, "", "", ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(envOf(t).ANTHROPIC_API_KEY, "");
+  assert.equal(envOf(t).YOUTUBE_API_KEY, "");
+  const screen = t.said.join("\n");
+  assert.ok(screen.includes("Workers AI"));
+  assert.ok(screen.includes("標題與作者"));
+});
+
+test("開了自動整理時 Anthropic key 是必要的：空白會重問", async () => {
+  const t = setup({
+    answers: ["2", "1", "y", "y", "n", INBOX, CARDS, "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, "", ANTHROPIC, YOUTUBE, ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(envOf(t).ANTHROPIC_API_KEY, ANTHROPIC);
+});
+
 test("部署失敗時不設定 webhook，回傳部署的結束碼", async () => {
   const t = setup({
     answers: ["2", "1", "n", "n", "n", INBOX, "1", "100", "Asia/Taipei", "3", "y", "n"],

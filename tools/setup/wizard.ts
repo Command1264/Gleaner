@@ -208,8 +208,14 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   // 4. 其他 API key
   io.say(L("\n== API key ==\nAnthropic：https://platform.claude.com 的 API Keys 頁面。",
     "\n== API keys ==\nAnthropic: the API Keys page at https://platform.claude.com."));
+  // 新手模式（#54）：沒開自動整理時 Anthropic key 是選用的，沒有就只用免費的 Workers AI 分類。
   for (;;) {
-    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", true);
+    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", autoOrganize);
+    if (!env.ANTHROPIC_API_KEY) {
+      io.say(L("沒有 Anthropic key：自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。",
+        "No Anthropic key: classification uses only the free Workers AI model; automatic organizing and /audit are off."));
+      break;
+    }
     const result = await checkAnthropic(env.ANTHROPIC_API_KEY, deps.fetch);
     if (result.ok) { io.say(L("Anthropic API key 有效。", "The Anthropic API key works.")); break; }
     if (result.detail === "network" && !await yesNo(L("連不上 Anthropic。再試一次嗎？（n = 先不檢查）",
@@ -221,7 +227,10 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   }
   io.say(L("YouTube Data API v3 key：在 Google Cloud Console 建立（讀影片標題、說明與留言）。",
     "YouTube Data API v3 key: create one in Google Cloud Console (reads video titles, descriptions and comments)."));
-  env.YOUTUBE_API_KEY = await secret("YouTube API key", env.YOUTUBE_API_KEY ?? "", true);
+  env.YOUTUBE_API_KEY = await secret("YouTube API key", env.YOUTUBE_API_KEY ?? "", false);
+  if (!env.YOUTUBE_API_KEY) {
+    io.say(L("沒有 YouTube key：YouTube 影片只讀得到標題與作者。", "No YouTube key: only the title and author of YouTube videos are read."));
+  }
   io.say(L("Exa API key（選用）：網站擋掉讀取時改向 Exa 拿內容。", "Exa API key (optional): fetches content when a site blocks reading."));
   env.EXA_API_KEY = await secret("Exa API key", env.EXA_API_KEY ?? "", false);
 

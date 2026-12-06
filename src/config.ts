@@ -1,3 +1,5 @@
+import type { MissingKeys } from "./core/status-text.ts";
+
 // Worker 需要的設定名稱。名稱與 .env.example 一致；值只來自 Cloudflare secret 或本機啟動腳本。
 export const REQUIRED_VARS = Object.freeze([
   "TELEGRAM_BOT_TOKEN",
@@ -22,6 +24,15 @@ export interface AcceptanceVars {
  */
 export function autoOrganizeEnabled(env: { GLEANER_AUTO_ORGANIZE?: string } | null | undefined): boolean {
   return env?.GLEANER_AUTO_ORGANIZE === "1";
+}
+
+/**
+ * 新手模式（#54）：Anthropic 與 YouTube 的 key 是選用的。回傳哪些沒有設定，給 /status 說明少了什麼功能。
+ * autoOrganize 是自動整理的開關：開著卻沒有 Claude key 時另外提醒。
+ */
+export function missingKeysFromEnv(env: { ANTHROPIC_API_KEY?: string; YOUTUBE_API_KEY?: string; GLEANER_AUTO_ORGANIZE?: string }):
+  MissingKeys {
+  return { anthropic: !env.ANTHROPIC_API_KEY, youtube: !env.YOUTUBE_API_KEY, autoOrganize: autoOrganizeEnabled(env) };
 }
 
 /** 允許的 Telegram 使用者 ID；私人聊天的 chat ID 與它相同。格式不對時回 null。 */
