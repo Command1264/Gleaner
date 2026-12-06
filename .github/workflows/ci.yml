@@ -27,7 +27,7 @@ jobs:
       # runner 預設的 C: 每次寫入約 7–15 ms（D: 約 0.1 ms），所有 workerd 排隊等磁碟，偶爾一起卡住
       # 二、三十秒，造成隨機的「Test timed out in 5000ms」。改到 D: 後測試總耗時約少四分之三
       # （2026-12-06 在 windows-latest 各跑 5 次比較）。
-      - name: Windows 暫存目錄改到 D:
+      - name: Windows 暫存目錄改到 D 槽
         if: runner.os == 'Windows'
         run: |
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
