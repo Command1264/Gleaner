@@ -156,7 +156,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
     this.cards = this.cardWriter
-      ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone }) : null;
+      ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
     // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
     this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID

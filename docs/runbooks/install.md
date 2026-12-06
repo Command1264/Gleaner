@@ -100,11 +100,33 @@ At the end it asks whether to deploy now and set the webhook. If you answer yes,
 and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.
 Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`.
 
+## Other way: the Deploy to Cloudflare button (beta)
+
+The button deploys Gleaner without Node.js, Git or a terminal. You type the credentials only on Cloudflare's own page;
+they are stored as Worker secrets and are not saved on your computer. This path is still being tested (issue #54).
+
+Button address (it copies the default branch, so it has these fixes from the next release on):
+`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+
+What happens:
+
+1. Choose your Cloudflare account and connect GitHub. Cloudflare creates a copy of Gleaner in your GitHub account
+   (you can make it private) and builds it with Workers Builds. Each push to that copy deploys again.
+2. Fill in the fields. Each field has a short description. You need the items marked "Yes" in step 1, an Anthropic API key
+   (the button asks for it for now) and the Notion inbox from step 3. Leave the settings (`GLEANER_*`) at their defaults if you are not sure.
+3. Select **Deploy**.
+
+Limits for now:
+
+- Obsidian sync is off (the button does not bind R2, so you do not need an R2 subscription).
+- The Telegram webhook is not set automatically yet. Do step 8 once, or wait for a later version.
+- There is no automatic upgrade yet; your copy does not follow new Gleaner versions by itself.
+
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
-   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). `DB_PATH` is for the old prototype;
-   leave it empty.
+   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). To use Exa (optional), add a
+   line `EXA_API_KEY=<your key>`.
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
    ```sh

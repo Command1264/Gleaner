@@ -16,9 +16,9 @@
       "NOTION_TOKEN",
       "NOTION_DATA_SOURCE_ID",
       "ANTHROPIC_API_KEY",
-      "YOUTUBE_API_KEY",
-      // 匯出到 R2 的加密金鑰（由密碼推導，不是密碼本身）；用 scripts/vault-key.ps1 設定（ADR 0004）。
-      "GLEANER_VAULT_KEY"
+      "YOUTUBE_API_KEY"
+      // 匯出到 R2 的加密金鑰 GLEANER_VAULT_KEY（ADR 0004）不列在這裡：部署按鈕（#54）會把這裡每一項都當成必填，
+      // Obsidian 同步開啟時才由 npm run deploy 加上（tools/deploy/config.ts），值用 scripts/vault-key.ts 設定。
     ]
   },
   "durable_objects": {
@@ -26,8 +26,8 @@
     "bindings": [{ "name": "INBOX", "class_name": "InboxDO" }, { "name": "VAULT", "class_name": "VaultDO" },
       { "name": "LANE", "class_name": "LaneDO" }]
   },
-  // 卡片匯出到 R2（ADR 0004）：Remotely Save 從這個 bucket 同步到電腦與手機的 Obsidian。
-  "r2_buckets": [{ "binding": "VAULT_BUCKET", "bucket_name": "gleaner-vault" }],
+  // 卡片匯出到 R2（ADR 0004）的 VAULT_BUCKET 不綁在這裡：部署按鈕（#54）會要求先訂閱 R2。
+  // Obsidian 同步開啟時，npm run deploy 依 gleaner.config.json 的 r2Bucket 加上綁定（tools/deploy/config.ts）。
   // 每 15 分鐘掃描一次 Notion 卡片資料庫（Telegram /export 可以立即匯出）。
   "triggers": { "crons": ["*/15 * * * *"] },
   // 自動分類（階段 (b)）用的 Workers AI；每日 10,000 Neurons 免費，超過要 Paid 方案（查證文件 B6）。
@@ -59,10 +59,8 @@
     "GLEANER_BUDGET_RESET_DAY": "1",
     // 使用者看得到的時間（重置時間、媒體頁面名稱、額度用完的回覆）用的時區，IANA 名稱，例如 Asia/Tokyo（core/time.ts）。
     "GLEANER_TIMEZONE": "Asia/Taipei",
-    // 匯出到 R2（ADR 0004）：卡片資料庫與 R2 上的 vault 資料夾（Remotely Save 的 Remote Base Directory）。
-    // 預設空白＝不匯出；部署時由 deploy.ps1 的 -CardsDataSource 與 -VaultBase 指定。
-    "GLEANER_CARDS_DATA_SOURCE_ID": "",
-    "GLEANER_VAULT_BASE": "",
+    // 卡片資料庫 GLEANER_CARDS_DATA_SOURCE_ID 與 R2 上的 vault 資料夾 GLEANER_VAULT_BASE（ADR 0004）不寫在這裡：
+    // 沒設定＝不整理、不匯出；部署時由 npm run deploy 依 gleaner.config.json 傳入（部署按鈕的頁面不能留空白，#54）。
     // 同時分類與整理幾則（#86 第二段，ADR 0006）：0＝沿用 alarm 裡一則一則做（回退用），最多 3。
     "GLEANER_LANES": "3"
   },

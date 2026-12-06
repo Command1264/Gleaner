@@ -89,6 +89,46 @@ test("只開自動整理、不同步：仍帶卡片資料庫（整理寫進這�
   assert.equal(plan.vars.GLEANER_VAULT_BASE, "");
 });
 
+// 部署按鈕（#54）直接讀 repo 的 wrangler.jsonc：預設不綁 R2、不要求匯出金鑰，設定值不留空白（按鈕頁面不能留空）。
+const REPO_WRANGLER = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../wrangler.jsonc"), "utf8");
+
+test("repo 的 wrangler.jsonc 給部署按鈕用：不綁 R2、不要求 GLEANER_VAULT_KEY、沒有空白的設定值", () => {
+  const wrangler = parseJsonc(REPO_WRANGLER) as { r2_buckets?: unknown; secrets: { required: string[] }; vars: Record<string, string> };
+  assert.equal(wrangler.r2_buckets, undefined);
+  assert.ok(!wrangler.secrets.required.includes("GLEANER_VAULT_KEY"));
+  for (const [name, value] of Object.entries(wrangler.vars)) assert.notEqual(value, "", `${name} 是空白`);
+});
+
+test("開啟 Obsidian 同步時，部署腳本把 R2 綁定與匯出金鑰加回 repo 的 wrangler.jsonc", () => {
+  const config = resolveConfig({ notionDataSource: ID, cardsDataSource: CARDS, obsidianSync: true, vaultBase: "Gleaner",
+    r2Bucket: "my-vault" }, {});
+  const plan = deployPlan(config, REPO_WRANGLER);
+  const wrangler = plan.wrangler as { r2_buckets: { binding: string; bucket_name: string }[]; secrets: { required: string[] } };
+  assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "my-vault" }]);
+  assert.equal(wrangler.secrets.required.filter((name) => name === "GLEANER_VAULT_KEY").length, 1);
+  assert.equal(plan.vars.GLEANER_VAULT_BASE, "Gleaner");
+  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, CARDS);
+});
+
+test("關閉同步時，repo 的 wrangler.jsonc 照樣不綁 R2，匯出變數由部署腳本補成空白", () => {
+  const plan = deployPlan(resolveConfig({ notionDataSource: ID }, {}), REPO_WRANGLER);
+  const wrangler = plan.wrangler as { r2_buckets?: unknown; secrets: { required: string[] } };
+  assert.equal(wrangler.r2_buckets, undefined);
+  assert.ok(!wrangler.secrets.required.includes("GLEANER_VAULT_KEY"));
+  assert.equal(plan.vars.GLEANER_VAULT_BASE, "");
+  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
+});
+
+test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars）都在 package.json 寫了說明", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+  const names = readFileSync(join(root, ".env.example"), "utf8").split(/\r?\n/u)
+    .filter((line) => /^[A-Z][A-Z0-9_]*=/u.test(line)).map((line) => line.split("=")[0]);
+  const vars = (parseJsonc(REPO_WRANGLER) as { vars: Record<string, string> }).vars;
+  const bindings = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
+    { cloudflare?: { bindings?: Record<string, { description?: string }> } }).cloudflare?.bindings ?? {};
+  for (const name of [...names, ...Object.keys(vars)]) assert.ok(bindings[name]?.description, `${name} 沒有說明`);
+});
+
 test("範本 gleaner.config.example.json 換掉預留位置後就能用", () => {
   const example = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../gleaner.config.example.json"), "utf8")) as Record<string, unknown>;
   assert.throws(() => resolveConfig(example, {}), /notionDataSource/u);

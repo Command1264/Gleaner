@@ -31,7 +31,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { configSets, checkDeploySecrets, DEPLOY_SECRETS, deployedVersionId, noticeText, OPTIONAL_SECRETS, parseDeployArgs,
+import { configSets, checkDeploySecrets, DEPLOY_SECRETS, deployedVersionId, noticeText, OPTIONAL_SECRETS, parseDeployArgs, workersBuildArgs,
   readEnvValues } from "../tools/deploy/cli.ts";
 import { deployPlan, resolveConfig } from "../tools/deploy/config.ts";
 import { mainCheckoutRoot, projectRoot, runMain, runWrangler, warn, wranglerEnv } from "../tools/deploy/runtime.ts";
@@ -79,6 +79,11 @@ async function sendDeployNotice(workerUrl: string, secret: string | undefined, e
 }
 
 async function main(): Promise<number> {
+  const buildArgs = workersBuildArgs(process.env, process.argv.slice(2));
+  if (buildArgs) {
+    console.log("在 Cloudflare Workers Builds 裡：直接執行 wrangler deploy（secret 已存在 Cloudflare）。");
+    return (await runWrangler(buildArgs, process.env)).code;
+  }
   const args = parseDeployArgs(process.argv.slice(2));
   const mainRoot = mainCheckoutRoot();
 

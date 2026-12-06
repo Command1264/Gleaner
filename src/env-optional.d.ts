@@ -1,0 +1,9 @@
+// Obsidian 同步（ADR 0004）與自動整理用的設定：repo 的 wrangler.jsonc 不列這幾項（部署按鈕會把列出的每一項當成必填，#54），
+// 由 npm run deploy 依 gleaner.config.json 在需要時加上（tools/deploy/config.ts），所以 Worker 裡都可能沒有。
+// worker-configuration.d.ts 由 wrangler types 產生，這裡補上它看不到的部分。
+interface __BaseEnv_Env {
+  VAULT_BUCKET?: R2Bucket;
+  GLEANER_VAULT_KEY?: string;
+  GLEANER_CARDS_DATA_SOURCE_ID?: string;
+  GLEANER_VAULT_BASE?: string;
+}
