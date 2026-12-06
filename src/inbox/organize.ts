@@ -2,6 +2,8 @@
 // 新卡片：Opus 起草 → 檢查（標題太長縮短一次）→ 建立卡片 → 讀回 → 記錄 → 刪除收件匣頁面（移到垃圾桶）。
 // 同一個來源 Key 已經有卡片：不呼叫模型，在原卡片的來源底下加分享紀錄、更新日期，再刪除收件匣頁面。
 // 內容太少（分類是「待補資料」）：收件匣頁面標「待人工補充」，不呼叫模型。
+// X 長文或文章只讀到開頭（2026-12-06）：照常建卡片，但收件匣頁面保留並標「待人工補充」；使用者貼上原文（人工補充）後，
+// 下一次整理這個來源時把原文加進同一張卡片，才刪收件匣頁面。
 // 任何一步失敗都退避重試，用完 ORGANIZE_MAX_ATTEMPTS 次轉 blocked，收件匣頁面留給 Claude Code 的 /gleaner-organize。
 import { UNKNOWN_CATEGORY } from "../core/classify.ts";
 import { TITLE_MAX } from "../core/card-rules.ts";
@@ -22,6 +24,7 @@ import { type CacheUsage, chargedCaches } from "../llm.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
 import { STATUS_OPT_OUT } from "../notion.ts";
+import { xStatusId } from "../platforms/x.ts";
 import { MEDIA_WAIT_REASON } from "../reader.ts";
 import { type FetchProblem, SITE_WAIT_REASON, problemText, siteWaitText } from "../core/fetch-problem.ts";
 import type { InboxHost } from "./host.ts";
@@ -52,9 +55,11 @@ export type OrganizeStatus =
   | { kind: "media_wait"; resume: string }
   | { kind: "budget_wait"; resume: string }
   | { kind: "credit_wait"; resume: string; auth?: boolean }
-  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean }
+  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean }
   | { kind: "site_wait"; text: string }
   | { kind: "needs_info"; reason?: string }
+  | { kind: "incomplete" }
+  | { kind: "reading" }
   | { kind: "fallback" };
 
 /** 分類當下存下的整理素材（organize_input）；分享日期與多次分享在整理時從事件算。 */
@@ -63,7 +68,11 @@ export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today">;
 /** organized.card 的內容：卡片摘要、寫卡片時用的網址，以及已經記進卡片的最後一個事件。 */
 interface OrganizedCard { title?: string; category?: string; tags?: string[]; keys?: string[]; urls?: string[]; lastSeq?: number;
   /** 分類沒把握（#107）：回覆說明可以到 Notion 確認。 */
-  uncertain?: boolean }
+  uncertain?: boolean;
+  /** X 長文或文章只讀到開頭：卡片建好了、收件匣頁面留著等使用者貼上原文（2026-12-06）。 */
+  incomplete?: boolean;
+  /** 使用者貼的原文（人工補充）已經加進卡片。 */
+  supplemented?: boolean }
 
 type SourceRow = {
   key: string;
@@ -78,6 +87,7 @@ type EventRow = { seq: number; original_url: string; raw_text: string; shared_at
 type ImageRow = { attachment_kind: string | null; attachment_mime: string | null; attachment_state: string | null;
   file_id: string | null; attachment_name: string | null };
 type OrganizedRow = { id: number; card_page_id: string; card: string; notice_state: string | null };
+type Finish = (state: string, reason?: string | null, nextAt?: number) => void;
 
 export class Organize {
   private readonly host: InboxHost;
@@ -105,14 +115,31 @@ export class Organize {
   /**
    * 收件寫進收件匣頁面時呼叫：這個來源之前已經自動整理過，而目前的頁面還沒整理過（舊頁面已刪除、這是新頁面）時排入併入。
    * 單純轉傳不會重新分類，所以由收件寫入（writer.done）排入；帶了新備註時分類完成會再排一次（含素材）。
+   * X 長文或文章的頁面留著等原文（skipped／incomplete）時也排入：分享紀錄併進卡片，補了原文就一起併入（2026-12-06）。
    */
   enqueueReshare(key: string): void {
     const { host } = this;
     if (!host.cardWriter) return;
     host.sql.exec(`UPDATE sources SET organize_state = 'pending', organize_attempts = 0, organize_next_at = ?,
-      organize_reason = NULL WHERE key = ? AND organize_state = 'done'
-        AND NOT EXISTS (SELECT 1 FROM organized o WHERE o.source_key = sources.key AND o.inbox_page_id = sources.notion_page_id)`,
+      organize_reason = NULL WHERE key = ? AND ((organize_state = 'done'
+        AND NOT EXISTS (SELECT 1 FROM organized o WHERE o.source_key = sources.key AND o.inbox_page_id = sources.notion_page_id))
+        OR (organize_state = 'skipped' AND organize_reason = 'incomplete'))`,
     host.clock(), key);
+  }
+
+  /**
+   * 自動整理關閉時（2026-12-06）：X 長文或文章只讀到開頭的來源記成 skipped／incomplete，回覆提醒貼上原文；
+   * 補了人工補充、重新分類後清掉。自動整理打開時由整理這一步處理，這裡不記。
+   */
+  noteIncomplete(key: string, incomplete: boolean): void {
+    const { host } = this;
+    if (host.cardWriter) return;
+    if (incomplete) {
+      host.sql.exec("UPDATE sources SET organize_state = 'skipped', organize_reason = 'incomplete' WHERE key = ?", key);
+    } else {
+      host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL
+        WHERE key = ? AND organize_state = 'skipped' AND organize_reason = 'incomplete'`, key);
+    }
   }
 
   /** 整理一個等待中的來源；有處理（成功、略過或失敗）時回 true。分類還在等的來源先不整理。 */
@@ -146,7 +173,9 @@ export class Organize {
         this.defer(row.key, finish, now);
         return true;
       }
-      if (done && !newer?.done) {
+      // X 長文或文章：卡片建好了、收件匣頁面留著等使用者貼原文（2026-12-06），不直接刪頁面。
+      const kept = done ? this.awaitingSupplement(row.key, page) : false;
+      if (done && !newer?.done && !kept) {
         step = "trash";
         await host.notion.trashPage(page);
         await this.notice(done, row.key);
@@ -161,6 +190,10 @@ export class Organize {
       }
       if (fields.status === STATUS_OPT_OUT) {
         finish("skipped", "opted_out");
+        return true;
+      }
+      if (kept && !newer?.done) {
+        await this.settleKept(row, page, fields.supplement, finish, (s) => { step = s; });
         return true;
       }
       const seed = row.organize_input ? JSON.parse(row.organize_input) as OrganizeSeed : null;
@@ -216,6 +249,10 @@ export class Organize {
         this.defer(row.key, finish, now);
         return true;
       }
+      if (this.awaitingSupplement(row.key, page)) {
+        await this.settleKept(row, page, fields.supplement, finish, (s) => { step = s; });
+        return true;
+      }
       step = "trash";
       await host.notion.trashPage(page);
       const recorded = host.sql.exec<OrganizedRow>(`SELECT id, card_page_id, card, notice_state FROM organized
@@ -247,17 +284,75 @@ export class Organize {
    */
   private newerEvents(key: string): { done: number; waiting: number } {
     const { sql } = this.host;
-    const covered = Math.max(-1, ...sql.exec<{ card: string }>(
-      "SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL", key).toArray()
-      .map((r) => (JSON.parse(r.card) as OrganizedCard).lastSeq ?? -1));
+    const covered = this.coveredSeq(key);
     const rows = sql.exec<{ state: string; n: number }>(`SELECT state, count(*) AS n FROM events
       WHERE source_key = ? AND seq > ? AND state IN ('done', 'pending', 'uncertain') GROUP BY state`, key, covered).toArray();
     const count = (state: string): number => rows.find((r) => r.state === state)?.n ?? 0;
     return { done: count("done"), waiting: count("pending") + count("uncertain") };
   }
 
+  /** 已整理進卡片的最後一個事件（沒有時 -1）。 */
+  private coveredSeq(key: string): number {
+    return Math.max(-1, ...this.host.sql.exec<{ card: string }>(
+      "SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL", key).toArray()
+      .map((r) => (JSON.parse(r.card) as OrganizedCard).lastSeq ?? -1));
+  }
+
+  /** 這一頁建過只讀到開頭的卡片（X 長文或文章），使用者貼的原文還沒加進卡片（2026-12-06）。 */
+  private awaitingSupplement(key: string, page: string | null): boolean {
+    const cards = this.host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE source_key = ? AND inbox_page_id = ?
+      AND undone_at IS NULL`, key, page).toArray().map((r) => JSON.parse(r.card) as OrganizedCard);
+    return cards.some((c) => c.incomplete) && !cards.some((c) => c.supplemented);
+  }
+
+  /**
+   * X 長文或文章的卡片已建好、收件匣頁面留著（2026-12-06 使用者決定）。還沒有人工補充：頁面保留並標「待人工補充」。
+   * 使用者貼了原文（人工補充）：把原文加進同一張卡片（同一個來源 Key），記錄（復原時拿掉）後才刪收件匣頁面。
+   * 加原文的區塊 ID 先記下：後面的步驟失敗重試時不再加一次（架構第 1 節 #5 不盲目重試）。
+   */
+  private async settleKept(row: SourceRow, page: string, supplement: string, finish: Finish, at: (step: string) => void): Promise<void> {
+    const { host } = this;
+    const latest = host.sql.exec<OrganizedRow>(`SELECT id, card_page_id, card, notice_state FROM organized
+      WHERE source_key = ? AND inbox_page_id = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1`, row.key, page).toArray()[0];
+    const text = supplement.trim();
+    if (!text) {
+      at("mark_needs_info");
+      await host.notion.markNeedsInfo(page);
+      await this.pageNotice(row.key, page);
+      finish("skipped", "incomplete");
+      log("INFO", "organize_kept_incomplete", {});
+      return;
+    }
+    const cards = this.cards();
+    const cardId = latest.card_page_id;
+    at("supplement");
+    const progressKey = `organize_supplement:${row.key}`;
+    const saved = JSON.parse(host.store.metaText(progressKey) || "null") as { card: string; blocks: string[] } | null;
+    const blocks = saved?.card === cardId ? saved.blocks : await cards.appendSupplement(cardId, text);
+    host.store.setMeta(progressKey, JSON.stringify({ card: cardId, blocks }));
+    at("touch");
+    await cards.touchCard(cardId, this.today());
+    const summary: OrganizedCard = { lastSeq: this.coveredSeq(row.key), supplemented: true };
+    host.sql.exec(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks, at, notice_state)
+      VALUES (?, ?, ?, 'merge', ?, ?, ?, NULL)`, row.key, cardId, page, JSON.stringify(summary), JSON.stringify(blocks), host.clock());
+    host.store.setMeta(progressKey, "");
+    at("trash");
+    await host.notion.trashPage(page);
+    await this.pageNotice(row.key, page);
+    finish("done");
+    log("INFO", "organize_supplement_merged", {});
+  }
+
+  /** 這一頁的整理紀錄裡還沒送出的「其他」通知（頁面留著的流程沒有走一般的收尾）。 */
+  private async pageNotice(key: string, page: string): Promise<void> {
+    const pending = this.host.sql.exec<OrganizedRow>(`SELECT id, card_page_id, card, notice_state FROM organized
+      WHERE source_key = ? AND inbox_page_id = ? AND undone_at IS NULL AND notice_state = 'pending' ORDER BY id LIMIT 1`,
+    key, page).toArray()[0];
+    if (pending) await this.notice(pending, key);
+  }
+
   /** 有新的分享要先併進卡片：留在 pending、稍後再整理一次，不算失敗次數（#134）。 */
-  private defer(key: string, finish: (state: string, reason?: string | null, nextAt?: number) => void, now: number): void {
+  private defer(key: string, finish: Finish, now: number): void {
     finish("pending", null, now + RESHARE_WAIT_SECONDS);
     this.host.sql.exec("UPDATE sources SET organize_attempts = 0 WHERE key = ? AND organize_state = 'pending'", key);
     log("INFO", "organize_deferred_reshare", {});
@@ -331,7 +426,7 @@ export class Organize {
       await cards.trashPage(cardId);
       throw new ApiError("verify_failed", 502);
     }
-    this.record(row, cardId, "new", card, events, [], seed.url, seed.uncertain === true);
+    this.record(row, cardId, "new", card, events, [], seed.url, seed.uncertain === true, Boolean(seed.incomplete));
   }
 
   /**
@@ -432,11 +527,11 @@ export class Organize {
   }
 
   private record(row: SourceRow, cardId: string, action: "new" | "merge", card: Card | null, events: EventRow[],
-    added: string[], url: string | null, uncertain = false): void {
+    added: string[], url: string | null, uncertain = false, incomplete = false): void {
     const { host } = this;
     const summary: OrganizedCard = card
       ? { title: card.title, category: card.category, tags: card.tags ?? [], keys: card.sources.map((s) => s.key),
-        urls: url ? [url] : [], lastSeq: events.at(-1)!.seq, ...(uncertain ? { uncertain } : {}) }
+        urls: url ? [url] : [], lastSeq: events.at(-1)!.seq, ...(uncertain ? { uncertain } : {}), ...(incomplete ? { incomplete } : {}) }
       : { lastSeq: events.at(-1)!.seq };
     // 標了「其他」：通知使用者（2026-12-02 使用者要求，另發一則新訊息，回覆原本的分享）。
     const notice = card?.tags?.length === 1 && card.tags[0] === OTHER_TAG ? "pending" : null;
@@ -539,7 +634,7 @@ export class Organize {
    */
   batchStatus(batchId: string): OrganizeStatus[] {
     const { host } = this;
-    if (!host.cardWriter) return [];
+    if (!host.cardWriter) return this.offStatus(batchId);
     const now = host.clock();
     const sources = host.sql.exec<{ key: string; seq: number; organize_state: string | null; organize_reason: string | null;
       classify_state: string | null; classify_reason: string | null; classify_next_at: number;
@@ -549,13 +644,16 @@ export class Organize {
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
       WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
     return sources.map((s): OrganizeStatus | null => {
-      const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; at: number; undone_at: number | null }>(
-        `SELECT id, action, card, card_page_id, at, undone_at FROM organized
+      const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; inbox_page_id: string | null;
+        at: number; undone_at: number | null }>(
+        `SELECT id, action, card, card_page_id, inbox_page_id, at, undone_at FROM organized
         WHERE source_key = ? AND json_extract(card, '$.lastSeq') >= ? ORDER BY id LIMIT 1`, s.key, s.seq).toArray()[0];
       if (row) {
         return { kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
           undoable: row.undone_at === null && now - row.at < UNDO_SECONDS,
-          ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}) };
+          ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}),
+          // X 長文或文章：收件匣頁面留著等原文（2026-12-06），回覆提醒貼上原文。
+          ...(row.undone_at === null && this.awaitingSupplement(s.key, row.inbox_page_id) ? { incomplete: true } : {}) };
       }
       // 等抽畫面額度重置（#58）：說明要等到哪一天，不算進排隊。
       if (s.classify_state === "pending" && s.classify_reason === MEDIA_WAIT_REASON) {
@@ -590,6 +688,24 @@ export class Organize {
       // 沒排整理（開關打開前的來源、人工分類過的頁面）、使用者自己整理掉或標「不自動整理」：回覆不提整理。
       return null;
     }).filter((status): status is OrganizeStatus => status !== null);
+  }
+
+  /**
+   * 自動整理關閉時的回覆（2026-12-06）：X 貼文還在分類時先不收尾（不加文字），分類後只讀到開頭的提醒貼上原文。
+   * 沒有分類（沒開自動分類）時回空陣列，回覆照舊。
+   */
+  private offStatus(batchId: string): OrganizeStatus[] {
+    const { host } = this;
+    if (!host.classifier) return [];
+    return host.sql.exec<{ url: string | null; organize_state: string | null; organize_reason: string | null; classify_state: string | null }>(
+      `SELECT min(e.original_url) AS url, s.organize_state, s.organize_reason, s.classify_state
+      FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
+      WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray()
+      .map((s): OrganizeStatus | null => {
+        if (s.organize_state === "skipped" && s.organize_reason === "incomplete") return { kind: "incomplete" };
+        if (s.classify_state === "pending" && s.url && xStatusId(s.url)) return { kind: "reading" };
+        return null;
+      }).filter((status): status is OrganizeStatus => status !== null);
   }
 
   /**

@@ -36,6 +36,28 @@ Changes are in the [CHANGELOG](CHANGELOG.md) (Chinese).
 Issue and PR numbers such as #124 or PR #167 in docs and changelog entries written before 1.0.0 point to the private
 development repository, not to this one.
 
+## What each platform can read
+
+Gleaner reads only public content, without logging in, through official endpoints or the few others the author
+approved. Facts checked on 2026-12-06 unless another date is given. Details, sources and test results:
+[platform capabilities](docs/research/platform-capabilities.md) (Chinese).
+
+| Platform | Gleaner reads | Gleaner cannot read | How to get more |
+|---|---|---|---|
+| X | Author, post text (up to 2,000 characters), quoted post, first video (transcript) | Long posts past the first ~275 characters; X Article body (only the title and ~38 characters); images; threads and replies | Official X API v2: US$0.005 per post read, needs a developer account and prepaid credit. Gleaner does not support it yet |
+| Threads | Author and the start of the post (~200 characters in a test) | Full text, threads, images, videos, comments | Official Threads API: reading other people's posts needs `threads_basic` advanced access (Meta App Review). Not supported yet; whether an individual developer can pass the review is not confirmed |
+| Instagram | Caption, author, Reels video (transcript, or 3 frames when there is no speech; up to 10 minutes and 20 MB) | Carousel images, comments | No official way to read more. Forward the images or the video file to the bot |
+| Facebook | Nothing from Cloudflare: the official oEmbed returns only an empty embed box (tested 2026-11-30), so links are saved as bookmarks | Post and video text | No official way. Forward a screenshot, or write in the supplement field |
+| YouTube | Title, channel, description, chapters, 5 top comments, length (with a YouTube API key; without it, title and author only) | Captions, speech and frames of the video | Captions through the official API need edit permission on the video, so this is not possible for other people's videos |
+| Bluesky | Author, full text, link card | Threads, images, quoted posts | — |
+| Web pages | Title, description, main text (up to 3,000 characters) | Content that needs JavaScript, paywalled or login-only pages | When a site blocks Gleaner, it can ask Exa for the page: US$0.001 per page, free plan US$10 per month (checked 2026-12-03) |
+
+**Incomplete source text** (X long posts and X Articles only): Gleaner keeps what it can read, writes the card as usual,
+but does not delete the inbox page. It sets the page `Status` to "待人工補充" (needs info), and the bot reply asks you to paste
+the original text into the "人工補充" (supplement) field. After you paste it, either run `/gleaner-organize` in Claude Code,
+or share the same link again: the text is merged into the same card (same source key), and then the inbox page is deleted.
+With automatic organizing off, no card is written; the page is marked and the reply asks for the text in the same way.
+
 ## Install and upgrade
 
 - First deployment: [Install and first deployment](docs/runbooks/install.md).

@@ -10,6 +10,7 @@ import { ApiError } from "../http.ts";
 import { chargedCaches } from "../llm.ts";
 import { log } from "../log.ts";
 import { mayHaveLinkVideo } from "../metadata.ts";
+import { STATUS_NEEDS_INFO } from "../notion.ts";
 import type { Classifier, ClassifyResult, FailureOutcome, InboxHost, LinkMeta, ReadingItem } from "./host.ts";
 import { transcriptsOf } from "./organize.ts";
 import { type AtRow, retryDelay } from "./store.ts";
@@ -245,11 +246,16 @@ export class Classify {
         }
         if (unread) scope += `（${unread}）`;
       }
+      // X 長文或文章只讀到開頭、還沒有人工補充（2026-12-06 使用者決定）：自動整理照建卡片、收件匣頁面保留並標「待人工補充」；
+      // 自動整理關閉時不建卡片，分類這一步就標「待人工補充」，回覆提醒貼上原文。
+      const incomplete = meta?.incomplete && !supplement ? meta.incomplete : null;
       step = "notion_write";
-      await this.writeResult(source.notion_page_id, { result, scope, model, now, meta, url: sourceUrl });
+      await this.writeResult(source.notion_page_id, { result, scope, model, now, meta, url: sourceUrl,
+        status: incomplete && !host.cardWriter ? STATUS_NEEDS_INFO : null });
       host.sql.exec("UPDATE sources SET fetch_retries = 0, fetch_problem = ? WHERE key = ?",
         problem ? JSON.stringify(problem) : null, source.key);
       finish("done");
+      host.organize.noteIncomplete(source.key, incomplete !== null);
       // 自動整理（ADR 0005，開關打開才排）：記下分類當下的素材，下一次 alarm 寫成卡片，不必重新抓網頁。
       host.organize.enqueue(source.key, {
         key: source.key,
@@ -261,6 +267,7 @@ export class Classify {
         transcripts: transcriptsOf(items),
         linkStatus: problem?.kind === "gone" ? "失效"
           : !source.media && !(meta?.title || meta?.description || meta?.body) ? "未讀到" : "正常",
+        ...(incomplete ? { incomplete } : {}),
       });
       log("INFO", "classified", { attempt });
     } catch (error) {
@@ -306,12 +313,13 @@ export class Classify {
     return { result: parseResult(raw, schema.tags, { hasContent }), model };
   }
 
-  /** 把分類結果寫回 Notion 頁面；網址轉址到別處時一併寫「實際網址」。 */
-  writeResult(pageId: string, { result, scope, model, now, meta, url }:
-    { result: ClassifyResult; scope: string; model: string; now: number; meta: LinkMeta | null; url: string }): Promise<unknown> {
+  /** 把分類結果寫回 Notion 頁面；網址轉址到別處時一併寫「實際網址」。status：同時改 Status（沒給時不動）。 */
+  writeResult(pageId: string, { result, scope, model, now, meta, url, status = null }:
+    { result: ClassifyResult; scope: string; model: string; now: number; meta: LinkMeta | null; url: string;
+      status?: string | null }): Promise<unknown> {
     return this.host.notion.writeClassification(pageId, { result, scope, model,
       at: new Date(now * 1000).toISOString(),
-      finalUrl: meta?.finalUrl && meta.finalUrl !== url ? meta.finalUrl : null });
+      finalUrl: meta?.finalUrl && meta.finalUrl !== url ? meta.finalUrl : null, ...(status ? { status } : {}) });
   }
 
   /**

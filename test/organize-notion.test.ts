@@ -144,6 +144,33 @@ describe("第 2 段：併入與內容太少", () => {
     await inbox.client.markOptOut("p1");
     expect(inbox.calls[0]).toEqual({ path: "pages/p1", method: "PATCH", body: { properties: { Status: { select: { name: "不自動整理" } } } } });
   });
+
+  it("X 長文或文章的原文（人工補充）加在卡片最後：「人工補充」標題加段落，回傳加上的區塊 ID（2026-12-06）", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }),
+      () => ({ results: [{ id: "h1" }, { id: "p1" }, { id: "p2" }] }));
+    expect(await client.appendSupplement("card-1", ` ${"字".repeat(2000)} `)).toEqual(["h1", "p1", "p2"]);
+    expect(calls[0]).toMatchObject({ path: "blocks/card-1/children", method: "PATCH",
+      body: { children: [{ type: "heading_2", heading_2: { rich_text: [{ text: { content: "人工補充" } }] } },
+        { type: "paragraph", paragraph: { rich_text: [{ text: { content: "字".repeat(1800) } }] } },
+        { type: "paragraph", paragraph: { rich_text: [{ text: { content: "字".repeat(200) } }] } }] } });
+    // 回應的區塊數對不上：當成結果不明，丟錯（呼叫端重試前先看記下的區塊 ID）。
+    const short = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ results: [{ id: "h1" }] }));
+    await expect(short.client.appendSupplement("card-1", "原文")).rejects.toMatchObject({ code: "invalid_response" });
+    // 原文超過一次請求的區塊上限：不截斷、不寫入，丟錯讓收件匣頁面留著（不會刪掉沒寫進卡片的原文）。
+    const long = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ results: [] }));
+    await expect(long.client.appendSupplement("card-1", "字".repeat(1800 * 100))).rejects.toMatchObject({ code: "supplement_too_long" });
+    expect(long.calls).toEqual([]);
+  });
+
+  it("分類寫回時可以同一次改 Status（自動整理關閉、X 長文只讀到開頭時標「待人工補充」）；沒給時不動 Status", async () => {
+    const inbox = fake(new Notion("t", "inbox-ds", { wait: async () => {} }), () => ({}));
+    const result = { category: "生活與其他", adoption: "觀察", summary: "摘要", tags: [], confidence: 0.9 };
+    await inbox.client.writeClassification("p1", { result, scope: "網址", model: "m", at: "2026-12-06T00:00:00Z", status: "待人工補充" });
+    await inbox.client.writeClassification("p1", { result, scope: "網址", model: "m", at: "2026-12-06T00:00:00Z" });
+    const props = inbox.calls.map((c) => (c.body as { properties: Record<string, unknown> }).properties);
+    expect(props[0].Status).toEqual({ select: { name: "待人工補充" } });
+    expect(props[1]).not.toHaveProperty("Status");
+  });
 });
 
 describe("第 3 段：卡片圖片的讀回", () => {
