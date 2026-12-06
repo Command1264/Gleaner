@@ -138,6 +138,77 @@ test("貼上資料庫網址：查出 data source 存它；缺欄位時列出，�
   assert.ok(screen.includes("date"));
 });
 
+test("自動建立（#53）：資料庫輸入 new，貼父頁面、看過要建立的欄位並同意後才建立，存新的 data source", async () => {
+  const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const t = setup({
+    answers: ["2", "1", "y", "n", "n", "new", `https://www.notion.so/me/Home-${page.replaceAll("-", "")}`, "y",
+      "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+    routes: { "https://api.notion.com/v1/databases": [200, { id: "db", data_sources: [{ id: INBOX }] }] },
+  });
+  const posts: Array<{ url: string; body: any }> = [];
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") posts.push({ url: String(input), body: JSON.parse(String(init.body)) });
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.parent.page_id, page);
+  const screen = t.said.join("\n");
+  assert.ok(screen.includes("Status") && screen.includes("待整理"), "建立前要列出欄位與選項");
+  assert.ok(screen.includes("已建立"));
+  for (const secret of SECRETS) assert.ok(!screen.includes(secret), "畫面上出現了憑證");
+});
+
+test("自動建立：不同意就不建立，改問既有的資料庫；建立失敗（頁面沒連到整合）時說明並重問", async () => {
+  const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", "new", page, "n", "new", page, "y", INBOX, "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+    routes: { "https://api.notion.com/v1/databases": [404, {}] },
+  });
+  let posts = 0;
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST") posts++;
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(posts, 1, "不同意的那一次不能呼叫 API");
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  assert.ok(t.said.join("\n").includes("連線"));
+});
+
+test("補欄位（#53）：直接按 Enter 不寫入；輸入 a 補上缺少的欄位（含選用欄位）再檢查一次；型別不同的欄位不動，只說明", async () => {
+  const t = setup({
+    answers: ["2", "1", "y", "n", "n", INBOX, "", "a", "s", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  const patches: any[] = [];
+  let fields: Record<string, string> = { ...INBOX_FIELDS, URL: "rich_text" };
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith("https://api.telegram.org/")) return new Response(JSON.stringify({ ok: true, result: { username: "B" } }));
+    if (url.startsWith("https://api.anthropic.com/")) return new Response("{}");
+    if (init?.method === "PATCH") {
+      const body = JSON.parse(String(init.body));
+      patches.push(body);
+      fields = { ...fields, ...Object.fromEntries(Object.entries(body.properties).map(([k, v]) => [k, Object.keys(v as object)[0]])) };
+      return new Response("{}");
+    }
+    return new Response(JSON.stringify({ properties: props(fields) }));
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(patches.length, 1);
+  assert.deepEqual(Object.keys(patches[0].properties).sort(), [...Object.keys(CLASSIFY_FIELDS), "人工補充（工具／Skill）"].sort());
+  assert.ok(!("URL" in patches[0].properties), "型別不同的欄位不能送出");
+  const screen = t.said.join("\n");
+  assert.ok(screen.includes("已補上"));
+  assert.ok(screen.includes("URL"));
+});
+
 test("Telegram token 錯誤時說明並重問；使用者 ID 不是數字時重問", async () => {
   const t = setup({
     answers: ["2", "abc", "77", "n", "n", "n", INBOX, "1", "100", "Asia/Taipei", "3", "n"],

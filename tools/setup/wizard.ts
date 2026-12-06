@@ -1,12 +1,14 @@
 // 設定精靈（#51）的問答流程：一步一步問 Telegram、Notion、API key 與部署設定，當場用唯讀 API 驗證，
 // 再寫入 repo 外的憑證檔與 gleaner.config.json。最後問要不要部署並設定 webhook（由使用者自己執行，見 AGENTS.md）。
 // 輸入輸出、網路、檔案與執行的腳本都由呼叫端提供（scripts/setup.ts），方便測試。
-// 憑證的值不顯示在畫面上，也不放進任何訊息。Notion 資料庫只檢查不建立（自動建立見 #53）。
+// 憑證的值不顯示在畫面上，也不放進任何訊息。Notion 資料庫可以讓精靈建立，或補上缺少的欄位（#53），
+// 都要先列出內容、使用者同意才寫入；既有的欄位與選項不改不刪。
 import { CARD_FIELDS, CARD_OPTIONAL_FIELDS, CLASSIFY_FIELDS, type FieldProblem, type Fields, INBOX_FIELDS,
   INBOX_OPTIONAL_FIELDS } from "../../src/core/notion-schema.ts";
 import { parseJsonc, resolveConfig } from "../deploy/config.ts";
 import { readEnvValues, WEBHOOK_SECRET } from "../deploy/cli.ts";
 import { checkAnthropic, checkNotionSource, checkTelegram, notionId } from "./checks.ts";
+import { addMissingFields, allFields, createDatabase, type DatabaseKind, optionNames } from "./create.ts";
 
 export type WizardIO = {
   /** 問一個問題；直接按 Enter 時回傳 fallback。 */
@@ -159,24 +161,73 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   // 3. Notion
   io.say(L("\n== Notion ==\n在 https://www.notion.so/profile/integrations 建立內部整合，複製它的 token，並在資料庫的「連線」加入這個整合。",
     "\n== Notion ==\nCreate an internal integration at https://www.notion.so/profile/integrations, copy its token, and add it to each database under Connections."));
+  io.say(L("還沒有資料庫的話，精靈可以幫妳建立：整合要打開「Insert content」權限，並在要放資料庫的頁面「連線」加入整合。",
+    "No databases yet? The wizard can create them: turn on the integration's Insert content capability and add it to the parent page under Connections."));
   env.NOTION_TOKEN = await secret("Notion token", env.NOTION_TOKEN ?? "", true);
 
-  /** 問資料庫 ID 並檢查欄位。回傳 data source ID。 */
-  async function notionSource(label: string, current: string, fields: Fields, optional: Fields): Promise<string> {
+  const NOTION_ERRORS: Record<string, string> = {
+    unauthorized: L("Notion 不接受這個 token，或資料庫還沒在「連線」加入整合。", "Notion rejected the token, or the integration is not added to the database (Connections)."),
+    not_found: L("找不到這個資料庫：確認 ID，並在資料庫的「連線」加入整合。", "Database not found: check the ID and add the integration under Connections."),
+    many_sources: L("這個資料庫有多個資料來源，請改貼 data source ID（資料庫選單 → 管理資料來源 → 複製 ID）。",
+      "This database has several data sources; paste the data source ID instead (database menu → Manage data sources → Copy ID)."),
+    network: L("連不上 Notion，請檢查網路。", "Cannot reach Notion; check the network."),
+    no_insert: L("整合沒有建立內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「Insert content」。",
+      "The integration cannot create content: turn on Insert content for it at https://www.notion.so/profile/integrations."),
+    no_update: L("整合沒有修改內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「Update content」。",
+      "The integration cannot change content: turn on Update content for it at https://www.notion.so/profile/integrations."),
+  };
+  const notionError = (detail: string) => NOTION_ERRORS[detail] ?? L(`Notion 回應錯誤（${detail}）。`, `Notion returned an error (${detail}).`);
+  /** 欄位清單（有預設選項的附上選項），建立或補欄位前給使用者看。 */
+  function describeFields(kind: DatabaseKind, names: readonly string[]): string[] {
+    const fields = allFields(kind);
+    return names.map((name) => {
+      const options = optionNames(kind, name);
+      return `- ${name}（${fields[name]}）${options.length ? `：${options.join("、")}` : ""}`;
+    });
+  }
+
+  /** 在使用者指定的頁面底下建立資料庫（列出內容、同意才建立）。回傳 data source ID；不建立或失敗時回 null。 */
+  async function createSource(kind: DatabaseKind, title: string): Promise<string | null> {
+    const pageText = await value(L("要建在哪個 Notion 頁面底下？貼頁面網址（這個頁面要先在「連線」加入整合）",
+      "Which Notion page should hold it? Paste the page URL (add the integration to that page under Connections first)"), "",
+    (v) => (notionId(v) ? null : L("找不到 32 位的 ID，請貼頁面網址。", "No 32-character ID found; paste the page URL.")));
+    io.say(L(`會在這個頁面底下建立「${title}」，欄位如下（之後可以自己加欄位，不要改這些欄位的名稱）：`,
+      `This creates "${title}" under that page with these fields (you can add more later; do not rename these):`));
+    for (const line of describeFields(kind, Object.keys(allFields(kind)))) io.say(line);
+    if (!await yesNo(L("建立嗎？", "Create it?"), false)) return null;
+    const result = await createDatabase(env.NOTION_TOKEN, notionId(pageText)!, kind, title, deps.fetch);
+    if (!result.ok) {
+      io.say(result.detail === "not_found"
+        ? L("找不到這個頁面：確認網址，並在頁面的「連線」加入整合。", "Page not found: check the URL and add the integration to the page under Connections.")
+        : notionError(result.detail));
+      return null;
+    }
+    io.say(L(`已建立「${title}」。`, `Created "${title}".`));
+    if (result.warnings.length) {
+      io.say(L(`沒有加上選用欄位：${result.warnings.join("、")}（Relation，連到這個資料庫自己）。要的話自己在 Notion 加上；之後其他欄位缺少時輸入 a 也會一起補。`,
+        `Optional fields not added: ${result.warnings.join(", ")} (a relation to this database itself). Add it yourself in Notion if you want it; choosing a for other missing fields later adds it too.`));
+    }
+    return result.source;
+  }
+
+  /** 問資料庫 ID 並檢查欄位；輸入 new 時由精靈建立。回傳 data source ID。 */
+  async function notionSource(kind: DatabaseKind, label: string, title: string, current: string, fields: Fields, optional: Fields):
+    Promise<string> {
     for (;;) {
-      const typed = await value(L(`${label}（資料庫網址或 data source ID）`, `${label} (database URL or data source ID)`), current,
-        (v) => (notionId(v) ? null : L("找不到 32 位的 ID，請貼資料庫網址或 ID。", "No 32-character ID found; paste the database URL or ID.")));
+      let typed = await value(L(`${label}（資料庫網址或 data source ID；還沒有就輸入 new 讓精靈建立）`,
+        `${label} (database URL or data source ID; enter new to let the wizard create it)`), current,
+        (v) => (v.toLowerCase() === "new" || notionId(v) ? null
+          : L("找不到 32 位的 ID，請貼資料庫網址或 ID，或輸入 new。", "No 32-character ID found; paste the database URL or ID, or enter new.")));
+      if (typed.toLowerCase() === "new") {
+        const created = await createSource(kind, title);
+        if (!created) continue;
+        typed = created; // 建好後照常檢查一次欄位，確認 Notion 上真的有
+      }
       const id = notionId(typed)!;
       for (;;) {
         const result = await checkNotionSource(env.NOTION_TOKEN, id, { ...fields, ...optional }, deps.fetch);
         if (!result.ok) {
-          io.say({
-            unauthorized: L("Notion 不接受這個 token，或資料庫還沒在「連線」加入整合。", "Notion rejected the token, or the integration is not added to the database (Connections)."),
-            not_found: L("找不到這個資料庫：確認 ID，並在資料庫的「連線」加入整合。", "Database not found: check the ID and add the integration under Connections."),
-            many_sources: L("這個資料庫有多個資料來源，請改貼 data source ID（資料庫選單 → 管理資料來源 → 複製 ID）。",
-              "This database has several data sources; paste the data source ID instead (database menu → Manage data sources → Copy ID)."),
-            network: L("連不上 Notion，請檢查網路。", "Cannot reach Notion; check the network."),
-          }[result.detail] ?? L(`Notion 回應錯誤（${result.detail}）。`, `Notion returned an error (${result.detail}).`));
+          io.say(notionError(result.detail));
           if (result.detail === "unauthorized") env.NOTION_TOKEN = await secret("Notion token", "", true);
           if (result.detail === "network" && !await yesNo(L("再試一次嗎？（n = 先不檢查）", "Try again? (n = skip the check)"), true)) return id;
           if (result.detail === "network" || result.detail === "unauthorized") continue;
@@ -192,17 +243,32 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
           io.say(p.actual === null ? L(`- 缺少「${p.name}」（${p.expected}）`, `- missing "${p.name}" (${p.expected})`)
             : L(`- 「${p.name}」要是 ${p.expected}，現在是 ${p.actual}`, `- "${p.name}" must be ${p.expected}, now ${p.actual}`));
         }
-        const a = await value(L("改好後輸入 r 重新檢查，或 s 先略過", "Enter r to check again after fixing, or s to skip for now"), "r",
-          (v) => (["r", "s"].includes(v.toLowerCase()) ? null : L("請輸入 r 或 s。", "Please enter r or s.")));
-        if (a.toLowerCase() === "s") return result.source;
+        const missing = problems.filter((p) => p.actual === null);
+        if (missing.length < problems.length) {
+          io.say(L("型別不對的欄位要自己在 Notion 改（精靈不轉換既有欄位，以免弄丟資料）。",
+            "Fix fields with the wrong type yourself in Notion (the wizard never converts existing fields, so no data is lost)."));
+        }
+        const choices = missing.length ? ["a", "r", "s"] : ["r", "s"];
+        // a 會寫入 Notion，所以沒有預設值：一定要自己輸入。
+        const a = (await value(missing.length
+          ? L("輸入 a 讓精靈補上缺少的欄位、r 改好後重新檢查，或 s 先略過", "Enter a to add the missing fields, r to check again after fixing, or s to skip for now")
+          : L("改好後輸入 r 重新檢查，或 s 先略過", "Enter r to check again after fixing, or s to skip for now"), missing.length ? "" : "r",
+        (v) => (choices.includes(v.toLowerCase()) ? null : L(`請輸入 ${choices.join("、")}。`, `Please enter ${choices.join(", ")}.`)))).toLowerCase();
+        if (a === "s") return result.source;
+        if (a === "a") {
+          // 選用欄位缺少時一起補（例如「可能同主題」）；型別不同的欄位 addMissingFields 不會送出。
+          const added = await addMissingFields(env.NOTION_TOKEN, result.source, kind, result.problems, deps.fetch);
+          io.say(added.ok ? L(`已補上：${added.added.join("、")}。`, `Added: ${added.added.join(", ")}.`) : notionError(added.detail));
+        }
       }
     }
   }
-  const inbox = await notionSource(L("收件匣資料庫", "Inbox database"), str("notionDataSource"),
+  const inbox = await notionSource("inbox", L("收件匣資料庫", "Inbox database"), L("Gleaner 收件匣", "Gleaner Inbox"), str("notionDataSource"),
     classify ? { ...INBOX_FIELDS, ...CLASSIFY_FIELDS } : INBOX_FIELDS, INBOX_OPTIONAL_FIELDS);
   let cards = str("cardsDataSource");
   if (autoOrganize || obsidianSync) {
-    cards = await notionSource(L("卡片資料庫", "Cards database"), cards, CARD_FIELDS, CARD_OPTIONAL_FIELDS);
+    cards = await notionSource("cards", L("卡片資料庫", "Cards database"), L("Gleaner 卡片", "Gleaner Cards"), cards, CARD_FIELDS,
+      CARD_OPTIONAL_FIELDS);
   }
 
   // 4. 其他 API key
