@@ -13,8 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, temp-d, workers-2, temp-d-workers-2]
-        rep: [1, 2]
+        variant: [baseline, temp-d, temp-d-workers-2]
+        rep: [1, 2, 3]
     runs-on: windows-latest
     defaults:
       run:
@@ -32,11 +32,6 @@ jobs:
           "cpus=$([Environment]::ProcessorCount) TEMP=$env:TEMP RUNNER_TEMP=$env:RUNNER_TEMP"
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free, Root
           try { Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled, OnAccessProtectionEnabled | Format-List } catch { "Defender status unavailable: $_" }
-      - name: 開始記錄資源
-        shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP 'perf.csv'
-          Start-Process typeperf -ArgumentList @('\Processor(_Total)\% Processor Time', '\PhysicalDisk(_Total)\Avg. Disk sec/Write', '\PhysicalDisk(_Total)\Current Disk Queue Length', '\Memory\Available MBytes', '-si', '1', '-o', $out, '-y') -WindowStyle Hidden
       - name: 測試
         run: |
           args=""
@@ -47,11 +42,9 @@ jobs:
             temp-d*) export TEMP="$RUNNER_TEMP\\t" TMP="$RUNNER_TEMP\\t"; mkdir -p "$RUNNER_TEMP/t" ;;
           esac
           echo "TEMP=$TEMP args=$args"
+          typeperf '\PhysicalDisk(*)\Avg. Disk sec/Write' '\Processor(_Total)\% Processor Time' -si 1 -o "$RUNNER_TEMP\perf.csv" -y > /dev/null 2>&1 &
+          tp=$!
           npx vitest run $args || true
-      - name: 資源記錄
-        if: always()
-        shell: pwsh
-        run: |
-          Get-Process typeperf -ErrorAction SilentlyContinue | Stop-Process
-          Start-Sleep 2
-          Get-Content (Join-Path $env:RUNNER_TEMP 'perf.csv')
+          kill $tp || true
+          sleep 1
+          echo "PERF-BEGIN"; cat "$RUNNER_TEMP/perf.csv" | sed 's/^/PERF /'; echo "PERF-END"
