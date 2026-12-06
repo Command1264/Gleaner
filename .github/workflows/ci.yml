@@ -23,6 +23,15 @@ jobs:
     steps:
       # 版本用 commit SHA 鎖定（發布滿 7 天的版本：checkout v7.0.1、setup-node v7.1.0）。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Windows：暫存目錄改到 D:（RUNNER_TEMP）。測試的 Durable Object 用 SQLite 存在暫存目錄；
+      # runner 預設的 C: 每次寫入約 7–15 ms（D: 約 0.1 ms），所有 workerd 排隊等磁碟，偶爾一起卡住
+      # 二、三十秒，造成隨機的「Test timed out in 5000ms」。改到 D: 後測試總耗時約少四分之三
+      # （2026-12-06 在 windows-latest 各跑 5 次比較）。
+      - name: Windows 暫存目錄改到 D 槽
+        if: runner.os == 'Windows'
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
