@@ -282,3 +282,5 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
    2. ⏳ Deploy to Cloudflare 按鈕（#54）：2026-12-06 用測試帳戶實測，金鑰只輸入在 Cloudflare 頁面；要先修 R2 必須付費、欄位全是必填等問題。
    3. ⏳ 自動建立 Notion 資料庫與欄位（#53）。
    4. ⏳ Telegram 管理畫面（Mini App，#52）：部署後的設定與狀態。
+4. Notion 替代品（2026-12-06 使用者提出，未排程）：逐步找雲端託管、有 MCP 與 API 的替代品，候選與驗證順序見
+   [Notion 替代品候選](research/storage-alternatives.md)。
