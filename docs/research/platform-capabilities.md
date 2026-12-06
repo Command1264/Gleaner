@@ -530,7 +530,8 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | SocialData、TwitterAPI.io、Apify | 貼文、回覆 | SocialData $0.20／1,000 筆；其他價格未確認 | 第三方代抓 | — |
 | yt-dlp、gallery-dl | 影片、圖、文字 | 常要 cookie；Worker 不能跑 | **違反** | — |
 
-- X Articles：官方 Articles API 只有建立與發布兩個端點；資料字典寫貼文的 `article` 欄位可取得文字（未實測）。
+- X Articles：官方 Articles API 只有建立與發布兩個端點；資料字典寫貼文的 `article` 欄位可取得文字（官方 API 未實測）。
+  syndication 的 `article` 只有標題與約 38 字的開頭，沒有正文（2026-12-06 實測，見 G9a）。
 - 回覆：只有官方 API 的 `conversation_id` 可靠；Spaces 未查。
 - 修正 D1：同資源去重的期間是 UTC 日（午夜重設），不是滾動 24 小時。
 - 來源：https://docs.x.com/x-api/getting-started/pricing 、https://docs.x.com/x-api/articles/introduction.md 、
@@ -631,8 +632,23 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | 純文字貼文 `jack/status/20` | 讀到全文，閱讀範圍「網址＋分享備註＋X 貼文全文與作者」 |
 | 不存在的貼文 `nobody/status/1` | syndication 沒有內容，退回 oEmbed 也回 404，分類寫「待補資料」 |
 
-- 未實測：長文（`note_tweet`）、引用貼文、GIF、超過 10 分鐘的影片、下載超過 20 MB；程式依欄位名稱處理，`note_tweet` 的欄位名稱未經實測確認。
+- 未實測：引用貼文、GIF、超過 10 分鐘的影片、下載超過 20 MB。長文（`note_tweet`）與 X 文章 2026-12-06 實測過，見 G9a
+  （更正：原本假設 syndication 的 `note_tweet` 有全文，實測只有 `id`）。
 - `x.com` 與 `twitter.com` 的同一則貼文目前算兩個來源（各自一頁），是既有的網址正規化行為。
+
+### G9a. X 長文與文章（2026-12-06 實測）
+
+用 G8 已同意的 syndication 端點、Gleaner 的 User-Agent，只查兩則：
+
+| 案例 | 結果 |
+|---|---|
+| 長貼文 `poteto/status/2116576229319233596` | 回應有 `note_tweet`，但 `note_tweet` 只有 `{ id }`，**沒有 `text`**；`text` 只有前約 275 字（截斷） |
+| X 文章（Article）`Remake___/status/2114696368883429580` | `text` 只有一個 t.co 短網址；回應有 `article: { title, preview_text（約 38 字）, id, rest_id, cover_media }`，**沒有正文** |
+
+- syndication 拿不到長文全文與文章正文。拿全文要用官方 X API（`note_tweet.text`、`article` 欄位，每則 US$0.005，見 G3），目前沒有串接。
+- Gleaner 的處理（2026-12-06 使用者決定，`src/platforms/x.ts`）：長貼文保留 `text` 給的那段（套用 `display_text_range`、t.co 換回原網址），
+  閱讀範圍寫「X 長文只讀到開頭」；文章把 `article.title` 與 `preview_text` 當成讀到的內容，寫「X 文章只讀到標題與開頭」。
+  卡片照建，收件匣頁面保留並標「待人工補充」，請使用者在「人工補充」貼上原文（流程見[架構](../ARCHITECTURE.md)第 4 節 (e) 的「原文不完整」）。
 
 ### G10. 平台內容實測（2026-11-29，階段 (c) 第 1、4、5、6 步）
 

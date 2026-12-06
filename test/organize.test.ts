@@ -164,6 +164,12 @@ describe("needsInfo", () => {
   it("分類還沒完成", () => {
     expect(needsInfo(page({ 分類: null }))).toMatch(/分類還沒完成/);
   });
+  it("X 長文或文章只讀到開頭、已標待人工補充：請使用者貼上原文；補了就可以整理（併進既有卡片，2026-12-06）", () => {
+    const scope = "網址＋X 貼文與作者（X 長文只讀到開頭）";
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope }))).toMatch(/只讀到開頭.*貼上原文/u);
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: "網址＋X 貼文與作者（X 文章只讀到標題與開頭）" }))).toMatch(/貼上原文/u);
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope, "人工補充（工具／Skill）": "原文全文" }))).toBeNull();
+  });
   it("待補資料依閱讀範圍說明缺什麼", () => {
     expect(needsInfo(page({ 分類: UNKNOWN_CATEGORY, 閱讀範圍: "網址（Instagram 不抓）" }))).toMatch(/轉傳影片檔或截圖/);
     expect(needsInfo(page({ 分類: UNKNOWN_CATEGORY, 閱讀範圍: "網址＋分享備註（oEmbed 回應 404）" }))).toMatch(/讀不到內容/);

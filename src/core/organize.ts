@@ -31,6 +31,8 @@ export interface OrganizeInput {
   linkStatus: string;
   /** 分類模型的信心（0～1；#107 之前排入的沒有）。 */
   confidence?: number;
+  /** 讀到的不是全文時的原因（X 長文或文章只讀到開頭，2026-12-06）：卡片照建，收件匣頁面保留等使用者貼上原文。 */
+  incomplete?: string;
   /** 分類沒把握（讀到內容、但信心低於門檻）：卡片照常寫，回覆說明可以到 Notion 確認（#107）。 */
   uncertain?: boolean;
   /** 現在的本地時間（含時差、精確到秒），卡片的建立與更新日期。 */

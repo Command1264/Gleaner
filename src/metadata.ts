@@ -133,8 +133,8 @@ export async function fetchMeta(url: string,
       if (tweet) {
         const post = await fetchXPost(tweet, fetcher, options).catch(() => null);
         if (post) {
-          return { kind: "x_post", title: "", author: post.author, description: post.text, quoted: post.quoted,
-            video: post.video, skipped: null, finalUrl: current };
+          return { kind: "x_post", title: post.title ?? "", author: post.author, description: post.text, quoted: post.quoted,
+            video: post.video, ...(post.incomplete ? { incomplete: post.incomplete } : {}), skipped: null, finalUrl: current };
         }
       }
       const video = youtubeKey ? youtubeVideoId(current) : null;

@@ -19,7 +19,7 @@ class FakeNotion {
   token = "fake-token";
   source = "fake-source";
   pages = new Map<string, { id: string; key: string; trashed: boolean; status: string; markers: Set<string>;
-    props: { category: string | null; adoption: string | null; model: string } }>();
+    props: { category: string | null; adoption: string | null; model: string }; supplement?: string }>();
   async find(key: string) { return [...this.pages.values()].find((p) => p.key === key && !p.trashed)?.id ?? null; }
   async pageState(id: string) { return this.pages.get(id)?.trashed ? "removed" : "live"; }
   async hasEvent(id: string, eventId: string) { return this.pages.get(id)!.markers.has(eventId); }
@@ -36,17 +36,22 @@ class FakeNotion {
   async classificationSchema() { return { tags: ["MCP"], missing: [] }; }
   async pageFields(id: string) {
     const page = this.pages.get(id)!;
-    return { ...page.props, supplement: "", gone: page.trashed, status: page.status };
+    return { ...page.props, supplement: page.supplement ?? "", gone: page.trashed, status: page.status };
   }
-  async writeClassification(id: string, data: { result: { category: string; adoption: string }; model: string }) {
+  async writeClassification(id: string, data: { result: { category: string; adoption: string }; model: string; status?: string }) {
     this.pages.get(id)!.props = { category: data.result.category, adoption: data.result.adoption, model: data.model };
+    if (data.status) this.pages.get(id)!.status = data.status;
   }
   trashFails = 0;
   async trashPage(id: string) {
     if (this.trashFails > 0) { this.trashFails--; throw new ApiError("remote_error", 500); }
     this.pages.get(id)!.trashed = true;
   }
-  async markNeedsInfo(id: string) { this.pages.get(id)!.status = "待人工補充"; }
+  needsInfoFails = 0;
+  async markNeedsInfo(id: string) {
+    if (this.needsInfoFails > 0) { this.needsInfoFails--; throw new ApiError("remote_error", 500); }
+    this.pages.get(id)!.status = "待人工補充";
+  }
   async markOptOut(id: string) { this.pages.get(id)!.status = "不自動整理"; }
   restoreFails = 0;
   /** 還原頁面前先等這個 Promise（測試用來模擬復原進行到一半）。 */
@@ -74,7 +79,7 @@ class FakeFiles {
 
 class FakeCards {
   cards = new Map<string, { card: Card; trashed: boolean; shares: Array<{ urls: string[] | null; line: string }>; updated: string;
-    images?: { uploads: string[]; imageNote: string | null } }>();
+    images?: { uploads: string[]; imageNote: string | null }; supplements?: string[] }>();
   verifyImages: number[] = [];
   verifyResult: string[] = [];
   async createCard(card: Card, images?: { uploads: string[]; imageNote: string | null }) {
@@ -95,6 +100,11 @@ class FakeCards {
     return `block-${c.shares.length}`;
   }
   async touchCard(cardId: string, date: string) { this.cards.get(cardId)!.updated = date; }
+  async appendSupplement(cardId: string, text: string) {
+    const c = this.cards.get(cardId)!;
+    c.supplements = [...(c.supplements ?? []), text];
+    return [`supplement-${c.supplements.length}-heading`, `supplement-${c.supplements.length}-text`];
+  }
   deleted: string[] = [];
   async deleteBlock(id: string) { this.deleted.push(id); }
   async trashPage(id: string) { this.cards.get(id)!.trashed = true; }
@@ -1515,5 +1525,127 @@ describe("各 API key 失效時降級並通知（#140）", () => {
     t.advance(6 * 3600 + 60);
     await t.drain();
     expect(t.cards.cards.size).toBe(1);
+  });
+});
+
+describe("X 長文與文章只讀到開頭（2026-12-06 使用者決定）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  const X_URL = "https://x.com/poteto/status/2116576229319233596";
+  const xMeta = (incomplete: string | null = "X 長文只讀到開頭") => async () => ({ kind: "x_post", title: "", description: "長文的開頭",
+    author: "P @p", ...(incomplete ? { incomplete } : {}), skipped: null, finalUrl: X_URL }) as unknown as Meta;
+  const NOTE = "但 X 長文／文章只讀到開頭：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片。";
+  const texts = (t: Awaited<ReturnType<typeof setup>>) => [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+  const xSetup = async (options: { organize?: boolean } = {}, incomplete: string | null = "X 長文只讀到開頭") => {
+    const t = await setup(options);
+    await t.run((i) => { i.fetchMeta = xMeta(incomplete); });
+    return t;
+  };
+
+  it("照常建立卡片（用讀得到的部分），收件匣頁面不刪、標「待人工補充」；回覆提醒貼上原文並附復原按鈕", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls[0].page).toContain("原文不完整：X 長文只讀到開頭");
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "incomplete" });
+    expect(t.telegram.edits.at(-1)).toMatchObject({ text: `已存入 Notion 收件匣。\n已整理成卡片〈好用的 MCP server〉，${NOTE}`,
+      buttons: [{ text: "復原" }] });
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+  });
+
+  it("補人工補充之前再分享：分享紀錄併進同一張卡片，收件匣頁面仍保留、仍提醒", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.cards.cards.size).toBe(1);
+    const [card] = [...t.cards.cards.values()];
+    expect(card.shares).toHaveLength(1);
+    expect(card.supplements).toBeUndefined();
+    expect(t.notion.pages.size).toBe(1);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect(texts(t)).toContain(`已存入 Notion 收件匣。\n已併入原本的卡片〈好用的 MCP server〉（同一個來源再分享），${NOTE}`);
+  });
+
+  it("補了人工補充之後再整理：用同一個來源 Key 併進既有卡片（原文加在卡片裡），再刪收件匣頁面", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    t.notion.pages.get("page-1")!.supplement = "這是長文的原文全文";
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.cards.cards.size).toBe(1);
+    const [card] = [...t.cards.cards.values()];
+    expect(card.supplements).toEqual(["這是長文的原文全文"]);
+    expect(card.shares).toHaveLength(1);
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect((await organizeState(t))[0]).toMatchObject({ state: "done" });
+    const rows = await t.sql("SELECT action, inbox_page_id, added_blocks FROM organized ORDER BY id");
+    expect(rows.map((r) => r.action)).toEqual(["new", "merge", "merge"]);
+    expect(rows[2].added_blocks).toBe(JSON.stringify(["supplement-1-heading", "supplement-1-text"]));
+    // 之後再分享：收件匣開新頁，照一般規則併入並刪頁面，不再提醒。
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
+    expect([...t.cards.cards.values()][0].supplements).toHaveLength(1);
+    expect(texts(t).at(-1)).not.toContain("只讀到開頭");
+  });
+
+  it("併入原文後按「復原」：拿掉加上的原文，收件匣頁面還原並標「不自動整理」", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    t.notion.pages.get("page-1")!.supplement = "原文";
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    const [last] = await t.sql("SELECT id FROM organized ORDER BY id DESC LIMIT 1");
+    expect(await t.run((i) => i.organize.undo(Number(last.id)))).toContain("已復原");
+    expect(t.cards.deleted).toEqual(["supplement-1-heading", "supplement-1-text"]);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "不自動整理" });
+  });
+
+  it("標「待人工補充」失敗：重試時只補標，不刪收件匣頁面、不重建卡片", async () => {
+    const t = await xSetup();
+    t.notion.needsInfoFails = 1;
+    await t.share(X_URL);
+    for (let i = 0; i < 3; i++) { await t.drain(); t.advance(3600); }
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "incomplete" });
+  });
+
+  it("讀到全文的 X 貼文照一般流程：整理後刪收件匣頁面，不提醒", async () => {
+    const t = await xSetup({}, null);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect(texts(t).join("\n")).not.toContain("只讀到開頭");
+  });
+
+  it("自動整理關閉：不建卡片，收件匣標「待人工補充」，回覆提醒貼上原文", async () => {
+    const t = await xSetup({ organize: false });
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\nX 長文／文章只讀到開頭：已在收件匣標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片。");
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+  });
+
+  it("自動整理關閉、X 貼文讀到全文：回覆照舊，不提醒、不改 Status", async () => {
+    const t = await xSetup({ organize: false }, null);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.telegram.sent.map((s) => s.text)).toEqual(["已存入 Notion 收件匣。"]);
+    expect(t.telegram.edits).toEqual([]);
+    expect(t.notion.pages.get("page-1")!.status).toBe("待整理");
   });
 });

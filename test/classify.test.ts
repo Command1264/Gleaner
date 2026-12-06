@@ -18,6 +18,7 @@ import { ALERT_INTERVAL_SECONDS, CLASSIFY_MAX_ATTEMPTS, MONTHLY_BUDGET_USD, budg
 import { ModelRouter, WorkersAiModel, classifierFromEnv, modelsFromSpec } from "../src/llm.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
+import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE } from "../src/platforms/x.ts";
 import { CLASSIFY_FIELDS, Notion } from "../src/notion.ts";
 
 const OWNER = 42;
@@ -303,6 +304,39 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
     expect(parseXPost({ text: "", user: {} })).toBeNull();
     expect(parseXPost({ text: "x", mediaDetails: [{ type: "video", video_info: { variants: [
       { content_type: "video/mp4", url: "https://evil.example/x.mp4" }] } }] })?.video).toBeNull();
+  });
+
+  it("長貼文：note_tweet 只有 id、沒有全文時，完整保留 text 給的那段（套用 display_text_range、展開 t.co），標成只讀到開頭", () => {
+    // 2026-12-06 實測：長貼文的 note_tweet 只有 { id }，text 只有前約 275 字。
+    const head = "很長的開頭 https://t.co/abc";
+    expect(parseXPost({ text: `${head} https://t.co/media`, display_text_range: [0, [...head].length],
+      note_tweet: { id: "Tm90ZVR3ZWV0OjE=" },
+      entities: { urls: [{ url: "https://t.co/abc", expanded_url: "https://example.com/a" }] }, user: { name: "P", screen_name: "p" } }))
+      .toEqual({ text: "很長的開頭 https://example.com/a", author: "P @p", video: null, quoted: "", incomplete: X_LONG_INCOMPLETE });
+    // 有全文時照舊用全文，不算不完整。
+    expect(parseXPost({ text: "短", note_tweet: { id: "1", text: "長文全文" }, display_text_range: [0, 1] })).not.toHaveProperty("incomplete");
+  });
+
+  it("X 文章：article 的標題與 preview_text 寫進內容，只有 t.co 的 text 不留，標成只讀到標題與開頭", () => {
+    // 2026-12-06 實測：文章的 text 只有一個 t.co 短網址，article 有 title、preview_text，沒有正文。
+    expect(parseXPost({ text: "https://t.co/art", display_text_range: [0, 16],
+      entities: { urls: [{ url: "https://t.co/art", expanded_url: "http://x.com/i/article/2114696368883429580" }] },
+      article: { title: "文章標題", preview_text: "文章開頭約三十八個字", id: "1", rest_id: "2114696368883429580" },
+      user: { name: "R", screen_name: "r" } }))
+      .toEqual({ text: "文章開頭約三十八個字", title: "文章標題", author: "R @r", video: null, quoted: "", incomplete: X_ARTICLE_INCOMPLETE });
+    // 只有標題也算讀到（不退回 oEmbed）。
+    expect(parseXPost({ text: "", article: { title: "只有標題" } })).toMatchObject({ title: "只有標題", text: "" });
+  });
+
+  it("fetchMeta：X 文章寫成標題與開頭，閱讀範圍與提示詞註明原文不完整", async () => {
+    const fetcher: typeof fetch = async () => new Response(JSON.stringify({ text: "https://t.co/art",
+      article: { title: "文章標題", preview_text: "文章開頭" }, user: { name: "R", screen_name: "r" } }));
+    const meta = await fetchMeta("https://x.com/r/status/2114696368883429580", { fetcher });
+    expect(meta).toMatchObject({ kind: "x_post", title: "文章標題", description: "文章開頭", incomplete: X_ARTICLE_INCOMPLETE });
+    expect(readingScope({ note: "", meta })).toBe(`網址＋X 貼文與作者（${X_ARTICLE_INCOMPLETE}）`);
+    const user = buildPrompt({ url: "https://x.com/r/status/1", notes: "", meta, tags: [] }).user;
+    expect(user).toContain("標題：文章標題");
+    expect(user).toContain(`原文不完整：${X_ARTICLE_INCOMPLETE}`);
   });
 
   it("fetchMeta：讀到貼文時寫成 X 貼文全文，提示詞標成貼文內容", async () => {

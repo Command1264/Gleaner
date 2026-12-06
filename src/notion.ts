@@ -148,8 +148,10 @@ export class Notion {
 
   /** 寫入分類結果。新標籤由 Notion 自動加進選項。 */
   /** finalUrl：分享網址跳轉後的實際網址；沒有跳轉時為 null，欄位清空。 */
+  /** status：同一次寫入一起改 Status（X 長文或文章只讀到開頭、自動整理關閉時標「待人工補充」）；沒給時不動。 */
   async writeClassification(page: string,
-    { result, scope, model, at, finalUrl = null }: { result: ClassifyResult; scope: string; model: string; at: string; finalUrl?: string | null }): Promise<void> {
+    { result, scope, model, at, finalUrl = null, status = null }: { result: ClassifyResult; scope: string; model: string; at: string;
+      finalUrl?: string | null; status?: string | null }): Promise<void> {
     await this.call(`pages/${page}`, "PATCH", { properties: {
       [CATEGORY]: { select: { name: result.category } },
       [ADOPTION]: { select: { name: result.adoption } },
@@ -160,6 +162,7 @@ export class Notion {
       [MODEL]: { rich_text: rich(model) },
       [CLASSIFIED_AT]: { date: { start: at } },
       [FINAL_URL]: { url: finalUrl && finalUrl.length <= MAX_URL_LENGTH ? finalUrl : null },
+      ...(status ? { Status: { select: { name: status } } } : {}),
     } });
   }
 

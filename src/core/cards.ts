@@ -353,7 +353,12 @@ export function linkStatus(status: number | null | undefined): string {
 export function needsInfo(page: Record<string, unknown>): string | null {
   const supplement = String(page[SUPPLEMENT] ?? page.人工補充 ?? "").trim();
   // 寫了人工補充就算補好了，不必再改回「待整理」（2026-11-30）。
-  if (page.Status === "待人工補充" && !supplement) return "標成「待人工補充」，請在「人工補充」寫一句這是什麼";
+  if (page.Status === "待人工補充" && !supplement) {
+    // X 長文或文章只讀到開頭（2026-12-06）：Worker 可能已用讀得到的部分建了卡片；補了原文後依來源 Key 併進那張卡片。
+    return /X (長文|文章)只讀到/u.test(String(page.閱讀範圍 ?? ""))
+      ? "X 長文／文章只讀到開頭：請在「人工補充」貼上原文，之後會併進同一個來源的卡片"
+      : "標成「待人工補充」，請在「人工補充」寫一句這是什麼";
+  }
   // 舊 Bot 建立、Gleaner 沒讀過的頁面：先補讀（/backfill），才有摘要與閱讀範圍可以整理。查詢沒帶這個欄位時不判斷。
   if (page.分類模型 !== undefined && !page.分類模型) return "Gleaner 還沒讀過這頁：在 Telegram 傳 /backfill 補讀後再整理";
   if (!page.分類) return "分類還沒完成，等 Gleaner 分類好再整理";

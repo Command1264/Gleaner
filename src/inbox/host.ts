@@ -53,7 +53,7 @@ export interface NotionClient {
   pageFields(page: string): Promise<PageFields>;
   inboxPages(cursor: string | null): Promise<{ ids: string[]; next: string | null }>;
   writeClassification(page: string, fields: { result: ClassifyResult; scope: string; model: string; at: string;
-    finalUrl: string | null }): Promise<unknown>;
+    finalUrl: string | null; status?: string | null }): Promise<unknown>;
   upload(file: { name: string; mime: string | null; bytes: Uint8Array }): Promise<string>;
   find(key: string): Promise<string | null>;
   probe(): Promise<unknown>;
@@ -75,6 +75,7 @@ export interface CardsClient {
   findCardsByKey(key: string): Promise<string[]>;
   verifyCard(id: string, card: Card, options?: { images?: number }): Promise<string[]>;
   appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
+  appendSupplement(cardId: string, text: string): Promise<string[]>;
   touchCard(cardId: string, date: string): Promise<void>;
   trashPage(page: string): Promise<void>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;
