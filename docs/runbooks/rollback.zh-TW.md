@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `808297d6-a1cf-400b-8375-26ae7199be64` | 2026-12-06 | 公開 repo PR #58、#59：部署按鈕用的預設設定（R2 與匯出金鑰改成同步時才加）；新手模式，Anthropic 與 YouTube 的 key 改成選用，`/status` 列出缺少的 key | 回到 `a5dd15de`：沒有 schema 變更；舊版要求 ANTHROPIC_API_KEY、YOUTUBE_API_KEY 一定要有，`/status` 不列出缺少的 key |
 | `a5dd15de-e7b0-4690-a986-81c27bc0d64b` | 2026-12-05 | 公開 repo PR #55：新指令 `/find`，用一句模糊的話以卡片向量找回最像的 8 張卡片 | 回到 `4ae8ee02`：沒有 schema 變更；舊版不認得 `/find`，`/help` 與指令選單也不再列出它 |
 | `4ae8ee02-12f2-496e-99d7-e787c354b645` | 2026-12-05 | 公開 repo PR #49：分類的既有標籤用快照，快取還有效時新增標籤接在快取點之後，不再讓整段快取重新寫入 | 回到 `913347d3`：沒有 schema 變更；InboxDO 新增的 meta `classify_tag_snapshot` 舊版忽略；分類的既有標籤又會在每次新增標籤時整段重新寫入快取 |
 | `913347d3-c8c7-4353-81b9-7dd702236aaa` | 2026-12-05 | 公開 repo PR #47：讀一般網頁改用瀏覽器常見的 Accept（techapple.com 對 `text/html,application/json` 回 502）；暫時性錯誤重試用完改問 Exa；回覆的網域前後留空白 | 回到 `60eb3320`：沒有 schema 變更；techapple.com 之類的網站又會回 502，重試用完直接標「待人工補充」，回覆的網域又會連到前後的中文 |
