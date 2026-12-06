@@ -1,5 +1,7 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
+import { missingKeysFromEnv } from "./config.ts";
+import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
@@ -90,6 +92,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   auditCards: AuditCardsClient | null;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients: LaneClient[] | null;
+  missingKeys: MissingKeys;
   readonly inboxId: string;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
@@ -159,6 +162,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
     // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
     this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
+    this.missingKeys = missingKeysFromEnv(env);
     this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;

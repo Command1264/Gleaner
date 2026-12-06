@@ -1,6 +1,7 @@
 // InboxDO 拆成模組（issue #53）：各模組只透過 InboxHost 取用 Durable Object 的欄位與其他模組。
 // 欄位一律在呼叫時才讀：測試會在建構之後換掉 notion、telegram、clock、classifier 等欄位。
 // 外部 client（Notion、Telegram、模型、讀附件、VaultDO）只描述這裡實際用到的部分，測試替身照這個形狀就能用。
+import type { MissingKeys } from "../core/status-text.ts";
 import type { LaneClient, Lanes } from "./lanes.ts";
 import type { Domains } from "./domains.ts";
 import type { ClassifyResult } from "../core/classify.ts";
@@ -281,6 +282,8 @@ export interface InboxHost {
   auditCards: AuditCardsClient | null;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
+  /** 沒有設定的選用金鑰（新手模式，#54）：/status 說明少了什麼功能。 */
+  missingKeys: MissingKeys;
   /** 這個 InboxDO 的 ID（字串），通道回呼時用。 */
   readonly inboxId: string;
 

@@ -378,7 +378,7 @@ export class Replies {
     if (rows.some((r) => r.kind === "status")) {
       texts.status = statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
         usageLine: usageSummaryLine(usage, at),
-        blockedDomains: host.domains.lines() });
+        blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
     }
     for (const row of rows) {
       const text = row.kind === "usage" ? await this.usageReply(row.raw_text, usage, vault, at, vaultMissing) : texts[row.kind];

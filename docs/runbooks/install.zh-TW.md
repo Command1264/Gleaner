@@ -18,8 +18,8 @@
 | Telegram Bot（向 [@BotFather](https://t.me/BotFather) 建立） | 收分享；同一個 Bot token 不能同時給別的程式輪詢 | 必要 |
 | 自己的 Telegram 使用者 ID | 只接受這個人傳的訊息 | 必要 |
 | Notion integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣 | 必要 |
-| YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節 | 必要 |
-| Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類與自動整理；花 API 額度 | 開啟自動整理時必要 |
+| YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節；沒有時只讀得到標題與作者 | 選用 |
+| Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類、自動整理與 `/audit`；花 API 額度。沒有時分類只用免費的 Workers AI | 開啟自動整理時必要 |
 | Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容 | 選用 |
 | Node.js 24、Git | 部署工具 | 必要 |
 
@@ -106,7 +106,7 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）。�
 
 1. 選擇 Cloudflare 帳戶並連結 GitHub。Cloudflare 會在妳的 GitHub 建立一份 Gleaner 的複本（可以設成私人），
    用 Workers Builds 建置並部署。之後每次推送到這份複本都會重新部署。
-2. 填寫欄位，每個欄位都有簡短說明。需要第 1 步表格裡標「必要」的項目、Anthropic API key（目前按鈕也要求），以及第 3 步建立的 Notion 收件匣。
+2. 填寫欄位，每個欄位都有簡短說明。需要第 1 步表格裡標「必要」的項目，以及第 3 步建立的 Notion 收件匣。
    設定值（`GLEANER_*`）不確定就保留預設值。
 3. 按 **部署**。
 
@@ -116,10 +116,14 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）。�
 - 還不會自動設定 Telegram webhook：先照第 8 步做一次，或等之後的版本。
 - 還沒有自動升級：妳的複本不會自己跟上 Gleaner 的新版本。
 
+按鈕不會問選用的 key（Anthropic、YouTube、Exa）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
+**設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY` 或 `EXA_API_KEY`。
+在 Telegram 傳 `/status` 可以看到還缺哪些 key。
+
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
-   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。要用 Exa（選用）時，自己加一行 `EXA_API_KEY=<妳的 key>`。
+   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`（見第 1 步）。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
    ```sh
