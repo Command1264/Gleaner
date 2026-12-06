@@ -20,6 +20,7 @@
 
 ### 新功能
 
+- Worker 首頁：打開 Worker 的網址會顯示設定狀態（只顯示有沒有填，不顯示值）。用 Deploy to Cloudflare 按鈕安裝時，打開首頁就會自動設定 Telegram webhook，也不必自己產生 webhook secret。
 - 新手模式：Anthropic 與 YouTube 的 API key 改成選用。沒有 Anthropic key 時自動分類只用免費的 Workers AI，自動整理與 /audit 不能用；沒有 YouTube key 時 YouTube 影片只讀標題與作者。/status 會列出還缺哪些 key、少了什麼功能。
 
 - 新指令 /find：用一句模糊的話找回卡片，例如「/find 怎麼用很少的顯卡記憶體訓練大模型」。依內容相似度列出最像的 8 張卡片與 Notion 連結，不花 Claude 費用；都不太像時會提醒可能還沒有相關的卡片。

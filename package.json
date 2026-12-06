@@ -36,9 +36,6 @@
       "TELEGRAM_ALLOWED_USER_ID": {
         "description": "Your numeric Telegram user ID. The bot accepts messages only from this user."
       },
-      "TELEGRAM_WEBHOOK_SECRET": {
-        "description": "A random string you make up: 1–256 characters, only `A-Z a-z 0-9 _ -`. Telegram sends it with each update so the Worker can check the sender."
-      },
       "NOTION_TOKEN": {
         "description": "Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations)). Share the inbox database with this integration."
       },
@@ -65,6 +62,9 @@
       },
       "GLEANER_LANES": {
         "description": "How many shares are classified and organized at the same time: `0` to `3`. Keep the default."
+      },
+      "GLEANER_AUTO_WEBHOOK": {
+        "description": "`1` = when you open the Worker's home page and the bot has no webhook yet, point the webhook at this Worker. Keep the default."
       }
     }
   }

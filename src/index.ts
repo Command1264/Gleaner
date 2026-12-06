@@ -1,4 +1,4 @@
-import { type AcceptanceVars, configStatus, runtimeEnv } from "./config.ts";
+import { type AcceptanceVars, configStatus, runtimeEnv, webhookSecret } from "./config.ts";
 import { WEBHOOK_PATH, handleWebhook, secretMatches } from "./webhook.ts";
 import { drainOverflow } from "./overflow.ts";
 import { log } from "./log.ts";
@@ -7,6 +7,7 @@ import { DEFAULT_CLASSIFY_MODELS, ModelRouter, modelsFromSpec } from "./llm.ts";
 import { fetchMeta } from "./metadata.ts";
 import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
 import { released } from "./rpc.ts";
+import { handleHome } from "./home.ts";
 
 export { InboxDO } from "./inbox-do.ts";
 export { VaultDO } from "./vault-do.ts";
@@ -36,8 +37,8 @@ const DEPLOY_SECRET_HEADER = "X-Gleaner-Deploy-Secret";
 const EXPECTED_VERSION_HEADER = "X-Gleaner-Expected-Version";
 
 async function announceDeployed(request: Request, env: WorkerEnv): Promise<Response> {
-  const expected = env.TELEGRAM_WEBHOOK_SECRET;
-  if (typeof expected !== "string" || expected === ""
+  const expected = await webhookSecret(env);
+  if (!expected
     || !(await secretMatches(request.headers.get(DEPLOY_SECRET_HEADER) ?? "", expected))) {
     log("WARN", "deployed_bad_secret");
     return json({ ok: false, error: "unauthorized" }, 401);
@@ -62,6 +63,11 @@ export default {
 
     if (url.pathname === WEBHOOK_PATH) {
       return handleWebhook(request, env);
+    }
+
+    // 首頁：顯示設定狀態；部署按鈕裝的 Worker 在這裡自動設定 webhook（home.ts，#54）。
+    if (request.method === "GET" && url.pathname === "/") {
+      return handleHome(env, url.origin);
     }
 
     if (request.method === "GET" && url.pathname === "/health") {
