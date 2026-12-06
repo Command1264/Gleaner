@@ -115,11 +115,16 @@ What happens:
 2. Fill in the fields. Each field has a short description. You need the items marked "Yes" in step 1 and the Notion inbox
    from step 3. Leave the settings (`GLEANER_*`) at their defaults if you are not sure.
 3. Select **Deploy**.
+4. When the build finishes, open the Worker address (for example `https://gleaner.<your-subdomain>.workers.dev`).
+   The home page shows which settings are filled in (never their values). If the bot has no webhook yet, the page
+   points it at this Worker. Then send `/status` to the bot. If the page says the webhook points somewhere else,
+   it does not change it: remove the old webhook first, then reload the page.
+
+You do not need `TELEGRAM_WEBHOOK_SECRET` for the button: the Worker derives one from the bot token.
 
 Limits for now:
 
 - Obsidian sync is off (the button does not bind R2, so you do not need an R2 subscription).
-- The Telegram webhook is not set automatically yet. Do step 8 once, or wait for a later version.
 - There is no automatic upgrade yet; your copy does not follow new Gleaner versions by itself.
 
 The button does not ask for the optional keys (Anthropic, YouTube, Exa). To add one later, open the Worker in the

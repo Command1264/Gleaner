@@ -103,6 +103,11 @@ Webhook 細節（步驟 3，2026-11-24 實作）：
   Telegram 明確拒絕轉 `blocked`；429 依 `retry_after` 暫停所有回覆。編輯可安全重試，
   Telegram 回「內容沒變」視為成功。
 - Telegram client 只提供 `sendMessage` 與 `editMessageText`，不會呼叫 `getUpdates` 或任何 webhook 方法。
+- 例外：首頁（`GET /`，`src/home.ts`，#54）顯示設定有沒有填（不顯示值）；`GLEANER_AUTO_WEBHOOK` 是 `1` 且必填設定齊全、
+  網址是 https 時呼叫 `getWebhookInfo`，Bot 沒有任何 webhook 才 `setWebhook` 到自己的 `/telegram/webhook`，
+  指向其他網址時不覆蓋。repo 的 `wrangler.jsonc` 預設 `1`（給部署按鈕）；`npm run deploy` 與本機開發一律 `0`，
+  所以正式 Bot 的 webhook 只由 `scripts/telegram-webhook.ts` 管理。限制：預覽網址（Preview URLs）也是 https，
+  Bot 還沒有 webhook 時先打開預覽網址，webhook 會設成預覽網址。
 - 排下一次 alarm 時，只算現在輪得到的事件；Notion 或 Telegram 設定缺漏時一小時後再檢查，不讓 alarm 空轉。
 
 狀態查詢與失敗通知（步驟 6，2026-11-24 實作）：
@@ -874,10 +879,12 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - `scripts/dev.ts` 檢查憑證檔在 repo 外、repo 根目錄沒有 `.dev.vars`／`.env`，只列出已填與缺少的**變數名稱**，
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
-- `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 5 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
-  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 與同步用的 `GLEANER_VAULT_KEY` 不列。依 Wrangler 原始碼，
-  有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
-  `wrangler.dev.json`，把憑證檔裡有填的選用 secret 加進清單（`tools/deploy/config.ts` 的 `devWrangler`）。
+- `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 4 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
+  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
+  `TELEGRAM_WEBHOOK_SECRET`（沒設定時由 Bot token 以 HMAC-SHA256 推導，`src/config.ts` 的 `webhookSecret`）不列。
+  依 Wrangler 原始碼，有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
+  `wrangler.dev.json`，把憑證檔裡有填的 `TELEGRAM_WEBHOOK_SECRET` 與選用 secret 加進清單，並把 `GLEANER_AUTO_WEBHOOK`
+  設成 `0`（`tools/deploy/config.ts` 的 `devWrangler`）。
 - 腳本把 Wrangler 的全域設定（`XDG_CONFIG_HOME`）、dev registry（`WRANGLER_REGISTRY_PATH`）與 log
   （`WRANGLER_LOG_PATH`）導到專案內被 Git 忽略的 `.wrangler\`，並設 `WRANGLER_SEND_METRICS=false`，
   避免寫入使用者設定資料夾。這些只設定在腳本的程序，不改使用者或系統環境變數。

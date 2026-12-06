@@ -86,7 +86,7 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   return sections.map((lines) => lines.join("\n")).join("\n\n");
 }
 
-function keyLines({ anthropic, youtube, autoOrganize }: MissingKeys): string[] {
+export function keyLines({ anthropic, youtube, autoOrganize }: MissingKeys): string[] {
   const lines: string[] = [];
   if (anthropic) {
     lines.push("Claude：沒有設定 API key（ANTHROPIC_API_KEY）。自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。");

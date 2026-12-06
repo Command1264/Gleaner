@@ -1,10 +1,10 @@
 import type { MissingKeys } from "./core/status-text.ts";
 
 // Worker 需要的設定名稱。名稱與 .env.example 一致；值只來自 Cloudflare secret 或本機啟動腳本。
+// TELEGRAM_WEBHOOK_SECRET 是選用：沒設定時由 Bot token 推導（webhookSecret，#54）。
 export const REQUIRED_VARS = Object.freeze([
   "TELEGRAM_BOT_TOKEN",
   "TELEGRAM_ALLOWED_USER_ID",
-  "TELEGRAM_WEBHOOK_SECRET",
   "NOTION_TOKEN",
   "NOTION_DATA_SOURCE_ID",
 ] as const);
@@ -63,6 +63,24 @@ export function runtimeEnv<T extends Partial<Env> & AcceptanceVars>(env: T): T {
     GLEANER_CARDS_DATA_SOURCE_ID: DATA_SOURCE_ID.test(env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID ?? "")
       ? env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID : "",
   });
+}
+
+const encoder = new TextEncoder();
+const DERIVED_SECRET_LABEL = "gleaner-telegram-webhook-secret-v1";
+
+/**
+ * Telegram webhook 的 secret（setWebhook 的 secret_token；部署腳本呼叫 /deployed 也用它）。
+ * 有設定 TELEGRAM_WEBHOOK_SECRET 就用它；沒有時用 Bot token 當金鑰算 HMAC-SHA256，轉成 base64url（43 字元，
+ * 符合 Telegram 的 1–256 字元、A-Z a-z 0-9 _ - 規格）。部署按鈕的使用者因此不必自己產生隨機字串（#54）。
+ * 推導值只有知道 Bot token 的人算得出來，而知道 token 的人本來就能控制這個 Bot。token 與 secret 都沒有時回 null。
+ */
+export async function webhookSecret(env: { TELEGRAM_WEBHOOK_SECRET?: string; TELEGRAM_BOT_TOKEN?: string }): Promise<string | null> {
+  if (env.TELEGRAM_WEBHOOK_SECRET) return env.TELEGRAM_WEBHOOK_SECRET;
+  if (!env.TELEGRAM_BOT_TOKEN) return null;
+  const key = await crypto.subtle.importKey("raw", encoder.encode(env.TELEGRAM_BOT_TOKEN), { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(DERIVED_SECRET_LABEL)));
+  return btoa(String.fromCharCode(...mac)).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
 }
 
 // 只回報每個變數「有沒有值」，絕不回傳或記錄值本身。

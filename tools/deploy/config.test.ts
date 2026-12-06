@@ -77,7 +77,7 @@ test("開啟 Obsidian 同步：用設定的 bucket，帶上卡片資料庫與 va
   assert.deepEqual(plan.vars, {
     GLEANER_TIMEZONE: "Asia/Tokyo", URL: "https://a.example//b", GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1",
     GLEANER_LANES: "3", GLEANER_BUDGET_RESET_DAY: "20", GLEANER_MONTHLY_BUDGET_USD: "100",
-    GLEANER_CARDS_DATA_SOURCE_ID: CARDS, GLEANER_VAULT_BASE: "Gleaner",
+    GLEANER_CARDS_DATA_SOURCE_ID: CARDS, GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0",
   });
   assert.equal((plan.wrangler as { vars: unknown }).vars, plan.vars);
 });
@@ -151,4 +151,20 @@ test("範本 gleaner.config.example.json 換掉預留位置後就能用", () => 
   const config = resolveConfig({ ...example, notionDataSource: ID, workerUrl: "https://gleaner.example.workers.dev" }, {});
   assert.equal(config.obsidianSync, false);
   assert.equal(config.secretsFile, "../secrets/gleaner.env");
+});
+
+test("自動設定 webhook（#54）：repo 的 wrangler.jsonc 預設開啟；npm run deploy 與本機開發一律關閉", () => {
+  const repo = parseJsonc(REPO_WRANGLER) as { vars: Record<string, string>; secrets: { required: string[] } };
+  assert.equal(repo.vars.GLEANER_AUTO_WEBHOOK, "1");
+  const config = resolveConfig({ notionDataSource: ID }, {});
+  assert.equal(deployPlan(config, REPO_WRANGLER).vars.GLEANER_AUTO_WEBHOOK, "0");
+  const dev = devWrangler(REPO_WRANGLER, []) as { vars: Record<string, string> };
+  assert.equal(dev.vars.GLEANER_AUTO_WEBHOOK, "0");
+});
+
+test("TELEGRAM_WEBHOOK_SECRET 改成選用（沒填時由 Bot token 推導，#54）", () => {
+  const repo = parseJsonc(REPO_WRANGLER) as { secrets: { required: string[] } };
+  assert.ok(!repo.secrets.required.includes("TELEGRAM_WEBHOOK_SECRET"));
+  const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+  assert.ok(!/^TELEGRAM_WEBHOOK_SECRET=/mu.test(readFileSync(join(root, ".env.example"), "utf8")));
 });

@@ -109,11 +109,15 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）。�
 2. 填寫欄位，每個欄位都有簡短說明。需要第 1 步表格裡標「必要」的項目，以及第 3 步建立的 Notion 收件匣。
    設定值（`GLEANER_*`）不確定就保留預設值。
 3. 按 **部署**。
+4. 建置完成後打開 Worker 的網址（例如 `https://gleaner.<妳的子網域>.workers.dev`）。首頁會顯示哪些設定已經填了
+   （不顯示值）；Bot 還沒有 webhook 時，首頁會把它設成這個 Worker。接著在 Telegram 傳 `/status` 給 Bot。
+   如果首頁說 webhook 指向其他網址，它不會更改：先移除舊的 webhook，再重新整理首頁。
+
+用按鈕部署時不需要 `TELEGRAM_WEBHOOK_SECRET`：Worker 會由 Bot token 推導一個。
 
 目前的限制：
 
 - 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
-- 還不會自動設定 Telegram webhook：先照第 8 步做一次，或等之後的版本。
 - 還沒有自動升級：妳的複本不會自己跟上 Gleaner 的新版本。
 
 按鈕不會問選用的 key（Anthropic、YouTube、Exa）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到

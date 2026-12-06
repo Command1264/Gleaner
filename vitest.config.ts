@@ -13,6 +13,8 @@ const FAKE_SECRETS = {
   NOTION_DATA_SOURCE_ID: "test-fake-data-source",
   // 通道（#86 第二段）預設關閉：舊測試照 alarm 裡一則一則做；通道的測試另外注入。
   GLEANER_LANES: "0",
+  // 首頁不自動設定 webhook：測試不連 Telegram（自動設定的測試注入假的 Telegram API）。
+  GLEANER_AUTO_WEBHOOK: "0",
 };
 
 export default defineConfig({

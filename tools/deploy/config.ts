@@ -133,6 +133,8 @@ export function devWrangler(wranglerText: string, present: string[]): Record<str
   const secrets = (wrangler.secrets ?? {}) as { required?: string[] };
   const required = secrets.required ?? [];
   wrangler.secrets = { ...secrets, required: [...required, ...present.filter((name) => !required.includes(name))] };
+  // 本機開發用的是正式 Bot token：首頁絕不自動設定 webhook（AGENTS.md）。
+  wrangler.vars = { ...(wrangler.vars as Record<string, string> | undefined), GLEANER_AUTO_WEBHOOK: "0" };
   return wrangler;
 }
 
@@ -148,6 +150,8 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   vars.GLEANER_TIMEZONE = config.timezone;
   vars.GLEANER_CARDS_DATA_SOURCE_ID = config.cardsDataSource;
   vars.GLEANER_VAULT_BASE = config.obsidianSync ? config.vaultBase : "";
+  // 首頁自動設定 webhook 只給部署按鈕用；npm run deploy 的 webhook 由 scripts/telegram-webhook.ts 管理（#54）。
+  vars.GLEANER_AUTO_WEBHOOK = "0";
   wrangler.vars = vars;
   const secrets = wrangler.secrets as { required?: string[] } | undefined;
   // repo 的 wrangler.jsonc 不綁 R2、不要求匯出金鑰（給部署按鈕用，#54）；同步開啟時在這裡加上。

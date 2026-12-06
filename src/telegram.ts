@@ -1,5 +1,6 @@
 // Telegram Bot client：只發送與編輯回覆。移植自 prototype/node-inbox/src/api.mjs 的 Telegram 類別。
 // 刻意不提供 getUpdates、setWebhook、deleteWebhook：正式 Bot 的更新來源不能被這個程式動到（AGENTS.md）。
+// 部署按鈕裝的 Worker 的自動設定 webhook 在 home.ts，只在 GLEANER_AUTO_WEBHOOK=1 時執行，正式部署一律關閉。
 import { ApiError, readCapped, request } from "./http.ts";
 
 export const HELP_TEXT = [

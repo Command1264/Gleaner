@@ -13,9 +13,9 @@
     "required": [
       "TELEGRAM_BOT_TOKEN",
       "TELEGRAM_ALLOWED_USER_ID",
-      "TELEGRAM_WEBHOOK_SECRET",
       "NOTION_TOKEN",
       "NOTION_DATA_SOURCE_ID"
+      // TELEGRAM_WEBHOOK_SECRET 是選用：沒設定時由 Bot token 推導（src/config.ts 的 webhookSecret，#54）。
       // 匯出到 R2 的加密金鑰 GLEANER_VAULT_KEY（ADR 0004）不列在這裡：部署按鈕（#54）會把這裡每一項都當成必填，
       // Obsidian 同步開啟時才由 npm run deploy 加上（tools/deploy/config.ts），值用 scripts/vault-key.ts 設定。
     ]
@@ -61,7 +61,10 @@
     // 卡片資料庫 GLEANER_CARDS_DATA_SOURCE_ID 與 R2 上的 vault 資料夾 GLEANER_VAULT_BASE（ADR 0004）不寫在這裡：
     // 沒設定＝不整理、不匯出；部署時由 npm run deploy 依 gleaner.config.json 傳入（部署按鈕的頁面不能留空白，#54）。
     // 同時分類與整理幾則（#86 第二段，ADR 0006）：0＝沿用 alarm 裡一則一則做（回退用），最多 3。
-    "GLEANER_LANES": "3"
+    "GLEANER_LANES": "3",
+    // 打開 Worker 首頁時，沒有 webhook 就設成自己的網址（src/home.ts，#54）。給部署按鈕用；
+    // npm run deploy 與本機開發一律改成 "0"（tools/deploy/config.ts），正式 Bot 的 webhook 由 scripts/telegram-webhook.ts 管理。
+    "GLEANER_AUTO_WEBHOOK": "1"
   },
   // Workers Free 只能使用 SQLite 型的 Durable Object。
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InboxDO"] }, { "tag": "v2", "new_sqlite_classes": ["VaultDO"] },

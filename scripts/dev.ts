@@ -29,7 +29,7 @@ import { DATA_SOURCE_ID, isInside, OPTIONAL_SECRETS, parseDevArgs, scanEnvFile }
 import { devWrangler } from "../tools/deploy/config.ts";
 import { defaultSecretsFile, projectRoot, runMain, runWrangler, wranglerEnv } from "../tools/deploy/runtime.ts";
 
-// 與 wrangler.jsonc 的 secrets.required、.env.example 一致。
+// 本機開發一定要的項目：wrangler.jsonc 的 secrets.required，加上 TELEGRAM_WEBHOOK_SECRET（部署按鈕可以不填，本機要用憑證檔的值）。
 const EXPECTED = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_WEBHOOK_SECRET", "NOTION_TOKEN",
   "NOTION_DATA_SOURCE_ID"];
 
@@ -90,10 +90,10 @@ async function main(): Promise<number> {
   // Wrangler 全域設定（含登入）：優先用部署腳本 --login 登入過的共用資料夾（repo 外），Workers AI 需要登入。
   const shared = join(dirname(secretsFile), "wrangler-config");
   const configHome = existsSync(shared) && statSync(shared).isDirectory() ? shared : join(projectRoot, ".wrangler", "xdg-config");
-  // 選用的 secret（#54）不在 wrangler.jsonc 的 secrets.required：有填的加進暫時的設定檔，Worker 才拿得到；結束時刪除。
+  // 選用的 secret 與 TELEGRAM_WEBHOOK_SECRET（#54）不在 wrangler.jsonc 的 secrets.required：有填的加進暫時的設定檔，Worker 才拿得到；結束時刪除。
   const generated = join(projectRoot, "wrangler.dev.json");
   writeFileSync(generated, `${JSON.stringify(devWrangler(readFileSync(join(projectRoot, "wrangler.jsonc"), "utf8"),
-    OPTIONAL_SECRETS.filter((name) => filled.includes(name))), null, 2)}\n`, "utf8");
+    ["TELEGRAM_WEBHOOK_SECRET", ...OPTIONAL_SECRETS].filter((name) => filled.includes(name))), null, 2)}\n`, "utf8");
   const remove = () => rmSync(generated, { force: true });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { remove(); process.exit(130); });
   try {
