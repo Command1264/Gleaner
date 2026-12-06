@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `0eda060c-0cef-4b99-ab0d-df9eab765e18` | 2026-12-07 | 公開 repo PR #63：X 長文與文章只讀到開頭時，收件匣頁面保留並標「待人工補充」，Bot 提醒在「人工補充」貼上原文、再傳一次連結就併進卡片；README 說明各平台能拿到多少內容。PR #64 只有文件 | 回到 `1625ead3`：沒有 schema 變更；舊版不認得「只讀到開頭」的跳過原因，這些收件匣頁面會留在「待人工補充」，貼好原文後改用 `/gleaner-organize` 整理 |
 | `1625ead3-36d5-4410-958c-5a1165f3c8e9` | 2026-12-06 | 公開 repo PR #61：Worker 首頁（`GET /`）顯示設定有沒有填；部署按鈕裝的 Worker 打開首頁時自動設定 webhook（正式部署 `GLEANER_AUTO_WEBHOOK=0`）；沒設定 `TELEGRAM_WEBHOOK_SECRET` 時由 Bot token 推導 | 回到 `808297d6`：沒有 schema 變更；舊版 `GET /` 回 404，`TELEGRAM_WEBHOOK_SECRET` 一定要有（正式環境有設定，不受影響） |
 | `808297d6-a1cf-400b-8375-26ae7199be64` | 2026-12-06 | 公開 repo PR #58、#59：部署按鈕用的預設設定（R2 與匯出金鑰改成同步時才加）；新手模式，Anthropic 與 YouTube 的 key 改成選用，`/status` 列出缺少的 key | 回到 `a5dd15de`：沒有 schema 變更；舊版要求 ANTHROPIC_API_KEY、YOUTUBE_API_KEY 一定要有，`/status` 不列出缺少的 key |
 | `a5dd15de-e7b0-4690-a986-81c27bc0d64b` | 2026-12-05 | 公開 repo PR #55：新指令 `/find`，用一句模糊的話以卡片向量找回最像的 8 張卡片 | 回到 `4ae8ee02`：沒有 schema 變更；舊版不認得 `/find`，`/help` 與指令選單也不再列出它 |
