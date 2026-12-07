@@ -164,6 +164,7 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 | `monthlyBudgetUsd` | 每月 Claude 花費上限（美元）；到上限後分類只用免費模型、自動整理暫停 | `100` |
 | `timezone` | 顯示時間用的時區（IANA 名稱） | `Asia/Taipei` |
 | `lanes` | 同時處理幾則分享（0～3） | `3` |
+| `updateCheck` | 每天查一次 GitHub 上有沒有更新的正式版本，有就在 Telegram 提醒 | `true` |
 | `workerUrl` | Worker 網址；部署後立刻發部署通知。空白時由排程 15 分鐘內補送 | 空白 |
 | `secretsFile` | 憑證檔路徑；相對路徑以設定檔所在資料夾為準 | `../secrets/gleaner.env` |
 

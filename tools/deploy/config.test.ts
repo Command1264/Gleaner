@@ -77,7 +77,7 @@ test("開啟 Obsidian 同步：用設定的 bucket，帶上卡片資料庫與 va
   assert.deepEqual(plan.vars, {
     GLEANER_TIMEZONE: "Asia/Tokyo", URL: "https://a.example//b", GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1",
     GLEANER_LANES: "3", GLEANER_BUDGET_RESET_DAY: "20", GLEANER_MONTHLY_BUDGET_USD: "100",
-    GLEANER_CARDS_DATA_SOURCE_ID: CARDS, GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0",
+    GLEANER_CARDS_DATA_SOURCE_ID: CARDS, GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0", GLEANER_UPDATE_CHECK: "1",
   });
   assert.equal((plan.wrangler as { vars: unknown }).vars, plan.vars);
 });
@@ -167,4 +167,13 @@ test("TELEGRAM_WEBHOOK_SECRET 改成選用（沒填時由 Bot token 推導，#54
   assert.ok(!repo.secrets.required.includes("TELEGRAM_WEBHOOK_SECRET"));
   const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
   assert.ok(!/^TELEGRAM_WEBHOOK_SECRET=/mu.test(readFileSync(join(root, ".env.example"), "utf8")));
+});
+
+test("新版本提醒（#54）：repo 的 wrangler.jsonc 預設開啟；設定檔 updateCheck: false 時部署成關閉", () => {
+  const repo = parseJsonc(REPO_WRANGLER) as { vars: Record<string, string> };
+  assert.equal(repo.vars.GLEANER_UPDATE_CHECK, "1");
+  assert.equal(deployPlan(resolveConfig({ notionDataSource: ID }, {}), REPO_WRANGLER).vars.GLEANER_UPDATE_CHECK, "1");
+  const off = resolveConfig({ notionDataSource: ID, updateCheck: false }, {});
+  assert.equal(deployPlan(off, REPO_WRANGLER).vars.GLEANER_UPDATE_CHECK, "0");
+  assert.equal(resolveConfig({ notionDataSource: ID }, { updateCheck: "0" }).updateCheck, false);
 });

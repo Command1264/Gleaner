@@ -125,12 +125,17 @@ export default {
 
   // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
   // 並把目前的版本交給 InboxDO，部署了新版本或回退時通知擁有者（#124；平常由部署腳本呼叫 /deployed 立刻通知，這裡是備援）。
+// 也讓 InboxDO 每天查一次 GitHub 上有沒有更新的正式版本（#54；GLEANER_UPDATE_CHECK=0 時不查）。
   async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     const version = env.CF_VERSION_METADATA;
     if (env.INBOX && version?.id) {
       // 排程不判斷回退（可能碰到還沒換掉的舊執行個體，#137），只補送部署腳本沒送成的新版本通知。
       ctx.waitUntil(env.INBOX.get(env.INBOX.idFromName("inbox")).announceVersion({ id: version.id, timestamp: version.timestamp }, false)
         .then(() => undefined, () => log("ERROR", "deploy_notice_failed")));
+    }
+    if (env.INBOX) {
+      ctx.waitUntil(env.INBOX.get(env.INBOX.idFromName("inbox")).checkUpdate(env.GLEANER_UPDATE_CHECK !== "0")
+        .then(() => undefined, () => log("ERROR", "update_check_error")));
     }
     if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
     const cipher = vaultCipher(env.GLEANER_VAULT_KEY);

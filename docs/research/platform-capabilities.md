@@ -772,6 +772,17 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
 - 不同意：冒用 `facebookexternalhit` 等其他服務的 User-Agent；YouTube 網頁內嵌字幕、timedtext、innertube；
   任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外（被擋的網站、YouTube 字幕、Threads 全文）。
 
+## H. GitHub REST API（新版本提醒，#54，2026-12-07 查證）
+
+- 最新正式版本：`GET /repos/{owner}/{repo}/releases/latest` 回傳最新的非草稿、非預覽版 Release，欄位 `tag_name`、`html_url`、
+  `draft`、`prerelease`；沒有 Release 時回 404。文件的範例沒有帶認證，並說已發布的 Release 所有人都看得到（未登入可讀，推論）。
+  來源：https://docs.github.com/en/rest/releases/releases
+- 未登入的限額：每小時 60 次，依來源 IP 計算。超過時回 403 或 429，`x-ratelimit-remaining` 是 0。
+  來源：https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+- 一定要帶 User-Agent，沒有會被拒絕。來源：https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api
+- 設計含意：Worker 每天查一次、只送固定網址與 `Gleaner (+https://github.com/Command1264/Gleaner)` User-Agent。
+  Workers 對外的 IP 可能和其他服務共用，限額可能被別人用完：查不到時一小時後再試，不通知擁有者（未實測頻率）。
+
 ## 決策重點摘要
 1. Workers Free 可用 Durable Objects，但僅限 SQLite 後端；Queues 也可用（Free 保留 24 小時，每日 10,000 operations）。DO alarms 可用。
 2. Telegram 對非 2xx 會重試但次數文件未明；getUpdates 的未確認 update 最多留 24 小時；update_id 閒置一週後會跳號。getFile 上限 20 MB。

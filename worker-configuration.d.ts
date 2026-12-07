@@ -13,6 +13,7 @@ interface __BaseEnv_Env {
 	GLEANER_TIMEZONE: string;
 	GLEANER_LANES: string;
 	GLEANER_AUTO_WEBHOOK: string;
+	GLEANER_UPDATE_CHECK: string;
 	TELEGRAM_BOT_TOKEN: string;
 	TELEGRAM_ALLOWED_USER_ID: string;
 	NOTION_TOKEN: string;
@@ -33,7 +34,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "GLEANER_CLASSIFY" | "GLEANER_AUTO_ORGANIZE" | "GLEANER_CLASSIFY_MODELS" | "GLEANER_MONTHLY_BUDGET_USD" | "GLEANER_BUDGET_RESET_DAY" | "GLEANER_TIMEZONE" | "GLEANER_LANES" | "GLEANER_AUTO_WEBHOOK" | "TELEGRAM_BOT_TOKEN" | "TELEGRAM_ALLOWED_USER_ID" | "NOTION_TOKEN" | "NOTION_DATA_SOURCE_ID">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "GLEANER_CLASSIFY" | "GLEANER_AUTO_ORGANIZE" | "GLEANER_CLASSIFY_MODELS" | "GLEANER_MONTHLY_BUDGET_USD" | "GLEANER_BUDGET_RESET_DAY" | "GLEANER_TIMEZONE" | "GLEANER_LANES" | "GLEANER_AUTO_WEBHOOK" | "GLEANER_UPDATE_CHECK" | "TELEGRAM_BOT_TOKEN" | "TELEGRAM_ALLOWED_USER_ID" | "NOTION_TOKEN" | "NOTION_DATA_SOURCE_ID">> {}
 }
 declare module "*.mp4" {
 	const value: ArrayBuffer;

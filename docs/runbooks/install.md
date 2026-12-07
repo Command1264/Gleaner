@@ -177,6 +177,7 @@ Copy [gleaner.config.example.json](../../gleaner.config.example.json) to `gleane
 | `monthlyBudgetUsd` | Monthly Claude spending limit in US dollars. At the limit, classification uses only free models and automatic organizing pauses | `100` |
 | `timezone` | Time zone for displayed times (IANA name) | `Asia/Taipei` |
 | `lanes` | How many shares to process at the same time (0–3) | `3` |
+| `updateCheck` | Once a day, check GitHub for a newer release and tell you in Telegram | `true` |
 | `workerUrl` | Worker URL, used to send the deploy notice right after a deploy. If empty, the scheduled job sends it within 15 minutes | Empty |
 | `secretsFile` | Path of the credentials file; a relative path is relative to the config file's folder | `../secrets/gleaner.env` |
 

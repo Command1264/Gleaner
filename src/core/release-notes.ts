@@ -23,6 +23,32 @@ export type ReleaseSection = { version: string | null; notes: ReleaseNotes };
 /** 截斷時附上的完整變更紀錄（GitHub Release）。 */
 export const RELEASES_URL = "https://github.com/Command1264/Gleaner/releases";
 
+/** 最新的正式版本（GitHub REST API，不用登入；草稿與預覽版不算）。新版本提醒（#54）每天查一次。 */
+export const LATEST_RELEASE_API = "https://api.github.com/repos/Command1264/Gleaner/releases/latest";
+
+/** 新版本提醒附上的升級說明。 */
+export const UPGRADE_GUIDE_URL = "https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/release.zh-TW.md#升級使用者";
+
+/**
+ * GitHub「最新 Release」回應裡的版本號（tag 是 vX.Y.Z 或 X.Y.Z）與連結。讀不懂、草稿或預覽版時回傳 null。
+ * 連結不是 Gleaner 的 Release 頁時改用 RELEASES_URL，通知裡只放 Gleaner 自己的網址。
+ */
+export function parseLatestRelease(body: unknown): { version: string; url: string } | null {
+  if (body === null || typeof body !== "object") return null;
+  const { tag_name: tag, html_url: link, draft, prerelease } = body as Record<string, unknown>;
+  if (draft === true || prerelease === true || typeof tag !== "string") return null;
+  const match = /^v?(\d+\.\d+\.\d+)$/u.exec(tag);
+  if (!match) return null;
+  const url = typeof link === "string" && link.startsWith(`${RELEASES_URL}/`) ? link : RELEASES_URL;
+  return { version: match[1], url };
+}
+
+/** 新版本提醒的文字。 */
+export function updateNoticeText(latest: { version: string; url: string }, current: string): string {
+  return [`Gleaner 有新的正式版本 ${latest.version}（目前是 ${current}）。`, `更新內容：${latest.url}`,
+    `升級方式：${UPGRADE_GUIDE_URL}`].join("\n");
+}
+
 /** 「## 1.2.0（2026-12-20）」開頭的版本號。 */
 const RELEASE_HEADING = /^(\d+)\.(\d+)\.(\d+)(?!\d)/u;
 
