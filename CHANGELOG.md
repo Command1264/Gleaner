@@ -20,7 +20,7 @@
 
 ### 新功能
 
-- YouTube 影片會多讀字幕、Threads 貼文會讀全文（向 Exa 補讀，需要設定 Exa API key），整理卡片時內容更完整。補讀失敗時照原本的內容整理；X、Facebook、Instagram 的貼文 Exa 讀不到，不受影響。
+- YouTube 影片會多讀字幕（Exa 有字幕的影片才有，實測約四分之一）、Threads 貼文會讀全文（分享短網址也可以），向 Exa 補讀，需要設定 Exa API key。補讀失敗時照原本的內容整理；X、Facebook、Instagram 的貼文 Exa 讀不到，不受影響。
 
 - Worker 首頁：打開 Worker 的網址會顯示設定狀態（只顯示有沒有填，不顯示值）。用 Deploy to Cloudflare 按鈕安裝時，打開首頁就會自動設定 Telegram webhook，也不必自己產生 webhook secret。
 - 新手模式：Anthropic 與 YouTube 的 API key 改成選用。沒有 Anthropic key 時自動分類只用免費的 Workers AI，自動整理與 /audit 不能用；沒有 YouTube key 時 YouTube 影片只讀標題與作者。/status 會列出還缺哪些 key、少了什麼功能。

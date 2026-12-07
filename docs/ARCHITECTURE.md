@@ -317,8 +317,9 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   - 讀得到但不完整的平台向 Exa 補讀（2026-12-07 使用者同意，查證文件 G8、G13）：讀取成功（沒有 problem）後，
     YouTube 影片（Data API 或 oEmbed）用標準的 watch 網址問 Exa，回來的字幕放進 `transcript`；Threads 貼文（og 標籤、網址文字或沒讀到）
     用去掉查詢字串的貼文網址問 Exa，比原本長才換成全文並標 `fullText`（`exaExtraTarget`、`withExaText`）。字幕與全文最多 3,000 字，
-    交給分類模型、寫進收件匣頁面的「網址讀到的內容」，閱讀範圍寫「字幕」或「Threads 貼文全文」。Exa 的內容跟說明欄差不多時
-    （影片沒有字幕）不當成字幕。補讀失敗照原本讀到的內容分類，不轉人工；key 失效或額度用完時同樣暫停 6 小時。
+    交給分類模型、寫進收件匣頁面的「網址讀到的內容」，閱讀範圍寫「字幕」或「Threads 貼文全文」。影片沒有字幕時 Exa 回的是完整說明欄，
+    含 Data API 說明開頭 60 字就不當成字幕。Threads 依 Exa 的格式（開頭、`# Thread`、帳號、日期、內文）取比較長的一段，
+    帳號當作者（`parseExaThreads`）。補讀失敗照原本讀到的內容分類，不轉人工；key 失效或額度用完時同樣暫停 6 小時。
     `/backfill` 重讀不補讀。X、Facebook、Instagram 的網址 Exa 一律回 403，不問。
   - 讀一般網頁的 `Accept` 用瀏覽器常見的值（`PAGE_ACCEPT`），平台 API 與 oEmbed 才用含 `application/json` 的 Accept：
     techapple.com（SiteGround CDN）對 `text/html,application/json` 固定回 502，換成瀏覽器的值就是 200（2026-12-06 用 Gleaner 的 User-Agent 實測，

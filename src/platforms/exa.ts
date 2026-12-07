@@ -86,26 +86,51 @@ export function exaExtraTarget(url: string, meta: LinkMeta | null): ExaExtraTarg
 /** 比對用：去掉空白與標點，只留文字。 */
 const bare = (text: string): string => text.replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
 
+/** 說明欄開頭比對多少字：Exa 回的內容含這段就是說明欄，不是字幕。 */
+const DESCRIPTION_PROBE = 60;
+
+/**
+ * Exa 讀 Threads 的格式（2026-12-07 實測）：「開頭\n\n# Thread\n\n帳號\n\n日期\n\n內文」。
+ * 「開頭」有時比內文完整（內文少了第一行），有時只是內文的前段（附加的長文只在內文裡）：取比較長的那段。
+ * 回傳內容與帳號；沒有「# Thread」時整段都是內容。
+ */
+export function parseExaThreads(text: string): { body: string; handle: string } {
+  const [head, rest] = text.split(/\n#\s*Thread\s*\n/u, 2);
+  if (rest === undefined) return { body: text.trim(), handle: "" };
+  const lines = rest.trim().split("\n");
+  let handle = "";
+  // 內文前依序是帳號與日期（1d、21h、11/03/26 等）各一行，中間有空行。
+  while (lines.length && !lines[0].trim()) lines.shift();
+  if (/^[\w.]+$/u.test(lines[0]?.trim() ?? "")) handle = lines.shift()!.trim();
+  while (lines.length && !lines[0].trim()) lines.shift();
+  if (/^(\d+[smhdw]|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4})$/u.test(lines[0]?.trim() ?? "")) lines.shift();
+  const body = lines.join("\n").trim();
+  return { body: bare(head).length > bare(body).length ? head.trim() : body, handle };
+}
+
 /** 把 Exa 讀到的內容併進原本的結果；Exa 的內容沒有比較多時回原本的結果。 */
-export function withExaText<T extends LinkMeta>(meta: T, exa: LinkMeta, kind: ExaExtraTarget["kind"]): T & Pick<LinkMeta, "transcript" | "fullText"> {
+export function withExaText<T extends LinkMeta>(meta: T, exa: LinkMeta, kind: ExaExtraTarget["kind"]):
+  T & Pick<LinkMeta, "transcript" | "fullText"> {
   const text = String(exa.body ?? "").trim();
   if (!text) return meta;
   if (kind === "youtube") {
-    // 影片沒有字幕時，Exa 可能只回說明欄：內容跟說明差不多就不當成字幕。
-    const description = bare(String(meta.description ?? ""));
-    const got = bare(text);
-    if (description && (description.includes(got) || got.includes(description) && got.length < description.length * 1.2)) return meta;
+    // 影片沒有字幕時，Exa 回的是完整的說明欄（2026-12-07 真實樣本 8 支有 5 支），Data API 的說明又被截斷：
+    // 用說明的開頭比對，含這段就不當成字幕。
+    const probe = bare(String(meta.description ?? "")).slice(0, DESCRIPTION_PROBE);
+    if (probe && bare(text).includes(probe)) return meta;
     return { ...meta, transcript: text.slice(0, MAX_EXA_EXTRA),
       title: meta.title || String(exa.title ?? "").slice(0, MAX_TITLE), author: meta.author || String(exa.author ?? "") };
   }
-  const before = String(meta.description || meta.title || "");
-  if (text.length <= before.length) return meta;
-  const handle = (() => {
+  const { body, handle } = parseExaThreads(text);
+  // 短貼文 og 標籤本來就有全文：Exa 的內文沒有比較多就不換。
+  if (!body || bare(body).length <= bare(String(meta.description || meta.title || "")).length) return meta;
+  const fromUrl = (() => {
     try {
       return new URL(String(meta.finalUrl ?? "")).pathname.split("/").find((part) => part.startsWith("@")) ?? "";
     } catch {
       return "";
     }
   })();
-  return { ...meta, kind: "threads", title: "", author: meta.author || handle, description: text.slice(0, MAX_EXA_EXTRA), fullText: true };
+  return { ...meta, kind: "threads", title: "", author: meta.author || (handle ? `@${handle}` : fromUrl),
+    description: body.slice(0, MAX_EXA_EXTRA), fullText: true };
 }

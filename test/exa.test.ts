@@ -1,6 +1,6 @@
 // Exa 的 /contents（#140）：讀被網站擋下的文章。官方文件 https://docs.exa.ai/reference/get-contents（2026-12-03 查證）。
 import { describe, expect, it } from "vitest";
-import { MAX_EXA_EXTRA, exaExtraTarget, fetchExa, withExaText } from "../src/platforms/exa.ts";
+import { MAX_EXA_EXTRA, exaExtraTarget, fetchExa, parseExaThreads, withExaText } from "../src/platforms/exa.ts";
 
 const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -81,6 +81,12 @@ describe("withExaText：把 Exa 讀到的內容併進原本的結果", () => {
     expect(withExaText(meta, exa(description), "youtube")).toEqual(meta);
   });
 
+  it("YouTube：Exa 回完整說明欄、Data API 的說明被截斷時，也不當成字幕（2026-12-07 真實樣本 6 支有 5 支是這樣）", () => {
+    const full = `這支近 28 分鐘的深度拆解，以史丹佛大學商學院的公開課為核心骨架。\n\n${"本期核心實戰筆記，建議收藏。".repeat(200)}`;
+    const meta = { kind: "youtube", title: "影片", description: `${full.replace(/\s+/gu, " ").slice(0, 1499)}…` };
+    expect(withExaText(meta, exa(full), "youtube")).toEqual(meta);
+  });
+
   it("Threads：Exa 的全文比原本長時換成全文並標記 fullText；作者沿用原本的，沒有就用網址裡的帳號", () => {
     const og = { kind: "threads", title: "", author: "Zuck (@zuck)", description: "開頭…", finalUrl: "https://www.threads.com/@zuck/post/A" };
     expect(withExaText(og, exa("開頭與完整的長文內容"), "threads"))
@@ -89,5 +95,22 @@ describe("withExaText：把 Exa 讀到的內容併進原本的結果", () => {
     expect(withExaText(fromUrl, exa("完整的貼文內容"), "threads"))
       .toMatchObject({ kind: "threads", title: "", author: "@zuck", description: "完整的貼文內容", fullText: true });
     expect(withExaText(og, exa("短"), "threads")).toEqual(og);
+  });
+
+  it("Threads：Exa 的格式（開頭、# Thread、帳號、日期、內文）只取內文，帳號當作者；內文沒有比原本長時不換", () => {
+    const body = "HyperQwen 讓單張 3090 跑 64 路併發。\n\n家裡有 24G 顯示卡的人很實用。";
+    const text = `HyperQwen 讓單張 3090 跑 64 路併發。 家裡有 24G 顯示卡的人很實用。\n\n# Thread\n\nakiraxtwo\n\n11/03/26\n\n${body}`;
+    const share = { kind: "url_text", title: "", author: "", description: "", finalUrl: "https://www.threads.com/share/BAU0CxBBkt" };
+    expect(withExaText(share, exa(text), "threads")).toMatchObject({ kind: "threads", author: "@akiraxtwo", description: body, fullText: true });
+    const og = { kind: "threads", title: "", author: "A (@akiraxtwo)", description: "HyperQwen 讓單張 3090 跑 64 路併發。 家裡有 24G 顯示卡的人很實用。" };
+    expect(withExaText(og, exa(text), "threads")).toEqual(og);
+  });
+
+  it("parseExaThreads：開頭比內文完整時（內文少了第一行）取開頭；附加長文只在內文時取內文", () => {
+    expect(parseExaThreads("預期性焦慮 未來的不確定性。\n\n# Thread\n\ndrian_med\n\n1d\n\n未來的不確定性。"))
+      .toEqual({ body: "預期性焦慮 未來的不確定性。", handle: "drian_med" });
+    expect(parseExaThreads("開頭…\n\n# Thread\n\nzuck\n\n09/04/25\n\n開頭\n\n附加的長文"))
+      .toEqual({ body: "開頭\n\n附加的長文", handle: "zuck" });
+    expect(parseExaThreads("沒有標記的內容")).toEqual({ body: "沒有標記的內容", handle: "" });
   });
 });
