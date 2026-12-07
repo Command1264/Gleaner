@@ -161,8 +161,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   // 3. Notion
   io.say(L("\n== Notion ==\n在 https://www.notion.so/profile/integrations 建立內部整合，複製它的 token，並在資料庫的「連線」加入這個整合。",
     "\n== Notion ==\nCreate an internal integration at https://www.notion.so/profile/integrations, copy its token, and add it to each database under Connections."));
-  io.say(L("還沒有資料庫的話，精靈可以幫妳建立：整合要打開「Insert content」權限，並在要放資料庫的頁面「連線」加入整合。",
-    "No databases yet? The wizard can create them: turn on the integration's Insert content capability and add it to the parent page under Connections."));
+  io.say(L("還沒有資料庫的話，精靈可以幫妳建立：整合要打開「插入內容」（Insert content）與「更新內容」（Update content）權限，並在要放資料庫的頁面「連線」加入整合。",
+    "No databases yet? The wizard can create them: turn on the integration's Insert content and Update content capabilities and add it to the parent page under Connections."));
   env.NOTION_TOKEN = await secret("Notion token", env.NOTION_TOKEN ?? "", true);
 
   const NOTION_ERRORS: Record<string, string> = {
@@ -171,9 +171,9 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
     many_sources: L("這個資料庫有多個資料來源，請改貼 data source ID（資料庫選單 → 管理資料來源 → 複製 ID）。",
       "This database has several data sources; paste the data source ID instead (database menu → Manage data sources → Copy ID)."),
     network: L("連不上 Notion，請檢查網路。", "Cannot reach Notion; check the network."),
-    no_insert: L("整合沒有建立內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「Insert content」。",
+    no_insert: L("整合沒有建立內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「插入內容」（Insert content）。",
       "The integration cannot create content: turn on Insert content for it at https://www.notion.so/profile/integrations."),
-    no_update: L("整合沒有修改內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「Update content」。",
+    no_update: L("整合沒有修改內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「更新內容」（Update content）。",
       "The integration cannot change content: turn on Update content for it at https://www.notion.so/profile/integrations."),
   };
   const notionError = (detail: string) => NOTION_ERRORS[detail] ?? L(`Notion 回應錯誤（${detail}）。`, `Notion returned an error (${detail}).`);
@@ -186,8 +186,12 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
     });
   }
 
-  /** 在使用者指定的頁面底下建立資料庫（列出內容、同意才建立）。回傳 data source ID；不建立或失敗時回 null。 */
-  async function createSource(kind: DatabaseKind, title: string): Promise<string | null> {
+  /** 問名稱，在使用者指定的位置建立資料庫（列出內容、同意才建立）。回傳 data source ID；不建立或失敗時回 null。 */
+  async function createSource(kind: DatabaseKind, defaultTitle: string): Promise<string | null> {
+    // 名稱只為了在 Notion 裡好認：Worker 用 data source ID 找資料庫，同名也不會寫錯。重選位置時不再問。
+    const title = await value(L("資料庫名稱（Notion 允許同名，取不同的名稱比較好認）",
+      "Database name (Notion allows duplicate names; a different one is easier to tell apart)"), defaultTitle,
+      (v) => (v.length <= 2000 ? null : L("名稱太長（Notion 上限 2000 個字元）。", "The name is too long (Notion allows 2000 characters).")));
     for (;;) {
       const where = await value(L("建在哪裡？1) 工作區最上層  2) 某個頁面底下", "Where? 1) top level of the workspace  2) under a page"), "",
         (v) => (v === "1" || v === "2" ? null : L("請輸入 1 或 2。", "Please enter 1 or 2.")));

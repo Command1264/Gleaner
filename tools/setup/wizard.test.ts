@@ -140,10 +140,10 @@ test("貼上資料庫網址：查出 data source 存它；缺欄位時列出，�
   assert.ok(screen.includes("date"));
 });
 
-test("自動建立（#53）：資料庫輸入 new，貼父頁面、看過要建立的欄位並同意後才建立，存新的 data source", async () => {
+test("自動建立（#53）：資料庫輸入 new，取名、貼父頁面、看過要建立的欄位並同意後才建立，存新的 data source", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
-    answers: ["2", "1", "y", "n", "n", "new", "2", `https://www.notion.so/me/Home-${page.replaceAll("-", "")}`, "y",
+    answers: ["2", "1", "y", "n", "n", "new", "收件匣（驗收）", "2", `https://www.notion.so/me/Home-${page.replaceAll("-", "")}`, "y",
       "1", "100", "Asia/Taipei", "3", "n"],
     secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
     routes: { "https://api.notion.com/v1/databases": [200, { id: "db", data_sources: [{ id: INBOX }] }] },
@@ -158,16 +158,18 @@ test("自動建立（#53）：資料庫輸入 new，貼父頁面、看過要建�
   assert.equal(configOf(t).notionDataSource, INBOX);
   assert.equal(posts.length, 1);
   assert.equal(posts[0].body.parent.page_id, page);
+  assert.equal(posts[0].body.title[0].text.content, "收件匣（驗收）", "要用使用者取的名稱");
   const screen = t.said.join("\n");
   assert.ok(screen.includes("Status") && screen.includes("待整理"), "建立前要列出欄位與選項");
-  assert.ok(screen.includes("已建立"));
+  assert.ok(screen.includes("已建立「收件匣（驗收）」"));
+  assert.ok(screen.includes("插入內容"), "中文介面的權限名稱也要寫出來");
   for (const secret of SECRETS) assert.ok(!screen.includes(secret), "畫面上出現了憑證");
 });
 
 test("自動建立：不同意就不建立，改問既有的資料庫；建立失敗（頁面沒連到整合）時說明並重問", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
-    answers: ["2", "1", "n", "n", "n", "new", "2", page, "n", "new", "2", page, "y", INBOX, "1", "100", "Asia/Taipei", "3", "n"],
+    answers: ["2", "1", "n", "n", "n", "new", "", "2", page, "n", "new", "", "2", page, "y", INBOX, "1", "100", "Asia/Taipei", "3", "n"],
     secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
     routes: { "https://api.notion.com/v1/databases": [404, {}] },
   });
@@ -272,15 +274,17 @@ test("setEnvValue：原地換值、保留註解、順序與換行；重複的行
 test("建在工作區最上層（#53）：選 1 不問頁面；Notion 拒絕時說明並改選頁面", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
-    answers: ["2", "1", "n", "n", "n", "new", "1", "y", "2", page, "y", "1", "100", "Asia/Taipei", "3", "n"],
+    answers: ["2", "1", "n", "n", "n", "new", "", "1", "y", "2", page, "y", "1", "100", "Asia/Taipei", "3", "n"],
     secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
   });
   const parents: any[] = [];
   const inner = t.deps.fetch;
   t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
-      const parent = JSON.parse(String(init.body)).parent;
+      const body = JSON.parse(String(init.body));
+      const parent = body.parent;
       parents.push(parent);
+      assert.equal(body.title[0].text.content, "Gleaner 收件匣", "名稱按 Enter 時用預設名稱，重選位置不再問名稱");
       return new Response(JSON.stringify(parent.type === "workspace" ? { code: "validation_error" } : { id: "db", data_sources: [{ id: INBOX }] }),
         { status: parent.type === "workspace" ? 400 : 200 });
     }

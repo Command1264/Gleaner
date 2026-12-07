@@ -94,7 +94,8 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）、Yo
 重跑時直接按 Enter 保留原本的值。憑證的值不會顯示在畫面上。
 
 問到 Notion 資料庫時，輸入 `new` 讓精靈建立。事先在 https://www.notion.so/profile/integrations 打開 integration 的
-**Insert content** 權限。接著選建在哪裡：工作區最上層，或某個頁面底下（先在那個頁面「⋯」→「Connections」加入
+「插入內容」（**Insert content**）與「更新內容」（**Update content**）權限。精靈會先問資料庫名稱（按 Enter 用預設名稱；
+Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在那個頁面「⋯」→「Connections」加入
 integration，再貼頁面網址）。Notion 可能不讓內部 integration 建在最上層，這時精靈會說明並重新問。精靈會列出要建立的
 欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
 欄位與選項；型別不對的欄位要自己改。
