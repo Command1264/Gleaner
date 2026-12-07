@@ -46,6 +46,10 @@ Bot 回覆提醒妳在「人工補充」貼上原文。貼好之後，在 Claude
 
 ## 安裝與升級
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner)
+
+- 不用終端機：按上面的按鈕，在瀏覽器裡部署 Gleaner。按之前先建立 Notion 收件匣，並讀
+  [按鈕一節](docs/runbooks/install.zh-TW.md#另一種方式deploy-to-cloudflare-按鈕)。這條路不開 Obsidian 同步，複本也還不會自己升級。
 - 第一次部署：[安裝與第一次部署](docs/runbooks/install.zh-TW.md)。
 - 升級到新版本、回退：[發版與升級](docs/runbooks/release.zh-TW.md)、[回退](docs/runbooks/rollback.zh-TW.md)。
 - 部署設定寫在 `gleaner.config.json`（範本 [gleaner.config.example.json](gleaner.config.example.json)），憑證寫在 repo 外的憑證檔。
