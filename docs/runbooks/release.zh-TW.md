@@ -39,6 +39,9 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
 1. 開一個 PR 到 `develop`：
    - CHANGELOG 的「## 未發布」改成「## X.Y.Z（YYYY-MM-DD）」，上面再加一段空的「## 未發布」（含「### 新功能」「### 修正」）。
    - `package.json` 與 `package-lock.json` 的版本改成 X.Y.Z（`npm version X.Y.Z --no-git-tag-version`）。
+   - 上次發版後改過部署設定（`wrangler.jsonc`、`.env.example`、`package.json` 的 `cloudflare`）時，先用
+     `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/develop` 在測試帳戶跑一次
+     Deploy to Cloudflare 按鈕：部署成功、Worker 首頁設好 webhook、`/status` 有回應。測試要用另一個 Bot。
 2. 合併後，開 PR 把 `develop` 合併到 `main`。
 3. 在 `main` 的合併 commit 上打 tag 並建立 GitHub Release，內容是 CHANGELOG 的那一段：
 
