@@ -47,6 +47,9 @@ Replace `v1.0.0` with the latest version on [Releases](https://github.com/Comman
 
 ## 3. Create the Notion databases
 
+You can skip this step and let the setup wizard create the databases (see "Shortcut: the setup wizard" below).
+To create them by hand:
+
 1. Create an inbox database with at least the columns in the table below. Names and types must match exactly.
 2. In the database menu "⋯" → "Connections", add your integration.
 3. Copy the inbox data source ID from the database settings (the Notion interface may move it; if you cannot find it,
@@ -85,16 +88,28 @@ and put its data source ID in `cardsDataSource`:
 
 ## Shortcut: the setup wizard
 
-After the Notion databases exist (step 3), you can run the setup wizard instead of doing steps 4, 5, 6 and 8 by hand:
+You can run the setup wizard instead of doing steps 3, 4, 5, 6 and 8 by hand:
 
 ```sh
 npm run setup
 ```
 
 The wizard first asks for a language (English or 繁體中文). It then asks for each value and checks it on the spot
-with read-only calls: the Telegram bot token (`getMe`), the Notion databases and their columns, and the Anthropic
-API key (model list, no cost). It writes the credentials file and `gleaner.config.json`. If you run it again, press
+with read-only calls: the Telegram bot token (`getMe`), the Notion databases and their columns, the Anthropic
+API key (model list, no cost) and the YouTube API key (one video lookup, free quota). Exa has no free check: the
+wizard asks first, and only with your yes reads one page (about US$0.001 of Exa credit). If a key is rejected, enter it
+again or press Enter to skip it. It writes the credentials file and `gleaner.config.json`. If you run it again, press
 Enter to keep a current value. Credential values are never shown.
+
+When it asks for a Notion database, enter `new` to let the wizard create it. First, in
+https://www.notion.so/profile/integrations, turn on the integration's **Insert content** and **Update content** capabilities. The wizard first asks for a name
+(press Enter for the default; Notion allows duplicate names, and the Worker finds the database by ID). Then choose
+where to create it: the top level of the workspace, or under a page (add the integration to that page first: page menu
+"⋯" → "Connections", then paste the page URL). Notion does not let an internal integration create at the top level (tested 2026-12-07); the
+wizard then says so and asks again. It lists the columns and options it will create, and creates the database only
+after you agree. For a database that
+already exists but misses columns, enter `a` to add them. The wizard never changes or deletes existing columns or
+options; fix a column with the wrong type yourself.
 
 At the end it asks whether to deploy now and set the webhook. If you answer yes, it runs the same commands as steps 6
 and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.

@@ -44,6 +44,8 @@ npm ci
 
 ## 3. 建立 Notion 資料庫
 
+可以跳過這一步，讓設定精靈建立資料庫（見下面的「捷徑：設定精靈」）。要自己建立的話：
+
 1. 建立收件匣資料庫，至少要有下表的欄位（名稱與型別要完全相同）。
 2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。
 3. 在資料庫的設定裡複製收件匣的 data source ID（Notion 介面的位置可能改版，找不到時查 Notion 說明的「data source」），
@@ -80,15 +82,23 @@ npm ci
 
 ## 捷徑：設定精靈
 
-建好 Notion 資料庫（第 3 步）後，可以用設定精靈代替手動做第 4、5、6、8 步：
+可以用設定精靈代替手動做第 3、4、5、6、8 步：
 
 ```sh
 npm run setup
 ```
 
 精靈先問語言（English 或繁體中文），再一項一項問，並當場用唯讀的呼叫檢查：Telegram Bot token（`getMe`）、
-Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）。最後寫入憑證檔與 `gleaner.config.json`。
+Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）、YouTube API key（查一部影片，用免費額度）。Exa 沒有免費的檢查方式：
+精靈會先問，妳同意才讀一頁內容（約花 US$0.001 的 Exa 額度）。key 被拒絕時可以重新輸入，或按 Enter 略過。最後寫入憑證檔與 `gleaner.config.json`。
 重跑時直接按 Enter 保留原本的值。憑證的值不會顯示在畫面上。
+
+問到 Notion 資料庫時，輸入 `new` 讓精靈建立。事先在 https://www.notion.so/profile/integrations 打開 integration 的
+「插入內容」（**Insert content**）與「更新內容」（**Update content**）權限。精靈會先問資料庫名稱（按 Enter 用預設名稱；
+Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在那個頁面「⋯」→「Connections」加入
+integration，再貼頁面網址）。Notion 不讓內部 integration 建在最上層（2026-12-07 實測），選了會說明並重新問。精靈會列出要建立的
+欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
+欄位與選項；型別不對的欄位要自己改。
 
 最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
 還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket

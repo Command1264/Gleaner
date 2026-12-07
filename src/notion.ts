@@ -10,7 +10,7 @@ import type { NotionBlock } from "./core/notion-text.ts";
 import type { RichTextPart } from "./core/notion-markdown.ts";
 import type { ClassifyResult } from "./core/classify.ts";
 import { localTitle } from "./core/titles.ts";
-import { CLASSIFY_FIELDS, NOTION_VERSION } from "./core/notion-schema.ts";
+import { CLASSIFY_FIELDS, NOTION_VERSION, STATUS_NEEDS_INFO, STATUS_NEW, STATUS_OPT_OUT } from "./core/notion-schema.ts";
 import { log } from "./log.ts";
 import { DEFAULT_TIME_ZONE } from "./core/time.ts";
 
@@ -56,11 +56,8 @@ export type CreateEvent = EventBlockInput & {
 };
 
 export { NOTION_VERSION };
-// Status 的三個選項（#114，2026-12-03 使用者決定）：待整理＝Agent 或自動整理會處理；待人工補充＝需要使用者補充；
-// 不自動整理＝使用者按了「復原」或自己標的，自動整理與 Claude Code 備援都跳過（ADR 0005）。
-export const STATUS_NEW = "待整理";
-export const STATUS_NEEDS_INFO = "待人工補充";
-export const STATUS_OPT_OUT = "不自動整理";
+// Status 的三個選項定義在 core/notion-schema.ts（自動建立收件匣也用，#53）。
+export { STATUS_NEEDS_INFO, STATUS_NEW, STATUS_OPT_OUT };
 export const REMOVED_NOTE = "這個網址之前的收件頁已被刪除，內容可能已整理進卡片；請到卡片資料庫查看。";
 // 讀不到舊頁（404）時 API 分不出「已永久刪除」與「移到 Integration 沒有權限的地方」，提示兩種都寫。
 export const MISSING_NOTE = "這個網址之前的收件頁已讀不到：可能已永久刪除，或移到 Gleaner 沒有權限的地方；" +
