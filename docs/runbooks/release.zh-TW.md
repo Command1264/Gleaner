@@ -18,17 +18,31 @@
 
 ### 用 Deploy to Cloudflare 按鈕部署的
 
-不需要安裝任何工具，在 GitHub 網頁上操作：
+不需要安裝任何工具，在 GitHub 網頁上操作。
+
+**第一次升級前，先加入「更新 Gleaner」（只要做一次）**：按鈕建立複本時不會複製 `.github` 資料夾，
+所以複本裡沒有這個 workflow（2026-12-07 實測）。
+
+1. 打開按鈕在妳的 GitHub 建立的 Gleaner 複本，在 **Code** 分頁按 **Add file** → **Create new file**。
+2. 檔名輸入 `.github/workflows/update.yml`。
+3. 打開 https://raw.githubusercontent.com/Command1264/Gleaner/main/.github/workflows/update.yml，全選複製，貼到內容欄。
+4. 按 **Commit changes...**，再按 **Commit changes**。Cloudflare 會因為這次推送重新部署一次，內容不變。
+5. 點 **Actions** 分頁，左邊出現「更新 Gleaner」就完成了。之後每次升級都會留著，不用再加。
+
+**每次升級**：
 
 1. 看 [CHANGELOG](../../CHANGELOG.md) 或 [Releases](https://github.com/Command1264/Gleaner/releases) 中，目前版本之後每一版的內容。
 2. 打開按鈕在妳的 GitHub 建立的 Gleaner 複本，點上方的 **Actions** 分頁，左邊選「更新 Gleaner」，
    按右邊的 **Run workflow**，再按綠色的 **Run workflow**。
-3. 約一分鐘後，這次執行出現綠色勾勾。點進去，摘要會寫「已更新到 Gleaner X.Y.Z」或「已經是最新的」。
+3. 頁面上方出現「Workflow run was successfully requested.」，但執行紀錄要過幾秒才會出現，重新整理頁面就看得到。
+   約半分鐘後，這次執行出現綠色勾勾（completed successfully）就是成功；紅色叉叉是失敗，點進去看哪一步出錯。
+   點進成功的那次執行，摘要會寫「已更新到 Gleaner X.Y.Z」或「已經是最新的」；**Code** 分頁的 commit 紀錄也會多一筆
+   「chore: 更新到 Gleaner X.Y.Z」。
    Cloudflare 收到推送後自動重新部署，15 分鐘內 Bot 會在 Telegram 通知新版本的內容。
 
 更新會把複本的檔案換成最新的正式版本，只保留 Worker 名稱與 `wrangler.jsonc` 的設定值（`GLEANER_*`）；
-妳自己改過的其他檔案會被換掉（舊內容還在 git 歷史裡），`.github` 資料夾不會更新。在 Cloudflare 後台設定的 secret（API key）不受影響。
-1.0.0 的複本沒有「更新 Gleaner」：從下一個正式版本起，用按鈕建立的複本才有。
+妳自己改過的其他檔案會被換掉（舊內容還在 git 歷史裡），`.github` 資料夾不會更新（「更新 Gleaner」本身有新版時，照上面的步驟
+打開 `update.yml` 按編輯，換成新的內容）。在 Cloudflare 後台設定的 secret（API key）不受影響。
 
 ### 用 npm run deploy 部署的
 
@@ -72,7 +86,7 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
    ```
 
 4. 部署到自己的環境，確認 Bot 的通知標題是「已更新到 X.Y.Z」。
-5. 有第 1 步的按鈕測試複本時，在它的 **Actions** 分頁執行「更新 Gleaner」：推送成功、Workers Builds 重新部署、
-   Worker 名稱與設定值沒變。第一個含「更新 Gleaner」的版本一定要做（#54）。
+5. 有第 1 步的按鈕測試複本時，照「升級（使用者）」加入「更新 Gleaner」並執行：推送成功、Workers Builds 重新部署、
+   Worker 名稱與設定值沒變（1.1.0 起實測，#54）。
 
 更新 `main`、打 tag、建立 Release 都屬於 L4，Agent 每一步都要先取得擁有者的同意（全域規則「自主等級與授權」）。

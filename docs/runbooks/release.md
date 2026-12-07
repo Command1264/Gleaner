@@ -16,20 +16,34 @@ When a new release is out, the bot tells you once, silently, in Telegram (the Wo
 `updateCheck: false` in the config file to turn this off). 
 ### If you deployed with the Deploy to Cloudflare button
 
-You do not need any tools; everything happens on the GitHub website:
+You do not need any tools; everything happens on the GitHub website.
+
+**Before your first upgrade, add 「更新 Gleaner」 (Update Gleaner) once.** The button does not copy the `.github`
+folder, so your copy does not have this workflow (tested 2026-12-07).
+
+1. Open the copy of Gleaner that the button created in your GitHub account. On the **Code** tab, select
+   **Add file** → **Create new file**.
+2. Type the file name `.github/workflows/update.yml`.
+3. Open https://raw.githubusercontent.com/Command1264/Gleaner/main/.github/workflows/update.yml, copy all of it, and paste it into the content field.
+4. Select **Commit changes...**, then **Commit changes**. Cloudflare deploys once more because of this push; nothing changes.
+5. Open the **Actions** tab. When 「更新 Gleaner」 shows on the left, you are done. It stays for later upgrades.
+
+**Each upgrade:**
 
 1. Read every version after your current one in the [CHANGELOG](../../CHANGELOG.md) (Chinese) or on
    [Releases](https://github.com/Command1264/Gleaner/releases).
 2. Open the copy of Gleaner that the button created in your GitHub account. Select the **Actions** tab, select
    「更新 Gleaner」 (Update Gleaner) on the left, select **Run workflow** on the right, then the green **Run workflow**.
-3. After about a minute the run shows a green check mark. Open it: the summary says 「已更新到 Gleaner X.Y.Z」
+3. The page says "Workflow run was successfully requested.", but the run shows in the list only after a few seconds:
+   reload the page. After about half a minute a green check mark (completed successfully) means it worked; a red cross
+   means it failed (open it to see which step). Open the successful run: the summary says 「已更新到 Gleaner X.Y.Z」
    (updated to X.Y.Z) or 「已經是最新的」 (already up to date). Cloudflare deploys again when it receives the push,
    and within 15 minutes the bot tells you in Telegram what is new.
 
 The update replaces the files in your copy with the latest release. It keeps only the Worker name and the settings in
 `wrangler.jsonc` (`GLEANER_*`). Other files that you changed are replaced (the old content stays in the git history),
-and the `.github` folder is not updated. Secrets (API keys) that you set in the Cloudflare dashboard do not change.
-Copies of 1.0.0 do not have 「更新 Gleaner」: copies that the button creates from the next release on have it.
+and the `.github` folder is not updated (when 「更新 Gleaner」 itself changes, open `update.yml` in your copy, select edit,
+and paste the new content as above). Secrets (API keys) that you set in the Cloudflare dashboard do not change.
 
 ### If you deploy with npm run deploy
 
@@ -80,9 +94,8 @@ in the CHANGELOG. To release:
    ```
 
 4. Deploy to your own environment and check that the bot's notice title says 「已更新到 X.Y.Z」 (updated to X.Y.Z).
-5. If you have the button test copy from step 1, run 「更新 Gleaner」 in its **Actions** tab: the push succeeds,
-   Workers Builds deploys again, and the Worker name and settings do not change. This is required for the first
-   release that contains 「更新 Gleaner」 (#54).
+5. If you have the button test copy from step 1, add 「更新 Gleaner」 as in "Upgrade (users)" and run it: the push
+   succeeds, Workers Builds deploys again, and the Worker name and settings do not change (tested from 1.1.0, #54).
 
 Updating `main`, tagging and creating a Release are L4 actions: an AI agent must get the owner's approval
 for each step (global rules, "autonomy levels and authorization").

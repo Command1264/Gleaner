@@ -143,7 +143,8 @@ Limits for now:
 
 - Obsidian sync is off (the button does not bind R2, so you do not need an R2 subscription).
 - Your copy does not follow new versions by itself. When a new version is out, the bot tells you; run 「更新 Gleaner」
-  (Update Gleaner) in the **Actions** tab of your copy (see [Upgrade](release.md#upgrade-users)).
+  (Update Gleaner) in the **Actions** tab of your copy. The copy has no `.github` folder, so add this workflow once before
+  your first upgrade (see [Upgrade](release.md#upgrade-users)).
 
 The button does not ask for the optional keys (Anthropic, YouTube, Exa). To add one later, open the Worker in the
 Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
