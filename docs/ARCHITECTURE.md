@@ -778,6 +778,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     列出最像的 8 張卡片（標題、分類、相似度、Notion 連結），不呼叫 Claude。沒有文字時立刻回用法；最像的一張低於 0.52 時加註
     「可能還沒有相關的卡片」。沒有 VaultDO、Workers AI 沒開或熔斷（`similarCards` 回 null）、嵌入失敗時各自說明，不重試。
     回覆文字在 `Replies.prepareFind`（立刻回覆與 alarm 都會跑，同時只跑一個）決定。命中率評估見 `docs/research/find-eval.md`。
+    說不出關鍵字、只有模糊概念時，在 Claude Code 用 `/gleaner-find`（`.claude/skills/gleaner-find/`，2026-12-08 使用者同意）：
+    Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；只讀 Notion，用使用者自己的 Claude 訂閱，不花 Worker 的額度。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
   403、要求登入、逾時只記「這次沒讀到」。連結失效不刪卡片，也不刪內容。
 - **提案與刪除收件匣頁面**（2026-11-30 使用者決定，取代 2026-11-24 的兩段同意）：
