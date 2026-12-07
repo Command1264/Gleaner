@@ -105,7 +105,7 @@ When it asks for a Notion database, enter `new` to let the wizard create it. Fir
 https://www.notion.so/profile/integrations, turn on the integration's **Insert content** and **Update content** capabilities. The wizard first asks for a name
 (press Enter for the default; Notion allows duplicate names, and the Worker finds the database by ID). Then choose
 where to create it: the top level of the workspace, or under a page (add the integration to that page first: page menu
-"⋯" → "Connections", then paste the page URL). Notion may not let an internal integration create at the top level; the
+"⋯" → "Connections", then paste the page URL). Notion does not let an internal integration create at the top level (tested 2026-12-07); the
 wizard then says so and asks again. It lists the columns and options it will create, and creates the database only
 after you agree. For a database that
 already exists but misses columns, enter `a` to add them. The wizard never changes or deletes existing columns or

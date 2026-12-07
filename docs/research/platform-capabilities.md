@@ -203,6 +203,16 @@
   以 `GET /v1/databases/{id}`（帶 `Notion-Version: 2025-09-03` 以上）取得 `data_sources` 陣列；database ID 與 data_source ID 不可互換。
 - 來源：https://developers.notion.com/guides/get-started/upgrade-guide-2025-09-03
 
+### C6. 用 API 建立資料庫的位置（2026-12-07 查證與實測）
+- Create a page 文件：建在工作區最上層（parent `{"type":"workspace","workspace":true}`）只開放給 public connection 與
+  personal access token；internal connection 一定要有頁面或 data source 當父層，因為沒有使用者可以當新私人頁面的擁有者。
+  來源：https://developers.notion.com/reference/post-page
+- Create a database 文件的說明寫父層「must be a Notion page」或 wiki database，schema 卻列出 workspace 父層，兩者不一致。
+  來源：https://developers.notion.com/reference/database-create
+- 實測（#53 設定精靈驗收，`POST /v1/databases`，internal integration）：workspace 父層回 **400**；頁面父層建立成功，
+  卡片資料庫自己連自己的 relation（可能同主題）也加得上。
+- 設計含意：設定精靈保留「工作區最上層」選項但說明一定會被拒絕的原因；OAuth（經 Notion MCP）的可能性見 #72。
+
 ## D. 不登入可取得的內容來源
 
 ### D1. X / Twitter

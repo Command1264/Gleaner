@@ -211,8 +211,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
       if (!await yesNo(L("建立嗎？", "Create it?"), false)) return null;
       const result = await createDatabase(env.NOTION_TOKEN, parent, kind, title, deps.fetch);
       if (!result.ok && !parent && !["network", "unauthorized"].includes(result.detail)) {
-        io.say(L(`Notion 不讓這個整合建在工作區最上層（${result.detail}；內部整合可能一定要有父頁面）。請改選 2，建在某個頁面底下。`,
-          `Notion did not let this integration create it at the top level of the workspace (${result.detail}; internal integrations may need a parent page). Choose 2 and pick a page instead.`));
+        io.say(L(`Notion 不讓這個整合建在工作區最上層（${result.detail}；內部整合一定要有父頁面）。請改選 2，建在某個頁面底下。`,
+          `Notion did not let this integration create it at the top level of the workspace (${result.detail}; internal integrations need a parent page). Choose 2 and pick a page instead.`));
         continue;
       }
       if (!result.ok) {
