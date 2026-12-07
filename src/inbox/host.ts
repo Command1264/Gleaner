@@ -194,8 +194,8 @@ export interface VaultClient {
   auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null>;
   /** /audit 給使用者看過的卡片（#30）：分類與標籤是看的時候的值；applied 是套用後的新值。 */
   markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
-  /** 自動整理寫卡片前找相似卡片（#26）；Workers AI 沒開或用量到 95% 時為 null。 */
-  similarCards(text: string, limit: number): Promise<{ cards: SimilarCard[] } | null>;
+  /** 找相似卡片（自動整理 #26、/find）；keywords：/find 混入關鍵字比對。Workers AI 沒開或用量到 95% 時為 null。 */
+  similarCards(text: string, limit: number, options?: { keywords?: boolean }): Promise<{ cards: SimilarCard[] } | null>;
 }
 
 /** READY_SQL 的一列：到期、輪得到的事件，連同訊息與來源。 */

@@ -2,7 +2,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findQuery, findText } from "../src/core/find.ts";
+import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findQuery, findText, hybridRank, keywordTerms } from "../src/core/find.ts";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import { fallbackPlan } from "../src/quota-fallback.ts";
 import { BOT_COMMANDS, HELP_TEXT } from "../src/telegram.ts";
@@ -56,6 +56,60 @@ describe("/find 的文字", () => {
   });
 });
 
+describe("關鍵字混合排名（2026-12-08 使用者同意，ADR 0008 修訂）", () => {
+  // 向量都已正規化；query 向量是 [1, 0]，內積越大越像。
+  const vec = (x: number) => Float32Array.from([x, Math.sqrt(1 - x * x)]);
+  const q = vec(1);
+  const card = (id: string, title: string, text: string, x: number) => ({ id, title, text: `${title}
+${text}`, vector: vec(x) });
+  // RustCord 的向量排得很後面（單字查詢時常見），但標題有查詢的字。
+  const cards = [
+    card("a", "LoRA 原理", "低秩微調", 0.9),
+    card("b", "PEFT 參數高效微調", "省顯卡記憶體", 0.8),
+    card("c", "RustCord：Rust 寫的原生 Discord 用戶端", "不用 Electron", 0.1),
+    card("d", "Codewhale Rust 編程代理", "開源程式代理", 0.2),
+    card("e", "聊天軟體比較", "內文提到 discord 的語音頻道", 0.15),
+  ];
+
+  it("查詢拆成關鍵字：英文不分大小寫，標點與空白分開，一個字的不算", () => {
+    expect(keywordTerms("Discord")).toEqual(["discord"]);
+    expect(keywordTerms(" Rust，Discord  的 x ")).toEqual(["rust", "discord"]);
+    expect(keywordTerms("怎麼用很少的顯卡記憶體訓練大模型")).toEqual(["怎麼用很少的顯卡記憶體訓練大模型"]);
+    expect(keywordTerms("RUST rust")).toEqual(["rust"]);
+  });
+
+  it("標題或內文有關鍵字的卡片排到前面，標題比內文優先", () => {
+    const found = hybridRank(q, "Discord", cards, 3);
+    expect(found.map((c) => c.id)).toEqual(["c", "e", "a"]);
+    expect(found[0].keyword).toBe(true);
+    expect(found[2].keyword).toBe(false);
+    // 顯示的仍是向量相似度。
+    expect(found[0].score).toBeCloseTo(0.1, 5);
+  });
+
+  it("同時有兩個關鍵字的卡片排第一", () => {
+    expect(hybridRank(q, "Rust Discord", cards, 5)[0].id).toBe("c");
+    expect(hybridRank(q, "rust", cards, 5).slice(0, 2).map((c) => c.id).sort()).toEqual(["c", "d"]);
+  });
+
+  it("沒有卡片含關鍵字時（模糊的一句話），順序和只用向量相同", () => {
+    expect(hybridRank(q, "怎麼用很少的顯卡記憶體訓練大模型", cards, 5).map((c) => c.id)).toEqual(["a", "b", "d", "e", "c"]);
+  });
+
+  it("太常見的字（超過四分之一的卡片都有）不加分", () => {
+    const many = Array.from({ length: 8 }, (_, i) => card(`m${i}`, `AI 工具 ${i}`, "", 0.5 - i * 0.01));
+    const pool = [...many, card("top", "向量資料庫", "不用自己架", 0.9)];
+    expect(hybridRank(q, "AI 向量", pool, 1)[0].id).toBe("top");
+    expect(hybridRank(q, "AI", pool, 9)[0].id).toBe("top");
+  });
+
+  it("有關鍵字命中的第一名不提醒「可能沒有相關卡片」", () => {
+    const weak = { ...PEFT, score: FIND_WEAK_SCORE - 0.1 };
+    expect(findText("Discord", { kind: "cards", cards: [{ ...weak, keyword: true }] })).not.toContain("可能還沒有相關的卡片");
+    expect(findText("Discord", { kind: "cards", cards: [weak] })).toContain("可能還沒有相關的卡片");
+  });
+});
+
 class FakeNotion {
   token = "fake-token";
   source = "fake-source";
@@ -69,11 +123,11 @@ class FakeTelegram {
   async notify() { return 800; }
 }
 class FakeVault {
-  queries: Array<{ text: string; limit: number }> = [];
+  queries: Array<{ text: string; limit: number; keywords?: boolean }> = [];
   result: { cards: typeof PEFT[] } | null = { cards: [PEFT] };
   error: Error | null = null;
-  async similarCards(text: string, limit: number) {
-    this.queries.push({ text, limit });
+  async similarCards(text: string, limit: number, options?: { keywords?: boolean }) {
+    this.queries.push({ text, limit, keywords: options?.keywords });
     if (this.error) throw this.error;
     return this.result;
   }
@@ -113,7 +167,7 @@ describe("/find", () => {
   it("把查詢交給 VaultDO 找最像的卡片，回覆列出卡片", async () => {
     const t = await setup();
     const text = await t.share("/find 怎麼用很少的顯卡記憶體訓練大模型");
-    expect(t.vault.queries).toEqual([{ text: "怎麼用很少的顯卡記憶體訓練大模型", limit: FIND_LIMIT }]);
+    expect(t.vault.queries).toEqual([{ text: "怎麼用很少的顯卡記憶體訓練大模型", limit: FIND_LIMIT, keywords: true }]);
     expect(text).toContain("Hugging Face PEFT 參數高效微調");
     expect(text).toContain("https://www.notion.so/1234abcd00000000000000000000beef");
   });

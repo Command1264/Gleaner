@@ -26,6 +26,7 @@ import type { UsageHistoryRow } from "./core/usage.ts";
 import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
   labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
 import type { AuditCandidate, Groups, SimilarCard } from "./core/vectors.ts";
+import { hybridRank } from "./core/find.ts";
 import type { AiBinding } from "./llm.ts";
 
 export const SCAN_INTERVAL_SECONDS = 15 * 60;
@@ -869,7 +870,7 @@ export class VaultDO extends DurableObject<Env> {
    * 沒有開啟 Workers AI、或 Workers AI 用量到 95% 時回 null（這張卡片不找「可能同主題」）；模型失敗時丟出錯誤。
    * 不比對文字雜湊：卡片剛改過、還沒重算時用舊向量，只是參考。
    */
-  async similarCards(text: string, limit: number): Promise<{ cards: SimilarCard[] } | null> {
+  async similarCards(text: string, limit: number, options: { keywords?: boolean } = {}): Promise<{ cards: SimilarCard[] } | null> {
     this.meter.request(0);
     const now = this.clock();
     if (!this.ai || this.aiBreak(now)) return null;
@@ -880,11 +881,25 @@ export class VaultDO extends DurableObject<Env> {
     const result = await withTimeout(this.ai.run(EMBED_MODEL, { text: [text] }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
     const data = result?.data;
     if (!Array.isArray(data) || data.length !== 1 || !Array.isArray(data[0]) || !data[0].length) throw new Error("invalid_embedding");
+    const query = normalize(data[0] as number[]);
+    if (options.keywords) {
+      // /find：關鍵字比對標題與轉向量的文字（標題＋摘要＋重點，和向量看的範圍相同）。
+      const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer }>(`SELECT c.page_id, c.card, c.body, v.vec
+        FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
+        WHERE c.card IS NOT NULL AND c.state != 'delete'`).toArray()
+        .map((r) => {
+          const card = JSON.parse(r.card) as ExportCard;
+          return { id: r.page_id, card, title: card.title, text: embedText(card.title, r.body ?? ""), vector: decodeVector(r.vec) };
+        });
+      const cards = hybridRank(query, text, rows, limit)
+        .map(({ id, card, score, keyword }) => ({ id, title: card.title, category: card.category, tags: card.tags, score, keyword }));
+      return { cards };
+    }
     const rows = this.sql.exec<{ page_id: string; card: string; vec: ArrayBuffer }>(`SELECT c.page_id, c.card, v.vec
       FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
       WHERE c.card IS NOT NULL AND c.state != 'delete'`).toArray()
       .map((r) => ({ id: r.page_id, card: JSON.parse(r.card) as ExportCard, vector: decodeVector(r.vec) }));
-    const cards = nearestCards(normalize(data[0] as number[]), rows, limit)
+    const cards = nearestCards(query, rows, limit)
       .map(({ id, card, score }) => ({ id, title: card.title, category: card.category, tags: card.tags, score }));
     return { cards };
   }
