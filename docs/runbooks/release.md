@@ -63,7 +63,8 @@ in the CHANGELOG. To release:
 
 1. Open a PR to `develop`:
    - Rename 「## 未發布」 in the CHANGELOG to 「## X.Y.Z（YYYY-MM-DD）」, and add a new empty 「## 未發布」 section above it
-     (with 「### 新功能」 and 「### 修正」).
+     (with 「### 重點」, 「### 新功能」 and 「### 修正」). Trim 「重點」 (highlights) of the new version to at most 5 lines,
+     most important first: the deploy notice lists only the highlights and links to GitHub for the rest (#80).
    - Set the version in `package.json` and `package-lock.json` to X.Y.Z (`npm version X.Y.Z --no-git-tag-version`).
    - If the deploy settings changed since the last release (`wrangler.jsonc`, `.env.example`, `cloudflare` in
      `package.json`), first run the Deploy to Cloudflare button with

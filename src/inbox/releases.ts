@@ -133,7 +133,8 @@ function parseNotes(text: string): ReleaseNotes {
   try {
     const value = JSON.parse(text) as Partial<ReleaseNotes> | null;
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((i): i is string => typeof i === "string") : []);
-    return { features: list(value?.features), fixes: list(value?.fixes) };
+    const highlights = list(value?.highlights);
+    return { ...(highlights.length ? { highlights } : {}), features: list(value?.features), fixes: list(value?.fixes) };
   } catch {
     return { features: [], fixes: [] };
   }
