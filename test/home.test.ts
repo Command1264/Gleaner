@@ -111,7 +111,7 @@ describe("Worker 首頁與推導的 secret", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
     expect(await res.text()).toContain("Gleaner");
-  }, 20_000); // 第一次呼叫要載入整個 Worker，可能超過 5 秒（同 quota-fallback.test.ts）。
+  });
 
   it("沒設定 TELEGRAM_WEBHOOK_SECRET 時，webhook 接受推導出來的 secret", async () => {
     const derived = await webhookSecret({ TELEGRAM_BOT_TOKEN: TOKEN }) ?? "";

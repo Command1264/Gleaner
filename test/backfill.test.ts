@@ -434,7 +434,8 @@ describe("Durable Object 讀取列數", () => {
       "SELECT coalesce(sum(amount), 0) AS n FROM usage WHERE metric = 'do_rows_read'").one().n));
     const rowsOfOneAlarm = async (pages: number) => {
       const t = await setup();
-      t.notion.pageSize = 100;
+      // 一次列完所有頁面：兩種頁數在同一次 alarm 列完、之後處理的頁數相同，量到的是同一個階段（也少跑幾次 alarm）。
+      t.notion.pageSize = pages;
       for (let i = 0; i < pages; i++) t.notion.old.set(`p${i}`, oldPage(`p${i}`));
       await runInDurableObject(t.stub, (_i, state) => {
         for (let i = 0; i < pages; i++) {
@@ -443,7 +444,7 @@ describe("Durable Object 讀取列數", () => {
         }
       });
       await t.send("/backfill confirm");
-      await t.drain(8);
+      await t.drain(4);
       const before = await readRows(t);
       await runInDurableObject(t.stub, (instance) => instance.alarm());
       expect(await t.rows().then((r) => r.filter((x) => x.state === "pending").length)).toBeGreaterThan(0);
