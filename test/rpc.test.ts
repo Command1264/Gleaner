@@ -25,5 +25,5 @@ describe("released：讀出 RPC 結果並釋放", () => {
     const stub = env.INBOX.get(env.INBOX.newUniqueId());
     const result = released(await stub.ingest(1, null, new Date().toISOString()));
     expect(result).toMatchObject({ status: "ignored" });
-  }, 20_000);
+  });
 });

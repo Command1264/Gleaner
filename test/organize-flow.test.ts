@@ -1501,6 +1501,68 @@ describe("讀不到的網站改用 Exa（#140）", () => {
   });
 });
 
+describe("YouTube 字幕與 Threads 全文向 Exa 補讀（2026-12-07）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  type Exa = import("../src/platforms/exa.ts").ExaOutcome;
+  const exaText = (url: string, body: string): Exa => ({ ok: true, meta: { kind: "exa", title: "", description: "", author: "",
+    body, skipped: null, finalUrl: url } as unknown as import("../src/metadata.ts").PageMeta });
+  const youtube = async (url: string) => ({ kind: "youtube", title: "MCP 入門", author: "頻道", description: "說明", chapters: [],
+    comments: [], seconds: 600, skipped: null, finalUrl: url }) as unknown as Meta;
+
+  it("YouTube 影片：讀完 Data API 再向 Exa 拿字幕，字幕交給分類與整理；用量記一頁", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    await t.run((i) => { i.fetchMeta = youtube; i.exa = async (url) => { asked.push(url); return exaText(url, "大家好，今天介紹 MCP server 的設定。"); }; });
+    await t.share("https://youtu.be/p5bC9gIP3hQ");
+    await t.drain();
+    expect(asked).toEqual(["https://www.youtube.com/watch?v=p5bC9gIP3hQ"]);
+    expect(t.writer.calls[0].page).toContain("影片字幕（節錄，經 Exa 取得）：大家好，今天介紹 MCP server 的設定。");
+    expect(await t.run((i) => i.governor.exaPages())).toBe(1);
+  });
+
+  it("Threads 貼文：og 標籤只有開頭時，換成 Exa 的全文", async () => {
+    const t = await setup();
+    const post = "https://www.threads.com/@akiraxtwo/post/DgmCdxHkuhp";
+    await t.run((i) => {
+      i.fetchMeta = async () => ({ kind: "threads", title: "", author: "Akira (@akiraxtwo)", description: "開頭…", skipped: null, finalUrl: post }) as unknown as Meta;
+      i.exa = async (url) => exaText(url, "開頭之後的完整內容：這個 Skill 可以自動整理收件匣。");
+    });
+    await t.share(post);
+    await t.drain();
+    expect(t.writer.calls[0].page).toContain("貼文內容：開頭之後的完整內容：這個 Skill 可以自動整理收件匣。");
+  });
+
+  it("Exa 讀不到、暫停中或沒有設定：照原本的內容分類與整理，不轉人工", async () => {
+    for (const exa of [async () => ({ ok: false, status: 404 }) as Exa, null]) {
+      const t = await setup();
+      await t.run((i) => { i.fetchMeta = youtube; i.exa = exa; });
+      await t.share("https://youtu.be/p5bC9gIP3hQ");
+      await t.drain();
+      expect(t.cards.cards.size).toBe(1);
+      expect(t.writer.calls[0].page).not.toContain("影片字幕");
+    }
+    const t = await setup();
+    const asked: string[] = [];
+    await t.run((i) => { i.fetchMeta = youtube; i.exa = async (url) => { asked.push(url); return { ok: false, status: 402 }; }; });
+    await t.share("https://youtu.be/p5bC9gIP3hQ");
+    await t.drain();
+    t.advance(60);
+    await t.share("https://youtu.be/agL7gb_aFEQ");
+    await t.drain();
+    expect(asked).toEqual(["https://www.youtube.com/watch?v=p5bC9gIP3hQ"]);
+    expect(t.cards.cards.size).toBe(2);
+  });
+
+  it("一般網頁讀得到時不問 Exa", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    await t.run((i) => { i.exa = async (url) => { asked.push(url); return exaText(url, "x"); }; });
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(asked).toEqual([]);
+  });
+});
+
 describe("各 API key 失效時降級並通知（#140）", () => {
   type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
 

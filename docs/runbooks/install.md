@@ -23,7 +23,7 @@ exactly as listed below.
 | Notion integration ([My integrations](https://www.notion.so/profile/integrations)) | Writes to the inbox | Yes |
 | YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos. Without it, only the title and author are read | Optional |
 | Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification, automatic organizing and `/audit`; uses paid API credit. Without it, classification uses only the free Workers AI model | Yes, if automatic organizing is on |
-| Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading | Optional |
+| Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading, and reads YouTube captions and the full text of Threads posts | Optional |
 | Node.js 24, Git | Deploy tools | Yes |
 
 ## 2. Get the code

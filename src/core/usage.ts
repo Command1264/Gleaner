@@ -54,7 +54,7 @@ export interface ClassifyUsage {
   auditUsd?: number;
   /** 下一次預算換月日「MM/DD」（#151 的換月日，#148 顯示在進度條旁）。 */
   resetLabel?: string;
-  /** 本月向 Exa 讀了幾篇被擋的網站（#140）；沒有設定 Exa 時沒有這個欄位。 */
+  /** 本月向 Exa 讀了幾頁（被擋的網站 #140、YouTube 字幕與 Threads 全文 2026-12-07）；沒有設定 Exa 時沒有這個欄位。 */
   exaPages?: number;
   cacheByKind?: Record<ClaudeKind, CacheKindStats>;
 }
@@ -405,7 +405,7 @@ export function usageClaudeText({ classify = null }: UsageInput): string {
   if (!classify) return "Claude 用量明細\n自動分類沒有開啟，沒有 Claude 費用。";
   // Exa（#140）：每頁 US$0.001，免費方案每月 US$10（官方價目，查證文件 G8）。
   const exa = classify.exaPages === undefined ? []
-    : [`Exa（讀不到的網站）：本月 ${classify.exaPages} 篇，約 US$${(classify.exaPages * 0.001).toFixed(3)}（免費方案每月 US$10）`];
+    : [`Exa（讀不到的網站、YouTube 字幕、Threads 全文）：本月 ${classify.exaPages} 篇，約 US$${(classify.exaPages * 0.001).toFixed(3)}（免費方案每月 US$10）`];
   return ["Claude 用量明細", claudeBudgetLine(classify, (usd) => usd.toFixed(2)), ...classifyLines(classify), ...exa].join("\n");
 }
 
