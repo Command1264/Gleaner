@@ -20,13 +20,17 @@
 
 ### 新功能
 
+### 修正
+
+## 1.1.0（2026-12-07）
+
+### 新功能
+
 - 有新的正式版本時，Bot 會靜音提醒一次，附上更新內容與升級方式的連結。Worker 每天查一次 GitHub，只送固定的網址，不帶妳的任何資料；不想要可以在設定檔寫 `updateCheck: false` 關掉。
 - 用 Deploy to Cloudflare 按鈕安裝的人可以一鍵升級：到 GitHub 複本的 Actions 分頁執行「更新 Gleaner」，換成最新的正式版本並自動重新部署，Worker 名稱與設定值不變。
 - YouTube 影片會多讀字幕（Exa 有字幕的影片才有，實測約四分之一）、Threads 貼文會讀全文（分享短網址也可以），向 Exa 補讀，需要設定 Exa API key。補讀失敗時照原本的內容整理；X、Facebook、Instagram 的貼文 Exa 讀不到，不受影響。
-
 - Worker 首頁：打開 Worker 的網址會顯示設定狀態（只顯示有沒有填，不顯示值）。用 Deploy to Cloudflare 按鈕安裝時，打開首頁就會自動設定 Telegram webhook，也不必自己產生 webhook secret。
 - 新手模式：Anthropic 與 YouTube 的 API key 改成選用。沒有 Anthropic key 時自動分類只用免費的 Workers AI，自動整理與 /audit 不能用；沒有 YouTube key 時 YouTube 影片只讀標題與作者。/status 會列出還缺哪些 key、少了什麼功能。
-
 - 新指令 /find：用一句模糊的話找回卡片，例如「/find 怎麼用很少的顯卡記憶體訓練大模型」。依內容相似度列出最像的 8 張卡片與 Notion 連結，不花 Claude 費用；都不太像時會提醒可能還沒有相關的卡片。
 - 自動整理寫卡片前，改用卡片向量找出內容最像的 10 張卡片來判斷「可能同主題」，標題不像、內容很像的卡片也找得到；新卡片的標籤也會參考相似卡片，同類內容標法更一致。
 - /audit 送出後立刻回覆「正在檢查」，完成後在同一則訊息換成結果。
