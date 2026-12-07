@@ -17,7 +17,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS 只在 push 到 main（發版前）檢查一次，PR 只跑 Ubuntu 與 Windows：GitHub 的 macOS runner
+        # 常常排不到機器，job 等 15 分鐘後取消（PR #79、#85，2026-12-07），會擋住 PR。
+        # macOS 檢查的是「使用者在自己的 Mac 上執行部署與設定腳本」（#2），不是雲端平台；Worker 只跑在 Cloudflare。
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]') || fromJSON('["ubuntu-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
