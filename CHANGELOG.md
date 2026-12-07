@@ -23,7 +23,11 @@
 
 ### 重點
 
+- 用 Deploy to Cloudflare 按鈕安裝的人，第一次升級前在複本的 README 按「加入「更新 Gleaner」」，內容已經填好，按 Commit 就完成。
+
 ### 新功能
+
+- README 加上「加入「更新 Gleaner」」連結：在按鈕建立的複本裡打開 README 按一下，GitHub 會開好已填入檔名與內容的新檔案，不用再自己複製貼上。
 
 ### 修正
 
