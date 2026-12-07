@@ -641,3 +641,85 @@ describe("每天檢查有沒有新的正式版本", () => {
     expect(t.requests).toHaveLength(0);
   });
 });
+
+describe("部署通知只列重點（#80）", () => {
+  const at = Date.parse("2026-12-03T07:20:00.000Z") / 1000;
+  const current = { id: "16b77e4a-c3dc-4f02-8cd5-bb35f558bc49", at };
+  const WITH_HIGHLIGHTS = `# 變更紀錄
+
+## 未發布
+
+### 重點
+
+- 開發中的重點。
+
+### 新功能
+
+- 開發中 A。
+
+### 修正
+
+## 1.1.0（2026-12-07）
+
+### 重點
+
+- 最重要的變更。
+- 第二重要的變更。
+
+### 新功能
+
+- 功能 B。
+- 功能 C。
+
+### 修正
+
+- 修正 B。
+
+## 1.0.0（2026-12-03）
+
+### 新功能
+
+- 功能 A。
+`;
+
+  it("讀出「### 重點」；沒有重點的段落不帶 highlights", () => {
+    const [unreleased, v110, v100] = changelogSections(WITH_HIGHLIGHTS);
+    expect(unreleased.notes.highlights).toEqual(["開發中的重點。"]);
+    expect(v110.notes).toEqual({ highlights: ["最重要的變更。", "第二重要的變更。"], features: ["功能 B。", "功能 C。"], fixes: ["修正 B。"] });
+    expect(v100.notes).toEqual({ features: ["功能 A。"], fixes: [] });
+  });
+
+  it("有重點的版本只列重點，其他寫數量並附這一版的 GitHub Release", () => {
+    const sections = pendingSections(changelogSections(WITH_HIGHLIGHTS), "1.0.0", { features: [], fixes: [] })
+      .filter((s) => s.version !== null);
+    expect(deployNoticeText("new", current, sections, TZ, "1.1.0")).toBe([
+      "Gleaner 已更新到 1.1.0（版本 16b77e4a，12/03 15:20 建立）",
+      "重點：", "・最重要的變更。", "・第二重要的變更。",
+      `完整的 2 項新功能、1 項修正：${RELEASES_URL}/tag/v1.1.0`,
+    ].join("\n"));
+  });
+
+  it("開發中的重點附 develop 的 CHANGELOG；沒有重點的版本照舊列出全部", () => {
+    const text = deployNoticeText("new", current,
+      pendingSections(changelogSections(WITH_HIGHLIGHTS), "1.0.0", { features: [], fixes: [] }), TZ, "1.1.0");
+    expect(text).toContain("〔開發中〕\n重點：\n・開發中的重點。\n完整的 1 項新功能：https://github.com/Command1264/Gleaner/blob/develop/CHANGELOG.md");
+    const old = deployNoticeText("new", current, [{ version: "1.0.0", notes: { features: ["功能 A。"], fixes: [] } }], TZ, "1.0.0");
+    expect(old).toContain("新功能：\n・功能 A。");
+  });
+
+  it("開發中已通知過的項目發版時不再算；項目都通知過時只寫完整內容的連結", () => {
+    const announced = { highlights: ["最重要的變更。"], features: ["功能 B。", "功能 C。"], fixes: ["修正 B。"] };
+    const sections = pendingSections(changelogSections(WITH_HIGHLIGHTS), "1.0.0", announced).filter((s) => s.version !== null);
+    expect(sections).toEqual([{ version: "1.1.0", notes: { highlights: ["第二重要的變更。"], features: [], fixes: [] } }]);
+    expect(deployNoticeText("new", current, sections, TZ, "1.1.0"))
+      .toContain(`重點：\n・第二重要的變更。\n完整內容：${RELEASES_URL}/tag/v1.1.0`);
+  });
+
+  it("打包進 Worker 的 CHANGELOG：最新正式版本有重點，通知短到一眼看得完", () => {
+    const sections = changelogSections(CHANGELOG);
+    const latest = sections.find((s) => s.version !== null);
+    expect(latest?.notes.highlights?.length).toBeGreaterThan(0);
+    const text = deployNoticeText("new", current, latest ? [latest] : [], TZ, latest?.version ?? null);
+    expect(text.split("\n").length).toBeLessThanOrEqual(10);
+  });
+});

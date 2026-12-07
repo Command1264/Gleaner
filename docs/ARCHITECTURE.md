@@ -610,6 +610,7 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   （不比對），腳本每 5 秒再試，最多 12 次（約 1 分鐘）。回應附 announce 的結果（sent、same、paused、unconfigured、rejected），
   腳本照實顯示（#137）。每 15 分鐘的排程也做同樣的比對當作備援，但只補送新版本：排程可能碰到還沒換掉的舊執行個體，
   看到較舊的版本不一定是回退，所以回退與換回只由部署腳本判斷（#137）。比對是冪等的，兩邊都呼叫也只通知一次。
+  CHANGELOG 段落有「### 重點」時通知只列重點，其他寫數量並附 GitHub Release（開發版附 develop 的 CHANGELOG），#80。
   `src/inbox/releases.ts` 和看過的版本（meta `deploy_versions`，最近 30 個）比較：新版本送出打包時 `CHANGELOG.md`
   「未發布」的新功能與修正；變更說明和上一次通知的新版本相同（只改設定的重新部署，meta `deploy_notes`）時改寫「只更新設定」；
   回到比最新版本舊的版本送「已回退」；回退後再換回最新版本送「已換回」，後兩種不列變更。超過 4000 字時截斷，

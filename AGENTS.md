@@ -37,7 +37,7 @@
   內建瀏覽器沒有登入；只讀，不改設定（2026-12-04 使用者指示）。
 - 分類、標籤或整理流程：[分類樹](docs/TAXONOMY.md)。
 - 參考或移植舊原型行為：[原型匯入紀錄](prototype/node-inbox/IMPORT.md)。
-- 準備合併會改變 Bot 行為的 PR：在 [CHANGELOG](CHANGELOG.md) 的「未發布」寫給使用者看的一兩行（部署後 Bot 會通知，格式見該檔開頭）。
+- 準備合併會改變 Bot 行為的 PR：在 [CHANGELOG](CHANGELOG.md) 的「未發布」寫給使用者看的一兩行；明顯改變使用方式的另在「重點」寫一行（部署後 Bot 只通知重點，格式見該檔開頭，#80）。
 - 部署後要回退到舊版本，或新增 schema migration：[回退](docs/runbooks/rollback.zh-TW.md)（migration 必須只增不改）。
 - 修改 `README.md` 或 `docs/runbooks/` 的安裝、發版與升級、回退文件：英文版（`*.md`）是主要維護版本，
   同一次變更要同步更新繁體中文版（`*.zh-TW.md`）。例外：回退的「正式版本紀錄」表只維護在 `rollback.zh-TW.md`。
