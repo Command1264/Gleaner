@@ -52,6 +52,7 @@ GitHub Issues，儲存庫 `Command1264/Gleaner`。見 `docs/agents/issue-tracker
 ### Triage labels
 
 沿用預設五個標籤：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。見 `docs/agents/triage-labels.md`。
+另外每個 open Issue 都掛一個「狀態：…」進度標籤（待評估、等妳決定、可以開始、進行中、等驗收、暫緩），狀態改變時 Agent 同步換標籤，關閉時拿掉。
 
 ### Domain docs
 

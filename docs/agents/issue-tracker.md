@@ -11,6 +11,7 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
+- **Status label**: every open issue has exactly one `狀態：…` label; update it whenever the state changes and remove it on close. See `docs/agents/triage-labels.md`.
 
 The repo is `Command1264/Gleaner`. Pass `-R Command1264/Gleaner` to every `gh issue`, `gh label`, and `gh api` call
 so the commands work from any worktree.
