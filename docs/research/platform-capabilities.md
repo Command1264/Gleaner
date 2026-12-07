@@ -102,6 +102,12 @@
 ### B6. Workers AI 與 R2
 - Workers AI：每日 10,000 Neurons 免費，Workers Free 可用；超額需 Paid（$0.011／1,000 Neurons）。
   來源：https://developers.cloudflare.com/workers-ai/platform/pricing/
+- 嵌入模型 `@cf/baai/bge-m3`（卡片向量，#14，2026-12-04 查證）：輸入 `{ text: string[] }`，一次最多 100 段；
+  輸出 `{ shape, data: number[][] }`。模型頁沒寫輸出維度（BAAI 的模型說明是 1024），程式以實際回傳的長度為準。
+  定價 1,075 Neurons／百萬輸入 token；Gleaner 把字元數當 token 數估算（中文偏高、偏安全）。
+  來源：https://developers.cloudflare.com/workers-ai/models/bge-m3/ 、https://developers.cloudflare.com/workers-ai/platform/pricing/
+- `/audit` 的相似度計算（實測，2026-12-04，版本 `ef17c7f2`）：VaultDO `auditCandidates` 比對 319 張卡片，
+  Workers Logs `cpuTimeMs` 112、`wallTimeMs` 160、`outcome: ok`。免費方案官方 CPU 上限是 10 ms，超過沒被擋不代表保證（同 F6 的加密實測）。
 - R2 Free（Standard 儲存）：10 GB-month；Class A 100 萬／月；Class B 1,000 萬／月；egress 免費。
   來源：https://developers.cloudflare.com/r2/pricing/
 
@@ -196,6 +202,16 @@
 - Data sources（自 2025-09-03）：一個 database 可含多個 data source，各有 schema 與頁面。建頁 parent 改用 `{"type":"data_source_id"}`；query 改走 `/v1/data_sources/:id/query`；
   以 `GET /v1/databases/{id}`（帶 `Notion-Version: 2025-09-03` 以上）取得 `data_sources` 陣列；database ID 與 data_source ID 不可互換。
 - 來源：https://developers.notion.com/guides/get-started/upgrade-guide-2025-09-03
+
+### C6. 用 API 建立資料庫的位置（2026-12-07 查證與實測）
+- Create a page 文件：建在工作區最上層（parent `{"type":"workspace","workspace":true}`）只開放給 public connection 與
+  personal access token；internal connection 一定要有頁面或 data source 當父層，因為沒有使用者可以當新私人頁面的擁有者。
+  來源：https://developers.notion.com/reference/post-page
+- Create a database 文件的說明寫父層「must be a Notion page」或 wiki database，schema 卻列出 workspace 父層，兩者不一致。
+  來源：https://developers.notion.com/reference/database-create
+- 實測（#53 設定精靈驗收，`POST /v1/databases`，internal integration）：workspace 父層回 **400**；頁面父層建立成功，
+  卡片資料庫自己連自己的 relation（可能同主題）也加得上。
+- 設計含意：設定精靈保留「工作區最上層」選項但說明一定會被拒絕的原因；OAuth（經 Notion MCP）的可能性見 #72。
 
 ## D. 不登入可取得的內容來源
 
@@ -524,7 +540,8 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | SocialData、TwitterAPI.io、Apify | 貼文、回覆 | SocialData $0.20／1,000 筆；其他價格未確認 | 第三方代抓 | — |
 | yt-dlp、gallery-dl | 影片、圖、文字 | 常要 cookie；Worker 不能跑 | **違反** | — |
 
-- X Articles：官方 Articles API 只有建立與發布兩個端點；資料字典寫貼文的 `article` 欄位可取得文字（未實測）。
+- X Articles：官方 Articles API 只有建立與發布兩個端點；資料字典寫貼文的 `article` 欄位可取得文字（官方 API 未實測）。
+  syndication 的 `article` 只有標題與約 38 字的開頭，沒有正文（2026-12-06 實測，見 G9a）。
 - 回覆：只有官方 API 的 `conversation_id` 可靠；Spaces 未查。
 - 修正 D1：同資源去重的期間是 UTC 日（午夜重設），不是滾動 24 小時。
 - 來源：https://docs.x.com/x-api/getting-started/pricing 、https://docs.x.com/x-api/articles/introduction.md 、
@@ -625,8 +642,23 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | 純文字貼文 `jack/status/20` | 讀到全文，閱讀範圍「網址＋分享備註＋X 貼文全文與作者」 |
 | 不存在的貼文 `nobody/status/1` | syndication 沒有內容，退回 oEmbed 也回 404，分類寫「待補資料」 |
 
-- 未實測：長文（`note_tweet`）、引用貼文、GIF、超過 10 分鐘的影片、下載超過 20 MB；程式依欄位名稱處理，`note_tweet` 的欄位名稱未經實測確認。
+- 未實測：引用貼文、GIF、超過 10 分鐘的影片、下載超過 20 MB。長文（`note_tweet`）與 X 文章 2026-12-06 實測過，見 G9a
+  （更正：原本假設 syndication 的 `note_tweet` 有全文，實測只有 `id`）。
 - `x.com` 與 `twitter.com` 的同一則貼文目前算兩個來源（各自一頁），是既有的網址正規化行為。
+
+### G9a. X 長文與文章（2026-12-06 實測）
+
+用 G8 已同意的 syndication 端點、Gleaner 的 User-Agent，只查兩則：
+
+| 案例 | 結果 |
+|---|---|
+| 長貼文 `poteto/status/2116576229319233596` | 回應有 `note_tweet`，但 `note_tweet` 只有 `{ id }`，**沒有 `text`**；`text` 只有前約 275 字（截斷） |
+| X 文章（Article）`Remake___/status/2114696368883429580` | `text` 只有一個 t.co 短網址；回應有 `article: { title, preview_text（約 38 字）, id, rest_id, cover_media }`，**沒有正文** |
+
+- syndication 拿不到長文全文與文章正文。拿全文要用官方 X API（`note_tweet.text`、`article` 欄位，每則 US$0.005，見 G3），目前沒有串接。
+- Gleaner 的處理（2026-12-06 使用者決定，`src/platforms/x.ts`）：長貼文保留 `text` 給的那段（套用 `display_text_range`、t.co 換回原網址），
+  閱讀範圍寫「X 長文只讀到開頭」；文章把 `article.title` 與 `preview_text` 當成讀到的內容，寫「X 文章只讀到標題與開頭」。
+  卡片照建，收件匣頁面保留並標「待人工補充」，請使用者在「人工補充」貼上原文（流程見[架構](../ARCHITECTURE.md)第 4 節 (e) 的「原文不完整」）。
 
 ### G10. 平台內容實測（2026-11-29，階段 (c) 第 1、4、5、6 步）
 
@@ -688,6 +720,33 @@ Bilibili 使用者偶爾會看，但只有非官方端點；2026-11-29 使用者
 - 影片網址有簽名與期限，Gleaner 在分類當下讀嵌入頁並立刻下載，不保存網址。
 - Threads 影片：沒有找到可測的公開影片貼文，公開頁是否有 `og:video` 未確認。Facebook 影片：oEmbed 不給影片網址，要拿影片得解析 Facebook 網頁，不在同意範圍內。
 
+### G13. Exa 讀社群平台實測（2026-12-07）
+
+使用者用自己的 Exa key 執行 `tools/probe/exa-social.mjs`（一次請求送出全部網址，`text.maxCharacters` 8,000），快取優先與
+`maxAgeHours: 0`（即時抓）各跑一次，結果相同。
+
+| 網址 | 結果 |
+|---|---|
+| X 一般貼文 `jack/status/20`、長文 `poteto/status/2116576229319233596`、文章 `Remake___/status/2114696368883429580` | 403 `SOURCE_NOT_AVAILABLE`，沒有內容 |
+| Facebook 影片 `facebook/videos/10153231379946729` | 403 `SOURCE_NOT_AVAILABLE` |
+| Instagram `p/CoLINANJtMV` | 403 `SOURCE_NOT_AVAILABLE` |
+| YouTube `watch?v=dQw4w9WgXcQ`、同一支的 `/shorts/` 網址 | 成功，2,089 字，內容是**字幕**（含 `♪` 等字幕標記），另有標題與作者（頻道）；沒有說明欄與留言 |
+| Threads `@zuck/post/DOMD1yDj9M4` | 成功，1,898 字：開頭、`# Thread`、作者帳號、日期，以及附加的長文全文；作者欄位是 null |
+
+- 費用：每次 US$0.003，只算成功的 3 頁；回 403 的頁面不收費（回應的 `costDollars`）。
+- 官方文件（<https://docs.exa.ai/reference/get-contents>，2026-12-07 查證）沒有列出支援或封鎖的網域，也沒寫 YouTube 會回字幕；
+  搜尋的 `category: "tweet"` 已移除（回 400）。以上都以實測為準。
+- 真實樣本（`--real`，使用者 2026-12-02～12-07 轉傳的 8 支 YouTube 與 4 篇 Threads，US$0.011）：
+  - YouTube 一般影片 6 支：1 支回中文字幕（8,000 字，達上限）；5 支回的是**完整說明欄**（含連結與章節），不是字幕。
+    Gleaner 用 Data API 說明的開頭 60 字比對，含這段就不當成字幕。
+  - YouTube Shorts 2 支：1 支回英文內容（4,332 字，疑似 YouTube 自動翻譯的字幕，原片是中文）；1 支 `status: error`，沒有內容。
+  - Threads 4 篇（含 1 個 `/share/` 分享短網址）：都讀到全文與帳號。這幾篇都是短貼文，og 標籤本來就有全文；
+    Exa 的格式是「開頭、`# Thread`、帳號、日期、內文」，有一篇的內文少了第一行（開頭比較完整），Gleaner 取比較長的那段。
+- 結論：YouTube 只有部分影片拿得到字幕（這次 8 支中 2 支）；Threads 對短貼文沒有多讀到東西，主要幫助分享短網址與附加長文的貼文。
+- 未實測：超過 10 分鐘以上的長片字幕完整度、Threads 影片貼文。
+- 用量估計（Notion 卡片 2026-12-02～12-06）：每天約 8 支 YouTube（含 Shorts）、5 篇 Threads，每月約 400 頁、約 US$0.4，
+  免費方案每月 US$10 的 4% 左右。
+
 ### G8. 使用者已同意的官方以外端點（2026-11-28）
 
 AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner 自己的 User-Agent、低頻、有快取，失敗就退回官方端點：
@@ -698,16 +757,31 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
 - Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：
   只用 Gleaner 自己的 User-Agent，不冒用其他服務的身分；影片只從 Meta 的影片主機（`fbcdn.net`、`cdninstagram.com`）下載。實測見 G12。
 - Exa 的 `/contents`（`https://api.exa.ai/contents`，2026-12-03 使用者同意，#140）：只在網站明確拒絕 Gleaner（401、403、451、
-  Cloudflare 驗證頁）或網域在黑名單上時，改向 Exa 拿這一頁的標題與內文。Exa 是有自己索引的搜尋服務，先用自己的快取，沒有才由它自己的
+  Cloudflare 驗證頁）或網域在黑名單上時，改向 Exa 拿這一頁的標題與內文；2026-12-06 起，暫時性錯誤（5xx、429、逾時）重試 3 次都失敗時也問 Exa
+  （2026-12-06 使用者同意）。Exa 是有自己索引的搜尋服務，先用自己的快取，沒有才由它自己的
   爬蟲抓；Gleaner 不登入、不帶 cookie、不冒用身分。官方文件 <https://docs.exa.ai/reference/get-contents>、價目 <https://exa.ai/pricing>
   （2026-12-03 查證）：每頁內文 US$0.001；免費方案每月 US$10 額度、不需要信用卡；額度用完回 402。
   2026-12-03 實測：HKEPC 5 篇、關鍵評論網 1 篇、INSIDE 1 篇被 Cloudflare 擋下的文章，7 篇都從 Exa 快取讀到（1,130～3,000 字），共 US$0.007。
   key 沒設定、失效或額度用完時照原本標「待人工補充」（`src/inbox/services.ts`）。
+- Exa 的 `/contents` 補讀 YouTube 字幕與 Threads 全文（2026-12-07 使用者同意）：讀取成功後，YouTube 影片向 Exa 拿字幕、
+  Threads 貼文向 Exa 拿全文（實測見 G13）。YouTube 條款禁止直接抓網頁內嵌字幕（下方「不同意」），這裡由 Exa 自己的索引提供，
+  使用者知道拿到的是同一份字幕後同意採用。補讀失敗時照原本讀到的內容處理。X、Facebook、Instagram 的網址 Exa 回 403，不問。
 - 評估過、沒有採用（2026-12-03，#140）：Internet Archive Wayback（同 7 篇只有 1 篇有存檔）；Brave Search API（條款禁止儲存搜尋結果）；
   Google Custom Search JSON API（不開放新用戶，2027-01-01 停用）；Bing Search API（2025-08-11 停用）；
   網站自己的 WordPress REST、oEmbed、AMP 頁面（一樣被 Cloudflare 擋下）。
 - 不同意：冒用 `facebookexternalhit` 等其他服務的 User-Agent；YouTube 網頁內嵌字幕、timedtext、innertube；
-  任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外。
+  任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外（被擋的網站、YouTube 字幕、Threads 全文）。
+
+## H. GitHub REST API（新版本提醒，#54，2026-12-07 查證）
+
+- 最新正式版本：`GET /repos/{owner}/{repo}/releases/latest` 回傳最新的非草稿、非預覽版 Release，欄位 `tag_name`、`html_url`、
+  `draft`、`prerelease`；沒有 Release 時回 404。文件的範例沒有帶認證，並說已發布的 Release 所有人都看得到（未登入可讀，推論）。
+  來源：https://docs.github.com/en/rest/releases/releases
+- 未登入的限額：每小時 60 次，依來源 IP 計算。超過時回 403 或 429，`x-ratelimit-remaining` 是 0。
+  來源：https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+- 一定要帶 User-Agent，沒有會被拒絕。來源：https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api
+- 設計含意：Worker 每天查一次、只送固定網址與 `Gleaner (+https://github.com/Command1264/Gleaner)` User-Agent。
+  Workers 對外的 IP 可能和其他服務共用，限額可能被別人用完：查不到時一小時後再試，不通知擁有者（未實測頻率）。
 
 ## 決策重點摘要
 1. Workers Free 可用 Durable Objects，但僅限 SQLite 後端；Queues 也可用（Free 保留 24 小時，每日 10,000 operations）。DO alarms 可用。

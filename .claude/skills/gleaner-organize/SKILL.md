@@ -72,6 +72,9 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 每一頁決定一個動作：
 
 - **併入**：頁面的 `Key` 出現在某張卡片的 `來源Key`（重新分享），或妳判斷和某張卡片是同一個主題。
+  X 長文或文章只讀到開頭的頁面（`閱讀範圍` 有「X 長文只讀到開頭」或「X 文章只讀到標題與開頭」，2026-12-06）：
+  Worker 已用讀得到的部分建了同一個 `來源Key` 的卡片、頁面留著等原文。使用者在「人工補充」貼了原文後，提案「併入」那張卡片，
+  用原文改寫摘要與重點（`changes` 寫「摘要」「重點」），不要另建新卡片。
   同主題只能提議，寫出要更新的段落（例如「重點」「來源」）。
 - **新卡片**：其他情況，一頁一張。同一份提案裡兩頁同主題，可以提議合成一張新卡片。
 
@@ -87,11 +90,12 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
   提案裡該筆的 `related` 填張數（數字），使用者看得到「可能同主題 N」。
 - `sources`：每個來源 `{ url, key, author, reposter, note, sharedAt }`。`url` 用 `實際網址`，沒有就用 `URL`；
   媒體分享（截圖、影片檔）沒有網址，`url` 留空字串（不要填收件匣頁面網址，那一頁之後會被刪除）；`author` 原作者、`reposter` 轉載者，讀不到就空字串，不猜；
-  `note` 是原始分享文字去掉網址後的備註；`sharedAt` 是分享日期（YYYY-MM-DD）。
+  `note` 是原始分享文字去掉網址後的備註；`sharedAt` 是分享時間：收件匣事件的分享時間換成設定時區（預設 Asia/Taipei）的本地時間加時差，
+  例如 `2026-12-04T15:30:12+08:00`；讀不到時間只有日期時寫 `YYYY-MM-DD`。
   同一個來源（同一個 Key）分享了不只一次時，改用 `shares: [{ sharedAt, note }, ...]`，每次分享一筆、依日期排序，
   不要把日期寫進 `note`（會變成「（日期 再分享）（日期 分享）」）。併入重新分享時，在原本的 `shares` 後面加一筆。
 - `transcripts`：`inbox-reading` 區塊的逐字稿與畫面描述（只放 Notion）。
-- `created`／`updated`：今天（併入時 `created` 沿用原卡片）；`linkStatus` 由第 3 步填。
+- `created`／`updated`：現在的本地時間加時差，格式同 `sharedAt`（併入時 `created` 沿用原卡片）；`linkStatus` 由第 3 步填。
 
 把提案存成 `W\proposal-<日期>.json`：
 `{ date, inbox: "測試收件匣", items: [{ action, title, category, pages: [{ id, name }], images, changes, linkStatus, card }], needsInfo: [{ name, reason }], remaining }`。

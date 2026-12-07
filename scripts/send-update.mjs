@@ -1,4 +1,4 @@
-// 本機驗收用：把一則合成的 Telegram 更新送進 `scripts/dev.ps1 -Acceptance` 啟動的本機 Worker。
+// 本機驗收用：把一則合成的 Telegram 更新送進 `npm run dev -- --acceptance` 啟動的本機 Worker。
 // 只連 127.0.0.1；使用 src/config.ts 的本機假擁有者與假 webhook secret，不需要也不讀取任何憑證。
 // 用法：node scripts/send-update.mjs --port 8799 --update 1 [--message 1] --text "備註 https://example.com/a"
 //       node scripts/send-update.mjs --port 8799 --update 2 --photo png [--album g1] [--unique 20261202] [--text "說明文字"]

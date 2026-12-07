@@ -179,7 +179,7 @@ export class Governor {
    * 本期的花費與快取次數，從每天的用量紀錄（usage 表，保留 400 天）加總，從本期第一天到今天（#151 後續）。
    * 換月日改了也能馬上算出新週期用了多少；每日的 Claude 紀錄從 2026-12-02 起才有。
    */
-  private periodHistory(): { spend: number; organize: number; calls: number; hits: number; readTokens: number } {
+  private periodHistory(): { spend: number; organize: number; audit: number; calls: number; hits: number; readTokens: number } {
     const { host } = this;
     const now = host.clock();
     const from = periodId("day", budgetPeriodStart(now, host.budgetResetDay));
@@ -189,6 +189,7 @@ export class Governor {
     }
     const sum = (key: (k: ClaudeKind) => string) => CLAUDE_KINDS.reduce((n, k) => n + (totals[key(k)] ?? 0), 0);
     return { spend: sum(HISTORY_KEYS.spend), organize: totals[HISTORY_KEYS.spend("organize")] ?? 0,
+      audit: totals[HISTORY_KEYS.spend("audit")] ?? 0,
       calls: sum(HISTORY_KEYS.calls), hits: sum(HISTORY_KEYS.hits), readTokens: sum(HISTORY_KEYS.read) };
   }
 
@@ -213,6 +214,7 @@ export class Governor {
     host.store.setMeta("spend_month", this.periodKey());
     host.store.setMeta("spend_usd", h.spend);
     host.store.setMeta("organize_spend_usd", h.organize);
+    host.store.setMeta("audit_spend_usd", h.audit);
     host.store.setMeta("alert_budget", 0);
     host.store.setMeta("cache_calls", h.calls);
     host.store.setMeta("cache_hits", h.hits);
@@ -229,11 +231,17 @@ export class Governor {
     this.host.meter.add(HISTORY_KEYS.spend(kind), costUsd);
     this.host.store.setMeta("spend_usd", this.monthSpend() + costUsd);
     if (kind === "organize") this.host.store.setMeta("organize_spend_usd", this.organizeSpend() + costUsd);
+    if (kind === "audit") this.host.store.setMeta("audit_spend_usd", this.auditSpend() + costUsd);
   }
 
   /** 本月自動整理的花費（包含在 monthSpend 裡）。只讀不寫。 */
   organizeSpend(): number {
     return this.monthChanged() ? this.periodHistory().organize : this.host.store.meta("organize_spend_usd");
+  }
+
+  /** 本月 /audit 的花費（#14，包含在 monthSpend 裡）。只讀不寫。 */
+  auditSpend(): number {
+    return this.monthChanged() ? this.periodHistory().audit : this.host.store.meta("audit_spend_usd");
   }
 
   /**

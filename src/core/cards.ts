@@ -85,11 +85,7 @@ export interface Proposal {
 
 export const VAULT_ROOT = "Gleaner";
 export const CARD_DIR = `${VAULT_ROOT}/卡片`;
-export const CATEGORY_DIR = `${VAULT_ROOT}/分類`;
 export const ATTACHMENT_DIR = `${VAULT_ROOT}/附件`;
-export const ROOT_NOTE = "Gleaner 分類樹";
-export const AI_MAIN = "AI 開發工作流";
-export const AI_PREFIX = "AI開發／";
 export const MAINTAINED_NOTE = "> 本卡片由 Gleaner 維護，想法請寫在想法筆記。";
 export const LINK_STATUSES = ["正常", "失效", "未讀到"];
 export const MAX_PROPOSAL = 50;
@@ -117,9 +113,10 @@ export function cardFileName(title: unknown): string {
 
 /**
  * 新卡片的 vault 相對路徑。taken：既有卡片路徑；同名（不分大小寫）時加建立日期，仍同名再加序號。
- * @param created YYYY-MM-DD
+ * @param created 建立日期或日期時間；檔名只用日期部分（時間的冒號不能當檔名）
  */
-export function cardPath(title: string, taken: Iterable<string>, created: string): string {
+export function cardPath(title: string, taken: Iterable<string>, createdAt: string): string {
+  const created = createdAt.slice(0, 10);
   const lower = new Set([...taken].map((p) => p.toLowerCase()));
   const base = cardFileName(title);
   const candidates = [base, `${base} ${created}`];
@@ -129,7 +126,11 @@ export function cardPath(title: string, taken: Iterable<string>, created: string
   return found;
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}$/u;
+// 日期，或含時差的日期時間（2026-12-04 起卡片的時間精確到秒，見 time.ts 的 localIso）。
+const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2}))?$/u;
+const hasTime = (value: string): boolean => value.includes("T");
+/** 日期時間字串本身的本地時間「YYYY-MM-DD HH:mm:ss」（localIso 已是設定時區的時間）；只有日期的照舊。 */
+const shareTime = (value: string): string => (hasTime(value) ? value.slice(0, 19).replace("T", " ") : value);
 
 /** 卡片資料不完整時回傳出問題的欄位名稱；空陣列代表可以寫入。 */
 export function validateCard(card: RawCard | null | undefined): string[] {
@@ -196,21 +197,24 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
 /** 一次分享的紀錄（來源底下的一行）；沒有備註也沒有日期時回空字串。 */
 function shareText(share: CardShare, text: (s: string) => string): string {
   const note = text(oneLine(share.note));
-  if (note) return `補充：${note}${share.sharedAt ? `（${share.sharedAt} 分享）` : ""}`;
-  return share.sharedAt ? `分享日期：${share.sharedAt}` : "";
+  const at = share.sharedAt ? shareTime(share.sharedAt) : "";
+  if (note) return `補充：${note}${at ? `（${at} 分享）` : ""}`;
+  if (!at) return "";
+  return hasTime(share.sharedAt!) ? `分享時間：${at}` : `分享日期：${at}`;
 }
 
 /** 併入時加在 Notion 卡片來源底下的一行（和 notionContent 的來源段落寫法相同）。 */
 export const shareLine = (share: CardShare): string => shareText(share, noAutoLink);
 
 export const linkLine = (card: Pick<Card, "linkStatus" | "updated" | "linkCheckedAt">): string | null => card.linkStatus === "失效"
-  ? `連結失效（${card.linkCheckedAt ?? card.updated}）`
-  : card.linkStatus === "未讀到" ? `這次沒讀到連結（${card.linkCheckedAt ?? card.updated}）` : null;
+  ? `連結失效（${(card.linkCheckedAt ?? card.updated).slice(0, 10)}）`
+  : card.linkStatus === "未讀到" ? `這次沒讀到連結（${(card.linkCheckedAt ?? card.updated).slice(0, 10)}）` : null;
 
 /** 卡片 frontmatter 需要的欄位。 */
 export interface FrontmatterFields {
   category: string;
   adoption: string;
+  /** Obsidian 標籤（卡片標籤，已轉成 Obsidian 能用的寫法，見 vault-card.ts 的 obsidianTags）。 */
   tags?: string[];
   urls?: Array<string | null | undefined>;
   keys?: string[];
@@ -228,9 +232,10 @@ export interface FrontmatterFields {
 export function frontmatterLines(f: FrontmatterFields): string[] {
   return [
     "---",
-    `分類: ${q(`[[${f.category}]]`)}`,
+    // 分類是純文字：2026-12-04 起不再匯出分類筆記；Graph view 用 tags（卡片標籤）分群，分類用 [分類:…] 上色。
+    `分類: ${q(f.category)}`,
     `建議: ${q(f.adoption)}`,
-    ...yamlList("標籤", f.tags ?? []),
+    ...yamlList("tags", f.tags ?? []),
     ...yamlList("來源", (f.urls ?? []).filter(Boolean)),
     ...yamlList("來源Key", f.keys ?? []),
     `建立: ${q(f.created)}`,
@@ -240,18 +245,6 @@ export function frontmatterLines(f: FrontmatterFields): string[] {
     ...(typeof f.confidence === "number" ? [`分類信心: ${f.confidence}`] : []),
     "---",
   ];
-}
-
-/** 分類筆記：總覽、AI 開發主分類，以及分類樹每個分類（待補資料除外）。 */
-export function categoryNotes(): Array<{ name: string; body: string }> {
-  const notes: Array<{ name: string; body: string }> = [{ name: ROOT_NOTE, body: "Gleaner 卡片的分類總覽。卡片連到所屬分類，分類再連到這裡。\n" }];
-  notes.push({ name: AI_MAIN, body: `AI 開發工作流的子分類。\n\n上層：[[${ROOT_NOTE}]]\n` });
-  for (const [name, hint] of CATEGORIES) {
-    if (name === UNKNOWN_CATEGORY) continue;
-    const parent = name.startsWith(AI_PREFIX) ? AI_MAIN : ROOT_NOTE;
-    notes.push({ name, body: `${hint}。\n\n上層：[[${parent}]]\n` });
-  }
-  return notes;
 }
 
 /** Notion 卡片資料庫的欄位值（notion-create-pages／update-page 的 properties）。 */
@@ -265,9 +258,9 @@ export function notionProperties(card: Card, obsidianPath?: string | null): Reco
     來源網址: card.sources.map((s) => s.url).filter(Boolean).join("\n"),
     來源Key: card.sources.map((s) => s.key).join("\n"),
     "date:建立日期:start": card.created,
-    "date:建立日期:is_datetime": 0,
+    "date:建立日期:is_datetime": hasTime(card.created) ? 1 : 0,
     "date:更新日期:start": card.updated,
-    "date:更新日期:is_datetime": 0,
+    "date:更新日期:is_datetime": hasTime(card.updated) ? 1 : 0,
     // 不存 .md：Notion 會把「名稱.md」自動轉成 http://名稱.md 的連結（2026-11-30 測試卡片實測）。
     // 沒有路徑時不送（ADR 0004：路徑由 Worker 匯出時決定；更新卡片時不把既有值清空）。
     ...(path ? { Obsidian路徑: path } : {}),
@@ -278,8 +271,8 @@ export function notionProperties(card: Card, obsidianPath?: string | null): Reco
   };
 }
 
-/** Notion 頁面 ID 或網址 → 網址（連接器的關聯欄位要網址）。 */
-const pageUrl = (idOrUrl: string): string =>
+/** Notion 頁面 ID 或網址 → 網址（連接器的關聯欄位要網址；/find 的連結）。 */
+export const pageUrl = (idOrUrl: string): string =>
   /^https?:\/\//u.test(idOrUrl) ? idOrUrl : `https://www.notion.so/${idOrUrl.replace(/-/gu, "")}`;
 
 // Notion-flavored Markdown 會把 <tag> 當成區塊標籤；文字裡的角括號要跳脫。
@@ -360,7 +353,12 @@ export function linkStatus(status: number | null | undefined): string {
 export function needsInfo(page: Record<string, unknown>): string | null {
   const supplement = String(page[SUPPLEMENT] ?? page.人工補充 ?? "").trim();
   // 寫了人工補充就算補好了，不必再改回「待整理」（2026-11-30）。
-  if (page.Status === "待人工補充" && !supplement) return "標成「待人工補充」，請在「人工補充」寫一句這是什麼";
+  if (page.Status === "待人工補充" && !supplement) {
+    // X 長文或文章只讀到開頭（2026-12-06）：Worker 可能已用讀得到的部分建了卡片；補了原文後依來源 Key 併進那張卡片。
+    return /X (長文|文章)只讀到/u.test(String(page.閱讀範圍 ?? ""))
+      ? "X 長文／文章只讀到開頭：請在「人工補充」貼上原文，之後會併進同一個來源的卡片"
+      : "標成「待人工補充」，請在「人工補充」寫一句這是什麼";
+  }
   // 舊 Bot 建立、Gleaner 沒讀過的頁面：先補讀（/backfill），才有摘要與閱讀範圍可以整理。查詢沒帶這個欄位時不判斷。
   if (page.分類模型 !== undefined && !page.分類模型) return "Gleaner 還沒讀過這頁：在 Telegram 傳 /backfill 補讀後再整理";
   if (!page.分類) return "分類還沒完成，等 Gleaner 分類好再整理";

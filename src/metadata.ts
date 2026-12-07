@@ -61,6 +61,10 @@ const TIMEOUT_MS = 8000;
 // share.google 會先跳到 google.com 再跳到目的地（2026-11-25 實測），保留餘裕給多層短網址。
 export const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+// 讀一般網頁用瀏覽器常見的 Accept。不混 application/json：techapple.com（SiteGround CDN）對
+// 「text/html,application/json」回 502，改成這個或只寫 text/html 都是 200（2026-12-06 用 Gleaner 的 User-Agent 實測）。
+// 平台 API 與 oEmbed 照舊用 options 的 Accept。
+export const PAGE_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
 /** 解析成 http／https 網址；其他協定或無法解析時回傳 null。 */
 function httpUrl(value: string, base?: string): string | null {
@@ -99,13 +103,14 @@ export async function fetchMeta(url: string,
 
   const options: FetchOptions = { headers: { "User-Agent": USER_AGENT, Accept: "text/html,application/json" },
     redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) };
+  const pageOptions: FetchOptions = { ...options, headers: { ...options.headers, Accept: PAGE_ACCEPT } };
   try {
     for (let hops = 0; ; hops++) {
       const host = new URL(current).hostname.toLowerCase();
       if (FACEBOOK_HOST.test(host)) {
         // fb.watch 與 /share/ 分享連結先展開（只讀跳轉的 Location，不讀 Facebook 網頁）。
         if (/(^|\.)fb\.watch$/u.test(host) || new URL(current).pathname.startsWith("/share/")) {
-          const response = await fetcher(current, options);
+          const response = await fetcher(current, pageOptions);
           await response.body?.cancel();
           const location = REDIRECT_STATUSES.has(response.status) ? response.headers.get("location") : null;
           const next = location ? httpUrl(location, current) : null;
@@ -128,8 +133,8 @@ export async function fetchMeta(url: string,
       if (tweet) {
         const post = await fetchXPost(tweet, fetcher, options).catch(() => null);
         if (post) {
-          return { kind: "x_post", title: "", author: post.author, description: post.text, quoted: post.quoted,
-            video: post.video, skipped: null, finalUrl: current };
+          return { kind: "x_post", title: post.title ?? "", author: post.author, description: post.text, quoted: post.quoted,
+            video: post.video, ...(post.incomplete ? { incomplete: post.incomplete } : {}), skipped: null, finalUrl: current };
         }
       }
       const video = youtubeKey ? youtubeVideoId(current) : null;
@@ -160,7 +165,7 @@ export async function fetchMeta(url: string,
           ...(Number.isFinite(seconds) && seconds > 0 ? { seconds } : {}), skipped: null, finalUrl: current,
           ...(youtubeStatus !== undefined ? { youtubeStatus } : {}) };
       }
-      const response = await fetcher(current, options);
+      const response = await fetcher(current, pageOptions);
       const location = REDIRECT_STATUSES.has(response.status) ? response.headers.get("location") : null;
       if (location) {
         await response.body?.cancel();

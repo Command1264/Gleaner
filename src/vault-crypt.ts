@@ -19,14 +19,6 @@ function fromBase64(text: unknown): Uint8Array {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
-/**
- * 設定腳本經標準輸入傳來的密碼：PowerShell 傳給外部程式時會在最後加一個換行，只去掉這一個換行，
- * 其他空白照原樣保留（密碼本身可能含空白；多去或少去都會推導出和 Remotely Save 不同的金鑰）。
- */
-export function passwordFromStdin(text: unknown): string {
-  return String(text ?? "").replace(/\r?\n$/u, "");
-}
-
 /** 由密碼推導 GLEANER_VAULT_KEY（只在使用者電腦上的設定腳本執行）。salt 留空＝rclone 的預設 salt，與 Remotely Save 相同。 */
 export async function deriveVaultKey(password: unknown): Promise<string> {
   if (typeof password !== "string" || password.length === 0) throw new Error("empty_password");

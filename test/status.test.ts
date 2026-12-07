@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { parseUpdate } from "../src/core/message.ts";
 import { statusText } from "../src/core/status-text.ts";
+import { missingKeysFromEnv } from "../src/config.ts";
 import { formatLog } from "../src/log.ts";
 import { ApiError } from "../src/http.ts";
 import { ALERT_INTERVAL_SECONDS } from "../src/inbox-do.ts";
@@ -213,5 +214,40 @@ describe("log 格式（架構第 1 節 #9）", () => {
       attempt: 2, url: "https://example.com/a", text: "私人備註", token: "123:abc def", chat: OWNER,
     }, new Date("2026-11-24T01:02:03Z"));
     expect(line).toBe("[2026-11-24 01:02:03] [INFO] reply_sent attempt=2"); // chat ID 也不記
+  });
+});
+
+describe("新手模式（#54）：沒設定的選用金鑰在 /status 說明", () => {
+  const base = { events: {}, repliesNeedingCheck: 0, notion: { state: "ok" }, lastWrittenSeconds: null, oldestWaitingSeconds: null };
+
+  it("兩把金鑰都有：不多一段", () => {
+    expect(statusText({ ...base, missingKeys: { anthropic: false, youtube: false, autoOrganize: true } })).not.toContain("沒有設定");
+  });
+
+  it("沒有 Anthropic key：說明分類只用免費模型、自動整理與 /audit 不能用；自動整理開著時另外提醒", () => {
+    const text = statusText({ ...base, missingKeys: { anthropic: true, youtube: false, autoOrganize: false } });
+    expect(text).toContain("Claude：沒有設定 API key（ANTHROPIC_API_KEY）。自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。");
+    expect(text).not.toContain("GLEANER_AUTO_ORGANIZE");
+    expect(statusText({ ...base, missingKeys: { anthropic: true, youtube: false, autoOrganize: true } }))
+      .toContain("自動整理已開啟（GLEANER_AUTO_ORGANIZE），但沒有 Claude key，不會寫卡片。");
+  });
+
+  it("沒有 YouTube key：說明只讀得到標題與作者；段落放在「連線」之前", () => {
+    const text = statusText({ ...base, missingKeys: { anthropic: false, youtube: true, autoOrganize: false } });
+    expect(text).toContain("選用的金鑰\nYouTube：沒有設定 API key（YOUTUBE_API_KEY）。YouTube 影片只讀得到標題與作者。");
+    expect(text.indexOf("選用的金鑰")).toBeLessThan(text.indexOf("連線"));
+  });
+
+  it("missingKeysFromEnv：空字串與沒有設定都算沒有", () => {
+    expect(missingKeysFromEnv({ ANTHROPIC_API_KEY: "", GLEANER_AUTO_ORGANIZE: "1" }))
+      .toEqual({ anthropic: true, youtube: true, autoOrganize: true });
+    expect(missingKeysFromEnv({ ANTHROPIC_API_KEY: "k", YOUTUBE_API_KEY: "y" }))
+      .toEqual({ anthropic: false, youtube: false, autoOrganize: false });
+  });
+
+  it("/status 的回覆帶上這一段（測試環境沒有 Anthropic 與 YouTube key）", async () => {
+    const stub = env.INBOX.get(env.INBOX.idFromName("status-missing-keys"));
+    const keys = await runInDurableObject(stub, (instance) => (instance as unknown as { missingKeys: unknown }).missingKeys);
+    expect(keys).toEqual({ anthropic: true, youtube: true, autoOrganize: false });
   });
 });

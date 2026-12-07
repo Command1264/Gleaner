@@ -62,35 +62,58 @@ describe("門檻與重試間隔（使用者 2026-12-03 同意）", () => {
 
 describe("problemText：寫進摘要與回覆的原因", () => {
   it("明確拒絕：網站擋掉讀取，附網域與狀態碼", () => {
-    expect(problemText({ kind: "refused", status: 403, host: "hkepc.com" })).toBe("網站擋掉讀取（hkepc.com 回應 HTTP 403）");
+    expect(problemText({ kind: "refused", status: 403, host: "hkepc.com" })).toBe("網站 hkepc.com 擋掉讀取（回應 HTTP 403）");
   });
 
   it("黑名單中的網域：說明這個網站之前一直擋掉讀取，這次沒有再讀", () => {
     expect(problemText({ kind: "refused", status: 403, host: "hkepc.com", listed: true }))
-      .toBe("這個網站一直擋掉讀取（hkepc.com，最近一次 HTTP 403），這次沒有再讀");
+      .toBe("網站 hkepc.com 一直擋掉讀取（最近一次 HTTP 403），這次沒有再讀");
   });
 
   it("Cloudflare 驗證頁", () => {
     expect(problemText({ kind: "refused", status: 503, host: "a.com", challenge: true }))
-      .toBe("網站要求通過機器人驗證（a.com 回應 HTTP 503）");
+      .toBe("網站 a.com 要求通過機器人驗證（回應 HTTP 503）");
   });
 
   it("頁面不存在、其他錯誤、一直連不上、逾時", () => {
-    expect(problemText({ kind: "gone", status: 404, host: "a.com" })).toBe("網頁不存在或已刪除（a.com 回應 HTTP 404）");
-    expect(problemText({ kind: "other", status: 400, host: "a.com" })).toBe("網站拒絕這個請求（a.com 回應 HTTP 400）");
-    expect(problemText({ kind: "transient", status: 503, host: "a.com" })).toBe("網站一直連不上（a.com 最近一次回應 HTTP 503）");
-    expect(problemText({ kind: "transient", status: null, host: "a.com" })).toBe("網站一直連不上（a.com 最近一次連線逾時或中斷）");
+    expect(problemText({ kind: "gone", status: 404, host: "a.com" })).toBe("網頁不存在或已刪除（網站 a.com 回應 HTTP 404）");
+    expect(problemText({ kind: "other", status: 400, host: "a.com" })).toBe("網站 a.com 拒絕這個請求（回應 HTTP 400）");
+    expect(problemText({ kind: "transient", status: 503, host: "a.com" })).toBe("網站 a.com 一直連不上（最近一次回應 HTTP 503）");
+    expect(problemText({ kind: "transient", status: null, host: "a.com" })).toBe("網站 a.com 一直連不上（最近一次連線逾時或中斷）");
+  });
+
+  it("這則內容讀不到（平台官方端點拒絕單則內容）", () => {
+    expect(problemText({ kind: "refused", status: 403, host: "youtube.com", item: true }))
+      .toBe("這則內容讀不到（網站 youtube.com 回應 HTTP 403，可能是私人或不開放的內容）");
+  });
+});
+
+describe("回覆裡的網域前後都留半形空白：Telegram 自動連結只包含網域，不會連到前後的中文與全形標點", () => {
+  const host = "techapple.com";
+  const spaced = new RegExp(`(^|\\s)${host.replace(".", "\\.")}(\\s|$)`, "u");
+  const problems = [
+    { kind: "refused", status: 403, host }, { kind: "refused", status: 403, host, listed: true },
+    { kind: "refused", status: 503, host, challenge: true }, { kind: "refused", status: 403, host, item: true },
+    { kind: "gone", status: 404, host }, { kind: "other", status: 400, host },
+    { kind: "transient", status: 502, host }, { kind: "transient", status: 429, host }, { kind: "transient", status: null, host },
+  ] as const;
+
+  it("problemText 與 siteWaitText 的每一種說明", () => {
+    for (const p of problems) {
+      expect(problemText(p)).toMatch(spaced);
+      if (p.kind === "transient") expect(siteWaitText(p, 3, "12/06 03:12")).toMatch(spaced);
+    }
   });
 });
 
 describe("siteWaitText：暫時連不上、等重試時的回覆", () => {
   it("說明發生什麼事、第幾次、什麼時候再讀", () => {
     expect(siteWaitText({ kind: "transient", status: 503, host: "a.com" }, 1, "12/03 14:20"))
-      .toBe("網站暫時連不上（a.com 回應 HTTP 503，伺服器錯誤），12/03 14:20 再讀一次（第 1／3 次重試）。");
+      .toBe("網站 a.com 暫時連不上（回應 HTTP 503，伺服器錯誤），12/03 14:20 再讀一次（第 1／3 次重試）。");
     expect(siteWaitText({ kind: "transient", status: 429, host: "a.com" }, 2, "12/03 15:30"))
-      .toBe("網站暫時限制讀取（a.com 回應 HTTP 429，讀太頻繁），12/03 15:30 再讀一次（第 2／3 次重試）。");
+      .toBe("網站 a.com 暫時限制讀取（回應 HTTP 429，讀太頻繁），12/03 15:30 再讀一次（第 2／3 次重試）。");
     expect(siteWaitText({ kind: "transient", status: null, host: "a.com" }, 3, "12/03 21:30"))
-      .toBe("網站暫時連不上（a.com 連線逾時或中斷），12/03 21:30 再讀一次（第 3／3 次重試）。");
+      .toBe("網站 a.com 暫時連不上（連線逾時或中斷），12/03 21:30 再讀一次（第 3／3 次重試）。");
   });
 });
 

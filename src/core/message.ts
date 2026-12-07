@@ -158,6 +158,8 @@ export function messageKind(text: string, urls: readonly string[], attachment: M
   if (command === '/export') return 'export';
   if (command === '/backfill') return 'backfill';
   if (command === '/block') return 'block';
+  if (command === '/audit') return 'audit';
+  if (command === '/find') return 'find';
   if (command === '/start' || command === '/help') return 'help';
   if (urls.length) return 'links';
   return attachment && !attachment.unsupported ? 'media' : 'no_url';

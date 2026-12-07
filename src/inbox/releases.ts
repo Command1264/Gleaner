@@ -3,9 +3,10 @@
 // 送出與失敗規則和其他通知相同（Alerts.notifyOwner）：先記下再送；結果不明不補發；被明確拒絕就還原，等一小時再試。
 // #137：排程可能碰到還沒換掉的舊執行個體，看到較舊的版本不一定是回退，所以只有部署腳本（/deployed）才判斷回退與換回。
 import {
-  type ReleaseNotes, changelogSections, deployNoticeText, latestRelease, parseSeen, pendingSections, rememberVersion, versionAt,
-  versionChange,
+  LATEST_RELEASE_API, type ReleaseNotes, changelogSections, compareVersions, deployNoticeText, latestRelease, parseLatestRelease,
+  parseSeen, pendingSections, rememberVersion, updateNoticeText, versionAt, versionChange,
 } from "../core/release-notes.ts";
+import { log } from "../log.ts";
 import type { InboxHost } from "./host.ts";
 
 /** meta：看過的版本（JSON，[{ id, at }]，最後一筆是上次通知的版本）。 */
@@ -15,6 +16,21 @@ const DEPLOY_NOTES_KEY = "deploy_notes";
 /** meta：上一次通知新版本時最新的正式版本號（1.0.0 起）；之後的每個正式版本合併成一則通知。 */
 export const DEPLOY_RELEASE_KEY = "deploy_release";
 const RETRY_KEY = "deploy_notice_retry_at";
+/** meta：下一次查 GitHub 最新正式版本的時間（秒）。 */
+export const UPDATE_CHECK_KEY = "update_check_at";
+/** meta：已經提醒過的最新正式版本號。 */
+const UPDATE_NOTIFIED_KEY = "update_notified";
+const UPDATE_RETRY_KEY = "update_notice_retry_at";
+const DAY_SECONDS = 86400;
+const HOUR_SECONDS = 3600;
+const USER_AGENT = "Gleaner (+https://github.com/Command1264/Gleaner)";
+
+/**
+ * checkUpdate 做了什麼：sent 已提醒；notified 這一版提醒過；current 沒有更新的正式版本；waiting 還沒到下次檢查；
+ * failed 查不到（一小時後再試）；disabled 關掉了；unconfigured／paused／rejected／unknown 同 AnnounceResult。
+ */
+export type UpdateResult = "sent" | "notified" | "current" | "waiting" | "failed" | "disabled" | "unconfigured" | "paused" |
+  "rejected" | "unknown";
 
 /** Version metadata binding 的內容（只用到 ID 與建立時間）。 */
 export type VersionInfo = { id: string; timestamp: string };
@@ -65,6 +81,51 @@ export class Releases {
       `deploy_notice_${kind}`, RETRY_KEY, { silent: true });
     return status === 0 ? "sent" : rejected ? "rejected" : "unknown";
   }
+
+  /**
+   * 新版本提醒（#54 升級方式）：每天查一次 GitHub 上最新的正式版本，比這個版本打包的 CHANGELOG 裡最新的正式版本新，
+   * 就靜音提醒擁有者一次（同一版只提醒一次）。只送固定的網址與 Gleaner 的 User-Agent，不帶任何使用者的資料。
+   * 查不到（限流、網路）時一小時後再試；送出與失敗規則同部署通知（Alerts.notifyOwner）。
+   */
+  async checkUpdate(changelog: string, { enabled, fetcher = fetch }: { enabled: boolean; fetcher?: typeof fetch }):
+    Promise<UpdateResult> {
+    const { host } = this;
+    const { store } = host;
+    if (!enabled) return "disabled";
+    if (!host.telegram.token || host.owner === null) return "unconfigured";
+    const current = latestRelease(changelog);
+    if (current === null) return "current";
+    const now = host.clock();
+    if (store.meta(UPDATE_CHECK_KEY) > now) return "waiting";
+    if (store.pausedUntil("telegram_pause") > now || store.meta(UPDATE_RETRY_KEY) > now) return "paused";
+    store.setMeta(UPDATE_CHECK_KEY, now + DAY_SECONDS);
+    let latest: { version: string; url: string } | null = null;
+    let status = 0;
+    try {
+      const res = await fetcher(LATEST_RELEASE_API, {
+        headers: { accept: "application/vnd.github+json", "user-agent": USER_AGENT },
+        redirect: "manual", signal: AbortSignal.timeout(10_000),
+      });
+      status = res.status;
+      if (res.ok) latest = parseLatestRelease(await res.json().catch(() => null));
+    } catch {
+      status = 0;
+    }
+    if (latest === null) {
+      store.setMeta(UPDATE_CHECK_KEY, now + HOUR_SECONDS);
+      log("WARN", "update_check_failed", { status });
+      return "failed";
+    }
+    if (compareVersions(latest.version, current) <= 0) return "current";
+    const previous = store.metaText(UPDATE_NOTIFIED_KEY);
+    if (previous === latest.version) return "notified";
+    store.setMeta(UPDATE_NOTIFIED_KEY, latest.version);
+    const result = await host.alerts.notifyOwner([updateNoticeText(latest, current)], [[UPDATE_NOTIFIED_KEY, previous]],
+      "update_notice", UPDATE_RETRY_KEY, { silent: true });
+    // 被拒絕時等重送時間（UPDATE_RETRY_KEY）到了就再查，不必再等一天。
+    if (result.rejected) store.setMeta(UPDATE_CHECK_KEY, 0);
+    return result.status === 0 ? "sent" : result.rejected ? "rejected" : "unknown";
+  }
 }
 
 /** meta 裡記下的「未發布」項目；格式不對時當成沒有通知過任何項目。 */
@@ -72,7 +133,8 @@ function parseNotes(text: string): ReleaseNotes {
   try {
     const value = JSON.parse(text) as Partial<ReleaseNotes> | null;
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((i): i is string => typeof i === "string") : []);
-    return { features: list(value?.features), fixes: list(value?.fixes) };
+    const highlights = list(value?.highlights);
+    return { ...(highlights.length ? { highlights } : {}), features: list(value?.features), fixes: list(value?.fixes) };
   } catch {
     return { features: [], fixes: [] };
   }

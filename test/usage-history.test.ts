@@ -3,7 +3,8 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { HISTORY_KEYS, HISTORY_RETENTION_DAYS, mergeHistory, usageDetailText, usageHistoryText, usageQuery, usageClaudeText }
+import { HISTORY_KEYS, HISTORY_RETENTION_DAYS, mergeHistory, usageCloudflareText, usageDetailText, usageHistoryText, usageQuery,
+  usageClaudeText }
   from "../src/core/usage.ts";
 import type { UsageHistoryRow } from "../src/core/usage.ts";
 import { Governor } from "../src/inbox/governor.ts";
@@ -99,6 +100,7 @@ describe("用量歷史的文字", () => {
     const byKind = {
       classify: { calls: 20, hits: 15, readTokens: 18_000, writeTokens: 4_000, savedUsd: 0.03 },
       organize: { calls: 4, hits: 1, readTokens: 3_000, writeTokens: 9_000, savedUsd: -0.02 },
+      audit: { calls: 0, hits: 0, readTokens: 0, writeTokens: 0, savedUsd: 0 },
     };
     const text = usageClaudeText({ rows: [], vault: null, at: AT,
       classify: { spendUsd: 12.3, budgetUsd: 100, hasFree: true, cache, cacheByKind: byKind, organizeUsd: 2.3 } });
@@ -189,6 +191,31 @@ describe("governor：Claude 花費與快取分開記分類與整理", () => {
       cache_organize_calls: 1, cache_organize_write_tokens: 3000, cache_organize_saved_usd: -0.006 });
     expect(governor.cacheByKind()).toEqual({
       classify: { calls: 1, hits: 1, readTokens: 1000, writeTokens: 0, savedUsd: 0.002 },
-      organize: { calls: 1, hits: 0, readTokens: 0, writeTokens: 3000, savedUsd: -0.006 } });
+      organize: { calls: 1, hits: 0, readTokens: 0, writeTokens: 3000, savedUsd: -0.006 },
+      audit: { calls: 0, hits: 0, readTokens: 0, writeTokens: 0, savedUsd: 0 } });
+  });
+});
+
+describe("/usage 的卡片向量與稽核（#14）", () => {
+  it("Claude 明細分開列出稽核的花費；沒有稽核時照舊", () => {
+    const text = usageClaudeText({ rows: [], vault: null, at: AT,
+      classify: { spendUsd: 3, budgetUsd: 100, hasFree: true, organizeUsd: 1, auditUsd: 0.5 } });
+    expect(text).toContain("其中分類 US$1.50、整理 US$1.00、稽核 US$0.50");
+    const plain = usageClaudeText({ rows: [], vault: null, at: AT, classify: { spendUsd: 3, budgetUsd: 100, hasFree: true } });
+    expect(plain).toContain("Claude 分類費用（Gleaner 自訂上限）：約 US$3.00");
+  });
+
+  it("Cloudflare 明細列出已算向量的卡片數與今天算向量的 Neurons", () => {
+    const text = usageCloudflareText({ rows: [], at: AT,
+      vault: { usage: null, vectors: { cards: 316, done: 300, neuronsToday: 12.4 } } });
+    expect(text).toContain("卡片向量：已算 300／316 張；今天約 12 Neurons（已算在 Workers AI 裡）");
+  });
+
+  it("期間明細列出算向量的 Neurons 與稽核的花費", () => {
+    const rows = [row("2026-11-30", HISTORY_KEYS.embedNeurons, 25), row("2026-11-30", HISTORY_KEYS.spend("audit"), 0.4),
+      row("2026-11-30", HISTORY_KEYS.spend("classify"), 1)];
+    const text = usageDetailText({ rows, period: "2026-11" });
+    expect(text).toContain("卡片向量：約 25 Neurons");
+    expect(text).toContain("稽核 US$0.40");
   });
 });

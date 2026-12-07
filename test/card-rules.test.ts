@@ -84,6 +84,18 @@ describe("cardRulesText", () => {
     expect(text).toContain("逐字稿");
     expect(text).toContain("推測");
   });
+  it("2026-12-04 稽核的教訓：依主題判斷，不看字面，順帶提到的不標", () => {
+    const text = cardRulesText();
+    expect(text).toContain("不看標題或內文出現的字");
+    expect(text).toContain("只順帶提到");
+    // 「遊戲開發 Agent Skill 清單」、OpenMouse（遊戲滑鼠設定）被標成娛樂。
+    expect(CARD_TAG_GUIDE["娛樂"]).toContain("做遊戲");
+    expect(CARD_TAG_GUIDE["娛樂"]).toContain("周邊");
+    // 多顧問決策 Skill 談 AI 附和問題，被標成心理與健康。
+    expect(CARD_TAG_GUIDE["心理與健康"]).toContain("AI");
+    // 去審查模型的拒答測試題、順帶一句 Prompt，被標成 Prompt。
+    expect(CARD_TAG_GUIDE.Prompt).toContain("只是");
+  });
 });
 
 describe("引用原文", () => {

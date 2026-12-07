@@ -11,6 +11,7 @@
   "monthlyBudgetUsd": 100,
   "timezone": "Asia/Taipei",
   "lanes": 3,
+  "updateCheck": true,
   "workerUrl": "https://gleaner.<子網域>.workers.dev",
   "secretsFile": "../secrets/gleaner.env"
 }

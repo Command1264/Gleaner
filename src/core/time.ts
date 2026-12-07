@@ -29,6 +29,29 @@ function parts(seconds: number, timeZone: string): Record<string, string> {
   return Object.fromEntries(format.formatToParts(new Date(seconds * 1000)).map((p) => [p.type, p.value]));
 }
 
+/**
+ * 卡片的建立、更新與分享時間（2026-12-04 使用者要求精確到秒、用設定的時區）：本地時間加上當下的時差，
+ * 例如「2026-12-04T15:30:12+08:00」。Notion 的日期欄位接受這種寫法。
+ */
+export function localIso(seconds: number, timeZone: string): string {
+  const whole = Math.floor(seconds);
+  const p = parts(whole, timeZone);
+  const sec = String(new Date(whole * 1000).getUTCSeconds()).padStart(2, "0");
+  const local = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute));
+  const minutes = Math.round((local - Math.floor(whole / 60) * 60_000) / 60_000);
+  const abs = Math.abs(minutes);
+  const offset = `${minutes < 0 ? "-" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${sec}${offset}`;
+}
+
+/** 日期時間字串（任何時差或 UTC）在設定時區的「YYYY-MM-DD HH:mm:ss」；只有日期、空白或讀不懂的照原樣回傳。 */
+export function localTimeText(value: string, timeZone: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}T/u.test(value)) return value;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return value;
+  return localIso(ms / 1000, timeZone).slice(0, 19).replace("T", " ");
+}
+
 /** 本地時間「YYYY-MM-DD HH:mm」。 */
 export function formatLocal(seconds: number, timeZone: string): string {
   const p = parts(seconds, timeZone);

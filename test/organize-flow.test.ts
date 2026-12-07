@@ -19,7 +19,7 @@ class FakeNotion {
   token = "fake-token";
   source = "fake-source";
   pages = new Map<string, { id: string; key: string; trashed: boolean; status: string; markers: Set<string>;
-    props: { category: string | null; adoption: string | null; model: string } }>();
+    props: { category: string | null; adoption: string | null; model: string }; supplement?: string }>();
   async find(key: string) { return [...this.pages.values()].find((p) => p.key === key && !p.trashed)?.id ?? null; }
   async pageState(id: string) { return this.pages.get(id)?.trashed ? "removed" : "live"; }
   async hasEvent(id: string, eventId: string) { return this.pages.get(id)!.markers.has(eventId); }
@@ -36,17 +36,22 @@ class FakeNotion {
   async classificationSchema() { return { tags: ["MCP"], missing: [] }; }
   async pageFields(id: string) {
     const page = this.pages.get(id)!;
-    return { ...page.props, supplement: "", gone: page.trashed, status: page.status };
+    return { ...page.props, supplement: page.supplement ?? "", gone: page.trashed, status: page.status };
   }
-  async writeClassification(id: string, data: { result: { category: string; adoption: string }; model: string }) {
+  async writeClassification(id: string, data: { result: { category: string; adoption: string }; model: string; status?: string }) {
     this.pages.get(id)!.props = { category: data.result.category, adoption: data.result.adoption, model: data.model };
+    if (data.status) this.pages.get(id)!.status = data.status;
   }
   trashFails = 0;
   async trashPage(id: string) {
     if (this.trashFails > 0) { this.trashFails--; throw new ApiError("remote_error", 500); }
     this.pages.get(id)!.trashed = true;
   }
-  async markNeedsInfo(id: string) { this.pages.get(id)!.status = "待人工補充"; }
+  needsInfoFails = 0;
+  async markNeedsInfo(id: string) {
+    if (this.needsInfoFails > 0) { this.needsInfoFails--; throw new ApiError("remote_error", 500); }
+    this.pages.get(id)!.status = "待人工補充";
+  }
   async markOptOut(id: string) { this.pages.get(id)!.status = "不自動整理"; }
   restoreFails = 0;
   /** 還原頁面前先等這個 Promise（測試用來模擬復原進行到一半）。 */
@@ -74,7 +79,7 @@ class FakeFiles {
 
 class FakeCards {
   cards = new Map<string, { card: Card; trashed: boolean; shares: Array<{ urls: string[] | null; line: string }>; updated: string;
-    images?: { uploads: string[]; imageNote: string | null } }>();
+    images?: { uploads: string[]; imageNote: string | null }; supplements?: string[] }>();
   verifyImages: number[] = [];
   verifyResult: string[] = [];
   async createCard(card: Card, images?: { uploads: string[]; imageNote: string | null }) {
@@ -95,21 +100,31 @@ class FakeCards {
     return `block-${c.shares.length}`;
   }
   async touchCard(cardId: string, date: string) { this.cards.get(cardId)!.updated = date; }
+  async appendSupplement(cardId: string, text: string) {
+    const c = this.cards.get(cardId)!;
+    c.supplements = [...(c.supplements ?? []), text];
+    return [`supplement-${c.supplements.length}-heading`, `supplement-${c.supplements.length}-text`];
+  }
   deleted: string[] = [];
   async deleteBlock(id: string) { this.deleted.push(id); }
   async trashPage(id: string) { this.cards.get(id)!.trashed = true; }
-  /** 卡片資料庫有沒有「可能同主題」欄位；existing 是 Notion 上原本就有的卡片（不是這次測試建立的）。 */
+  /** 卡片資料庫有沒有「可能同主題」欄位。 */
   related = true;
-  existing: Array<{ id: string; title: string; tags: string[] }> = [];
-  summaryCalls = 0;
   /** 卡片資料庫有沒有「分類信心」欄位（#107）。 */
   confidenceColumn = true;
-  async columns() { return { related: this.related, confidence: this.confidenceColumn }; }
-  async summaries() {
-    this.summaryCalls++;
-    const made = [...this.cards.entries()].filter(([, c]) => !c.trashed)
-      .map(([id, c]) => ({ id, title: c.card.title, tags: c.card.tags ?? [] }));
-    return [...this.existing, ...made].map((c) => ({ ...c, category: "生活與其他", keys: [] }));
+  columnCalls = 0;
+  async columns() { this.columnCalls++; return { related: this.related, confidence: this.confidenceColumn }; }
+}
+
+/** 假的 VaultDO 相似卡片查詢（#26）：回傳設定好的卡片，記下查詢文字。 */
+class FakeSimilar {
+  cards: Array<{ id: string; title: string; category: string; tags: string[]; score: number }> = [];
+  calls: Array<{ text: string; limit: number }> = [];
+  fail = false;
+  async similarCards(text: string, limit: number) {
+    this.calls.push({ text, limit });
+    if (this.fail) throw new Error("vault_timeout");
+    return { cards: this.cards.slice(0, limit) };
   }
 }
 
@@ -172,6 +187,7 @@ async function setup({ organize = true, lanes = 0 } = {}) {
   const model = new FakeModel();
   const telegram = new FakeTelegram();
   const files = new FakeFiles();
+  const similar = new FakeSimilar();
   const stub = env.INBOX.get(env.INBOX.newUniqueId());
   const clock = { now: START };
   await runInDurableObject(stub, (instance) => {
@@ -181,10 +197,12 @@ async function setup({ organize = true, lanes = 0 } = {}) {
         starts.push(job);
       } })) : null,
       fetchMeta: async () => ({ kind: "html", title: "MCP 工具", description: "簡介", body: "正文", author: "", skipped: null }) });
+    // 只換掉相似卡片查詢，其他 VaultDO 呼叫照舊。
+    Object.assign(instance, { vault: { ...instance.vault!, similarCards: (text: string, limit: number) => similar.similarCards(text, limit) } });
   });
   let nextUpdate = 1;
   return {
-    stub, notion, cards, writer, model, telegram, clock, files, starts,
+    stub, notion, cards, writer, model, telegram, clock, files, starts, similar,
     photo(caption: string, size = 1000) {
       const id = nextUpdate++;
       const update = { update_id: id, message: { message_id: id, date: clock.now, from: { id: OWNER },
@@ -231,10 +249,10 @@ describe("自動整理：新卡片", () => {
     await t.drain();
     const [[id, { card }]] = [...t.cards.cards.entries()];
     expect(card).toMatchObject({ title: "好用的 MCP server", category: "自動化與MCP", adoption: "試用", tags: ["MCP"],
-      sources: [{ key: expect.any(String), url: "https://example.com/tool", author: "Alice", note: "推薦這個", sharedAt: "2027-01-15" }],
-      created: "2027-01-15", linkStatus: "正常" });
+      sources: [{ key: expect.any(String), url: "https://example.com/tool", author: "Alice", note: "推薦這個", sharedAt: "2027-01-15T16:00:00+08:00" }],
+      created: "2027-01-15T16:00:00+08:00", linkStatus: "正常" });
     expect(t.writer.calls[0].page).toContain("網頁正文（節錄，自動擷取）：正文");
-    expect(t.writer.calls[0].page).not.toContain("既有卡片");
+    expect(t.writer.calls[0].page).toContain("（沒有找到相似的卡片）");
     expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
     expect(await organizeState(t)).toEqual([{ state: "done", reason: null, attempts: 1, input: 0 }]);
     const [row] = await t.sql("SELECT card_page_id, inbox_page_id, action, notice_state FROM organized");
@@ -433,8 +451,8 @@ describe("自動整理：同一個來源再分享", () => {
     await t.drain();
     expect(t.writer.calls).toHaveLength(1);
     const [card] = [...t.cards.cards.values()];
-    expect(card.shares).toEqual([{ urls: expect.arrayContaining(["https://example.com/tool"]), line: "分享日期：2027-01-16" }]);
-    expect(card.updated).toBe("2027-01-16");
+    expect(card.shares).toEqual([{ urls: expect.arrayContaining(["https://example.com/tool"]), line: "分享時間：2027-01-16 16:00:00" }]);
+    expect(card.updated).toBe("2027-01-16T16:00:00+08:00");
     expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
     const rows = await t.sql("SELECT action, inbox_page_id, added_blocks FROM organized ORDER BY id");
     expect(rows).toEqual([
@@ -486,7 +504,7 @@ describe("自動整理：併入重試（審查 ⑧）", () => {
     await t.drain();
     const [card] = [...t.cards.cards.values()];
     expect(card.shares).toHaveLength(1);
-    expect(card.updated).toBe("2027-01-16");
+    expect(card.updated).toBe("2027-01-16T17:00:00+08:00");
     expect(await t.sql("SELECT action, added_blocks FROM organized ORDER BY id"))
       .toEqual([{ action: "new", added_blocks: "[]" }, { action: "merge", added_blocks: "[\"block-1\"]" }]);
   });
@@ -757,48 +775,72 @@ describe("自動整理：圖片（第 3 段）", () => {
   });
 });
 
-describe("自動整理：可能同主題（第 4 段）", () => {
-  it("既有卡片的快照放在快取段；模型回答的編號換成卡片 ID 寫進卡片，不存在的編號丟掉", async () => {
+describe("自動整理：可能同主題（第 4 段，#26 改用卡片向量）", () => {
+  it("用收件內容向 VaultDO 找最像的 10 張，附分類與標籤交給模型；回答的編號換成卡片 ID，不存在的丟掉", async () => {
     const t = await setup();
-    t.cards.existing = [{ id: "old-1", title: "Notion MCP 設定", tags: ["MCP"] }, { id: "old-2", title: "別的主題", tags: ["投資"] }];
+    t.similar.cards = [{ id: "old-1", title: "Notion MCP 設定", category: "自動化與MCP", tags: ["MCP"], score: 0.8 },
+      { id: "old-2", title: "別的主題", category: "生活與其他", tags: ["投資"], score: 0.3 }];
     t.writer.drafts.push(draft({ related: ["C1", "C99"] }));
     await t.share("https://example.com/tool");
     await t.drain();
-    expect(t.writer.calls[0].shared).toContain("- C1 Notion MCP 設定｜MCP");
-    expect(t.writer.calls[0].page).not.toContain("Notion MCP 設定");
+    expect(t.similar.calls).toHaveLength(1);
+    expect(t.similar.calls[0].limit).toBe(10);
+    expect(t.similar.calls[0].text).toContain("一個 MCP server。");
+    expect(t.similar.calls[0].text).toContain("正文");
+    expect(t.writer.calls[0].page).toContain("- C1 Notion MCP 設定｜自動化與MCP｜MCP");
+    expect(t.writer.calls[0].page).toContain("- C2 別的主題｜生活與其他｜投資");
     expect([...t.cards.cards.values()][0].card.related).toEqual(["old-1"]);
   });
 
-  it("一小時內的下一則沿用同一份快照（快取不失效），新建的卡片放在不快取的最後一段", async () => {
+  it("一小時內自動整理建立、還沒算向量的卡片用 R 編號列在後面；向量已經找到的不重複列", async () => {
     const t = await setup();
-    t.cards.existing = [{ id: "old-1", title: "Notion MCP 設定", tags: ["MCP"] }];
     await t.share("https://example.com/a");
     await t.drain();
     t.advance(600);
     t.writer.drafts.push(draft({ title: "第二張", related: ["R1"] }));
     await t.share("https://example.com/b");
     await t.drain();
-    expect(t.cards.summaryCalls).toBe(1);
-    expect(t.writer.calls[1].shared).toBe(t.writer.calls[0].shared);
-    expect(t.writer.calls[1].page).toContain("- R1 好用的 MCP server｜MCP");
+    expect(t.writer.calls[1].page).toContain("- R1 好用的 MCP server｜自動化與MCP｜MCP");
     expect([...t.cards.cards.values()][1].card.related).toEqual(["card-1"]);
-    // 超過一小時沒有呼叫：快取已過期，重讀快照（這時剛才的卡片已在清單裡）。
-    t.advance(4000);
+    // 向量已經算好、查得到的卡片只列在 C。
+    t.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
     await t.share("https://example.com/c");
     await t.drain();
-    expect(t.cards.summaryCalls).toBe(2);
-    expect(t.writer.calls[2].shared).toContain("好用的 MCP server");
+    expect(t.writer.calls[2].page).toContain("- C1 好用的 MCP server");
+    expect(t.writer.calls[2].page).not.toContain("- R1 好用的 MCP server");
+    // 超過一小時：不再列在 R（應該已經有向量）。
+    t.similar.cards = [];
+    t.advance(4000);
+    await t.share("https://example.com/d");
+    await t.drain();
+    expect(t.writer.calls[3].page).not.toContain("- R");
   });
 
-  it("卡片資料庫還沒有「可能同主題」欄位：不放清單、不寫欄位", async () => {
+  it("VaultDO 找不到（逾時或失敗）：這張卡片不找可能同主題，照常寫卡片", async () => {
+    const t = await setup();
+    t.similar.fail = true;
+    t.writer.drafts.push(draft({ related: ["C1"] }));
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.writer.calls[0].page).not.toContain("既有卡片");
+    const [entry] = [...t.cards.cards.values()];
+    expect(entry.card.related).toBeUndefined();
+    expect(await organizeState(t)).toEqual([{ state: "done", reason: null, attempts: 1, input: 0 }]);
+  });
+
+  it("卡片資料庫還沒有「可能同主題」欄位：不查相似卡片、不寫欄位；欄位一天查一次", async () => {
     const t = await setup();
     t.cards.related = false;
     t.writer.drafts.push(draft({ related: ["C1"] }));
     await t.share("https://example.com/tool");
     await t.drain();
-    expect(t.writer.calls[0].shared).toBeNull();
-    expect(t.cards.summaryCalls).toBe(0);
+    expect(t.similar.calls).toHaveLength(0);
+    expect(t.writer.calls[0].page).not.toContain("既有卡片");
     expect([...t.cards.cards.values()][0].card.related).toBeUndefined();
+    t.advance(3600);
+    await t.share("https://example.com/b");
+    await t.drain();
+    expect(t.cards.columnCalls).toBe(1);
   });
 });
 
@@ -1020,7 +1062,7 @@ describe("回覆與復原（第 5 步）", () => {
 /** 預設白名單（#143）：有專門讀法的平台。 */
 const DEFAULT_ALLOW = ["youtube.com", "youtu.be", "x.com", "twitter.com", "threads.net", "threads.com", "instagram.com",
   "facebook.com", "fb.watch", "bsky.app"];
-const allowSection = (hosts = DEFAULT_ALLOW) => `\n\n白名單（不論被拒絕幾次都不會列入讀不到的網站）：${hosts.join("、")}\n`
+const allowSection = (hosts = DEFAULT_ALLOW) => `\n\n白名單（不論被拒絕幾次都不會列入讀不到的網站）： ${hosts.join(" 、 ")}\n`
   + "要加入白名單：/block allow 網域；移出：按下面的按鈕或 /block unallow 網域";
 const allowButtons = (hosts = DEFAULT_ALLOW) => hosts.map((h) => ({ text: `移出白名單 ${h}`, data: `unallow:${h}` }));
 
@@ -1040,7 +1082,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(classify).not.toHaveBeenCalled();
     expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充",
       props: { category: "待補資料", model: "gleaner:網站讀不到" } });
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站擋掉讀取（example.com 回應 HTTP 403），沒有整理成卡片："
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 擋掉讀取（回應 HTTP 403），沒有整理成卡片："
       + "已在收件匣標「待人工補充」，請在「人工補充」寫標題或重點。");
     expect(await t.sql("SELECT host, refusals, blocked_at FROM domains")).toEqual([{ host: "example.com", refusals: 1, blocked_at: null }]);
   });
@@ -1067,7 +1109,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.share("https://www.example.com/d");
     await t.drain();
     expect(calls).toHaveLength(3);
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n這個網站一直擋掉讀取（example.com，最近一次 HTTP 403），這次沒有再讀，"
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 一直擋掉讀取（最近一次 HTTP 403），這次沒有再讀，"
       + "沒有整理成卡片：已在收件匣標「待人工補充」，請在「人工補充」寫標題或重點。");
   });
 
@@ -1098,7 +1140,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.drain();
     expect(classify).not.toHaveBeenCalled();
     // START 是台北時間 01/15 16:00，10 分鐘後再讀。
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站暫時連不上（example.com 回應 HTTP 503，伺服器錯誤），"
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 暫時連不上（回應 HTTP 503，伺服器錯誤），"
       + "01/15 16:10 再讀一次（第 1／3 次重試）。");
     expect(await t.sql("SELECT classify_state, fetch_retries, classify_attempts FROM sources"))
       .toEqual([{ classify_state: "pending", fetch_retries: 1, classify_attempts: 0 }]);
@@ -1123,7 +1165,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     }
     expect(classify).not.toHaveBeenCalled();
     expect(t.notion.pages.get("page-1")).toMatchObject({ status: "待人工補充" });
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站一直連不上（example.com 最近一次回應 HTTP 503），沒有整理成卡片："
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n網站 example.com 一直連不上（最近一次回應 HTTP 503），沒有整理成卡片："
       + "已在收件匣標「待人工補充」，請在「人工補充」寫標題或重點。");
   });
 
@@ -1132,7 +1174,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.sql(`INSERT INTO domains (host, refusals, last_status, blocked_at) VALUES ('hkepc.com', 3, 403, ${START - 86400})`);
     await t.share("/status");
     await t.drain();
-    expect(texts(t).at(-1)).toContain("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n・hkepc.com（HTTP 403，01/14 起）\n"
+    expect(texts(t).at(-1)).toContain("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n・ hkepc.com （HTTP 403，01/14 起）\n"
       + "管理清單：/block");
   });
 
@@ -1144,7 +1186,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.drain();
     const listed = t.telegram.sent.at(-1)!;
     expect(listed.text).toBe("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n"
-      + "・hkepc.com（HTTP 403，01/14 起）\n・a.com（HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
+      + "・ hkepc.com （HTTP 403，01/14 起）\n・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
     // 按鈕帶 ID 與列入時間（#136）。
     const rows = (await t.sql("SELECT rowid AS id, host, blocked_at FROM domains ORDER BY blocked_at"))
       .map((r) => ({ ...r, id: `${r.id}:${r.blocked_at}` }));
@@ -1156,7 +1198,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.drain();
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "已移除 hkepc.com，之後分享會照常讀網頁。" });
     expect(t.telegram.edits.at(-1)).toEqual({ text: "讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n"
-      + "・a.com（HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
+      + "・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
     buttons: [{ text: "移除 a.com", data: `unblock:${rows[1].id}` }, ...allowButtons()] });
     await t.run((i) => i.pressButton("cb-2", `unblock:${rows[0].id}`));
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-2", text: "這個網站已經不在清單裡了。" });
@@ -1176,7 +1218,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(texts(t).at(-1)).toBe("已把 hkepc.com 移出讀不到的網站清單，之後分享會照常讀網頁。");
     await t.share("/block Remove hkepc.com");
     await t.drain();
-    expect(texts(t).at(-1)).toBe("讀不到的網站清單裡沒有 hkepc.com。");
+    expect(texts(t).at(-1)).toBe("讀不到的網站清單裡沒有 hkepc.com 這個網域。");
     await t.share("/block hkepc.com");
     await t.share("/block 移除 hkepc.com");
     await t.drain();
@@ -1196,7 +1238,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
       t.advance(60);
     }
     expect(await t.sql("SELECT * FROM domains")).toEqual([]);
-    expect(texts(t).at(-1)).toContain("這則內容讀不到（youtube.com 回應 HTTP 403");
+    expect(texts(t).at(-1)).toContain("這則內容讀不到（網站 youtube.com 回應 HTTP 403");
   });
 
   it("沒有真的讀到內容（例如不是 HTML、轉到登入頁）：不算讀成功，不清掉拒絕次數（#136）", async () => {
@@ -1230,7 +1272,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.share("https://bit.ly/abc");
     await t.drain();
     expect(await t.sql("SELECT refusals, blocked_at FROM domains")).toEqual([{ refusals: 3, blocked_at: START - 86400 }]);
-    expect(texts(t).at(-1)).toContain("這個網站一直擋掉讀取（hkepc.com");
+    expect(texts(t).at(-1)).toContain("網站 hkepc.com 一直擋掉讀取（");
   });
 
   it("舊的「移除」按鈕：網域被移除後同一個編號給了別的網域，按舊按鈕不會刪到它（#136）", async () => {
@@ -1254,7 +1296,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
       t.advance(60);
     }
     expect(await t.sql("SELECT * FROM domains")).toEqual([]);
-    expect(texts(t).at(-1)).toContain("網站擋掉讀取（m.facebook.com 回應 HTTP 403）");
+    expect(texts(t).at(-1)).toContain("網站 m.facebook.com 擋掉讀取（回應 HTTP 403）");
   });
 
   it("/block allow 加入白名單（同時移出黑名單）、/block unallow 移出；大小寫不拘，中文別名「允許」「取消允許」（#143）", async () => {
@@ -1272,7 +1314,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(t.telegram.sent.at(-1)!.text).toBe("已把 hkepc.com 移出白名單：之後被拒絕會照常計入讀不到的網站。");
     await t.share("/block unallow hkepc.com");
     await t.drain();
-    expect(t.telegram.sent.at(-1)!.text).toBe("白名單裡沒有 hkepc.com。");
+    expect(t.telegram.sent.at(-1)!.text).toBe("白名單裡沒有 hkepc.com 這個網域。");
     await t.share("/block 允許");
     await t.drain();
     expect(t.telegram.sent.at(-1)!.text).toBe("用法：/block allow 網域，例如「/block allow hkepc.com」。");
@@ -1340,7 +1382,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.run((i) => { i.fetchMeta = fail("gone", 404); });
     await t.share("https://example.com/a");
     await t.drain();
-    expect(texts(t).at(-1)).toContain("網頁不存在或已刪除（example.com 回應 HTTP 404）");
+    expect(texts(t).at(-1)).toContain("網頁不存在或已刪除（網站 example.com 回應 HTTP 404）");
     expect(await t.sql("SELECT * FROM domains")).toEqual([]);
   });
 });
@@ -1405,6 +1447,43 @@ describe("讀不到的網站改用 Exa（#140）", () => {
     expect(t.cards.cards.size).toBe(1);
   });
 
+  it("網站暫時連不上（5xx）：先照常重試，不問 Exa；3 次重試都失敗才改向 Exa 拿內容，讀到就照常整理", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    const transient = async () => ({ kind: null, skipped: "網頁回應 502", problem: { kind: "transient", status: 502 } }) as unknown as Meta;
+    await t.run((i) => { i.fetchMeta = transient; i.exa = async (url) => { asked.push(url); return exaPage(url); }; });
+    await t.share("https://techapple.com/archives/67333");
+    await t.drain();
+    expect(asked).toEqual([]);
+    expect(await t.sql("SELECT classify_state, fetch_retries FROM sources")).toEqual([{ classify_state: "pending", fetch_retries: 1 }]);
+    for (const wait of [600, 3600]) {
+      t.advance(wait);
+      await t.drain();
+    }
+    expect(asked).toEqual([]);
+    t.advance(21600);
+    await t.drain();
+    expect(asked).toEqual(["https://techapple.com/archives/67333"]);
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.notion.pages.get("page-1")!.props.model).not.toBe("gleaner:網站讀不到");
+    expect(await t.sql("SELECT fetch_retries, fetch_problem FROM sources")).toEqual([{ fetch_retries: 0, fetch_problem: null }]);
+    expect(texts(t).at(-1)).toContain("已整理成卡片");
+  });
+
+  it("網站一直連不上、Exa 也讀不到：照原本轉人工，說明網站一直連不上", async () => {
+    const t = await setup();
+    const transient = async () => ({ kind: null, skipped: "網頁回應 502", problem: { kind: "transient", status: 502 } }) as unknown as Meta;
+    await t.run((i) => { i.fetchMeta = transient; i.exa = async () => ({ ok: false, status: 404 }); });
+    await t.share("https://techapple.com/archives/67333");
+    await t.drain();
+    for (const wait of [600, 3600, 21600]) {
+      t.advance(wait);
+      await t.drain();
+    }
+    expect(t.notion.pages.get("page-1")).toMatchObject({ status: "待人工補充" });
+    expect(texts(t).at(-1)).toContain("網站 techapple.com 一直連不上（最近一次回應 HTTP 502）");
+  });
+
   it("Exa 額度用完（402）同樣暫停；暫時性錯誤（429、5xx）只這一則改標待人工補充，不暫停", async () => {
     const t = await setup();
     const asked: string[] = [];
@@ -1419,6 +1498,68 @@ describe("讀不到的網站改用 Exa（#140）", () => {
     await t.share("https://www.hkepc.com/3");
     await t.drain();
     expect(asked).toEqual(["https://www.hkepc.com/1", "https://www.hkepc.com/2"]);
+  });
+});
+
+describe("YouTube 字幕與 Threads 全文向 Exa 補讀（2026-12-07）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  type Exa = import("../src/platforms/exa.ts").ExaOutcome;
+  const exaText = (url: string, body: string): Exa => ({ ok: true, meta: { kind: "exa", title: "", description: "", author: "",
+    body, skipped: null, finalUrl: url } as unknown as import("../src/metadata.ts").PageMeta });
+  const youtube = async (url: string) => ({ kind: "youtube", title: "MCP 入門", author: "頻道", description: "說明", chapters: [],
+    comments: [], seconds: 600, skipped: null, finalUrl: url }) as unknown as Meta;
+
+  it("YouTube 影片：讀完 Data API 再向 Exa 拿字幕，字幕交給分類與整理；用量記一頁", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    await t.run((i) => { i.fetchMeta = youtube; i.exa = async (url) => { asked.push(url); return exaText(url, "大家好，今天介紹 MCP server 的設定。"); }; });
+    await t.share("https://youtu.be/p5bC9gIP3hQ");
+    await t.drain();
+    expect(asked).toEqual(["https://www.youtube.com/watch?v=p5bC9gIP3hQ"]);
+    expect(t.writer.calls[0].page).toContain("影片字幕（節錄，經 Exa 取得）：大家好，今天介紹 MCP server 的設定。");
+    expect(await t.run((i) => i.governor.exaPages())).toBe(1);
+  });
+
+  it("Threads 貼文：og 標籤只有開頭時，換成 Exa 的全文", async () => {
+    const t = await setup();
+    const post = "https://www.threads.com/@akiraxtwo/post/DgmCdxHkuhp";
+    await t.run((i) => {
+      i.fetchMeta = async () => ({ kind: "threads", title: "", author: "Akira (@akiraxtwo)", description: "開頭…", skipped: null, finalUrl: post }) as unknown as Meta;
+      i.exa = async (url) => exaText(url, "開頭之後的完整內容：這個 Skill 可以自動整理收件匣。");
+    });
+    await t.share(post);
+    await t.drain();
+    expect(t.writer.calls[0].page).toContain("貼文內容：開頭之後的完整內容：這個 Skill 可以自動整理收件匣。");
+  });
+
+  it("Exa 讀不到、暫停中或沒有設定：照原本的內容分類與整理，不轉人工", async () => {
+    for (const exa of [async () => ({ ok: false, status: 404 }) as Exa, null]) {
+      const t = await setup();
+      await t.run((i) => { i.fetchMeta = youtube; i.exa = exa; });
+      await t.share("https://youtu.be/p5bC9gIP3hQ");
+      await t.drain();
+      expect(t.cards.cards.size).toBe(1);
+      expect(t.writer.calls[0].page).not.toContain("影片字幕");
+    }
+    const t = await setup();
+    const asked: string[] = [];
+    await t.run((i) => { i.fetchMeta = youtube; i.exa = async (url) => { asked.push(url); return { ok: false, status: 402 }; }; });
+    await t.share("https://youtu.be/p5bC9gIP3hQ");
+    await t.drain();
+    t.advance(60);
+    await t.share("https://youtu.be/agL7gb_aFEQ");
+    await t.drain();
+    expect(asked).toEqual(["https://www.youtube.com/watch?v=p5bC9gIP3hQ"]);
+    expect(t.cards.cards.size).toBe(2);
+  });
+
+  it("一般網頁讀得到時不問 Exa", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    await t.run((i) => { i.exa = async (url) => { asked.push(url); return exaText(url, "x"); }; });
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(asked).toEqual([]);
   });
 });
 
@@ -1446,5 +1587,127 @@ describe("各 API key 失效時降級並通知（#140）", () => {
     t.advance(6 * 3600 + 60);
     await t.drain();
     expect(t.cards.cards.size).toBe(1);
+  });
+});
+
+describe("X 長文與文章只讀到開頭（2026-12-06 使用者決定）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  const X_URL = "https://x.com/poteto/status/2116576229319233596";
+  const xMeta = (incomplete: string | null = "X 長文只讀到開頭") => async () => ({ kind: "x_post", title: "", description: "長文的開頭",
+    author: "P @p", ...(incomplete ? { incomplete } : {}), skipped: null, finalUrl: X_URL }) as unknown as Meta;
+  const NOTE = "但 X 長文／文章只讀到開頭：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片。";
+  const texts = (t: Awaited<ReturnType<typeof setup>>) => [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+  const xSetup = async (options: { organize?: boolean } = {}, incomplete: string | null = "X 長文只讀到開頭") => {
+    const t = await setup(options);
+    await t.run((i) => { i.fetchMeta = xMeta(incomplete); });
+    return t;
+  };
+
+  it("照常建立卡片（用讀得到的部分），收件匣頁面不刪、標「待人工補充」；回覆提醒貼上原文並附復原按鈕", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls[0].page).toContain("原文不完整：X 長文只讀到開頭");
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "incomplete" });
+    expect(t.telegram.edits.at(-1)).toMatchObject({ text: `已存入 Notion 收件匣。\n已整理成卡片〈好用的 MCP server〉，${NOTE}`,
+      buttons: [{ text: "復原" }] });
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+  });
+
+  it("補人工補充之前再分享：分享紀錄併進同一張卡片，收件匣頁面仍保留、仍提醒", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.cards.cards.size).toBe(1);
+    const [card] = [...t.cards.cards.values()];
+    expect(card.shares).toHaveLength(1);
+    expect(card.supplements).toBeUndefined();
+    expect(t.notion.pages.size).toBe(1);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect(texts(t)).toContain(`已存入 Notion 收件匣。\n已併入原本的卡片〈好用的 MCP server〉（同一個來源再分享），${NOTE}`);
+  });
+
+  it("補了人工補充之後再整理：用同一個來源 Key 併進既有卡片（原文加在卡片裡），再刪收件匣頁面", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    t.notion.pages.get("page-1")!.supplement = "這是長文的原文全文";
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.cards.cards.size).toBe(1);
+    const [card] = [...t.cards.cards.values()];
+    expect(card.supplements).toEqual(["這是長文的原文全文"]);
+    expect(card.shares).toHaveLength(1);
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect((await organizeState(t))[0]).toMatchObject({ state: "done" });
+    const rows = await t.sql("SELECT action, inbox_page_id, added_blocks FROM organized ORDER BY id");
+    expect(rows.map((r) => r.action)).toEqual(["new", "merge", "merge"]);
+    expect(rows[2].added_blocks).toBe(JSON.stringify(["supplement-1-heading", "supplement-1-text"]));
+    // 之後再分享：收件匣開新頁，照一般規則併入並刪頁面，不再提醒。
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
+    expect([...t.cards.cards.values()][0].supplements).toHaveLength(1);
+    expect(texts(t).at(-1)).not.toContain("只讀到開頭");
+  });
+
+  it("併入原文後按「復原」：拿掉加上的原文，收件匣頁面還原並標「不自動整理」", async () => {
+    const t = await xSetup();
+    await t.share(X_URL);
+    await t.drain();
+    t.notion.pages.get("page-1")!.supplement = "原文";
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    const [last] = await t.sql("SELECT id FROM organized ORDER BY id DESC LIMIT 1");
+    expect(await t.run((i) => i.organize.undo(Number(last.id)))).toContain("已復原");
+    expect(t.cards.deleted).toEqual(["supplement-1-heading", "supplement-1-text"]);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "不自動整理" });
+  });
+
+  it("標「待人工補充」失敗：重試時只補標，不刪收件匣頁面、不重建卡片", async () => {
+    const t = await xSetup();
+    t.notion.needsInfoFails = 1;
+    await t.share(X_URL);
+    for (let i = 0; i < 3; i++) { await t.drain(); t.advance(3600); }
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "incomplete" });
+  });
+
+  it("讀到全文的 X 貼文照一般流程：整理後刪收件匣頁面，不提醒", async () => {
+    const t = await xSetup({}, null);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect(texts(t).join("\n")).not.toContain("只讀到開頭");
+  });
+
+  it("自動整理關閉：不建卡片，收件匣標「待人工補充」，回覆提醒貼上原文", async () => {
+    const t = await xSetup({ organize: false });
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\nX 長文／文章只讀到開頭：已在收件匣標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片。");
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+  });
+
+  it("自動整理關閉、X 貼文讀到全文：回覆照舊，不提醒、不改 Status", async () => {
+    const t = await xSetup({ organize: false }, null);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.telegram.sent.map((s) => s.text)).toEqual(["已存入 Notion 收件匣。"]);
+    expect(t.telegram.edits).toEqual([]);
+    expect(t.notion.pages.get("page-1")!.status).toBe("待整理");
   });
 });

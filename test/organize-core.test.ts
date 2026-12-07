@@ -8,7 +8,7 @@ import { blocksToMarkdown } from "../src/core/notion-markdown.ts";
 import type { MarkdownBlock } from "../src/core/notion-markdown.ts";
 import { cardFromProperties } from "../src/core/vault-card.ts";
 import type { CardPageProperties } from "../src/core/vault-card.ts";
-import { ORGANIZE_SCHEMA, buildOrganizePrompt, draftToCard, parseDraft, relatedIds } from "../src/core/organize.ts";
+import { ORGANIZE_SCHEMA, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, similarText } from "../src/core/organize.ts";
 import type { CardSummary, OrganizeInput } from "../src/core/organize.ts";
 
 const input = (over: Partial<OrganizeInput> = {}): OrganizeInput => ({
@@ -46,18 +46,14 @@ describe("卡片的分類信心（#107）", () => {
 });
 
 describe("整理提示", () => {
-  it("系統提示含卡片寫法全文；既有卡片清單固定排序（快取前綴不因順序改變）", () => {
-    const p = buildOrganizePrompt({ cards, input: input() });
+  it("系統提示含卡片寫法全文，也提醒標籤和相似卡片保持一致（#29）", () => {
+    const p = buildOrganizePrompt({ similar: cards, input: input() });
     expect(p.system).toContain(cardRulesText());
-    const reversed = buildOrganizePrompt({ cards: [...cards].reverse(), input: input() });
-    expect(reversed.shared).toBe(p.shared);
-    expect(p.shared!.indexOf("甲卡片")).toBeLessThan(p.shared!.indexOf("乙卡片"));
-    expect(p.shared).toContain("既有卡片（共 2 張");
+    expect(p.system).toContain("相似卡片的標籤");
   });
 
-  it("這筆內容放最後一段：分類結果標成上一步的整理，內容標成資料", () => {
-    const p = buildOrganizePrompt({ cards: [], input: input({ transcripts: [{ label: "逐字稿", text: "大家好" }] }) });
-    expect(p.shared).toContain("（還沒有卡片）");
+  it("這筆內容放在提示裡：分類結果標成上一步的整理，內容標成資料", () => {
+    const p = buildOrganizePrompt({ similar: [], input: input({ transcripts: [{ label: "逐字稿", text: "大家好" }] }) });
     expect(p.page).toContain("貼文全文：介紹 verify.py 的用法。");
     expect(p.page).toContain("大家好");
     expect(p.page).toContain("這個工具不錯");
@@ -201,10 +197,10 @@ describe("第 2 段：其他標籤與多次分享", () => {
     expect(shareLine({ sharedAt: "2026-12-02", note: "看 AGENTS.md" })).toBe("補充：看 `AGENTS.md`（2026-12-02 分享）");
   });
 
-  it("沒有傳既有卡片時，提示不放卡片清單（第 4 段才用）", () => {
+  it("沒有傳相似卡片時，提示不放卡片清單（「可能同主題」欄位還沒建立、或向量找不到時）", () => {
     const p = buildOrganizePrompt({ input: input() });
-    expect(p.shared).toBeNull();
     expect(p.page).not.toContain("既有卡片");
+    expect(p.refs).toEqual({});
   });
 });
 
@@ -222,15 +218,29 @@ describe("第 3 段：卡片圖片", () => {
   });
 });
 
-describe("第 4 段：可能同主題", () => {
-  it("快照的卡片用 C 編號放在快取段，之後新增的用 R 編號放在這筆收件後面；編號對回卡片 ID", () => {
-    const p = buildOrganizePrompt({ cards, recent: [{ id: "z", title: "剛建的卡片", category: "生活與其他", tags: ["小工具"], keys: [] }], input: input() });
-    expect(p.shared).toContain("- C1 甲卡片｜健康");
-    expect(p.shared).toContain("- C2 乙卡片｜Skill");
-    expect(p.shared).not.toContain("剛建的卡片");
-    expect(p.page).toContain("- R1 剛建的卡片｜小工具");
-    expect(p.refs).toEqual({ C1: "a", C2: "b", R1: "z" });
+describe("第 4 段：可能同主題（#26 改用向量找相似卡片）", () => {
+  it("向量找到的相似卡片依順序用 C 編號，剛建立、還沒算向量的用 R 編號；附分類與標籤（#29），編號對回卡片 ID", () => {
+    const p = buildOrganizePrompt({ similar: cards,
+      recent: [{ id: "z", title: "剛建的卡片", category: "生活與其他", tags: ["小工具"], keys: [] }], input: input() });
+    expect(p.page).toContain("- C1 乙卡片｜AI開發／Skills與外掛｜Skill");
+    expect(p.page).toContain("- C2 甲卡片｜生活與其他｜健康");
+    expect(p.page).toContain("- R1 剛建的卡片｜生活與其他｜小工具");
+    expect(p.refs).toEqual({ C1: "b", C2: "a", R1: "z" });
     expect(p.system).toContain("related：");
+  });
+
+  it("向量沒找到相似卡片時說明沒有，related 應給空陣列", () => {
+    const p = buildOrganizePrompt({ similar: [], input: input() });
+    expect(p.page).toContain("（沒有找到相似的卡片）");
+    expect(p.refs).toEqual({});
+  });
+
+  it("找相似卡片用的文字：分類模型的摘要、標籤與讀到的內容", () => {
+    const text = similarText(input());
+    expect(text).toContain("介紹一個工具。");
+    expect(text).toContain("Claude");
+    expect(text).toContain("貼文全文：介紹 verify.py 的用法。");
+    expect(similarText(input({ content: "字".repeat(10_000) })).length).toBeLessThanOrEqual(4000);
   });
 
   it("模型回答的編號：只收清單裡有的、去重、最多 3 個", () => {

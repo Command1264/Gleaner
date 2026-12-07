@@ -10,6 +10,7 @@ import type { NotionBlock } from "./core/notion-text.ts";
 import type { RichTextPart } from "./core/notion-markdown.ts";
 import type { ClassifyResult } from "./core/classify.ts";
 import { localTitle } from "./core/titles.ts";
+import { CLASSIFY_FIELDS, NOTION_VERSION, STATUS_NEEDS_INFO, STATUS_NEW, STATUS_OPT_OUT } from "./core/notion-schema.ts";
 import { log } from "./log.ts";
 import { DEFAULT_TIME_ZONE } from "./core/time.ts";
 
@@ -54,12 +55,9 @@ export type CreateEvent = EventBlockInput & {
   album?: unknown;
 };
 
-export const NOTION_VERSION = "2026-03-11";
-// Status 的三個選項（#114，2026-12-03 使用者決定）：待整理＝Agent 或自動整理會處理；待人工補充＝需要使用者補充；
-// 不自動整理＝使用者按了「復原」或自己標的，自動整理與 Claude Code 備援都跳過（ADR 0005）。
-export const STATUS_NEW = "待整理";
-export const STATUS_NEEDS_INFO = "待人工補充";
-export const STATUS_OPT_OUT = "不自動整理";
+export { NOTION_VERSION };
+// Status 的三個選項定義在 core/notion-schema.ts（自動建立收件匣也用，#53）。
+export { STATUS_NEEDS_INFO, STATUS_NEW, STATUS_OPT_OUT };
 export const REMOVED_NOTE = "這個網址之前的收件頁已被刪除，內容可能已整理進卡片；請到卡片資料庫查看。";
 // 讀不到舊頁（404）時 API 分不出「已永久刪除」與「移到 Integration 沒有權限的地方」，提示兩種都寫。
 export const MISSING_NOTE = "這個網址之前的收件頁已讀不到：可能已永久刪除，或移到 Gleaner 沒有權限的地方；" +
@@ -79,10 +77,8 @@ const FINAL_URL = "實際網址";
 const SUPPLEMENT = "人工補充（工具／Skill）";
 // Notion url 屬性的長度上限（API 文件 property value limits）；超過時不寫，避免整筆寫入被拒。
 const MAX_URL_LENGTH = 2000;
-export const CLASSIFY_FIELDS = Object.freeze({
-  [CATEGORY]: "select", [ADOPTION]: "select", [SUMMARY]: "rich_text", [TAGS]: "multi_select",
-  [CONFIDENCE]: "number", [SCOPE]: "rich_text", [MODEL]: "rich_text", [CLASSIFIED_AT]: "date", [FINAL_URL]: "url",
-});
+// 分類欄位的名稱與型別定義在 core/notion-schema.ts（設定精靈 #51 共用）。
+export { CLASSIFY_FIELDS };
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -149,8 +145,10 @@ export class Notion {
 
   /** 寫入分類結果。新標籤由 Notion 自動加進選項。 */
   /** finalUrl：分享網址跳轉後的實際網址；沒有跳轉時為 null，欄位清空。 */
+  /** status：同一次寫入一起改 Status（X 長文或文章只讀到開頭、自動整理關閉時標「待人工補充」）；沒給時不動。 */
   async writeClassification(page: string,
-    { result, scope, model, at, finalUrl = null }: { result: ClassifyResult; scope: string; model: string; at: string; finalUrl?: string | null }): Promise<void> {
+    { result, scope, model, at, finalUrl = null, status = null }: { result: ClassifyResult; scope: string; model: string; at: string;
+      finalUrl?: string | null; status?: string | null }): Promise<void> {
     await this.call(`pages/${page}`, "PATCH", { properties: {
       [CATEGORY]: { select: { name: result.category } },
       [ADOPTION]: { select: { name: result.adoption } },
@@ -161,6 +159,7 @@ export class Notion {
       [MODEL]: { rich_text: rich(model) },
       [CLASSIFIED_AT]: { date: { start: at } },
       [FINAL_URL]: { url: finalUrl && finalUrl.length <= MAX_URL_LENGTH ? finalUrl : null },
+      ...(status ? { Status: { select: { name: status } } } : {}),
     } });
   }
 

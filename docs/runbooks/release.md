@@ -12,26 +12,49 @@ Version numbers follow [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.
 
 ## Upgrade (users)
 
+When a new release is out, the bot tells you once, silently, in Telegram (the Worker checks GitHub once a day; set
+`updateCheck: false` in the config file to turn this off). 
+### If you deployed with the Deploy to Cloudflare button
+
+You do not need any tools; everything happens on the GitHub website:
+
+1. Read every version after your current one in the [CHANGELOG](../../CHANGELOG.md) (Chinese) or on
+   [Releases](https://github.com/Command1264/Gleaner/releases).
+2. Open the copy of Gleaner that the button created in your GitHub account. Select the **Actions** tab, select
+   「更新 Gleaner」 (Update Gleaner) on the left, select **Run workflow** on the right, then the green **Run workflow**.
+3. After about a minute the run shows a green check mark. Open it: the summary says 「已更新到 Gleaner X.Y.Z」
+   (updated to X.Y.Z) or 「已經是最新的」 (already up to date). Cloudflare deploys again when it receives the push,
+   and within 15 minutes the bot tells you in Telegram what is new.
+
+The update replaces the files in your copy with the latest release. It keeps only the Worker name and the settings in
+`wrangler.jsonc` (`GLEANER_*`). Other files that you changed are replaced (the old content stays in the git history),
+and the `.github` folder is not updated. Secrets (API keys) that you set in the Cloudflare dashboard do not change.
+Copies of 1.0.0 do not have 「更新 Gleaner」: copies that the button creates from the next release on have it.
+
+### If you deploy with npm run deploy
+
 1. Read every version after your current one in the [CHANGELOG](../../CHANGELOG.md) (Chinese) or on
    [Releases](https://github.com/Command1264/Gleaner/releases). If the MAJOR version changed, change your settings
    as that version describes first.
 2. Get the new version and deploy again:
 
-   ```powershell
+   ```sh
    git fetch --tags
    git checkout v1.1.0
    npm ci
-   pwsh -NoProfile -File scripts/deploy.ps1
+   npm run deploy
    ```
 
    Replace `v1.1.0` with the version you upgrade to. The config file and the credentials file are not in git,
-   so upgrading does not change them.
+   so upgrading does not change them. Before 1.1.0 the deploy command was `pwsh -NoProfile -File scripts/deploy.ps1`;
+   it still works in 1.1.0 (it passes its parameters to `npm run deploy`) and will be removed in the next version.
 3. After the deploy, the bot silently sends one Telegram message with the new features and fixes of every version
    since the last notice. A long message is cut short and ends with a link to Releases.
 
 The Worker's database schema upgrades itself the first time the new version runs, and migrations only add things.
 So you can upgrade across several versions at once. If the new version has problems, find the earlier version ID with
-`deploy.ps1 -Versions` and go back with `-Rollback` (see [Rollback](rollback.md)).
+`npm run deploy -- --versions` and go back with `--rollback` (see [Rollback](rollback.md)). If you deployed with the button,
+go back to an earlier version on the **Deployments** page of the Worker in the Cloudflare dashboard.
 
 ## Release (maintainers)
 
@@ -40,8 +63,13 @@ in the CHANGELOG. To release:
 
 1. Open a PR to `develop`:
    - Rename 「## 未發布」 in the CHANGELOG to 「## X.Y.Z（YYYY-MM-DD）」, and add a new empty 「## 未發布」 section above it
-     (with 「### 新功能」 and 「### 修正」).
+     (with 「### 重點」, 「### 新功能」 and 「### 修正」). Trim 「重點」 (highlights) of the new version to at most 5 lines,
+     most important first: the deploy notice lists only the highlights and links to GitHub for the rest (#80).
    - Set the version in `package.json` and `package-lock.json` to X.Y.Z (`npm version X.Y.Z --no-git-tag-version`).
+   - If the deploy settings changed since the last release (`wrangler.jsonc`, `.env.example`, `cloudflare` in
+     `package.json`), first run the Deploy to Cloudflare button with
+     `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/develop` on a test account:
+     the deploy succeeds, the Worker home page sets the webhook, and `/status` answers. Use a different bot for the test.
 2. After it is merged, open a PR that merges `develop` into `main`.
 3. Tag the merge commit on `main` and create a GitHub Release with that CHANGELOG section as the notes:
 
@@ -52,6 +80,9 @@ in the CHANGELOG. To release:
    ```
 
 4. Deploy to your own environment and check that the bot's notice title says 「已更新到 X.Y.Z」 (updated to X.Y.Z).
+5. If you have the button test copy from step 1, run 「更新 Gleaner」 in its **Actions** tab: the push succeeds,
+   Workers Builds deploys again, and the Worker name and settings do not change. This is required for the first
+   release that contains 「更新 Gleaner」 (#54).
 
 Updating `main`, tagging and creating a Release are L4 actions: an AI agent must get the owner's approval
 for each step (global rules, "autonomy levels and authorization").

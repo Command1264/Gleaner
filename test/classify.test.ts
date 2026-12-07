@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { NotionBlock } from "../src/core/notion-text.ts";
 import { parseUpdate } from "../src/core/message.ts";
 import {
-  CATEGORIES, UNKNOWN_CATEGORY, buildPrompt, noteText, parseResult, readingScope,
+  CATEGORIES, UNKNOWN_CATEGORY, buildPrompt, noteText, parseResult, readingScope, splitTags,
   linkReadingBlock, linkReadingMarker,
 } from "../src/core/classify.ts";
 import { statusText } from "../src/core/status-text.ts";
@@ -18,6 +18,7 @@ import { ALERT_INTERVAL_SECONDS, CLASSIFY_MAX_ATTEMPTS, MONTHLY_BUDGET_USD, budg
 import { ModelRouter, WorkersAiModel, classifierFromEnv, modelsFromSpec } from "../src/llm.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
+import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE } from "../src/platforms/x.ts";
 import { CLASSIFY_FIELDS, Notion } from "../src/notion.ts";
 
 const OWNER = 42;
@@ -83,6 +84,17 @@ describe("分類純函式", () => {
       .toBe("網址＋oEmbed 貼文內容與作者");
   });
 
+  it("向 Exa 補讀的 YouTube 字幕與 Threads 全文寫進閱讀範圍，並交給模型（2026-12-07）", () => {
+    expect(readingScope({ note: "", meta: { kind: "youtube", title: "T", description: "說明", transcript: "字幕" } }))
+      .toBe("網址＋YouTube 標題、說明與字幕");
+    expect(readingScope({ note: "", meta: { kind: "oembed", title: "T", transcript: "字幕" } })).toBe("網址＋oEmbed 標題與作者＋YouTube 字幕");
+    expect(readingScope({ note: "", meta: { kind: "threads", description: "全文", fullText: true } })).toBe("網址＋Threads 貼文全文與作者");
+    const block = linkReadingBlock({ kind: "youtube", title: "T", transcript: "大家好" }, "k");
+    expect(JSON.stringify(block)).toContain("影片字幕（節錄，經 Exa 取得）：大家好");
+    expect(buildPrompt({ url: "https://youtu.be/p5bC9gIP3hQ", notes: "", meta: { kind: "youtube", title: "T", transcript: "大家好" }, tags: [] })
+      .user).toContain("影片字幕（節錄，經 Exa 取得）：大家好");
+  });
+
   it("摘要要求 2～4 句、300 字以內", () => {
     expect(buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: [] }).system).toContain("2～4 句、300 字以內");
   });
@@ -100,10 +112,32 @@ describe("分類純函式", () => {
   it("提示詞列出全部分類與既有標籤，沒有資料就不放那一行", () => {
     const { system, user } = buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: ["MCP", "測試"] });
     for (const [name] of CATEGORIES) expect(system).toContain(name);
+    // 2026-12-04：ArtCraft（取代 Adobe 的創作套件）被分到生活與其他；創作軟體屬內容創作。
+    expect(system).toContain("- 內容創作：寫作、影音製作、修圖剪輯與設計等創作軟體");
     expect(user).toBe("網址：https://a.com\n既有標籤：MCP、測試");
     // Claude 用的分段：既有標籤在前（可快取），這筆素材的內容在後。
     expect(buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: ["MCP", "測試"] }).userParts)
       .toEqual({ shared: "既有標籤：MCP、測試", page: "網址：https://a.com" });
+  });
+
+  // 既有標籤快照（2026-12-06 使用者同意）：快取還有效時沿用上次的清單，之後新增的標籤接在快取之後，
+  // 模型看到的標籤與順序和 Notion 一樣，只是分成兩行。
+  it("既有標籤分成快照與之後新增：順序照 Notion，完整文字不變", () => {
+    const p = buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: ["MCP", "測試", "新標籤"], cachedTags: ["MCP", "測試"] });
+    expect(p.userParts).toEqual({ shared: "既有標籤：MCP、測試", added: "既有標籤（續）：新標籤", page: "網址：https://a.com" });
+    expect(p.user).toBe("網址：https://a.com\n既有標籤：MCP、測試、新標籤");
+    // 快照和現在一樣時沒有續行；籠統的標籤兩邊都不給模型看。
+    expect(buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: ["MCP", "AI"], cachedTags: ["MCP", "AI"] }).userParts)
+      .toEqual({ shared: "既有標籤：MCP", page: "網址：https://a.com" });
+  });
+
+  it("splitTags：快照都還在才沿用，否則換成現在的清單", () => {
+    expect(splitTags(["A", "B", "C"], ["A", "B"])).toEqual({ cached: ["A", "B"], added: ["C"] });
+    // Notion 上調整了順序：沿用快照的順序，新增的照 Notion 的順序接在後面。
+    expect(splitTags(["C", "B", "A", "D"], ["A", "B"])).toEqual({ cached: ["A", "B"], added: ["C", "D"] });
+    // 快照裡的標籤被刪掉或改名：不沿用（模型不能看到已經不存在的標籤）。
+    expect(splitTags(["A", "C"], ["A", "B"])).toEqual({ cached: ["A", "C"], added: [] });
+    expect(splitTags(["A", "B"], null)).toEqual({ cached: ["A", "B"], added: [] });
   });
 
   it("輸出驗證：分類或建議不在清單就丟錯；可以處理包在文字裡的 JSON", () => {
@@ -179,6 +213,16 @@ describe("網頁標題與簡介", () => {
     expect(urls[0]).toMatch(/^https:\/\/www\.youtube\.com\/oembed\?/u);
     expect(urls[1]).toBe(`https://cdn.syndication.twimg.com/tweet-result?id=1&token=${xSyndicationToken("1")}`);
     expect(urls[2]).toMatch(/^https:\/\/publish\.twitter\.com\/oembed\?/u);
+  });
+
+  it("讀一般網頁送瀏覽器常見的 Accept，不混 application/json（techapple.com 對 text/html,application/json 回 502，2026-12-06 實測）", async () => {
+    const accepts: string[] = [];
+    const fetcher: typeof fetch = async (_input, init) => {
+      accepts.push(new Headers(init?.headers).get("accept") ?? "");
+      return new Response("<meta property='og:title' content='T'>", { headers: { "content-type": "text/html" } });
+    };
+    expect((await fetchMeta("https://techapple.com/archives/67333", { fetcher })).title).toBe("T");
+    expect(accepts).toEqual(["text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"]);
   });
 
   it("失敗都不丟錯：非 200、不是 HTML、逾時、沒有標題", async () => {
@@ -271,6 +315,39 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
     expect(parseXPost({ text: "", user: {} })).toBeNull();
     expect(parseXPost({ text: "x", mediaDetails: [{ type: "video", video_info: { variants: [
       { content_type: "video/mp4", url: "https://evil.example/x.mp4" }] } }] })?.video).toBeNull();
+  });
+
+  it("長貼文：note_tweet 只有 id、沒有全文時，完整保留 text 給的那段（套用 display_text_range、展開 t.co），標成只讀到開頭", () => {
+    // 2026-12-06 實測：長貼文的 note_tweet 只有 { id }，text 只有前約 275 字。
+    const head = "很長的開頭 https://t.co/abc";
+    expect(parseXPost({ text: `${head} https://t.co/media`, display_text_range: [0, [...head].length],
+      note_tweet: { id: "Tm90ZVR3ZWV0OjE=" },
+      entities: { urls: [{ url: "https://t.co/abc", expanded_url: "https://example.com/a" }] }, user: { name: "P", screen_name: "p" } }))
+      .toEqual({ text: "很長的開頭 https://example.com/a", author: "P @p", video: null, quoted: "", incomplete: X_LONG_INCOMPLETE });
+    // 有全文時照舊用全文，不算不完整。
+    expect(parseXPost({ text: "短", note_tweet: { id: "1", text: "長文全文" }, display_text_range: [0, 1] })).not.toHaveProperty("incomplete");
+  });
+
+  it("X 文章：article 的標題與 preview_text 寫進內容，只有 t.co 的 text 不留，標成只讀到標題與開頭", () => {
+    // 2026-12-06 實測：文章的 text 只有一個 t.co 短網址，article 有 title、preview_text，沒有正文。
+    expect(parseXPost({ text: "https://t.co/art", display_text_range: [0, 16],
+      entities: { urls: [{ url: "https://t.co/art", expanded_url: "http://x.com/i/article/2114696368883429580" }] },
+      article: { title: "文章標題", preview_text: "文章開頭約三十八個字", id: "1", rest_id: "2114696368883429580" },
+      user: { name: "R", screen_name: "r" } }))
+      .toEqual({ text: "文章開頭約三十八個字", title: "文章標題", author: "R @r", video: null, quoted: "", incomplete: X_ARTICLE_INCOMPLETE });
+    // 只有標題也算讀到（不退回 oEmbed）。
+    expect(parseXPost({ text: "", article: { title: "只有標題" } })).toMatchObject({ title: "只有標題", text: "" });
+  });
+
+  it("fetchMeta：X 文章寫成標題與開頭，閱讀範圍與提示詞註明原文不完整", async () => {
+    const fetcher: typeof fetch = async () => new Response(JSON.stringify({ text: "https://t.co/art",
+      article: { title: "文章標題", preview_text: "文章開頭" }, user: { name: "R", screen_name: "r" } }));
+    const meta = await fetchMeta("https://x.com/r/status/2114696368883429580", { fetcher });
+    expect(meta).toMatchObject({ kind: "x_post", title: "文章標題", description: "文章開頭", incomplete: X_ARTICLE_INCOMPLETE });
+    expect(readingScope({ note: "", meta })).toBe(`網址＋X 貼文與作者（${X_ARTICLE_INCOMPLETE}）`);
+    const user = buildPrompt({ url: "https://x.com/r/status/1", notes: "", meta, tags: [] }).user;
+    expect(user).toContain("標題：文章標題");
+    expect(user).toContain(`原文不完整：${X_ARTICLE_INCOMPLETE}`);
   });
 
   it("fetchMeta：讀到貼文時寫成 X 貼文全文，提示詞標成貼文內容", async () => {
@@ -465,6 +542,16 @@ describe("Claude 與模型順序", () => {
     expect(out.costUsd).toBeCloseTo((500 * 2 + 2000 * 4 + 1000 * 0.1 + 600 * 10) / 1e6, 10);
     // 省下的金額（用量歷史）：命中省「輸入 − 命中」，1 小時快取寫入多付 1 倍輸入。
     expect(out.cache).toEqual({ read: 1000, write: 2000, savedUsd: expect.closeTo((1000 * (2 - 0.1) - 2000 * 2) / 1e6, 10) });
+  });
+
+  it("Claude：快照之後新增的標籤放在快取點之後、這筆素材之前，不標快取", async () => {
+    const api = fakeAnthropic([{}]);
+    const [claude] = modelsFromSpec("anthropic:claude-sonnet-5-5", KEY_ENV, { fetch: api.fetch });
+    await claude.classify({ system: "s", user: "網頁\n既有標籤：MCP、新",
+      userParts: { shared: "既有標籤：MCP", added: "既有標籤（續）：新", page: "網頁" } });
+    expect(api.calls[0].body).toMatchObject({ messages: [{ role: "user", content: [
+      { type: "text", text: "既有標籤：MCP", cache_control: { type: "ephemeral", ttl: "1h" } },
+      { type: "text", text: "既有標籤（續）：新" }, { type: "text", text: "網頁" }] }] });
   });
 
   it("Workers AI 收到完整的 user 文字（不分段、沒有快取）", async () => {
@@ -696,6 +783,51 @@ describe("DO 分類佇列", () => {
     expect(t.notion.blocks).toHaveLength(1);
     expect(t.notion.blocks[0].page).toBe("page-1");
     expect(toggleOf(t.notion.blocks[0].blocks[0]).rich_text[0].text.content).toMatch(/^inbox-reading:link:/u);
+  });
+
+  it("既有標籤快照：快取還有效時沿用上次的清單，冷掉後才換成最新清單", async () => {
+    const t = await setup();
+    let tags = ["MCP", "測試"];
+    t.notion.classificationSchema = async () => ({ tags, missing: [] });
+    // Claude 有回應（有快取用量）才算用到快取；只有 Workers AI 回答時沒有快取用量，不刷新快照的時間。
+    let cache: { read: number; write: number } | undefined = { read: 0, write: 100 };
+    const classify = t.model.classify.bind(t.model);
+    t.model.classify = async (prompt) => ({ ...(await classify(prompt)), ...(cache ? { cache } : {}) });
+    const parts = () => t.model.calls.at(-1)!.userParts;
+
+    await t.share("https://example.com/1");
+    await t.drain();
+    expect(parts()).toEqual(expect.objectContaining({ shared: "既有標籤：MCP、測試" }));
+    expect(parts()).not.toHaveProperty("added");
+
+    // 分類新增了一個標籤；50 分鐘後（1 小時快取還有效）：快照照舊，新標籤接在後面。
+    tags = ["MCP", "測試", "新標籤"];
+    t.advance(50 * 60);
+    await t.share("https://example.com/2");
+    await t.drain();
+    expect(parts()).toEqual(expect.objectContaining({ shared: "既有標籤：MCP、測試", added: "既有標籤（續）：新標籤" }));
+
+    // 30 分鐘後只有 Workers AI 回答：仍在上次 Claude 呼叫的 55 分鐘內，照樣沿用；但不刷新時間。
+    cache = undefined;
+    t.advance(30 * 60);
+    await t.share("https://example.com/3");
+    await t.drain();
+    expect(parts()).toEqual(expect.objectContaining({ shared: "既有標籤：MCP、測試" }));
+
+    // 再 30 分鐘（距上次 Claude 呼叫 60 分鐘，快取已過期）：換成最新清單。
+    cache = { read: 100, write: 0 };
+    t.advance(30 * 60);
+    await t.share("https://example.com/4");
+    await t.drain();
+    expect(parts()).toEqual(expect.objectContaining({ shared: "既有標籤：MCP、測試、新標籤" }));
+    expect(parts()).not.toHaveProperty("added");
+
+    // 快照裡的標籤在 Notion 上被刪掉：不沿用快照。
+    tags = ["MCP", "新標籤"];
+    await t.share("https://example.com/5");
+    await t.drain();
+    expect(parts()).toEqual(expect.objectContaining({ shared: "既有標籤：MCP、新標籤" }));
+    expect(parts()).not.toHaveProperty("added");
   });
 
   it("回覆送出途中同一批併入沒有網址的訊息：回覆不收尾，之後再編輯（#46）", async () => {

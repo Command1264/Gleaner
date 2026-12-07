@@ -1,6 +1,6 @@
 // 自動分類（階段 (b)，架構第 3 節「自動分類」；issue #53 從 InboxDO 拆出）。
 // 抓網頁標題與簡介、讀附件 → 模型分類 → 寫回 Notion；失敗時退避重試，用完 CLASSIFY_MAX_ATTEMPTS 次轉 blocked。
-import { UNKNOWN_CATEGORY, buildPrompt, metaLines, noteText, parseResult, readingScope } from "../core/classify.ts";
+import { UNKNOWN_CATEGORY, buildPrompt, metaLines, noteText, parseResult, readingScope, splitTags } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
 import { type FetchProblem, SITE_RETRY_DELAYS, SITE_WAIT_REASON, domainHost, problemText } from "../core/fetch-problem.ts";
 import { resetAt } from "../core/usage.ts";
@@ -10,11 +10,17 @@ import { ApiError } from "../http.ts";
 import { chargedCaches } from "../llm.ts";
 import { log } from "../log.ts";
 import { mayHaveLinkVideo } from "../metadata.ts";
+import { exaExtraTarget, withExaText } from "../platforms/exa.ts";
+import { STATUS_NEEDS_INFO } from "../notion.ts";
 import type { Classifier, ClassifyResult, FailureOutcome, InboxHost, LinkMeta, ReadingItem } from "./host.ts";
 import { transcriptsOf } from "./organize.ts";
 import { type AtRow, retryDelay } from "./store.ts";
 
 export const CLASSIFY_MAX_ATTEMPTS = 5;
+/** 既有標籤快照（meta 表）：上次 Claude 分類呼叫的時間與當時標成快取的標籤清單。 */
+const TAG_SNAPSHOT_KEY = "classify_tag_snapshot";
+/** 快照沿用多久：1 小時快取從請求開始算，留 5 分鐘餘裕（呼叫前就記時間、時鐘誤差）。 */
+const TAG_SNAPSHOT_SECONDS = 55 * 60;
 // 媒體分享沒有網址時，提示詞裡的網址欄位。
 export const NO_URL = "（Telegram 附件，沒有網址）";
 // 媒體分享沒有說明文字時，不呼叫模型直接寫入的「閱讀範圍」（依附件種類）與「分類模型」。
@@ -176,8 +182,10 @@ export class Classify {
             if (meta?.problem && where) problem = { ...meta.problem, host: where };
           }
         }
-        // 網站擋掉讀取（明確拒絕或黑名單，#140）：改向 Exa 拿內容。讀到就照常分類；沒設定、暫停中或失敗時照原本轉人工。
-        if (problem?.kind === "refused" && !problem.item && host.exa && !host.services.paused("exa", now)) {
+        // 網站擋掉讀取（明確拒絕或黑名單，#140），或暫時性錯誤（5xx、429、逾時）重試都用完：改向 Exa 拿內容（Exa 有自己的快取）。
+        // 讀到就照常分類；沒設定、暫停中或失敗時照原本轉人工。還有重試次數時先重試，不問 Exa。
+        const exhausted = problem?.kind === "transient" && source.fetch_retries >= SITE_RETRY_DELAYS.length;
+        if ((problem?.kind === "refused" || exhausted) && !problem?.item && host.exa && !host.services.paused("exa", now)) {
           step = "exa";
           const exa = await host.exa(sourceUrl);
           host.meter.add("exa_pages", 1);
@@ -186,6 +194,21 @@ export class Classify {
             problem = null;
             host.services.record("exa", 0);
             log("INFO", "classify_read_via_exa", {});
+          } else {
+            host.services.record("exa", exa.status, { pause: true });
+          }
+        }
+        // 讀得到但不完整的平台向 Exa 補讀（2026-12-07 使用者同意）：YouTube 的字幕、Threads 的全文。
+        // 補讀失敗只是少了這段，照原本讀到的內容分類；key 失效或額度用完時跟上面一樣暫停。
+        const extra = host.exa && !problem && !host.services.paused("exa", now) ? exaExtraTarget(sourceUrl, meta) : null;
+        if (extra && meta && host.exa) {
+          step = "exa_extra";
+          const exa = await host.exa(extra.url);
+          host.meter.add("exa_pages", 1);
+          if (exa.ok) {
+            meta = withExaText(meta, exa.meta, extra.kind);
+            host.services.record("exa", 0);
+            log("INFO", "classify_extra_via_exa", { kind: extra.kind, added: Boolean(meta.transcript || meta.fullText) });
           } else {
             host.services.record("exa", exa.status, { pause: true });
           }
@@ -239,11 +262,16 @@ export class Classify {
         }
         if (unread) scope += `（${unread}）`;
       }
+      // X 長文或文章只讀到開頭、還沒有人工補充（2026-12-06 使用者決定）：自動整理照建卡片、收件匣頁面保留並標「待人工補充」；
+      // 自動整理關閉時不建卡片，分類這一步就標「待人工補充」，回覆提醒貼上原文。
+      const incomplete = meta?.incomplete && !supplement ? meta.incomplete : null;
       step = "notion_write";
-      await this.writeResult(source.notion_page_id, { result, scope, model, now, meta, url: sourceUrl });
+      await this.writeResult(source.notion_page_id, { result, scope, model, now, meta, url: sourceUrl,
+        status: incomplete && !host.cardWriter ? STATUS_NEEDS_INFO : null });
       host.sql.exec("UPDATE sources SET fetch_retries = 0, fetch_problem = ? WHERE key = ?",
         problem ? JSON.stringify(problem) : null, source.key);
       finish("done");
+      host.organize.noteIncomplete(source.key, incomplete !== null);
       // 自動整理（ADR 0005，開關打開才排）：記下分類當下的素材，下一次 alarm 寫成卡片，不必重新抓網頁。
       host.organize.enqueue(source.key, {
         key: source.key,
@@ -255,12 +283,24 @@ export class Classify {
         transcripts: transcriptsOf(items),
         linkStatus: problem?.kind === "gone" ? "失效"
           : !source.media && !(meta?.title || meta?.description || meta?.body) ? "未讀到" : "正常",
+        ...(incomplete ? { incomplete } : {}),
       });
       log("INFO", "classified", { attempt });
     } catch (error) {
       const { state, reason, nextAt, uncounted } = this.classifyFailure(error, { attempt, step, now, event: "classify" });
       finish(state, reason, nextAt);
       if (uncounted) host.sql.exec("UPDATE sources SET classify_attempts = ? WHERE key = ?", attempt - 1, source.key);
+    }
+  }
+
+  /** 既有標籤的快照（splitTags）：上次 Claude 呼叫在 TAG_SNAPSHOT_SECONDS 內才回傳，快取可能已過期時回 null。 */
+  private tagSnapshot(now: number): string[] | null {
+    try {
+      const saved = JSON.parse(this.host.store.metaText(TAG_SNAPSHOT_KEY) || "null") as { at?: unknown; tags?: unknown } | null;
+      if (typeof saved?.at !== "number" || now - saved.at >= TAG_SNAPSHOT_SECONDS) return null;
+      return Array.isArray(saved.tags) && saved.tags.every((t) => typeof t === "string") ? saved.tags : null;
+    } catch {
+      return null; // 讀不懂就當沒有快照：這次換成最新清單，下次照常記錄
     }
   }
 
@@ -271,9 +311,13 @@ export class Classify {
   async runClassifier({ url, notes, meta, schema, items }: ClassifyInput): Promise<{ result: ClassifyResult; model: string }> {
     const { host } = this;
     const classifier = this.classifier();
+    const now = host.clock();
+    const { cached } = splitTags(schema.tags, this.tagSnapshot(now));
     const { raw, costUsd, name, cache, failedCaches } = await classifier.classify(
-      buildPrompt({ url, notes, meta, tags: schema.tags, media: promptLines(items) }),
+      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items) }),
       { allowPaid: host.governor.paidAllowed() });
+    // Claude 有收到請求（有快取用量）才算寫入或刷新了快取；只有 Workers AI 回答時不更新快照的時間。
+    if (cache || failedCaches?.length) host.store.setMeta(TAG_SNAPSHOT_KEY, JSON.stringify({ at: now, tags: cached }));
     host.governor.addSpend(costUsd);
     for (const failed of failedCaches ?? []) host.governor.addCache(failed);
     host.governor.addCache(cache);
@@ -285,12 +329,13 @@ export class Classify {
     return { result: parseResult(raw, schema.tags, { hasContent }), model };
   }
 
-  /** 把分類結果寫回 Notion 頁面；網址轉址到別處時一併寫「實際網址」。 */
-  writeResult(pageId: string, { result, scope, model, now, meta, url }:
-    { result: ClassifyResult; scope: string; model: string; now: number; meta: LinkMeta | null; url: string }): Promise<unknown> {
+  /** 把分類結果寫回 Notion 頁面；網址轉址到別處時一併寫「實際網址」。status：同時改 Status（沒給時不動）。 */
+  writeResult(pageId: string, { result, scope, model, now, meta, url, status = null }:
+    { result: ClassifyResult; scope: string; model: string; now: number; meta: LinkMeta | null; url: string;
+      status?: string | null }): Promise<unknown> {
     return this.host.notion.writeClassification(pageId, { result, scope, model,
       at: new Date(now * 1000).toISOString(),
-      finalUrl: meta?.finalUrl && meta.finalUrl !== url ? meta.finalUrl : null });
+      finalUrl: meta?.finalUrl && meta.finalUrl !== url ? meta.finalUrl : null, ...(status ? { status } : {}) });
   }
 
   /**

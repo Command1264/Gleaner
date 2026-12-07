@@ -28,7 +28,7 @@
   回退期間會停在當時的值。再部署新版時要能容忍這些過時的值。每個 PR 的說明寫一行「回退注意」。
   例：2026-11-30 夜間重構把 R2 暫停通知改由 InboxDO 送（meta `vault_pause`）；回退到 7266e3f4 時若有還沒送出的暫停通知，當月那則通知會遺失。
 - Notion 欄位也一樣：舊版用到的欄位被刪掉後，就不能回退到那些版本。
-  **收件匣的「人工審查」欄位（#114）預計約 2026-12-10 刪除；刪除之後不要回到 `23f854dd` 或更早的版本**：
+  **收件匣的「人工審查」欄位（#114）已在 2026-12-07 從正式與測試收件匣刪除（#4），不要回到 `23f854dd` 或更早的版本**：
   那些版本把「待人工補充」與按「復原」後的「不自動整理」寫進「人工審查」，欄位不存在時 Notion 會拒絕寫入，
   標「待人工補充」與「復原」都會失敗。`51f2dc07` 只讀不寫這一欄，欄位不存在時當成空白，可以回去；`16b77e4a` 起完全不用這一欄。
   刪除欄位時在這裡補上刪除日期（#139）。
@@ -44,6 +44,30 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `5e32fee4-bef0-4a9e-bd80-127f3e4f2466` | 2026-12-07 | 公開 repo PR #74：每天查一次 GitHub 最新 Release，有新的正式版本時 Bot 靜音提醒（`GLEANER_UPDATE_CHECK`，設定檔 `updateCheck`）。PR #67（設定精靈建立 Notion 資料庫）、#73（README 按鈕）不改 Bot 行為 | 回到 `641c3c4a`：沒有 schema 變更；舊版不查新版本，meta 的 `update_check_at`、`update_notified` 留著不影響 |
+| `641c3c4a-4cd0-40b3-bd23-0e806a4895f9` | 2026-12-07 | 公開 repo PR #69：讀取成功後，YouTube 影片向 Exa 補讀字幕、Threads 貼文向 Exa 補讀全文（需要 `EXA_API_KEY`）。PR #65、#66、#68 只有文件、CI 與測試設定 | 回到 `0eda060c`：沒有 schema 變更；YouTube 與 Threads 回到只讀 Data API、og 標籤，`/usage` 的 Exa 一行改回「讀不到的網站」；已寫進收件匣頁面與卡片的字幕和全文不受影響 |
+| `0eda060c-0cef-4b99-ab0d-df9eab765e18` | 2026-12-07 | 公開 repo PR #63：X 長文與文章只讀到開頭時，收件匣頁面保留並標「待人工補充」，Bot 提醒在「人工補充」貼上原文、再傳一次連結就併進卡片；README 說明各平台能拿到多少內容。PR #64 只有文件 | 回到 `1625ead3`：沒有 schema 變更；舊版不認得「只讀到開頭」的跳過原因，這些收件匣頁面會留在「待人工補充」，貼好原文後改用 `/gleaner-organize` 整理 |
+| `1625ead3-36d5-4410-958c-5a1165f3c8e9` | 2026-12-06 | 公開 repo PR #61：Worker 首頁（`GET /`）顯示設定有沒有填；部署按鈕裝的 Worker 打開首頁時自動設定 webhook（正式部署 `GLEANER_AUTO_WEBHOOK=0`）；沒設定 `TELEGRAM_WEBHOOK_SECRET` 時由 Bot token 推導 | 回到 `808297d6`：沒有 schema 變更；舊版 `GET /` 回 404，`TELEGRAM_WEBHOOK_SECRET` 一定要有（正式環境有設定，不受影響） |
+| `808297d6-a1cf-400b-8375-26ae7199be64` | 2026-12-06 | 公開 repo PR #58、#59：部署按鈕用的預設設定（R2 與匯出金鑰改成同步時才加）；新手模式，Anthropic 與 YouTube 的 key 改成選用，`/status` 列出缺少的 key | 回到 `a5dd15de`：沒有 schema 變更；舊版要求 ANTHROPIC_API_KEY、YOUTUBE_API_KEY 一定要有，`/status` 不列出缺少的 key |
+| `a5dd15de-e7b0-4690-a986-81c27bc0d64b` | 2026-12-05 | 公開 repo PR #55：新指令 `/find`，用一句模糊的話以卡片向量找回最像的 8 張卡片 | 回到 `4ae8ee02`：沒有 schema 變更；舊版不認得 `/find`，`/help` 與指令選單也不再列出它 |
+| `4ae8ee02-12f2-496e-99d7-e787c354b645` | 2026-12-05 | 公開 repo PR #49：分類的既有標籤用快照，快取還有效時新增標籤接在快取點之後，不再讓整段快取重新寫入 | 回到 `913347d3`：沒有 schema 變更；InboxDO 新增的 meta `classify_tag_snapshot` 舊版忽略；分類的既有標籤又會在每次新增標籤時整段重新寫入快取 |
+| `913347d3-c8c7-4353-81b9-7dd702236aaa` | 2026-12-05 | 公開 repo PR #47：讀一般網頁改用瀏覽器常見的 Accept（techapple.com 對 `text/html,application/json` 回 502）；暫時性錯誤重試用完改問 Exa；回覆的網域前後留空白 | 回到 `60eb3320`：沒有 schema 變更；techapple.com 之類的網站又會回 502，重試用完直接標「待人工補充」，回覆的網域又會連到前後的中文 |
+| `60eb3320-7ff7-4222-9281-6bb3e029f220` | 2026-12-05 | 公開 repo PR #45：`/audit` 按「下一批」先收起舊訊息按鈕，再發新訊息 | 回到 `49b02b87`：沒有 schema 變更；舊版先發新訊息再收起舊訊息的按鈕 |
+| `49b02b87-458b-4429-986f-9eb605ea5e95` | 2026-12-05 | 公開 repo PR #43：`/audit` 判斷與套用改在背景跑，回覆重試不再等套用完 | 回到 `f0521689`：沒有 schema 變更；舊版 alarm 又會等套用完，套用中修改訊息失敗時要等套用完才重試 |
+| `f0521689-90b0-4067-97c7-59f98bb6bce5` | 2026-12-05 | 公開 repo PR #41：`/audit` 套用中按「下一批」不等套用完；看過與套用後的紀錄失敗會重試；進度改寫成「已檢查 N 張」 | 回到 `3da0f11e`：InboxDO schema v17 只新增 `audit_batches.applied_marked`，舊版忽略；舊版按鈕又會等套用完才回應，記錄失敗不重試 |
+| `3da0f11e-9092-41b8-9bdc-d0080d44a992` | 2026-12-05 | 公開 repo PR #38：`/audit` 批次佇列（背景預先判斷、「全部套用」變成「正在套用…」、「下一批」開新訊息），修正套用過的卡片又出現 | 回到 `2b2e5bf1`：InboxDO schema v16（`audit_runs`、`audit_batches`、`audit_judged`）與 VaultDO 新增的表（`vault_audit_groups`、`vault_audit_rank`）、欄位（`vault_cards.text_hash`、`vault_audit.text_hash`／`labels`／`applied`）只增不改，舊版忽略；新版記的判斷紀錄 `hash` 是空字串，舊版看不懂，判斷過的卡片可能再出現一次；新版送出的 /audit 按鈕在舊版回「已經套用、取消或過期」，重傳 `/audit` 即可 |
+| `2b2e5bf1-2955-4089-a476-8c7dd7a01092` | 2026-12-04 | 公開 repo PR #36：`/audit` 先回「正在檢查」「正在套用」，完成後改同一則訊息 | 回到 `c08fa4e3`：沒有 schema 變更；回退時若有 `/audit` 正停在「正在…」，那則不會再更新，重傳 `/audit` 即可 |
+| `c08fa4e3-9bc8-4238-8a72-e7337379e26f` | 2026-12-04 | 公開 repo PR #34：`/audit` 分批，記下判斷過的卡片，用「下一批」繼續（#30） | 回到 `4b4dfcc7`：VaultDO 新增的 `vault_audit` 表與 InboxDO 的 meta（`audit_remaining`、`audit_next`）只增不改，舊版忽略；`/audit` 回到每次重看最可疑的 20 張 |
+| `4b4dfcc7-d478-44f6-89b0-29c032ffe2e5` | 2026-12-04 | 公開 repo PR #32：自動整理改用卡片向量找相似卡片（可能同主題與標籤參考，#26、#29） | 回到 `ef17c7f2`：沒有 schema 變更；InboxDO 新增的 meta（`organize_columns_at`、`organize_related_column`）舊版忽略，舊版會重新讀全部卡片清單 |
+| `ef17c7f2-0ce8-43c3-875f-b9e8ab625d29` | 2026-12-04 | 公開 repo PR #27：卡片向量（bge-m3，存在 VaultDO）與 `/audit` 標籤分類稽核；`/usage` 列稽核費用與向量 Neurons | 回到 `658a1fd6`：VaultDO 新增的 `vault_vectors` 表與 InboxDO 的稽核 meta 只增不改，舊版忽略；`/audit` 變成未知指令，BotFather 選單要改回七行 |
+| `658a1fd6-e9f1-40de-a71c-f7b8a91b5ba5` | 2026-12-04 | 公開 repo PR #24：Obsidian 的「建立」改用 Notion 頁面的建立時間（created_time），保留秒數 | 回到 `726a4e55`：沒有 schema 變更；之後重新匯出的卡片「建立」秒數變回 00 |
+| `726a4e55-5543-4efa-8096-6ab09b91064b` | 2026-12-04 | 公開 repo PR #22：卡片的建立、更新與分享時間精確到秒，用設定的時區（Notion 存本地時間加時差，Obsidian frontmatter 寫 `YYYY-MM-DDTHH:mm:ss`） | 回到 `92e40237`：沒有 schema 變更；舊版讀到含時間的卡片日期只取日期部分，新卡片又只寫日期，已寫入的時間不受影響 |
+| `92e40237-8a37-4771-afc9-ef6a4d187b2f` | 2026-12-04 | 公開 repo PR #19（#2）：部署與工具腳本改用 Node.js（`npm run deploy`），macOS／Linux 也能部署；Worker 程式沒有變更（只有測試與 CHANGELOG） | 回到 `0f0e9727`：沒有 schema 或 Worker 行為變更；回退用 `npm run deploy -- --rollback --version <ID>`，舊的 `deploy.ps1 -Rollback` 這一版也還能用 |
+| `0f0e9727-56f1-4a92-9d9e-e326ff929367` | 2026-12-04 | 公開 repo PR #17：/export 完成時列出上次回報之後的新增、修改、刪除張數（VaultDO 加 `vault_cards.first_at` 欄位與 `vault_deleted` 表，只增不改） | 回到 `109dd822`：/export 又只顯示這次匯出的進度條；新欄位與新表舊版不讀也不更新，之後再升級時，回退期間的變動不會算進摘要 |
+| `109dd822-1616-4b8d-be6e-71ff717db83a` | 2026-12-04 | 公開 repo PR #15：自動整理的標籤與分類說明加入稽核的判斷原則（依主題、不看字面；創作軟體歸內容創作） | 回到 `24984120`：沒有 schema 變更，只是提示詞文字；這段期間整理的卡片不受影響 |
+| `24984120-40cc-4390-bdb0-963094c58875` | 2026-12-04 | 公開 repo PR #12：Obsidian 卡片的 tags 只放卡片標籤，分類不再寫成標籤；全部卡片重新匯出一次 | 回到 `8459d16b`：沒有 schema 變更；舊版的 RENDER_VERSION 是 2，看到 3 會把卡片重新匯出成含 `分類/…` 標籤的格式 |
+| `8459d16b-61d0-4138-bd04-908055f5847e` | 2026-12-03 | 公開 repo PR #10：Obsidian 卡片改用 tags 分群（分類寫成 `分類/…`）、可能同主題寫成連結、不再匯出分類筆記；全部卡片重新匯出一次 | 回到 `c5ab3be1`：沒有 schema 變更；新增的 meta `render_version` 舊版不讀。已重寫的卡片維持新格式，直到 Notion 上再被編輯；已刪除的分類筆記舊版不會重建（`notes_done` 已是 1） |
+| `c5ab3be1-02a8-40ea-b921-95699c6805fd` | 2026-12-03 | 公開 repo PR #8：分享連結的追蹤參數在寫入 Notion 前去掉；Threads、X 貼文只看帳號與代碼 | 回到 `9f71bfd3`：沒有 schema 變更；這段期間建立的頁面與卡片 Key 是去掉追蹤參數的網址，舊版重新分享同一則貼文時對不上（會另開一頁） |
 | `9f71bfd3-e248-42ef-a734-d79c9e2c7b98` | 2026-12-03 | PR #167：1.0.0 準備（跨版本部署通知、部署設定檔與 Obsidian 同步開關、授權與文件） | 回到 `f6680e51`：沒有 schema 變更；新增的 meta `deploy_release` 舊版不讀。舊版只讀 CHANGELOG「未發布」，下一次部署的通知會寫成「只更新設定」。舊版的 deploy.ps1 沒有設定檔，回退後照舊用命令列參數部署 |
 | `f6680e51-679d-4bd3-a129-23f7762a09f5` | 2026-12-03 | PR #163：Instagram 的 Reel 與貼文只看代碼（/reel/、/reels/、/tv/ 統一，去掉查詢參數） | 回到 `e82fc8d1`：沒有 schema 變更；Instagram 的 Key 回到含查詢參數的網址，這段期間建立的 Instagram 頁面與卡片在舊版重新分享時對不上（會另開一頁） |
 | `e82fc8d1-6180-4be9-8e81-0c17c57e6271` | 2026-12-03 | PR #161（#140）：讀不到的網站改向 Exa 拿內容（選用 secret `EXA_API_KEY`）；Exa、YouTube、Claude 的 key 失效或額度用完時降級並通知 | 回到 `25af52f0`：沒有 schema 變更；新增的 meta `service:*`、`alert_service:*` 舊版不讀。讀不到的網站回到標「待人工補充」；Claude key 失效時自動整理回到逐則失敗 5 次。`EXA_API_KEY` 留在 Cloudflare 也無妨 |
@@ -91,21 +115,21 @@
 
 1. 列出最近的版本與部署，記下要回去的版本 ID（`Version ID` 欄；目前正在跑的是 `deployments list` 最後一筆的 100%）。
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Versions
+   ```sh
+   npm run deploy -- --versions
    ```
 
-2. 先加 `-DryRun` 看要執行的指令，確認版本 ID 正確；再拿掉 `-DryRun` 回退。`--message` 寫原因；有 `--message` 時 wrangler 不再互動確認，立刻生效。
+2. 先加 `--dry-run` 看要執行的指令，確認版本 ID 正確；再拿掉 `--dry-run` 回退。`--message` 寫原因；有 `--message` 時 wrangler 不再互動確認，立刻生效。
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Rollback -Version <完整版本 ID> --message "回退原因" -DryRun
+   ```sh
+   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因" --dry-run
    ```
 
-   ```powershell
-   pwsh -NoProfile -File scripts/deploy.ps1 -Rollback -Version <完整版本 ID> --message "回退原因"
+   ```sh
+   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因"
    ```
 
-   一定要給完整的版本 ID（`-Versions` 列出的 `Version ID`），腳本不猜「上一個版本」。
+   一定要給完整的版本 ID（`--versions` 列出的 `Version ID`），腳本不猜「上一個版本」。
 
 3. 確認：開 `https://<Worker 網址>/health` 應回 OK；在 Telegram 傳 `/status`，Bot 應在幾秒內回覆。
    目標版本有部署通知（#124 之後的版本）時，腳本回退後會通知 Worker，Bot 幾秒內靜音送出「已回退到 … 建立的版本」。

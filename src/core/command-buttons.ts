@@ -4,13 +4,13 @@
 // 重算回覆並編輯同一則訊息（Telegram 限 64 bytes，所以只放短代號與數字）。
 
 /** 有按鈕的指令（/block 的「移除」用自己的 unblock: 格式，#115）。 */
-export type ButtonCommand = "usage" | "export" | "backfill";
+export type ButtonCommand = "usage" | "export" | "backfill" | "audit";
 /** 回覆下方的一個按鈕；sameRow 接在前一個按鈕的同一列（與 telegram.ts 的 ReplyButton 相同）。 */
 export interface CommandButton { text: string; data: string; sameRow?: boolean }
 /** 按下的指令按鈕。messageNumber 是使用者那則指令訊息的 Telegram message_id。 */
 export interface CommandPress { kind: ButtonCommand; action: string; messageNumber: number }
 
-const DATA = /^(usage|export|backfill):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
+const DATA = /^(usage|export|backfill|audit):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
 
 export const commandData = (kind: ButtonCommand, action: string, messageNumber: number): string =>
   `${kind}:${action}:${messageNumber}`;
@@ -48,3 +48,18 @@ export const exportConfirmButton = (messageNumber: number): CommandButton =>
   ({ text: "確認刪除", data: commandData("export", "confirm-delete", messageNumber) });
 export const backfillConfirmButton = (messageNumber: number): CommandButton =>
   ({ text: "確認補讀", data: commandData("backfill", "confirm", messageNumber) });
+/**
+ * /audit 一批稽核建議的按鈕（#14、#30；2026-12-04 改成每批各自的按鈕）。最後一段是那一批的編號（不是訊息編號）。
+ * 「全部套用」按下後變成「正在套用…」（再按沒有作用），套用狀態顯示在按鈕上。
+ * #30 之前送出的按鈕（apply-all、cancel、next，最後一段是訊息編號）回覆請重新傳 /audit。
+ */
+export const AUDIT_LEGACY_ACTIONS: readonly string[] = ["apply-all", "cancel", "next"];
+export const auditApplyButtons = (batch: number): CommandButton[] => [
+  { text: "全部套用", data: commandData("audit", "b-apply", batch) },
+  { text: "不套用", data: commandData("audit", "b-cancel", batch), sameRow: true },
+];
+export const auditBusyButton = (batch: number): CommandButton =>
+  ({ text: "正在套用…", data: commandData("audit", "b-busy", batch) });
+/** /audit 的「下一批」（#30）：另發一則新訊息顯示下一批（2026-12-04 使用者同意）。 */
+export const auditNextButton = (batch: number): CommandButton =>
+  ({ text: "下一批", data: commandData("audit", "b-next", batch) });

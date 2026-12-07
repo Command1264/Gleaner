@@ -21,6 +21,14 @@ export interface LinkMeta {
   finalUrl?: string | null;
   /** 讀網頁失敗的種類與狀態碼（#115）；讀成功、或讀到了但沒有內容時沒有這個欄位。 */
   problem?: { kind: ProblemKind; status: number | null; challenge?: true; item?: true };
+  /**
+   * 讀到的不是全文時的原因（例如「X 長文只讀到開頭」）：卡片照建、收件匣頁面保留並標「待人工補充」（2026-12-06 使用者決定，只針對 X）。
+   */
+  incomplete?: string;
+  /** YouTube 影片向 Exa 補讀到的字幕（2026-12-07 使用者同意，查證文件 G13）；沒有字幕或沒補讀時沒有這個欄位。 */
+  transcript?: string;
+  /** Threads 貼文內容是向 Exa 補讀到的全文，不是 og 標籤的開頭（2026-12-07）。 */
+  fullText?: true;
 }
 
 /** 驗證後的分類結果。 */
@@ -70,7 +78,7 @@ export const CATEGORIES: Array<[name: string, hint: string]> = [
   ["自動化與MCP", "MCP server、自動化流程"],
   ["安全與隱私", "資安、隱私、權限"],
   ["學習資源", "教學、課程、學習路線"],
-  ["內容創作", "寫作、影音製作"],
+  ["內容創作", "寫作、影音製作、修圖剪輯與設計等創作軟體"],
   ["生活與其他", "不屬於上述分類的內容"],
   [UNKNOWN_CATEGORY, "資料不足、無法判斷分類"],
 ];
@@ -127,16 +135,18 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
   if (note) parts.push("分享備註");
   if (meta?.kind === "youtube") {
     const read = ["標題", meta.description ? "說明" : null, meta.chapters?.length ? "章節" : null,
-      meta.comments?.length ? "熱門留言" : null].filter(Boolean);
+      meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null].filter(Boolean);
     parts.push(`YouTube ${read.length > 1 ? `${read.slice(0, -1).join("、")}與${read.at(-1)}` : read[0]}`);
   } else if (meta?.title || meta?.description || meta?.body) {
     // X 的 oEmbed 沒有標題，讀到的是貼文本身（description）。
     const oembed = !meta.title && meta.description ? "oEmbed 貼文內容與作者" : "oEmbed 標題與作者";
     const html = meta.body ? (meta.title || meta.description ? "網頁標題、簡介與正文" : "網頁正文") : "網頁標題與簡介";
-    const scopes: Record<string, string> = { oembed, url_text: "網址內的貼文文字", x_post: "X 貼文全文與作者",
-      threads: "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
+    const scopes: Record<string, string> = { oembed, url_text: "網址內的貼文文字", x_post: meta.incomplete ? `X 貼文與作者（${meta.incomplete}）` : "X 貼文全文與作者",
+      threads: meta.fullText ? "Threads 貼文全文與作者" : "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
       facebook: "Facebook 影片標題、說明與發佈者" };
     parts.push(scopes[meta.kind ?? ""] ?? html);
+    // YouTube Data API 失敗改用 oEmbed 時，字幕另外列出。
+    if (meta.transcript) parts.push("YouTube 字幕");
   }
   let scope = parts.join("＋");
   if (meta?.skipped) scope += `（${meta.skipped}）`;
@@ -154,15 +164,29 @@ function readableUrl(url: string): string {
 }
 
 /**
- * @param input.media 附件讀到的內容（core/understand.ts 的 promptLines）
+ * 既有標籤分成「快照」與「之後新增」（2026-12-06 使用者同意）：分類每次最多新增 1 個標籤，清單一變，
+ * 標成快取的整段就要重新寫入（1 小時快取寫入是輸入單價的 2 倍）。快取還有效時沿用上次的清單（cached），
+ * 之後新增的（added，照 Notion 的順序）放在快取點之後。快照裡有標籤已經不在 Notion（刪除或改名）時不沿用。
  */
-export function buildPrompt({ url, notes, meta, tags, media = [] }: {
+export function splitTags(current: readonly string[], snapshot: readonly string[] | null): { cached: string[]; added: string[] } {
+  const now = new Set(current);
+  if (!snapshot || !snapshot.every((tag) => now.has(tag))) return { cached: [...current], added: [] };
+  const kept = new Set(snapshot);
+  return { cached: [...snapshot], added: current.filter((tag) => !kept.has(tag)) };
+}
+
+/**
+ * @param input.media 附件讀到的內容（core/understand.ts 的 promptLines）
+ * @param input.cachedTags 既有標籤的快照（splitTags 的 cached）；沒給時就是 tags。
+ */
+export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [] }: {
   url: string;
   notes: string;
   meta: LinkMeta | null;
   tags: string[];
+  cachedTags?: readonly string[];
   media?: string[];
-}): { system: string; user: string; userParts: { shared: string; page: string } } {
+}): { system: string; user: string; userParts: { shared: string; added?: string; page: string } } {
   const system = [
     "你幫使用者整理「第二大腦」收件匣。每筆素材是使用者從網路轉傳的公開內容。",
     "使用者的開發環境：Windows＋Docker Sandbox，主要用 Claude Code 與 Codex 做 AI 輔助開發。",
@@ -191,11 +215,15 @@ export function buildPrompt({ url, notes, meta, tags, media = [] }: {
   if (meta?.finalUrl && meta.finalUrl !== url) lines.push(`實際網址：${readableUrl(meta.finalUrl)}`);
   if (notes) lines.push(`使用者備註：${notes}`);
   lines.push(...metaLines(meta), ...media);
-  const usable = tags.filter((tag) => !isGenericTag(tag));
-  const shared = `既有標籤：${usable.length ? usable.join("、") : "（還沒有）"}`;
-  // user：完整文字（Workers AI 用，順序不變）。userParts：Claude 用的分段，既有標籤只在新增標籤時改變，
-  // 放在前面標成快取；這筆素材的內容每次不同，放最後（階段 e 第 3 步，ADR 0005）。
-  return { system, user: [...lines, shared].join("\n"), userParts: { shared, page: lines.join("\n") } };
+  const usableOf = (list: readonly string[]): string[] => list.filter((tag) => !isGenericTag(tag));
+  const label = (list: string[]): string => (list.length ? list.join("、") : "（還沒有）");
+  const { cached, added } = splitTags(tags, cachedTags ?? null);
+  const shared = `既有標籤：${label(usableOf(cached))}`;
+  const more = usableOf(added);
+  // user：完整文字（Workers AI 用，順序不變）。userParts：Claude 用的分段，既有標籤的快照放在前面標成快取，
+  // 快照之後新增的標籤接在後面（不快取）；這筆素材的內容每次不同，放最後（階段 e 第 3 步，ADR 0005）。
+  return { system, user: [...lines, `既有標籤：${label(usableOf(tags))}`].join("\n"),
+    userParts: { shared, ...(more.length ? { added: `既有標籤（續）：${more.join("、")}` } : {}), page: lines.join("\n") } };
 }
 
 /** 網址讀到的內容，一行一項；給分類模型，也寫進收件匣頁面。 */
@@ -209,10 +237,12 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
     const label = meta.kind && POST_KINDS.has(meta.kind) ? "貼文內容" : meta.kind === "youtube" || meta.kind === "facebook" ? "影片說明" : "簡介";
     lines.push(`${label}：${meta.description}`);
   }
+  if (meta.incomplete) lines.push(`原文不完整：${meta.incomplete}`);
   if (meta.quoted) lines.push(`引用的貼文：${meta.quoted}`);
   if (meta.chapters?.length) lines.push(`章節：${meta.chapters.join("；")}`);
   if (meta.comments?.length) lines.push(`熱門留言：${meta.comments.map((c) => `「${c}」`).join("、")}`);
   if (meta.body) lines.push(`網頁正文（節錄，自動擷取）：${meta.body}`);
+  if (meta.transcript) lines.push(`影片字幕（節錄，經 Exa 取得）：${meta.transcript}`);
   return lines;
 }
 
@@ -224,7 +254,8 @@ export const linkReadingMarker = (key: string): string => `inbox-reading:link:${
  * 原本只交給分類模型，頁面上只剩一句被截斷的摘要，整理卡片時讀不到內容。沒讀到內容時回 null。
  */
 export function linkReadingBlock(meta: LinkMeta | null | undefined, key: string): NotionBlock | null {
-  if (!meta || !(meta.title || meta.description || meta.body || meta.quoted || meta.chapters?.length || meta.comments?.length)) {
+  if (!meta || !(meta.title || meta.description || meta.body || meta.quoted || meta.chapters?.length || meta.comments?.length
+    || meta.transcript)) {
     return null;
   }
   const text = ["網址讀到的內容（自動擷取）：", ...metaLines(meta)].join("\n");

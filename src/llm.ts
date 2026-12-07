@@ -34,9 +34,10 @@ export interface AiBinding {
 }
 
 /**
- * 給分類模型的提示詞。user 是完整文字；userParts 是 Claude 用的分段：shared（既有標籤，可快取）在前、page（這筆素材）在後。
+ * 給分類模型的提示詞。user 是完整文字；userParts 是 Claude 用的分段：shared（既有標籤的快照，可快取）在前，
+ * added（快照之後新增的標籤，不快取）接著，page（這筆素材）在最後。
  */
-export interface ClassifyPrompt { system: string; user: string; userParts?: { shared: string; page: string } }
+export interface ClassifyPrompt { system: string; user: string; userParts?: { shared: string; added?: string; page: string } }
 
 /**
  * Claude 呼叫的快取用量（tokens）：read 是命中讀取，write 是這次寫入。Workers AI 沒有。
@@ -129,11 +130,13 @@ export class ClaudeModel implements ClassifierModel {
     const response = await callClaude(this.client, {
         model: this.model,
         max_tokens: CLAUDE_MAX_TOKENS,
-        // 1 小時 prompt caching（ADR 0005）：固定的系統提示與既有標籤標成快取，這筆素材的內容放最後。
-        // 前綴短於模型下限（5.5 系列 512 tokens）時不會快取，也不會出錯。
+        // 1 小時 prompt caching（ADR 0005）：固定的系統提示與既有標籤的快照標成快取；快照之後新增的標籤與
+        // 這筆素材的內容放在後面、不快取。前綴短於模型下限（5.5 系列 512 tokens）時不會快取，也不會出錯。
         system: [{ type: "text", text: system, cache_control: EPHEMERAL }],
         messages: [{ role: "user", content: userParts
-          ? [{ type: "text", text: userParts.shared, cache_control: EPHEMERAL }, { type: "text", text: userParts.page }]
+          ? [{ type: "text", text: userParts.shared, cache_control: EPHEMERAL },
+            ...(userParts.added ? [{ type: "text" as const, text: userParts.added }] : []),
+            { type: "text", text: userParts.page }]
           : user }],
         // 分類是短任務：effort 用 low 省 token；JSON 以結構化輸出保證符合 schema。
         output_config: { effort: "low", format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
@@ -213,16 +216,14 @@ export class CardWriter {
   }
 
   /**
-   * 寫一張卡片。system（卡片寫法）與 shared（既有卡片清單的快照）各標 1 小時快取；page（這筆收件）每次不同，不快取。
+   * 寫一張卡片。system（卡片寫法）標 1 小時快取；page（這筆收件與相似卡片，#26）每次不同，不快取。
    */
-  async write({ system, shared = null, page }: { system: string; shared?: string | null; page: string }): Promise<DraftOutput> {
+  async write({ system, page }: { system: string; page: string }): Promise<DraftOutput> {
     return claudeResult(await callClaude(this.client, {
       model: this.model,
       max_tokens: ORGANIZE_MAX_TOKENS,
       system: [{ type: "text", text: system, cache_control: EPHEMERAL }],
-      messages: [{ role: "user", content: shared
-        ? [{ type: "text", text: shared, cache_control: EPHEMERAL }, { type: "text", text: page }]
-        : page }],
+      messages: [{ role: "user", content: page }],
       output_config: { effort: "low", format: { type: "json_schema", schema: this.schema } },
     }), this.model);
   }
@@ -248,6 +249,17 @@ export function cardWriterFromEnv(env: (Partial<Env> & { GLEANER_ORGANIZE_MODEL?
   if (env?.GLEANER_AUTO_ORGANIZE !== "1" || !env.ANTHROPIC_API_KEY || !env.GLEANER_CARDS_DATA_SOURCE_ID) return null;
   const model = env.GLEANER_ORGANIZE_MODEL && Object.hasOwn(ANTHROPIC_PRICES, env.GLEANER_ORGANIZE_MODEL)
     ? env.GLEANER_ORGANIZE_MODEL : DEFAULT_ORGANIZE_MODEL;
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: ORGANIZE_TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
+  return new CardWriter(client, model, schema);
+}
+
+/**
+ * /audit 判斷標籤與分類的模型（#14，2026-12-04 使用者同意用 Sonnet）。有 Claude 金鑰、自動分類開啟時才有：
+ * 花費記在分類的每月預算裡（Governor 只在分類開啟時管預算）。model、schema 由呼叫端傳入（core/audit.ts），llm.ts 不依賴稽核流程。
+ */
+export function auditorFromEnv(env: Partial<Env> | null | undefined, model: string, schema: Record<string, unknown>,
+  { fetch }: { fetch?: typeof globalThis.fetch } = {}): CardWriter | null {
+  if (env?.GLEANER_CLASSIFY !== "1" || !env.ANTHROPIC_API_KEY) return null;
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: ORGANIZE_TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
   return new CardWriter(client, model, schema);
 }

@@ -4,8 +4,11 @@
 // 官方文件沒寫回退後讀到的是不是舊版 ID，所以回退同時用「看過這個 ID」與「建立時間比看過的最新版本舊」判斷。
 import { formatLocal } from "./time.ts";
 
-/** 一個版本給使用者看的變更：新功能與修正，各是一行一項。 */
-export type ReleaseNotes = { features: string[]; fixes: string[] };
+/**
+ * 一個版本給使用者看的變更：新功能與修正，各是一行一項。
+ * highlights 是「### 重點」（#80）：通知只列這些，其他寫數量並附 GitHub 連結；CHANGELOG 沒寫重點時不帶這個欄位。
+ */
+export type ReleaseNotes = { highlights?: string[]; features: string[]; fixes: string[] };
 /** 看過的版本：ID 與建立時間（epoch 秒）。 */
 export type SeenVersion = { id: string; at: number };
 /** same：和上次相同；new：新版本；rollback：回到比最新版本舊的版本；restore：回退後換回最新的版本。 */
@@ -14,6 +17,7 @@ export type VersionChange = "same" | "new" | "rollback" | "restore";
 const UNRELEASED = "未發布";
 const FEATURES = "新功能";
 const FIXES = "修正";
+const HIGHLIGHTS = "重點";
 /** 記下最近幾個版本（回退最多只能回到最近 100 個版本，實際只會回到最近幾個）。 */
 export const SEEN_LIMIT = 30;
 
@@ -23,12 +27,41 @@ export type ReleaseSection = { version: string | null; notes: ReleaseNotes };
 /** 截斷時附上的完整變更紀錄（GitHub Release）。 */
 export const RELEASES_URL = "https://github.com/Command1264/Gleaner/releases";
 
+/** 「未發布」的完整內容（開發版的通知附上這個）。 */
+export const UNRELEASED_URL = "https://github.com/Command1264/Gleaner/blob/develop/CHANGELOG.md";
+
+/** 最新的正式版本（GitHub REST API，不用登入；草稿與預覽版不算）。新版本提醒（#54）每天查一次。 */
+export const LATEST_RELEASE_API = "https://api.github.com/repos/Command1264/Gleaner/releases/latest";
+
+/** 新版本提醒附上的升級說明。 */
+export const UPGRADE_GUIDE_URL = "https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/release.zh-TW.md#升級使用者";
+
+/**
+ * GitHub「最新 Release」回應裡的版本號（tag 是 vX.Y.Z 或 X.Y.Z）與連結。讀不懂、草稿或預覽版時回傳 null。
+ * 連結不是 Gleaner 的 Release 頁時改用 RELEASES_URL，通知裡只放 Gleaner 自己的網址。
+ */
+export function parseLatestRelease(body: unknown): { version: string; url: string } | null {
+  if (body === null || typeof body !== "object") return null;
+  const { tag_name: tag, html_url: link, draft, prerelease } = body as Record<string, unknown>;
+  if (draft === true || prerelease === true || typeof tag !== "string") return null;
+  const match = /^v?(\d+\.\d+\.\d+)$/u.exec(tag);
+  if (!match) return null;
+  const url = typeof link === "string" && link.startsWith(`${RELEASES_URL}/`) ? link : RELEASES_URL;
+  return { version: match[1], url };
+}
+
+/** 新版本提醒的文字。 */
+export function updateNoticeText(latest: { version: string; url: string }, current: string): string {
+  return [`Gleaner 有新的正式版本 ${latest.version}（目前是 ${current}）。`, `更新內容：${latest.url}`,
+    `升級方式：${UPGRADE_GUIDE_URL}`].join("\n");
+}
+
 /** 「## 1.2.0（2026-12-20）」開頭的版本號。 */
 const RELEASE_HEADING = /^(\d+)\.(\d+)\.(\d+)(?!\d)/u;
 
 /**
  * CHANGELOG.md 的「## 未發布」與「## X.Y.Z（日期）」段落，照檔案順序（由新到舊）。
- * 每段只讀「### 新功能」「### 修正」底下「- 」開頭的行；其他段落（例如 1.0.0 以前的「## 0.x」舊紀錄）不讀。
+ * 每段只讀「### 重點」「### 新功能」「### 修正」底下「- 」開頭的行；其他段落（例如 1.0.0 以前的「## 0.x」舊紀錄）不讀。
  */
 export function changelogSections(changelog: string): ReleaseSection[] {
   const sections: ReleaseSection[] = [];
@@ -44,12 +77,15 @@ export function changelogSections(changelog: string): ReleaseSection[] {
       list = null;
     } else if (section && line.startsWith("### ")) {
       const heading = line.slice(4).trim();
-      list = heading === FEATURES ? section.notes.features : heading === FIXES ? section.notes.fixes : null;
+      if (heading === HIGHLIGHTS) section.notes.highlights ??= [];
+      list = heading === FEATURES ? section.notes.features : heading === FIXES ? section.notes.fixes
+        : heading === HIGHLIGHTS ? section.notes.highlights ?? null : null;
     } else if (list && /^[-*] /u.test(line)) {
       const item = line.slice(2).trim();
       if (item) list.push(item);
     }
   }
+  for (const { notes } of sections) if (notes.highlights?.length === 0) delete notes.highlights;
   return sections;
 }
 
@@ -80,14 +116,17 @@ export function compareVersions(a: string, b: string): number {
  */
 export function pendingSections(sections: ReleaseSection[], lastRelease: string | null, announced: ReleaseNotes): ReleaseSection[] {
   const newestRelease = sections.find((s) => s.version !== null)?.version ?? null;
-  const seen = new Set([...announced.features, ...announced.fixes]);
+  const seen = new Set([...announced.highlights ?? [], ...announced.features, ...announced.fixes]);
   const pending: ReleaseSection[] = [];
   for (const { version, notes } of sections) {
     const wanted = version === null
       || (lastRelease === null ? version === newestRelease : compareVersions(version, lastRelease) > 0);
     if (!wanted) continue;
-    const kept = { features: notes.features.filter((i) => !seen.has(i)), fixes: notes.fixes.filter((i) => !seen.has(i)) };
-    if (kept.features.length || kept.fixes.length) pending.push({ version, notes: kept });
+    const fresh = (items: string[]) => items.filter((i) => !seen.has(i));
+    const kept: ReleaseNotes = { features: fresh(notes.features), fixes: fresh(notes.fixes) };
+    const highlights = fresh(notes.highlights ?? []);
+    if (highlights.length) kept.highlights = highlights;
+    if (highlights.length || kept.features.length || kept.fixes.length) pending.push({ version, notes: kept });
   }
   return pending;
 }
@@ -150,6 +189,14 @@ export function deployNoticeText(change: Exclude<VersionChange, "same"> | "confi
   const lines = [`Gleaner 已更新到${label}（版本 ${id}，${when} 建立）`];
   for (const { version, notes } of sections) {
     if (sections.length > 1) lines.push(`〔${version ?? "開發中"}〕`);
+    if (notes.highlights?.length) {
+      // 有重點（#80）：只列重點，其他寫數量並附完整內容的連結。
+      const url = version === null ? UNRELEASED_URL : `${RELEASES_URL}/tag/v${version}`;
+      const counts = [notes.features.length ? `${notes.features.length} 項${FEATURES}` : "",
+        notes.fixes.length ? `${notes.fixes.length} 項${FIXES}` : ""].filter(Boolean).join("、");
+      lines.push(`${HIGHLIGHTS}：`, ...notes.highlights.map((item) => `・${item}`), counts ? `完整的 ${counts}：${url}` : `完整內容：${url}`);
+      continue;
+    }
     if (notes.features.length) lines.push(`${FEATURES}：`, ...notes.features.map((item) => `・${item}`));
     if (notes.fixes.length) lines.push(`${FIXES}：`, ...notes.fixes.map((item) => `・${item}`));
   }

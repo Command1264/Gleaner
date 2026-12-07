@@ -163,6 +163,46 @@ export const MIGRATIONS: readonly string[] = [
      host TEXT PRIMARY KEY,
      removed INTEGER NOT NULL DEFAULT 0,
      updated_at REAL NOT NULL DEFAULT 0);`,
+  // v16（#30 之後，2026-12-04 使用者同意）：/audit 分批。每次 /audit 一筆 audit_runs（VaultDO 排名的 job 與統計），
+  // 每 20 張候選一筆 audit_batches：state 為 waiting 等 Claude 判斷、judged 判斷好還沒給使用者看、shown 顯示中、
+  // applying 套用中（todo 是還沒套用的編號，results 是已處理的結果；中斷後接著做）、applied、cancelled、skipped（換到下一批沒套用）。
+  // message_id 是顯示這批的回覆（第一批是 /audit 那則，之後每批一則新訊息）；view 是上次排入的畫面，settled = 1 之後不再變。
+  // audit_judged 是每張卡片 Claude 判斷的結果（文字雜湊與分類標籤沒變就沿用，不再花錢判斷）。
+  `CREATE TABLE audit_runs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     message_id TEXT NOT NULL,
+     job TEXT,
+     phase TEXT NOT NULL DEFAULT 'ranking',
+     cards INTEGER NOT NULL DEFAULT 0,
+     vectors INTEGER NOT NULL DEFAULT 0,
+     judged INTEGER NOT NULL DEFAULT 0,
+     total INTEGER NOT NULL DEFAULT 0,
+     at REAL NOT NULL DEFAULT 0);
+   CREATE TABLE audit_batches (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     run INTEGER NOT NULL,
+     seq INTEGER NOT NULL,
+     message_id TEXT,
+     state TEXT NOT NULL DEFAULT 'waiting',
+     candidates TEXT,
+     changes TEXT,
+     note TEXT,
+     results TEXT NOT NULL DEFAULT '[]',
+     todo TEXT NOT NULL DEFAULT '[]',
+     apply_reply TEXT,
+     advanced INTEGER NOT NULL DEFAULT 0,
+     marked INTEGER NOT NULL DEFAULT 0,
+     view TEXT,
+     settled INTEGER NOT NULL DEFAULT 0,
+     shown_at REAL NOT NULL DEFAULT 0);
+   CREATE UNIQUE INDEX audit_batches_seq ON audit_batches(run, seq);
+   CREATE INDEX audit_batches_open ON audit_batches(settled);
+   CREATE INDEX audit_batches_state ON audit_batches(state);
+   CREATE INDEX audit_batches_message ON audit_batches(message_id);
+   CREATE TABLE audit_judged (page_id TEXT PRIMARY KEY, key TEXT NOT NULL, change TEXT, at REAL NOT NULL);`,
+  // v17（2026-12-05 使用者回報）：套用後的分類標籤記到 VaultDO 成功了幾筆（results 裡 applied 的筆數）；
+  // 記錄失敗時留著重試，不會遺失（否則匯出後卡片又出現，要使用者再審一次）。
+  "ALTER TABLE audit_batches ADD COLUMN applied_marked INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /**

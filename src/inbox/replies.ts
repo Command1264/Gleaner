@@ -1,4 +1,5 @@
 // Bot 回覆：批次回覆、指令的立刻回覆、/status、/usage、/export 與進度條（架構第 1 節 #6；issue #53 從 InboxDO 拆出）。
+import { FIND_LIMIT, type FindOutcome, findQuery, findText } from "../core/find.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
 import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
@@ -40,9 +41,14 @@ type ReplyRow = {
   last_at: number;
 };
 
-// 回覆一律接在原訊息下：訊息 ID 是「chat:message_id」（編輯提醒多一個「:edit」），與聊天不符時拒絕，不改發成一般訊息。
+// 送出順序：新回覆先送（使用者等著看），再改既有的訊息；/audit「下一批」的新訊息（:b<批次編號>）排在修改之後，
+// 先收起舊訊息的按鈕再顯示下一批（2026-12-05 使用者要求）。
+const SEND_ORDER = "CASE WHEN r.telegram_id IS NOT NULL THEN 1 WHEN r.message_id GLOB '*:b[0-9]*' THEN 2 ELSE 0 END";
+
+// 回覆一律接在原訊息下：訊息 ID 是「chat:message_id」（編輯提醒多一個「:edit」；/audit 的下一批是「:b<批次編號>」，
+// 接在 /audit 那則指令下），與聊天不符時拒絕，不改發成一般訊息。
 function replyTarget(row: Pick<ReplyRow, "message_id" | "chat_id">): number {
-  const match = /^([1-9]\d*):([1-9]\d*)(?::edit)?$/u.exec(row.message_id);
+  const match = /^([1-9]\d*):([1-9]\d*)(?::edit|:b[1-9]\d*)?$/u.exec(row.message_id);
   if (!match || Number(match[1]) !== row.chat_id) throw new ApiError("invalid_reply_target", 400);
   return Number(match[2]);
 }
@@ -113,9 +119,25 @@ export class Replies {
     try {
       await this.prepareStatus();
       await this.prepareExport();
+      await this.prepareFind();
+      // /audit 先回「正在檢查…」、按鈕先變成「正在套用…」（使用者送出的指令都要立刻有回覆），判斷或套用完再改同一則。
+      this.host.audit.queue();
       await this.flushReplies({ commandsOnly: true });
     } catch (error) {
       log("WARN", "reply_now_failed", { status: statusOf(error) });
+    }
+  }
+
+  /**
+   * /audit 的背景工作（排名、Claude 判斷、Notion 套用，幾秒到幾十秒）：呼叫的人放在背景跑，不等它。
+   * 立刻回覆與 alarm 都不能被它卡住，否則套用中按「下一批」時，舊訊息的編輯一失敗就要等套用完才重試（2026-12-05 使用者回報）。
+   */
+  async replyAudit(): Promise<void> {
+    try {
+      await this.prepareAudit();
+      await this.flushReplies({ commandsOnly: true });
+    } catch (error) {
+      log("WARN", "reply_audit_failed", { status: statusOf(error) });
     }
   }
 
@@ -124,6 +146,25 @@ export class Replies {
    * 正在跑的那次在開始時就決定好要處理哪些回覆，後到的指令（例如 /status 後緊接著 /usage）要靠再跑一次才會被處理，
    * 不能直接略過、等到下一次 alarm（審查 ⑥）。
    */
+  /** 和 exclusive 一樣同名只跑一個，但正在跑時只要求它再跑一次、不等它（背景工作用）。 */
+  async kick(name: string, work: () => Promise<void>): Promise<void> {
+    if (this.running.has(name)) {
+      this.again.set(name, work);
+      return;
+    }
+    await this.exclusive(name, work);
+  }
+
+  /** 同名的工作正在跑。 */
+  isRunning(name: string): boolean {
+    return this.running.has(name);
+  }
+
+  /** 等所有正在跑的準備工作做完（測試用）。 */
+  async idle(): Promise<void> {
+    while (this.running.size) await Promise.allSettled([...this.running.values()]);
+  }
+
   async exclusive(name: string, work: () => Promise<void>): Promise<void> {
     const current = this.running.get(name);
     if (current) {
@@ -163,7 +204,7 @@ export class Replies {
     if (host.store.pausedUntil("telegram_pause") > now || limit <= 0) return 0;
     const rows = host.sql.exec<ReplyRow>(`SELECT r.* FROM replies r JOIN messages m ON m.id = r.message_id
       WHERE r.state = 'pending' AND r.text != '' AND r.next_at <= ?${commandsOnly ? ` AND m.kind NOT IN ${BATCH_KINDS}` : ""}
-      ORDER BY r.telegram_id IS NOT NULL, r.rowid LIMIT ${limit}`, now).toArray();
+      ORDER BY ${SEND_ORDER}, r.rowid LIMIT ${limit}`, now).toArray();
     for (const row of rows) {
       if (row.attempts >= MAX_ATTEMPTS) {
         host.sql.exec("UPDATE replies SET state = 'blocked', reason = 'reply_attempts_exhausted' WHERE message_id = ?",
@@ -227,6 +268,8 @@ export class Replies {
     if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number);
     if (kind === "export") return text.includes(EXPORT_CONFIRM_HINT) ? [exportConfirmButton(number)] : [];
     if (kind === "backfill") return text === BACKFILL_CONFIRM_TEXT ? [backfillConfirmButton(number)] : [];
+    // /audit 一批稽核建議的按鈕（#14、#30）：依那一批目前的狀態（套用中、還能套用、有沒有下一批）。
+    if (kind === "audit") return host.audit.buttons(messageId);
     if (!["links", "no_url", "media"].includes(kind)) return [];
     const reply = this.batchReply(messageId);
     return reply.text === text ? reply.buttons : [];
@@ -239,6 +282,8 @@ export class Replies {
    */
   pressCommand(press: CommandPress): string {
     const { host } = this;
+    // /audit 的按鈕帶的是批次編號（#30 之後），由 Audit 處理。
+    if (press.kind === "audit") return host.audit.press(press);
     const id = `${host.owner ?? 0}:${press.messageNumber}`;
     const row = host.sql.exec<{ kind: string; text: string; state: string; telegram_id: number | null }>(`SELECT m.kind,
         r.text, r.state, r.telegram_id FROM messages m JOIN replies r ON r.message_id = m.id WHERE m.id = ?`, id).toArray()[0];
@@ -333,7 +378,7 @@ export class Replies {
     if (rows.some((r) => r.kind === "status")) {
       texts.status = statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
         usageLine: usageSummaryLine(usage, at),
-        blockedDomains: host.domains.lines() });
+        blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
     }
     for (const row of rows) {
       const text = row.kind === "usage" ? await this.usageReply(row.raw_text, usage, vault, at, vaultMissing) : texts[row.kind];
@@ -361,11 +406,41 @@ export class Replies {
         resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
         ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),
         cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
-        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}) } : null };
+        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
+        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };
     // 第一頁是摘要，明細放在回覆下方的按鈕（#116）。
     if (query.kind === "cloudflare") return usageCloudflareText(input);
     if (query.kind === "claude") return usageClaudeText(input);
     return usageSummaryText(input);
+  }
+
+  /** 還沒決定文字的 /find 回覆（ADR 0008）：請 VaultDO 把查詢轉成向量、找最像的卡片，再填入回覆。 */
+  async prepareFind(): Promise<void> {
+    await this.exclusive("find", () => this.fillFind());
+  }
+
+  async fillFind(): Promise<void> {
+    const { host } = this;
+    const rows = host.sql.exec<{ message_id: string; raw_text: string }>(`SELECT r.message_id, m.raw_text FROM replies r
+      JOIN messages m ON m.id = r.message_id
+      WHERE m.kind = 'find' AND r.state = 'pending' AND r.text = ''`).toArray();
+    for (const row of rows) {
+      const query = findQuery(row.raw_text);
+      let outcome: FindOutcome = { kind: "no_vault" };
+      if (host.vault) {
+        const result = await host.vault.similarCards(query, FIND_LIMIT).then(released, (error: unknown) => {
+          log("WARN", "find_failed", { status: statusOf(error) });
+          return "failed" as const;
+        });
+        outcome = result === "failed" ? { kind: "failed" } : result ? { kind: "cards", cards: result.cards } : { kind: "unavailable" };
+      }
+      host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", findText(query, outcome), row.message_id);
+    }
+  }
+
+  /** /audit（#14、#30）：排名、請 Claude 判斷、套用；套用與判斷各自同時只跑一個，彼此不用等。 */
+  async prepareAudit(): Promise<void> {
+    await this.host.audit.fill();
   }
 
   /** 還沒決定文字的 /export 回覆：請 VaultDO 立即匯出一次，再填入回覆。 */

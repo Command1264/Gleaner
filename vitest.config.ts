@@ -13,6 +13,8 @@ const FAKE_SECRETS = {
   NOTION_DATA_SOURCE_ID: "test-fake-data-source",
   // 通道（#86 第二段）預設關閉：舊測試照 alarm 裡一則一則做；通道的測試另外注入。
   GLEANER_LANES: "0",
+  // 首頁不自動設定 webhook：測試不連 Telegram（自動設定的測試注入假的 Telegram API）。
+  GLEANER_AUTO_WEBHOOK: "0",
 };
 
 export default defineConfig({
@@ -24,5 +26,15 @@ export default defineConfig({
       miniflare: { bindings: FAKE_SECRETS },
     }),
   ],
-  test: { include: ["test/**/*.test.ts"], setupFiles: ["./test/setup.ts"] },
+  test: {
+    include: ["test/**/*.test.ts"],
+    setupFiles: ["./test/setup.ts"],
+    // 每個測試檔各啟動一個 workerd：同時跑太多個時，單一測試變慢、總時間卻差不多（本機 2／4／11 個都約 100 秒，2026-12-07）。
+    // 4 個和 CI 機器的核心數相同；可用 --maxWorkers 覆寫。
+    maxWorkers: 4,
+    // 測試判斷的是結果與計量（例如讀取列數），不是花了多久；限時只用來抓卡住的測試。
+    // 開發機常同時跑其他工作，放寬到 60 秒（取代個別測試原本的 20 秒）。
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
+  },
 });

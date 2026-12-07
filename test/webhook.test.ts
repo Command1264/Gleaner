@@ -6,7 +6,7 @@ import { MAX_BODY_BYTES, WEBHOOK_PATH, handleWebhook } from "../src/webhook.ts";
 import { formatLog } from "../src/log.ts";
 
 const OWNER = Number(env.TELEGRAM_ALLOWED_USER_ID); // vitest.config.ts 綁定的假值 42
-const SECRET = env.TELEGRAM_WEBHOOK_SECRET;
+const SECRET = env.TELEGRAM_WEBHOOK_SECRET ?? ""; // vitest.config.ts 綁定的假值
 let nextId = 1000;
 
 function update({ id = nextId++, messageId = id, text = "備註 https://example.com/post?utm_source=ig&id=7", user = OWNER }: { id?: number; messageId?: number; text?: string; user?: number } = {}) {

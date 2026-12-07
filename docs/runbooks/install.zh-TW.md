@@ -7,7 +7,8 @@
 把 Gleaner 部署到自己的 Cloudflare 帳號。部署完成後，在 Telegram 轉傳給自己的 Bot 的連結與檔案，
 會存進自己的 Notion 收件匣。升級到新版本見 [發版與升級](release.zh-TW.md)。
 
-目前部署腳本只支援 Windows 的 PowerShell 7（macOS／Linux 見 issue #2）；只能部署到 Cloudflare（本地部署見 issue #1）。
+部署與設定腳本在 Windows、macOS、Linux 都能執行，只需要 Node.js；下面的命令在 repo 資料夾裡用任何終端機執行
+（PowerShell、Terminal、bash 或 zsh）。只能部署到 Cloudflare（本地部署見 issue #1）。
 
 ## 1. 準備帳號與工具
 
@@ -17,22 +18,22 @@
 | Telegram Bot（向 [@BotFather](https://t.me/BotFather) 建立） | 收分享；同一個 Bot token 不能同時給別的程式輪詢 | 必要 |
 | 自己的 Telegram 使用者 ID | 只接受這個人傳的訊息 | 必要 |
 | Notion integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣 | 必要 |
-| YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節 | 必要 |
-| Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類與自動整理；花 API 額度 | 開啟自動整理時必要 |
-| Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容 | 選用 |
-| Node.js 24、Git、PowerShell 7 | 部署工具 | 必要 |
+| YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節；沒有時只讀得到標題與作者 | 選用 |
+| Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類、自動整理與 `/audit`；花 API 額度。沒有時分類只用免費的 Workers AI | 開啟自動整理時必要 |
+| Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容，也補讀 YouTube 字幕與 Threads 全文 | 選用 |
+| Node.js 24、Git | 部署工具 | 必要 |
 
 ## 2. 取得程式
 
 建議的資料夾結構：憑證放在 repo 外，不會被提交。
 
 ```
-Gleaner\
-  repo\      ← git clone 到這裡
-  secrets\   ← 憑證檔 gleaner.env 與 Wrangler 登入資料
+Gleaner/
+  repo/      ← git clone 到這裡
+  secrets/   ← 憑證檔 gleaner.env 與 Wrangler 登入資料
 ```
 
-```powershell
+```sh
 git clone https://github.com/Command1264/Gleaner.git repo
 cd repo
 git checkout v1.0.0
@@ -43,8 +44,11 @@ npm ci
 
 ## 3. 建立 Notion 資料庫
 
+可以跳過這一步，讓設定精靈建立資料庫（見下面的「捷徑：設定精靈」）。要自己建立的話：
+
 1. 建立收件匣資料庫，至少要有下表的欄位（名稱與型別要完全相同）。
-2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。
+2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。也可以在 integration 設定的「內容存取權限」加入資料庫所在的頁面，
+   但權限只往下繼承：資料庫要在那個頁面**底下**，放在別處的資料庫 integration 讀不到（2026-12-07 按鈕實測）。
 3. 在資料庫的設定裡複製收件匣的 data source ID（Notion 介面的位置可能改版，找不到時查 Notion 說明的「data source」），
    之後填進設定檔的 `notionDataSource`。
 
@@ -77,14 +81,68 @@ npm ci
 | `可能同主題` | Relation（連到卡片資料庫自己），選用 |
 | `分類信心` | Number，選用 |
 
+## 捷徑：設定精靈
+
+可以用設定精靈代替手動做第 3、4、5、6、8 步：
+
+```sh
+npm run setup
+```
+
+精靈先問語言（English 或繁體中文），再一項一項問，並當場用唯讀的呼叫檢查：Telegram Bot token（`getMe`）、
+Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）、YouTube API key（查一部影片，用免費額度）。Exa 沒有免費的檢查方式：
+精靈會先問，妳同意才讀一頁內容（約花 US$0.001 的 Exa 額度）。key 被拒絕時可以重新輸入，或按 Enter 略過。最後寫入憑證檔與 `gleaner.config.json`。
+重跑時直接按 Enter 保留原本的值。憑證的值不會顯示在畫面上。
+
+問到 Notion 資料庫時，輸入 `new` 讓精靈建立。事先在 https://www.notion.so/profile/integrations 打開 integration 的
+「插入內容」（**Insert content**）與「更新內容」（**Update content**）權限。精靈會先問資料庫名稱（按 Enter 用預設名稱；
+Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在那個頁面「⋯」→「Connections」加入
+integration，再貼頁面網址）。Notion 不讓內部 integration 建在最上層（2026-12-07 實測），選了會說明並重新問。精靈會列出要建立的
+欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
+欄位與選項；型別不對的欄位要自己改。
+
+最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
+還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket
+並執行 `node scripts/vault-key.ts`。
+
+## 另一種方式：Deploy to Cloudflare 按鈕
+
+這個按鈕不需要 Node.js、Git 或終端機就能部署 Gleaner。憑證只輸入在 Cloudflare 自己的頁面，存成 Worker 的 secret，
+不會存在妳的電腦上。
+
+按鈕網址（它複製預設分支，所以下一個正式版本起才包含這些修正）：
+`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+
+流程：
+
+1. 選擇 Cloudflare 帳戶並連結 GitHub。Cloudflare 會在妳的 GitHub 建立一份 Gleaner 的複本（可以設成私人），
+   用 Workers Builds 建置並部署。之後每次推送到這份複本都會重新部署。
+2. 填寫欄位，每個欄位都有簡短說明。需要第 1 步表格裡標「必要」的項目，以及第 3 步建立的 Notion 收件匣。
+   設定值（`GLEANER_*`）不確定就保留預設值。
+3. 按 **部署**。
+4. 建置完成後打開 Worker 的網址（例如 `https://gleaner.<妳的子網域>.workers.dev`）。首頁會顯示哪些設定已經填了
+   （不顯示值）；Bot 還沒有 webhook 時，首頁會把它設成這個 Worker。接著在 Telegram 傳 `/status` 給 Bot。
+   如果首頁說 webhook 指向其他網址，它不會更改：先移除舊的 webhook，再重新整理首頁。
+
+用按鈕部署時不需要 `TELEGRAM_WEBHOOK_SECRET`：Worker 會由 Bot token 推導一個。
+
+目前的限制：
+
+- 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
+- 複本不會自己跟上新版本：有新版本時 Bot 會提醒，到複本的 **Actions** 分頁執行「更新 Gleaner」（見[升級](release.zh-TW.md#升級使用者)）。
+
+按鈕不會問選用的 key（Anthropic、YouTube、Exa）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
+**設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY` 或 `EXA_API_KEY`。
+在 Telegram 傳 `/status` 可以看到還缺哪些 key。
+
 ## 4. 填寫憑證檔
 
-1. 把 [.env.example](../../.env.example) 複製成 `Gleaner\secrets\gleaner.env`，填入各項的值。
-   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）；`DB_PATH` 是舊原型用的，不用填。
+1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
+   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`（見第 1 步）。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
-   ```powershell
-   pwsh -NoProfile -File scripts/new-webhook-secret.ps1
+   ```sh
+   node scripts/new-webhook-secret.ts
    ```
 
 憑證檔不要提交、不要貼進聊天或 Issue。
@@ -107,23 +165,24 @@ npm ci
 | `monthlyBudgetUsd` | 每月 Claude 花費上限（美元）；到上限後分類只用免費模型、自動整理暫停 | `100` |
 | `timezone` | 顯示時間用的時區（IANA 名稱） | `Asia/Taipei` |
 | `lanes` | 同時處理幾則分享（0～3） | `3` |
+| `updateCheck` | 每天查一次 GitHub 上有沒有更新的正式版本，有就在 Telegram 提醒 | `true` |
 | `workerUrl` | Worker 網址；部署後立刻發部署通知。空白時由排程 15 分鐘內補送 | 空白 |
-| `secretsFile` | 憑證檔路徑；相對路徑以設定檔所在資料夾為準 | `..\secrets\gleaner.env` |
+| `secretsFile` | 憑證檔路徑；相對路徑以設定檔所在資料夾為準 | `../secrets/gleaner.env` |
 
 `obsidianSync` 是 `false` 時不綁定 R2，不必建立 bucket；但「Cloudflare 額度用完時先把分享加密暫存在 R2」的保護也一起關閉。
 
-`secretsFile` 只有 `deploy.ps1` 會讀；其他腳本（`new-webhook-secret.ps1`、`telegram-webhook.ps1`、`vault-key.ps1`、`dev.ps1`）
-預設使用 repo 上一層的 `secrets\gleaner.env`，所以建議照第 2 步的資料夾結構，不要改 `secretsFile`。
+`secretsFile` 只有部署腳本（`npm run deploy`）會讀；其他腳本（`new-webhook-secret.ts`、`telegram-webhook.ts`、`vault-key.ts`、`npm run dev`）
+預設使用 repo 上一層的 `secrets/gleaner.env`，所以建議照第 2 步的資料夾結構，不要改 `secretsFile`。
 
 ## 6. 登入 Cloudflare 並部署
 
-```powershell
-pwsh -NoProfile -File scripts/deploy.ps1 -Login
-pwsh -NoProfile -File scripts/deploy.ps1 -DryRun
-pwsh -NoProfile -File scripts/deploy.ps1
+```sh
+npm run deploy -- --login
+npm run deploy -- --dry-run
+npm run deploy
 ```
 
-`-DryRun` 只檢查設定與打包，不上傳。第一次部署時若帳號還沒有 `workers.dev` 子網域，Wrangler 會提示到
+`--login` 會開瀏覽器登入 Cloudflare；沒有瀏覽器的電腦加 `--browser=false`，自己打開印出的網址。`--dry-run` 只檢查設定與打包，不上傳。第一次部署時若帳號還沒有 `workers.dev` 子網域，Wrangler 會提示到
 Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網址填進設定檔的 `workerUrl`。
 
 ## 7. 開啟 Obsidian 同步（選用）
@@ -131,8 +190,8 @@ Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網
 1. 在 Cloudflare Dashboard 的 R2 建立 bucket（名稱同 `r2Bucket`），並建立 R2 API token 給 Remotely Save 使用。
 2. 設定匯出的加密金鑰（密碼要和 Remotely Save 的加密密碼相同，畫面上不顯示）：
 
-   ```powershell
-   pwsh -NoProfile -File scripts/vault-key.ps1
+   ```sh
+   node scripts/vault-key.ts
    ```
 
 3. 設定檔改成 `"obsidianSync": true`，重新部署。
@@ -141,8 +200,8 @@ Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網
 
 ## 8. 設定 Telegram webhook
 
-```powershell
-pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<子網域>.workers.dev/telegram/webhook
+```sh
+node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers.dev/telegram/webhook
 ```
 
 設定後在 Telegram 傳 `/help` 給 Bot，會列出所有指令；傳 `/status` 確認 Notion 與分類的狀態。

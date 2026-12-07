@@ -1,10 +1,5 @@
 // 部署設定檔（gleaner.config.json）：合併設定檔與命令列參數、檢查，並產生這次部署用的 wrangler 設定。
-// scripts/deploy.ps1 呼叫這個工具；寫成 Node 方便測試，之後跨平台的部署腳本（#2）也能沿用。
-// 用法：node tools/deploy/config.ts --wrangler <wrangler.jsonc> --out <產生的設定> [--config <gleaner.config.json>] [--set 名稱=值 ...]
-// 成功時把產生的 wrangler 設定寫到 --out，並在標準輸出印出 JSON：{ notionDataSource, workerUrl, secretsFile, lines }。
-import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+// scripts/deploy.ts 使用這裡的 resolveConfig 與 deployPlan（#2）。
 
 export type DeployConfig = {
   /** Worker 寫入的 Notion 收件匣 data source ID（必填）。 */
@@ -29,6 +24,8 @@ export type DeployConfig = {
   timezone: string;
   /** 同時分類與整理幾則（0～3）。 */
   lanes: number;
+  /** 每天查一次 GitHub 上有沒有更新的正式版本，有就在 Telegram 提醒（#54）。 */
+  updateCheck: boolean;
   /** Worker 的網址；部署後呼叫 <workerUrl>/deployed 立刻發部署通知。空白時由排程 15 分鐘內補送。 */
   workerUrl: string;
   /** 憑證檔路徑；相對路徑以設定檔所在的資料夾為準。空白時用部署腳本的預設位置。 */
@@ -37,8 +34,8 @@ export type DeployConfig = {
 
 const DEFAULTS: DeployConfig = {
   notionDataSource: "", classify: false, autoOrganize: false, cardsDataSource: "", obsidianSync: false, vaultBase: "",
-  r2Bucket: "gleaner-vault", budgetResetDay: 1, monthlyBudgetUsd: 100, timezone: "Asia/Taipei", lanes: 3, workerUrl: "",
-  secretsFile: "",
+  r2Bucket: "gleaner-vault", budgetResetDay: 1, monthlyBudgetUsd: 100, timezone: "Asia/Taipei", lanes: 3, updateCheck: true,
+  workerUrl: "", secretsFile: "",
 };
 
 const DATA_SOURCE_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/iu;
@@ -129,6 +126,20 @@ export function resolveConfig(file: unknown, overrides: Record<string, string>):
 }
 
 /** 這次部署用的 wrangler 設定與給使用者看的摘要。vars 是 wrangler 設定裡的 vars（同一個物件）。 */
+/**
+ * 本機 wrangler dev 用的設定：有 secrets.required 時 Wrangler 只載入列出的名稱，所以把憑證檔裡有填的選用 secret
+ * （ANTHROPIC_API_KEY、YOUTUBE_API_KEY、EXA_API_KEY，#54）加進清單。repo 的 wrangler.jsonc 不列它們，部署按鈕才不會當成必填。
+ */
+export function devWrangler(wranglerText: string, present: string[]): Record<string, unknown> {
+  const wrangler = parseJsonc(wranglerText) as Record<string, unknown>;
+  const secrets = (wrangler.secrets ?? {}) as { required?: string[] };
+  const required = secrets.required ?? [];
+  wrangler.secrets = { ...secrets, required: [...required, ...present.filter((name) => !required.includes(name))] };
+  // 本機開發用的是正式 Bot token：首頁絕不自動設定 webhook（AGENTS.md）。
+  wrangler.vars = { ...(wrangler.vars as Record<string, string> | undefined), GLEANER_AUTO_WEBHOOK: "0" };
+  return wrangler;
+}
+
 export function deployPlan(config: DeployConfig, wranglerText: string):
   { wrangler: Record<string, unknown>; vars: Record<string, string>; lines: string[] } {
   const wrangler = parseJsonc(wranglerText) as Record<string, unknown>;
@@ -141,17 +152,24 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   vars.GLEANER_TIMEZONE = config.timezone;
   vars.GLEANER_CARDS_DATA_SOURCE_ID = config.cardsDataSource;
   vars.GLEANER_VAULT_BASE = config.obsidianSync ? config.vaultBase : "";
+  // 首頁自動設定 webhook 只給部署按鈕用；npm run deploy 的 webhook 由 scripts/telegram-webhook.ts 管理（#54）。
+  vars.GLEANER_AUTO_WEBHOOK = "0";
+  vars.GLEANER_UPDATE_CHECK = config.updateCheck ? "1" : "0";
   wrangler.vars = vars;
   const secrets = wrangler.secrets as { required?: string[] } | undefined;
+  // repo 的 wrangler.jsonc 不綁 R2、不要求匯出金鑰（給部署按鈕用，#54）；同步開啟時在這裡加上。
+  const buckets = ((wrangler.r2_buckets as { binding: string; bucket_name: string }[] | undefined) ?? [])
+    .filter((b) => b.binding !== "VAULT_BUCKET");
+  const required = (secrets?.required ?? []).filter((name) => name !== "GLEANER_VAULT_KEY");
   if (config.obsidianSync) {
-    const buckets = wrangler.r2_buckets as { binding: string; bucket_name: string }[] | undefined;
-    if (!buckets?.length) fail("wrangler.jsonc 沒有 r2_buckets，無法開啟 Obsidian 同步。");
-    wrangler.r2_buckets = buckets.map((b) => (b.binding === "VAULT_BUCKET" ? { ...b, bucket_name: config.r2Bucket } : b));
-  } else {
-    // 不同步就不綁 R2，使用者不必建立 bucket；也不要求匯出金鑰。
-    delete wrangler.r2_buckets;
-    if (secrets?.required) secrets.required = secrets.required.filter((name) => name !== "GLEANER_VAULT_KEY");
+    buckets.push({ binding: "VAULT_BUCKET", bucket_name: config.r2Bucket });
+    required.push("GLEANER_VAULT_KEY");
   }
+  // 不同步就不綁 R2，使用者不必建立 bucket；也不要求匯出金鑰。
+  if (buckets.length) wrangler.r2_buckets = buckets;
+  else delete wrangler.r2_buckets;
+  if (secrets?.required) secrets.required = required;
+  else if (config.obsidianSync) wrangler.secrets = { ...(secrets ?? {}), required };
   const lines = [
     `Notion 寫入目標：${config.notionDataSource}`,
     `自動分類：${config.classify ? "開啟" : "關閉"}`,
@@ -159,56 +177,10 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
     `同時處理：${config.lanes} 則${config.lanes === 0 ? "（關閉通道，一則一則做）" : ""}`,
     `Claude 預算：每月 US$${config.monthlyBudgetUsd}，每月 ${config.budgetResetDay} 日（UTC 00:00）換月`,
     `時區：${config.timezone}`,
+    `新版本提醒：${config.updateCheck ? "開啟（每天查一次 GitHub）" : "關閉"}`,
     config.obsidianSync
       ? `Obsidian 同步：開啟（卡片 → R2 bucket ${config.r2Bucket} 的 ${config.vaultBase}/）`
       : "Obsidian 同步：關閉（不綁定 R2；額度用完時的分享暫存也一起關閉）",
   ];
   return { wrangler, vars, lines };
 }
-
-function argValues(argv: string[]): { config: string; wrangler: string; out: string; sets: Record<string, string> } {
-  const result = { config: "", wrangler: "", out: "", sets: {} as Record<string, string> };
-  for (let i = 0; i < argv.length; i++) {
-    const name = argv[i];
-    const value = argv[++i];
-    if (value === undefined) fail(`${name} 後面要有值。`);
-    if (name === "--config") result.config = value;
-    else if (name === "--wrangler") result.wrangler = value;
-    else if (name === "--out") result.out = value;
-    else if (name === "--set") {
-      const at = value.indexOf("=");
-      if (at < 1) fail(`--set 要寫成 名稱=值：${value}`);
-      result.sets[value.slice(0, at)] = value.slice(at + 1);
-    } else fail(`不認得的參數：${name}`);
-  }
-  if (!result.wrangler || !result.out) fail("需要 --wrangler 與 --out。");
-  return result;
-}
-
-/** CLI 進入點；回傳結束代碼。 */
-export function main(argv: string[]): number {
-  try {
-    const args = argValues(argv);
-    let file: unknown = {};
-    if (args.config) {
-      try {
-        file = JSON.parse(readFileSync(args.config, "utf8"));
-      } catch (error) {
-        fail(`讀不了設定檔 ${args.config}：${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    const config = resolveConfig(file, args.sets);
-    const plan = deployPlan(config, readFileSync(args.wrangler, "utf8"));
-    writeFileSync(args.out, `${JSON.stringify(plan.wrangler, null, 2)}\n`, "utf8");
-    const secretsFile = config.secretsFile && args.config && !isAbsolute(config.secretsFile)
-      ? resolve(dirname(args.config), config.secretsFile) : config.secretsFile;
-    process.stdout.write(`${JSON.stringify({ notionDataSource: config.notionDataSource, workerUrl: config.workerUrl,
-      secretsFile, obsidianSync: config.obsidianSync, lines: plan.lines })}\n`);
-    return 0;
-  } catch (error) {
-    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-    return 1;
-  }
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = main(process.argv.slice(2));

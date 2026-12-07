@@ -1,4 +1,4 @@
-import { type AcceptanceVars, configStatus, runtimeEnv } from "./config.ts";
+import { type AcceptanceVars, configStatus, runtimeEnv, webhookSecret } from "./config.ts";
 import { WEBHOOK_PATH, handleWebhook, secretMatches } from "./webhook.ts";
 import { drainOverflow } from "./overflow.ts";
 import { log } from "./log.ts";
@@ -7,12 +7,13 @@ import { DEFAULT_CLASSIFY_MODELS, ModelRouter, modelsFromSpec } from "./llm.ts";
 import { fetchMeta } from "./metadata.ts";
 import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
 import { released } from "./rpc.ts";
+import { handleHome } from "./home.ts";
 
 export { InboxDO } from "./inbox-do.ts";
 export { VaultDO } from "./vault-do.ts";
 export { LaneDO } from "./lane-do.ts";
 
-/** 本機開發才有的設定（scripts/dev.ps1 以 --var 傳入；部署的 Worker 沒有）。 */
+/** 本機開發才有的設定（scripts/dev.ts 以 --var 傳入；部署的 Worker 沒有）。 */
 type WorkerEnv = Env & AcceptanceVars;
 
 const json = (body: unknown, status = 200): Response =>
@@ -26,7 +27,7 @@ const errorField = (error: unknown, field: string): unknown =>
   (error !== null && typeof error === "object" ? (error as Record<string, unknown>)[field] : undefined);
 
 /**
- * 部署腳本（scripts/deploy.ps1）部署或回退成功後呼叫：立刻比對版本、發部署通知（#124），不必等下一次排程。
+ * 部署腳本（scripts/deploy.ts）部署或回退成功後呼叫：立刻比對版本、發部署通知（#124），不必等下一次排程。
  * 用 Telegram webhook 的 secret 驗證（部署腳本從憑證檔讀，Agent 不經手）。比對本身冪等，重複呼叫不會重複通知。
  * 腳本帶上剛部署的版本 ID（X-Gleaner-Expected-Version）：回應的若是還沒換掉的舊版本，回 409 不比對，
  * 腳本再試（#137：舊版本先回應會被誤判成「版本沒變」，甚至「已回退」）。回應附 announce 的結果。
@@ -36,8 +37,8 @@ const DEPLOY_SECRET_HEADER = "X-Gleaner-Deploy-Secret";
 const EXPECTED_VERSION_HEADER = "X-Gleaner-Expected-Version";
 
 async function announceDeployed(request: Request, env: WorkerEnv): Promise<Response> {
-  const expected = env.TELEGRAM_WEBHOOK_SECRET;
-  if (typeof expected !== "string" || expected === ""
+  const expected = await webhookSecret(env);
+  if (!expected
     || !(await secretMatches(request.headers.get(DEPLOY_SECRET_HEADER) ?? "", expected))) {
     log("WARN", "deployed_bad_secret");
     return json({ ok: false, error: "unauthorized" }, 401);
@@ -62,6 +63,11 @@ export default {
 
     if (url.pathname === WEBHOOK_PATH) {
       return handleWebhook(request, env);
+    }
+
+    // 首頁：顯示設定狀態；部署按鈕裝的 Worker 在這裡自動設定 webhook（home.ts，#54）。
+    if (request.method === "GET" && url.pathname === "/") {
+      return handleHome(env, url.origin);
     }
 
     if (request.method === "GET" && url.pathname === "/health") {
@@ -119,12 +125,17 @@ export default {
 
   // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
   // 並把目前的版本交給 InboxDO，部署了新版本或回退時通知擁有者（#124；平常由部署腳本呼叫 /deployed 立刻通知，這裡是備援）。
+// 也讓 InboxDO 每天查一次 GitHub 上有沒有更新的正式版本（#54；GLEANER_UPDATE_CHECK=0 時不查）。
   async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     const version = env.CF_VERSION_METADATA;
     if (env.INBOX && version?.id) {
       // 排程不判斷回退（可能碰到還沒換掉的舊執行個體，#137），只補送部署腳本沒送成的新版本通知。
       ctx.waitUntil(env.INBOX.get(env.INBOX.idFromName("inbox")).announceVersion({ id: version.id, timestamp: version.timestamp }, false)
         .then(() => undefined, () => log("ERROR", "deploy_notice_failed")));
+    }
+    if (env.INBOX) {
+      ctx.waitUntil(env.INBOX.get(env.INBOX.idFromName("inbox")).checkUpdate(env.GLEANER_UPDATE_CHECK !== "0")
+        .then(() => undefined, () => log("ERROR", "update_check_error")));
     }
     if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
     const cipher = vaultCipher(env.GLEANER_VAULT_KEY);

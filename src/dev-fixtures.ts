@@ -1,4 +1,4 @@
-// 本機驗收模式（scripts/dev.ps1 -Acceptance）用的附件來源：驗收時 Telegram 是關掉的，
+// 本機驗收模式（npm run dev -- --acceptance）用的附件來源：驗收時 Telegram 是關掉的，
 // 合成更新裡的 file_id 改由這裡提供內建的測試檔，再真的上傳到測試收件匣。部署的 Worker 不會用到。
 // 測試影片（fixtures/probe.mp4，16.6 秒、110 KB：Windows zh-TW 語音合成的旁白加 ffmpeg 測試畫面，測影片轉逐字稿）
 // 不在這裡 import：那會讓 mp4 進到正式 Worker 的 bundle。本機驗收改由 src/dev-entry.ts 注入（setFixtureVideo）。

@@ -5,7 +5,7 @@
 // 回 500 會讓 Telegram 一直重送同一則、後面的訊息全部卡住（2026-12-01 實測），所以額度用完時盡量不回 500。
 import { ownerCallback, parseUpdate } from "./core/message.ts";
 import type { TelegramUpdate } from "./core/message.ts";
-import { ownerId, runtimeEnv } from "./config.ts";
+import { ownerId, runtimeEnv, webhookSecret } from "./config.ts";
 import type { AcceptanceVars } from "./config.ts";
 import { log } from "./log.ts";
 import { FALLBACK_WINDOW_SECONDS, INGEST_COMMITTED, fallbackPlan, isQuotaError } from "./quota-fallback.ts";
@@ -71,9 +71,9 @@ export async function handleWebhook(request: Request, env: Env & AcceptanceVars,
     return reply(503, { ok: false, error: "misconfigured" });
   }
 
-  const expected = env.TELEGRAM_WEBHOOK_SECRET;
+  const expected = await webhookSecret(env);
   const owner = ownerId(env);
-  if (typeof expected !== "string" || expected === "" || owner === null) {
+  if (!expected || owner === null) {
     log("ERROR", "webhook_misconfigured");
     return reply(503, { ok: false, error: "misconfigured" });
   }

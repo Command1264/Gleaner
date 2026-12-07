@@ -1,7 +1,7 @@
 // 匯出到 R2（ADR 0004）：Notion 卡片頁 → Obsidian Markdown 的純函式。
 import { describe, expect, it } from "vitest";
 import { blocksToMarkdown, imagePlaceholder, richToMarkdown } from "../src/core/notion-markdown.ts";
-import { cardMarkdown, cardFromProperties, fillImages } from "../src/core/vault-card.ts";
+import { cardMarkdown, cardFromProperties, fillImages, obsidianTags } from "../src/core/vault-card.ts";
 import { MAINTAINED_NOTE } from "../src/core/cards.ts";
 import type { MarkdownBlock, RichTextPart } from "../src/core/notion-markdown.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
@@ -63,7 +63,12 @@ describe("cardFromProperties", () => {
       notionId: "page-1", title: "Von Miller 宣布加盟", category: "生活與其他", adoption: "不適用", tags: ["NFL"],
       urls: ["https://www.instagram.com/reel/CbLrODBlxCE/"], keys: ["k1", "k2"], created: "2026-11-30",
       updated: "2026-12-01", linkStatus: "正常", confidence: null, obsidianPath: "Gleaner/卡片/Von Miller 宣布加盟.md",
+      related: [],
     });
+  });
+  it("讀出「可能同主題」關聯的卡片頁 ID", () => {
+    expect(cardFromProperties("p", { ...props, 可能同主題: { relation: [{ id: "a-1" }, { id: "b-2" }] } })?.related)
+      .toEqual(["a-1", "b-2"]);
   });
   it("缺分類時回 null（不匯出不完整的卡片）", () => {
     expect(cardFromProperties("p", { ...props, 分類: { select: null } })).toBeNull();
@@ -71,12 +76,24 @@ describe("cardFromProperties", () => {
 });
 
 describe("cardMarkdown 與 fillImages", () => {
-  it("frontmatter 可讀回；內文有維護提示、Notion 內文與分類連結", () => {
+  it("frontmatter 可讀回：分類是純文字，卡片標籤寫進 tags；內文有維護提示與 Notion 內文，不連分類筆記", () => {
     const card = cardFromProperties("page-1", props)!;
     const md = cardMarkdown(card, "摘要。\n\n## 重點\n\n- 一點");
-    expect(parseFrontmatter(md)).toMatchObject({ 分類: "[[生活與其他]]", 標籤: ["NFL"], 來源Key: ["k1", "k2"],
+    const fm = parseFrontmatter(md)!;
+    expect(fm).toMatchObject({ 分類: "生活與其他", tags: ["NFL"], 來源Key: ["k1", "k2"],
       notion: "page-1", 連結狀態: "正常" });
-    expect(md).toContain(`${MAINTAINED_NOTE}\n\n摘要。\n\n## 重點\n\n- 一點\n\n分類：[[生活與其他]]`);
+    expect(fm).not.toHaveProperty("標籤");
+    expect(md).toContain(`${MAINTAINED_NOTE}\n\n摘要。\n\n## 重點\n\n- 一點\n`);
+    expect(md).not.toContain("[[生活與其他]]");
+    expect(md).not.toContain("同主題");
+  });
+  it("可能同主題的卡片寫成內文最後的連結", () => {
+    const md = cardMarkdown(cardFromProperties("page-1", props)!, "摘要。", ["Gleaner/卡片/甲", "Gleaner/卡片/乙 2026-12-01"]);
+    expect(md.trimEnd().endsWith("可能同主題：\n\n- [[Gleaner/卡片/甲]]\n- [[Gleaner/卡片/乙 2026-12-01]]")).toBe(true);
+  });
+  it("tags 只放卡片標籤（分類不放，2026-12-04 使用者決定）；空白換成底線、去掉 Obsidian 標籤不能用的字元與重複", () => {
+    expect(obsidianTags(["Agent 規則檔", "Computer Use", "C#", "Prompt"])).toEqual(["Agent_規則檔", "Computer_Use", "C", "Prompt"]);
+    expect(obsidianTags(["其他", "其他", "!!"])).toEqual(["其他"]);
   });
   it("圖片完成時嵌入，降級時寫只在 Notion，還在處理時暫時不顯示", () => {
     const body = `a\n\n${imagePlaceholder("b1")}\n\n${imagePlaceholder("b2")}\n\n${imagePlaceholder("b3")}`;

@@ -20,13 +20,13 @@ Telegram 的 webhook secret 不是向 Telegram 申請的，而是**自己產生�
 在 repo 根目錄執行；腳本產生 43 字元的隨機字串，直接寫進 `<專案資料夾>\secrets\gleaner.env`，畫面上不顯示：
 
 ```powershell
-pwsh -NoProfile -File scripts/new-webhook-secret.ps1
+node scripts/new-webhook-secret.ts
 ```
 
 確認 5 個變數都有值（只列名稱）：
 
 ```powershell
-pwsh -NoProfile -File scripts/dev.ps1 -CheckOnly
+npm run dev -- --check-only
 ```
 
 預期最後一行是「缺少：（無）」。
@@ -34,7 +34,7 @@ pwsh -NoProfile -File scripts/dev.ps1 -CheckOnly
 ### A2. 讓 Wrangler 登入 Cloudflare（使用者）
 
 ```powershell
-pwsh -NoProfile -File scripts/deploy.ps1 -Login
+npm run deploy -- --login
 ```
 
 瀏覽器會開 Cloudflare 授權頁，登入後按允許。如果出現「Authentication error, please login」／
@@ -46,7 +46,7 @@ pwsh -NoProfile -File scripts/deploy.ps1 -Login
 ### A3. 部署 Worker（Agent，經使用者同意）
 
 ```powershell
-pwsh -NoProfile -File scripts/deploy.ps1 -Config <主要 checkout>\gleaner.config.test.json
+npm run deploy -- --config <主要 checkout>/gleaner.config.test.json
 ```
 
 - 只上傳 5 個變數；`NOTION_DATA_SOURCE_ID` 固定成測試收件匣，不用憑證檔裡的值。
@@ -61,14 +61,14 @@ pwsh -NoProfile -File scripts/deploy.ps1 -Config <主要 checkout>\gleaner.confi
 3. **確認沒有待送的更新（使用者）**：
 
    ```powershell
-   pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Info
+   node scripts/telegram-webhook.ts --info
    ```
 
    預期「webhook 網址：（沒有設定…）」與「待送更新數：0」。不是 0 時先不要繼續：重新啟動舊 Bot 讓它收完。
 4. **設定 webhook（使用者）**：
 
    ```powershell
-   pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<子網域>.workers.dev/telegram/webhook
+   node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers.dev/telegram/webhook
    ```
 
    腳本設定前會再查一次待送更新數，不是 0 就停止。設定後顯示新的 webhook 網址。
@@ -92,7 +92,7 @@ pwsh -NoProfile -File scripts/deploy.ps1 -Config <主要 checkout>\gleaner.confi
 1. 移除 webhook，保留還沒送出的更新：
 
    ```powershell
-   pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Remove
+   node scripts/telegram-webhook.ts --remove
    ```
 
 2. 重新啟動舊 Bot，傳 `/status` 確認它恢復回覆。
@@ -105,11 +105,11 @@ pwsh -NoProfile -File scripts/deploy.ps1 -Config <主要 checkout>\gleaner.confi
 
 ### D1. 讓 Worker 收到「編輯過的訊息」
 
-`telegram-webhook.ps1 -Set` 從 2026-11-25 起也訂閱 `edited_message`。webhook 已經設定過的話，重新執行一次
+`telegram-webhook.ts --set` 從 2026-11-25 起也訂閱 `edited_message`。webhook 已經設定過的話，重新執行一次
 （網址與 secret 不變，不會中斷收件）：
 
 ```powershell
-pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<子網域>.workers.dev/telegram/webhook
+node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers.dev/telegram/webhook
 ```
 
 結果的「接收的更新種類」應該是 `message, edited_message`。
@@ -120,14 +120,17 @@ pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<�
 
 1. 在 Telegram 開啟 `@BotFather`，傳 `/setcommands`。
 2. 選擇 Gleaner 使用的 Bot。
-3. 把下面六行整段貼上送出（格式是「指令 - 說明」，指令不加斜線）：
+3. 把下面九行整段貼上送出（格式是「指令 - 說明」，指令不加斜線）：
 
    ```text
    status - 查看收件匣與 Notion 的狀態
-   usage - 查看 Cloudflare 免費額度的用量
-   retry - 重新寫入需要人工檢查的網址
+   usage - 查看免費額度與 Claude 的用量
+   block - 查看與管理讀不到的網站
    export - 立即把卡片匯出到 Obsidian
-   backfill - 重新讀一次所有待整理的頁面
+   audit - 檢查卡片的標籤與分類，列出建議修改
+   find - 用一句話找回相關的卡片
+   retry - 重新寫入需要人工檢查的網址
+   backfill - 重新讀一次所有待整理的頁面（會先確認）
    help - 使用說明與指令列表
    ```
 
@@ -138,6 +141,6 @@ pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<�
 ## 注意
 
 - Telegram 沒送達的更新最多保留 24 小時（官方文件）。測試視窗內 Worker 出錯時，Telegram 會重送一段時間；
-  `-Info` 的「最近一次送出錯誤」會顯示原因。
-- 換 webhook secret（`new-webhook-secret.ps1 -Force`）後，要重新部署並重新執行 `-Set`，否則 Worker 會回 401。
+  `--info` 的「最近一次送出錯誤」會顯示原因。
+- 換 webhook secret（`new-webhook-secret.ts --force`）後，要重新部署並重新執行 `--set`，否則 Worker 會回 401。
 - 正式切換（改寫正式收件匣、不再回滾）是另一個需要使用者授權的步驟，不在本手冊內。

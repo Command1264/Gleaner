@@ -28,6 +28,9 @@ export interface ClassifyStatus { spendUsd: number; budgetUsd: number; [state: s
 export interface BackfillStatus { listing?: boolean; total?: number; remaining?: number; written?: number; skipped?: number; blocked?: number }
 
 /** 卡片匯出（ADR 0004）的狀態。 */
+/** 沒有設定的選用金鑰（新手模式，#54）；config.ts 的 missingKeysFromEnv 產生。 */
+export interface MissingKeys { anthropic: boolean; youtube: boolean; autoOrganize: boolean }
+
 export interface VaultStatus {
   ready: boolean;
   missing?: string[];
@@ -51,7 +54,7 @@ export interface VaultStatus {
  *   usageLine：用量摘要（core/usage.ts 的 usageSummaryLine），詳細在 /usage
  */
 export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSeconds, oldestWaitingSeconds, classify = null,
-  attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [] }: {
+  attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [], missingKeys = null }: {
   events: Record<string, number>;
   repliesNeedingCheck: number;
   notion: { state: string; seconds?: number };
@@ -65,6 +68,8 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   usageLine?: string | null;
   /** 網域黑名單（#115）：每個網站一行（Domains.lines）。 */
   blockedDomains?: string[];
+  /** 沒有設定的選用金鑰（#54）：有缺的才多一段說明少了什麼功能。 */
+  missingKeys?: MissingKeys | null;
 }): string {
   // 分段、段落之間空一行（2026-11-30 使用者要求：原本每行緊接，不好分辨）。
   const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped })];
@@ -73,10 +78,22 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   if (blockedDomains.length) {
     sections.push(["讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）", ...blockedDomains, "管理清單：/block"]);
   }
+  const keys = missingKeys ? keyLines(missingKeys) : [];
+  if (keys.length) sections.push(["選用的金鑰", ...keys]);
   sections.push(["連線", (NOTION_LINES[notion.state] ?? NOTION_LINES.unreachable)(notion.seconds ?? 0),
     repliesNeedingCheck ? `Bot 回覆：${repliesNeedingCheck} 則沒有確認送達或被拒絕，需要人工檢查。` : "Bot 回覆：正常。"]);
   if (usageLine) sections.push([usageLine]);
   return sections.map((lines) => lines.join("\n")).join("\n\n");
+}
+
+export function keyLines({ anthropic, youtube, autoOrganize }: MissingKeys): string[] {
+  const lines: string[] = [];
+  if (anthropic) {
+    lines.push("Claude：沒有設定 API key（ANTHROPIC_API_KEY）。自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。");
+    if (autoOrganize) lines.push("自動整理已開啟（GLEANER_AUTO_ORGANIZE），但沒有 Claude key，不會寫卡片。");
+  }
+  if (youtube) lines.push("YouTube：沒有設定 API key（YOUTUBE_API_KEY）。YouTube 影片只讀得到標題與作者。");
+  return lines;
 }
 
 function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped }: {
@@ -159,13 +176,15 @@ export function backfillProgressText({ listing, total, remaining, written, skipp
  * /export 回覆的進度文字（同一則訊息持續編輯）。
  * done：這次匯出完成的卡片數；extra：開始時的附加說明（重試的圖片、刪除保護）
  * lastExport：最近一次有匯出東西的時間（已換成本地時間「MM/DD HH:mm」）與數量；這次沒東西要更新時用來說明（#86）。
+ * summary：上次 /export 回報之後 Obsidian 新增、修改、刪除的卡片數，包含定時匯出先做掉的（2026-12-04）。
  */
 export function exportProgressText({ scanned, done = 0, pendingCards = 0, pendingImages = 0, failed = 0, paused = null,
-  timedOut = false, extra = "", lastExport = null, stalled = null }: {
+  timedOut = false, extra = "", lastExport = null, stalled = null, summary = null }: {
   scanned: boolean; done?: number; pendingCards?: number; pendingImages?: number; failed?: number;
   paused?: string | null; timedOut?: boolean; extra?: string;
   lastExport?: { at: string; cards: number; images: number } | null;
   stalled?: "usage" | "failing" | null;
+  summary?: ExportSummary | null;
 }): string {
   const lines: string[] = [];
   if (stalled) {
@@ -183,13 +202,25 @@ export function exportProgressText({ scanned, done = 0, pendingCards = 0, pendin
     // 沒有匯出任何卡片、只有失敗的：不說「都已經是最新的」，避免和失敗張數互相矛盾（#93）。
     if (failed) lines.push(!busy && !done ? `匯出沒有完成：失敗 ${failed} 張卡片，可以再傳 /export 重試。`
       : `失敗 ${failed} 張卡片，可以再傳 /export 重試。`);
-    if (!busy && done) lines.push("Obsidian 開著時 Remotely Save 會同步下來。");
-    else if (!busy && !failed) lines.push(noChangesText(lastExport));
+    const changed = summary ? summary.added + summary.modified + summary.deleted : 0;
+    // 這次沒東西要匯出、但定時匯出已先做掉變動：不說「沒有需要更新的檔案」，避免和下面的張數互相矛盾。
+    if (!busy && !done && !failed) lines.push(changed ? "匯出完成：這段時間的變動已由定時匯出同步好。" : noChangesText(lastExport));
+    if (summary) lines.push(...summaryLines(summary));
+    if (!busy && (done || changed)) lines.push("Obsidian 開著時 Remotely Save 會同步下來。");
   }
   if (paused) lines.push(r2PausedLine(paused));
   if (timedOut) lines.push("超過 30 分鐘還沒完成，之後在背景繼續；可以傳 /status 查看。");
   if (extra) lines.push(extra);
   return lines.join("\n");
+}
+
+/** 上次 /export 回報之後 Obsidian 的卡片變動（張數）。 */
+export interface ExportSummary { added: number; modified: number; deleted: number }
+
+/** 三行固定列出；沒有的寫「無」，不省略那一行，排版才一致（2026-12-04 使用者要求）。 */
+function summaryLines({ added, modified, deleted }: ExportSummary): string[] {
+  const n = (count: number): string => (count ? `${count} 張` : "無");
+  return ["上次 /export 回報之後 Obsidian 的變動：", `新增：${n(added)}`, `修改：${n(modified)}`, `刪除：${n(deleted)}`];
 }
 
 function noChangesText(last: { at: string; cards: number; images: number } | null): string {

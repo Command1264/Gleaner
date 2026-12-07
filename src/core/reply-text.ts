@@ -133,17 +133,24 @@ export type OrganizeLine =
   | { kind: "budget_wait"; resume: string }
   /** Claude API 額度用完（#151）；resume 是下一次再試的時間「MM/DD HH:mm」。 */
   | { kind: "credit_wait"; resume: string; auth?: boolean }
-  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean }
+  /** incomplete：X 長文或文章只讀到開頭，卡片建好了、收件匣頁面留著等原文（2026-12-06）。 */
+  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean }
   /** 網頁暫時連不上、等重試（#115）：text 說明發生什麼事與什麼時候再讀。 */
   | { kind: "site_wait"; text: string }
   /** reason：網頁讀不到的原因（#115）；沒有時是一般的內容太少。 */
   | { kind: "needs_info"; reason?: string }
+  /** 自動整理關閉、X 長文或文章只讀到開頭：收件匣標了「待人工補充」（2026-12-06）。 */
+  | { kind: "incomplete" }
+  /** 自動整理關閉、X 貼文還在分類：不加文字，回覆先不收尾，等分類完看要不要提醒（2026-12-06）。 */
+  | { kind: "reading" }
   | { kind: "fallback" };
 
 /** 回覆下方的按鈕。 */
 export interface ReplyButtonSpec { text: string; data: string }
 
 const BUTTON_TITLE = 12;
+/** X 長文或文章只讀到開頭時的提醒（2026-12-06 使用者決定）。 */
+export const INCOMPLETE_NOTE = "X 長文／文章只讀到開頭";
 
 /**
  * 在收件回覆後面加上自動整理的結果（ADR 0005，ROADMAP 階段 (e) 第 5 步），並列出「復原」按鈕（30 天內有效）。
@@ -177,6 +184,10 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
         ? `${line.reason}，沒有整理成卡片：已在收件匣標「待人工補充」，請在「人工補充」寫標題或重點。`
         : "內容太少，沒有整理成卡片：已在收件匣標「待人工補充」。"}`);
     }
+    else if (line.kind === "incomplete") {
+      out.push(`${many ? "・" : ""}${INCOMPLETE_NOTE}：已在收件匣標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片。`);
+    }
+    else if (line.kind === "reading") continue;
     else if (line.kind === "fallback") out.push(`${many ? "・" : ""}自動整理沒有完成，留在收件匣，之後由 Claude Code 整理。`);
     else {
       const title = line.title ? `〈${line.title}〉` : "";
@@ -184,7 +195,10 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
         out.push(`${many ? "・" : ""}${line.kind === "merge" ? `已復原併入${title}：拿掉這次的分享紀錄` : `已復原${title}：卡片已移到垃圾桶`}，`
           + "收件匣頁面已還原並標「不自動整理」。");
       } else {
-        out.push(`${many ? "・" : ""}${line.kind === "merge" ? `已併入原本的卡片${title}（同一個來源再分享）` : `已整理成卡片${title}${line.uncertain ? "（分類沒有把握，可以到 Notion 確認）" : ""}`}。`);
+        const head = line.kind === "merge" ? `已併入原本的卡片${title}（同一個來源再分享）`
+          : `已整理成卡片${title}${line.uncertain ? "（分類沒有把握，可以到 Notion 確認）" : ""}`;
+        out.push(`${many ? "・" : ""}${head}${line.incomplete
+          ? `，但 ${INCOMPLETE_NOTE}：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片` : ""}。`);
         if (line.undoable) {
           const short = [...line.title].length > BUTTON_TITLE ? `${[...line.title].slice(0, BUTTON_TITLE).join("")}…` : line.title;
           buttons.push({ text: many && short ? `復原〈${short}〉` : "復原", data: `${undoPrefix}${line.id}` });
@@ -192,6 +206,6 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
       }
     }
   }
-  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait");
+  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
   return { text: [reply.text, ...out].join("\n"), final: reply.final && !waiting, progress: false, buttons };
 }

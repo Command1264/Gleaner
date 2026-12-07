@@ -1,7 +1,7 @@
 // 階段 (d) 整理流程的純函式（src/core/cards.ts）：卡片檔名、Markdown、Notion 欄位、提案與需要補充的頁面。
 import { describe, expect, it } from "vitest";
 import {
-  CARD_DIR, ROOT_NOTE, categoryNotes, cardFileName, cardPath, linkStatus,
+  CARD_DIR, cardFileName, cardPath, linkStatus,
   cleanCard, needsInfo, notionContent, notionProperties, renderProposal, safeUrl,
   validateCard,
 } from "../src/core/cards.ts";
@@ -75,20 +75,6 @@ describe("媒體分享的來源", () => {
     const media = card({ sources: [{ url: "", key: "m1", author: "", reposter: "", note: "截圖備註", sharedAt: "2026-11-28" }] });
     expect(notionContent(media)).toContain("- Telegram 分享的媒體\n  - 補充：截圖備註（2026-11-28 分享）");
     expect(notionProperties(media, "p").來源網址).toBe("");
-  });
-});
-
-describe("categoryNotes", () => {
-  it("每個分類一則（待補資料除外），子分類連到主分類，主分類連到總覽", () => {
-    const notes = categoryNotes();
-    const names = notes.map((n) => n.name);
-    expect(names).toContain(ROOT_NOTE);
-    expect(names).toContain("AI 開發工作流");
-    for (const [name] of CATEGORIES.filter(([n]) => n !== UNKNOWN_CATEGORY)) expect(names).toContain(name);
-    expect(names).not.toContain(UNKNOWN_CATEGORY);
-    expect(notes.find((n) => n.name === "AI開發／規則與Prompt")?.body).toContain("[[AI 開發工作流]]");
-    expect(notes.find((n) => n.name === "前端與設計")?.body).toContain(`[[${ROOT_NOTE}]]`);
-    expect(notes.find((n) => n.name === "AI 開發工作流")?.body).toContain(`[[${ROOT_NOTE}]]`);
   });
 });
 
@@ -177,6 +163,12 @@ describe("needsInfo", () => {
   });
   it("分類還沒完成", () => {
     expect(needsInfo(page({ 分類: null }))).toMatch(/分類還沒完成/);
+  });
+  it("X 長文或文章只讀到開頭、已標待人工補充：請使用者貼上原文；補了就可以整理（併進既有卡片，2026-12-06）", () => {
+    const scope = "網址＋X 貼文與作者（X 長文只讀到開頭）";
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope }))).toMatch(/只讀到開頭.*貼上原文/u);
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: "網址＋X 貼文與作者（X 文章只讀到標題與開頭）" }))).toMatch(/貼上原文/u);
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope, "人工補充（工具／Skill）": "原文全文" }))).toBeNull();
   });
   it("待補資料依閱讀範圍說明缺什麼", () => {
     expect(needsInfo(page({ 分類: UNKNOWN_CATEGORY, 閱讀範圍: "網址（Instagram 不抓）" }))).toMatch(/轉傳影片檔或截圖/);

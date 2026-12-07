@@ -50,7 +50,11 @@ async function setup(fn: (ctx: Ctx) => Promise<void>) {
     const notion = new FakeCards();
     const bucket = new FakeBucket();
     const inbox = new FakeInbox();
-    Object.assign(vault, { missing: [], cipher: vaultCipher(key), base: "gleaner-test", bucket, notion, inbox, clock: () => clock.now });
+    // 假時鐘在過去（2026-11-30），排的 alarm 會被真的執行環境立刻觸發，在背景跑匯出、印 log，
+    // 測試檔結束後還在印就變成 Vitest 的 unhandled error（CI 的 Ubuntu 上出現過）。這個檔案的測試都手動呼叫 work／step，
+    // 所以讓真的 alarm 什麼都不做；setAlarmAt 照常執行，寫入次數的計算不變。
+    Object.assign(vault, { missing: [], cipher: vaultCipher(key), base: "gleaner-test", bucket, notion, inbox, clock: () => clock.now,
+      alarm: async () => {} });
     vault.setMeta("notes_done", 1);
     await vault.checkConfig();
     const run = async () => { for (let i = 0; i < 200; i++) if (!(await vault.step())) return; throw new Error("loop"); };
@@ -120,6 +124,40 @@ describe("/export 進度通知（#86）", () => {
       await vault.scan();
       for (let i = 0; i < 5; i++) await vault.work();
       expect(vault.exportProgress(0).lastExport).toEqual({ at, cards: 2, images: 0 });
+    });
+  });
+});
+
+describe("/export 回報上次回報之後的新增、修改、刪除（2026-12-04）", () => {
+  it("包含定時匯出先做掉的變動；回報完成後下一次從這裡重新算", async () => {
+    await setup(async ({ vault, notion, clock, run }) => {
+      notion.add("p1", "一");
+      notion.add("p2", "二");
+      clock.now += 1;
+      await vault.exportNow();
+      await vault.work();
+      await run();
+      await vault.work();
+      expect(vault.exportProgress(0).summary).toEqual({ added: 2, modified: 0, deleted: 0 });
+      // 定時匯出（沒有 /export）先處理掉的變動：改 p1、加 p3、刪 p2。
+      clock.now += 900;
+      notion.pages.get("p1")!.edited = "2026-11-30T00:05:00.000Z";
+      notion.add("p3", "三");
+      notion.pages.delete("p2");
+      await vault.scan();
+      await run();
+      clock.now += 900;
+      await vault.exportNow();
+      await vault.work();
+      await run();
+      await vault.work();
+      expect(vault.exportProgress(0).summary).toEqual({ added: 1, modified: 1, deleted: 1 });
+      // 上一次 /export 已經回報過：沒有新變動時三項都是 0。
+      clock.now += 900;
+      await vault.exportNow();
+      await vault.work();
+      await run();
+      expect(vault.exportProgress(0).summary).toEqual({ added: 0, modified: 0, deleted: 0 });
     });
   });
 });

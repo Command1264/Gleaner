@@ -1,8 +1,10 @@
+import type { MissingKeys } from "./core/status-text.ts";
+
 // Worker 需要的設定名稱。名稱與 .env.example 一致；值只來自 Cloudflare secret 或本機啟動腳本。
+// TELEGRAM_WEBHOOK_SECRET 是選用：沒設定時由 Bot token 推導（webhookSecret，#54）。
 export const REQUIRED_VARS = Object.freeze([
   "TELEGRAM_BOT_TOKEN",
   "TELEGRAM_ALLOWED_USER_ID",
-  "TELEGRAM_WEBHOOK_SECRET",
   "NOTION_TOKEN",
   "NOTION_DATA_SOURCE_ID",
 ] as const);
@@ -24,6 +26,15 @@ export function autoOrganizeEnabled(env: { GLEANER_AUTO_ORGANIZE?: string } | nu
   return env?.GLEANER_AUTO_ORGANIZE === "1";
 }
 
+/**
+ * 新手模式（#54）：Anthropic 與 YouTube 的 key 是選用的。回傳哪些沒有設定，給 /status 說明少了什麼功能。
+ * autoOrganize 是自動整理的開關：開著卻沒有 Claude key 時另外提醒。
+ */
+export function missingKeysFromEnv(env: { ANTHROPIC_API_KEY?: string; YOUTUBE_API_KEY?: string; GLEANER_AUTO_ORGANIZE?: string }):
+  MissingKeys {
+  return { anthropic: !env.ANTHROPIC_API_KEY, youtube: !env.YOUTUBE_API_KEY, autoOrganize: autoOrganizeEnabled(env) };
+}
+
 /** 允許的 Telegram 使用者 ID；私人聊天的 chat ID 與它相同。格式不對時回 null。 */
 export function ownerId(env: Partial<Env> | null | undefined): number | null {
   const raw = env?.TELEGRAM_ALLOWED_USER_ID;
@@ -32,7 +43,7 @@ export function ownerId(env: Partial<Env> | null | undefined): number | null {
   return Number.isSafeInteger(id) ? id : null;
 }
 
-// 本機驗收模式（只由 scripts/dev.ps1 -Acceptance 開啟；部署的 Worker 沒有這些變數）：
+// 本機驗收模式（只由 npm run dev -- --acceptance 開啟；部署的 Worker 沒有這些變數）：
 // 關掉 Telegram，寫入目標固定成指定的測試 data source，合成更新用下面兩個本機專用的假值。
 export const ACCEPTANCE_OWNER = "1000000001";
 export const ACCEPTANCE_WEBHOOK_SECRET = "gleaner-local-acceptance";
@@ -52,6 +63,24 @@ export function runtimeEnv<T extends Partial<Env> & AcceptanceVars>(env: T): T {
     GLEANER_CARDS_DATA_SOURCE_ID: DATA_SOURCE_ID.test(env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID ?? "")
       ? env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID : "",
   });
+}
+
+const encoder = new TextEncoder();
+const DERIVED_SECRET_LABEL = "gleaner-telegram-webhook-secret-v1";
+
+/**
+ * Telegram webhook 的 secret（setWebhook 的 secret_token；部署腳本呼叫 /deployed 也用它）。
+ * 有設定 TELEGRAM_WEBHOOK_SECRET 就用它；沒有時用 Bot token 當金鑰算 HMAC-SHA256，轉成 base64url（43 字元，
+ * 符合 Telegram 的 1–256 字元、A-Z a-z 0-9 _ - 規格）。部署按鈕的使用者因此不必自己產生隨機字串（#54）。
+ * 推導值只有知道 Bot token 的人算得出來，而知道 token 的人本來就能控制這個 Bot。token 與 secret 都沒有時回 null。
+ */
+export async function webhookSecret(env: { TELEGRAM_WEBHOOK_SECRET?: string; TELEGRAM_BOT_TOKEN?: string }): Promise<string | null> {
+  if (env.TELEGRAM_WEBHOOK_SECRET) return env.TELEGRAM_WEBHOOK_SECRET;
+  if (!env.TELEGRAM_BOT_TOKEN) return null;
+  const key = await crypto.subtle.importKey("raw", encoder.encode(env.TELEGRAM_BOT_TOKEN), { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(DERIVED_SECRET_LABEL)));
+  return btoa(String.fromCharCode(...mac)).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
 }
 
 // 只回報每個變數「有沒有值」，絕不回傳或記錄值本身。

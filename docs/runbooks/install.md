@@ -6,7 +6,8 @@ This guide deploys Gleaner to your own Cloudflare account. When you are done, th
 to your own Telegram bot are saved in your own Notion inbox. To upgrade to a new version, see
 [Releases and upgrades](release.md).
 
-The deploy scripts support only PowerShell 7 on Windows for now (macOS/Linux: issue #2).
+The deploy and setup scripts run on Windows, macOS and Linux; they need only Node.js. Run the commands below from the
+repository folder in any terminal (PowerShell, Terminal, bash or zsh).
 Gleaner deploys only to Cloudflare (local deployment: issue #1).
 
 The bot replies in Traditional Chinese, and some Notion column names and options must be in Chinese,
@@ -20,22 +21,22 @@ exactly as listed below.
 | Telegram bot (create it with [@BotFather](https://t.me/BotFather)) | Receives shares; no other program may poll the same bot token | Yes |
 | Your Telegram user ID | The bot accepts messages only from this user | Yes |
 | Notion integration ([My integrations](https://www.notion.so/profile/integrations)) | Writes to the inbox | Yes |
-| YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos | Yes |
-| Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification and automatic organizing; uses paid API credit | Yes, if automatic organizing is on |
-| Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading | Optional |
-| Node.js 24, Git, PowerShell 7 | Deploy tools | Yes |
+| YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos. Without it, only the title and author are read | Optional |
+| Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification, automatic organizing and `/audit`; uses paid API credit. Without it, classification uses only the free Workers AI model | Yes, if automatic organizing is on |
+| Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading, and reads YouTube captions and the full text of Threads posts | Optional |
+| Node.js 24, Git | Deploy tools | Yes |
 
 ## 2. Get the code
 
 Recommended folder layout. The credentials stay outside the repository, so they cannot be committed.
 
 ```
-Gleaner\
-  repo\      ← git clone here
-  secrets\   ← credentials file gleaner.env and the Wrangler login data
+Gleaner/
+  repo/      ← git clone here
+  secrets/   ← credentials file gleaner.env and the Wrangler login data
 ```
 
-```powershell
+```sh
 git clone https://github.com/Command1264/Gleaner.git repo
 cd repo
 git checkout v1.0.0
@@ -46,8 +47,13 @@ Replace `v1.0.0` with the latest version on [Releases](https://github.com/Comman
 
 ## 3. Create the Notion databases
 
+You can skip this step and let the setup wizard create the databases (see "Shortcut: the setup wizard" below).
+To create them by hand:
+
 1. Create an inbox database with at least the columns in the table below. Names and types must match exactly.
-2. In the database menu "⋯" → "Connections", add your integration.
+2. In the database menu "⋯" → "Connections", add your integration. You can also add the page that holds the database
+   under "Content access" in the integration settings, but access only passes down: the database must be **inside** that
+   page. The integration cannot read a database somewhere else (button test, 2026-12-07).
 3. Copy the inbox data source ID from the database settings (the Notion interface may move it; if you cannot find it,
    search the Notion help for "data source"). You put it in `notionDataSource` in the config file later.
 
@@ -82,15 +88,76 @@ and put its data source ID in `cardsDataSource`:
 | `可能同主題` (possibly same topic) | Relation to the cards database itself, optional |
 | `分類信心` (classification confidence) | Number, optional |
 
+## Shortcut: the setup wizard
+
+You can run the setup wizard instead of doing steps 3, 4, 5, 6 and 8 by hand:
+
+```sh
+npm run setup
+```
+
+The wizard first asks for a language (English or 繁體中文). It then asks for each value and checks it on the spot
+with read-only calls: the Telegram bot token (`getMe`), the Notion databases and their columns, the Anthropic
+API key (model list, no cost) and the YouTube API key (one video lookup, free quota). Exa has no free check: the
+wizard asks first, and only with your yes reads one page (about US$0.001 of Exa credit). If a key is rejected, enter it
+again or press Enter to skip it. It writes the credentials file and `gleaner.config.json`. If you run it again, press
+Enter to keep a current value. Credential values are never shown.
+
+When it asks for a Notion database, enter `new` to let the wizard create it. First, in
+https://www.notion.so/profile/integrations, turn on the integration's **Insert content** and **Update content** capabilities. The wizard first asks for a name
+(press Enter for the default; Notion allows duplicate names, and the Worker finds the database by ID). Then choose
+where to create it: the top level of the workspace, or under a page (add the integration to that page first: page menu
+"⋯" → "Connections", then paste the page URL). Notion does not let an internal integration create at the top level (tested 2026-12-07); the
+wizard then says so and asks again. It lists the columns and options it will create, and creates the database only
+after you agree. For a database that
+already exists but misses columns, enter `a` to add them. The wizard never changes or deletes existing columns or
+options; fix a column with the wrong type yourself.
+
+At the end it asks whether to deploy now and set the webhook. If you answer yes, it runs the same commands as steps 6
+and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.
+Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`.
+
+## Other way: the Deploy to Cloudflare button
+
+The button deploys Gleaner without Node.js, Git or a terminal. You type the credentials only on Cloudflare's own page;
+they are stored as Worker secrets and are not saved on your computer.
+
+Button address (it copies the default branch, so it has these fixes from the next release on):
+`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+
+What happens:
+
+1. Choose your Cloudflare account and connect GitHub. Cloudflare creates a copy of Gleaner in your GitHub account
+   (you can make it private) and builds it with Workers Builds. Each push to that copy deploys again.
+2. Fill in the fields. Each field has a short description. You need the items marked "Yes" in step 1 and the Notion inbox
+   from step 3. Leave the settings (`GLEANER_*`) at their defaults if you are not sure.
+3. Select **Deploy**.
+4. When the build finishes, open the Worker address (for example `https://gleaner.<your-subdomain>.workers.dev`).
+   The home page shows which settings are filled in (never their values). If the bot has no webhook yet, the page
+   points it at this Worker. Then send `/status` to the bot. If the page says the webhook points somewhere else,
+   it does not change it: remove the old webhook first, then reload the page.
+
+You do not need `TELEGRAM_WEBHOOK_SECRET` for the button: the Worker derives one from the bot token.
+
+Limits for now:
+
+- Obsidian sync is off (the button does not bind R2, so you do not need an R2 subscription).
+- Your copy does not follow new versions by itself. When a new version is out, the bot tells you; run 「更新 Gleaner」
+  (Update Gleaner) in the **Actions** tab of your copy (see [Upgrade](release.md#upgrade-users)).
+
+The button does not ask for the optional keys (Anthropic, YouTube, Exa). To add one later, open the Worker in the
+Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
+name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY` or `EXA_API_KEY`. Send `/status` to the bot to see which keys are missing.
+
 ## 4. Fill in the credentials file
 
-1. Copy [.env.example](../../.env.example) to `Gleaner\secrets\gleaner.env` and fill in each value.
-   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). `DB_PATH` is for the old prototype;
-   leave it empty.
+1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
+   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). The optional keys are not in the
+   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=` (see step 1).
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
-   ```powershell
-   pwsh -NoProfile -File scripts/new-webhook-secret.ps1
+   ```sh
+   node scripts/new-webhook-secret.ts
    ```
 
 Do not commit the credentials file or paste it into chats or issues.
@@ -113,25 +180,27 @@ Copy [gleaner.config.example.json](../../gleaner.config.example.json) to `gleane
 | `monthlyBudgetUsd` | Monthly Claude spending limit in US dollars. At the limit, classification uses only free models and automatic organizing pauses | `100` |
 | `timezone` | Time zone for displayed times (IANA name) | `Asia/Taipei` |
 | `lanes` | How many shares to process at the same time (0–3) | `3` |
+| `updateCheck` | Once a day, check GitHub for a newer release and tell you in Telegram | `true` |
 | `workerUrl` | Worker URL, used to send the deploy notice right after a deploy. If empty, the scheduled job sends it within 15 minutes | Empty |
-| `secretsFile` | Path of the credentials file; a relative path is relative to the config file's folder | `..\secrets\gleaner.env` |
+| `secretsFile` | Path of the credentials file; a relative path is relative to the config file's folder | `../secrets/gleaner.env` |
 
 When `obsidianSync` is `false`, no R2 bucket is bound and you do not need to create one. This also turns off
 the protection that stashes shares encrypted in R2 when the Cloudflare quota runs out.
 
-Only `deploy.ps1` reads `secretsFile`. The other scripts (`new-webhook-secret.ps1`, `telegram-webhook.ps1`,
-`vault-key.ps1`, `dev.ps1`) use `secrets\gleaner.env` one folder above the repository. Keep the folder layout
+Only the deploy script (`npm run deploy`) reads `secretsFile`. The other scripts (`new-webhook-secret.ts`,
+`telegram-webhook.ts`, `vault-key.ts`, `npm run dev`) use `secrets/gleaner.env` one folder above the repository. Keep the folder layout
 from step 2 and do not change `secretsFile`.
 
 ## 6. Sign in to Cloudflare and deploy
 
-```powershell
-pwsh -NoProfile -File scripts/deploy.ps1 -Login
-pwsh -NoProfile -File scripts/deploy.ps1 -DryRun
-pwsh -NoProfile -File scripts/deploy.ps1
+```sh
+npm run deploy -- --login
+npm run deploy -- --dry-run
+npm run deploy
 ```
 
-`-DryRun` only checks the config and builds the bundle; it uploads nothing. On the first deploy, if your account
+`--login` opens a browser to sign in to Cloudflare; on a machine without a browser, add `--browser=false` and open
+the printed URL yourself. `--dry-run` only checks the config and builds the bundle; it uploads nothing. On the first deploy, if your account
 has no `workers.dev` subdomain yet, Wrangler tells you to set one in the Cloudflare dashboard under Workers & Pages.
 After the deploy, put the URL it shows in `workerUrl` in the config file.
 
@@ -141,8 +210,8 @@ After the deploy, put the URL it shows in `workerUrl` in the config file.
 2. Set the export encryption key. It must be the same password as the Remotely Save encryption password.
    The script does not show it:
 
-   ```powershell
-   pwsh -NoProfile -File scripts/vault-key.ps1
+   ```sh
+   node scripts/vault-key.ts
    ```
 
 3. Set `"obsidianSync": true` in the config file and deploy again.
@@ -153,8 +222,8 @@ After the deploy, put the URL it shows in `workerUrl` in the config file.
 
 ## 8. Set the Telegram webhook
 
-```powershell
-pwsh -NoProfile -File scripts/telegram-webhook.ps1 -Set -Url https://gleaner.<subdomain>.workers.dev/telegram/webhook
+```sh
+node scripts/telegram-webhook.ts --set --url https://gleaner.<subdomain>.workers.dev/telegram/webhook
 ```
 
 Then send `/help` to the bot in Telegram to list all commands, and `/status` to check Notion and classification.

@@ -1,15 +1,18 @@
 // InboxDO 拆成模組（issue #53）：各模組只透過 InboxHost 取用 Durable Object 的欄位與其他模組。
 // 欄位一律在呼叫時才讀：測試會在建構之後換掉 notion、telegram、clock、classifier 等欄位。
 // 外部 client（Notion、Telegram、模型、讀附件、VaultDO）只描述這裡實際用到的部分，測試替身照這個形狀就能用。
+import type { MissingKeys } from "../core/status-text.ts";
 import type { LaneClient, Lanes } from "./lanes.ts";
 import type { Domains } from "./domains.ts";
 import type { ClassifyResult } from "../core/classify.ts";
 import type { VaultStatus } from "../core/status-text.ts";
 import type { ReadItem } from "../core/understand.ts";
-import type { R2Usage, UsageHistoryRow } from "../core/usage.ts";
+import type { R2Usage, UsageHistoryRow, VectorStats } from "../core/usage.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import type { Card } from "../core/cards.ts";
-import type { CardSummary } from "../core/organize.ts";
+import type { Labels } from "../core/audit.ts";
+import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
+import type { Audit } from "./audit.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
 import type { PageFields } from "../notion.ts";
@@ -50,7 +53,7 @@ export interface NotionClient {
   pageFields(page: string): Promise<PageFields>;
   inboxPages(cursor: string | null): Promise<{ ids: string[]; next: string | null }>;
   writeClassification(page: string, fields: { result: ClassifyResult; scope: string; model: string; at: string;
-    finalUrl: string | null }): Promise<unknown>;
+    finalUrl: string | null; status?: string | null }): Promise<unknown>;
   upload(file: { name: string; mime: string | null; bytes: Uint8Array }): Promise<string>;
   find(key: string): Promise<string | null>;
   probe(): Promise<unknown>;
@@ -72,17 +75,23 @@ export interface CardsClient {
   findCardsByKey(key: string): Promise<string[]>;
   verifyCard(id: string, card: Card, options?: { images?: number }): Promise<string[]>;
   appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
+  appendSupplement(cardId: string, text: string): Promise<string[]>;
   touchCard(cardId: string, date: string): Promise<void>;
   trashPage(page: string): Promise<void>;
-  summaries(): Promise<CardSummary[]>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;
   deleteBlock(id: string): Promise<void>;
+}
+
+/** /audit 改卡片標籤與分類（src/notion-cards.ts 的 NotionCards，#14）。labels：卡片不存在或在垃圾桶時為 null。 */
+export interface AuditCardsClient {
+  labels(id: string): Promise<Labels | null>;
+  setLabels(id: string, labels: Labels): Promise<void>;
 }
 
 /** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
 export interface CardWriterClient {
   name: string;
-  write(prompt: { system: string; shared?: string | null; page: string }): Promise<DraftOutput>;
+  write(prompt: { system: string; page: string }): Promise<DraftOutput>;
   shorten(title: string, max: number): Promise<DraftOutput>;
 }
 
@@ -151,6 +160,8 @@ export interface ExportProgress {
   lastExport?: { at: number; cards: number; images: number } | null;
   /** 匯出暫時不會前進：用量熔斷（usage）或一直失敗在退避重試（failing）（#93）。 */
   stalled?: "usage" | "failing" | null;
+  /** 上次 /export 回報之後 Obsidian 新增、修改、刪除的卡片數（2026-12-04）。 */
+  summary?: { added: number; modified: number; deleted: number } | null;
 }
 
 /** /export 立即匯出的結果（VaultDO.exportNow）。 */
@@ -166,7 +177,7 @@ export interface ExportResult {
 }
 
 /** /status 與 /usage 用的卡片匯出計數（VaultDO.stats）。 */
-export type VaultStats = VaultStatus & { usage?: R2Usage | null };
+export type VaultStats = VaultStatus & { usage?: R2Usage | null; vectors?: VectorStats | null };
 
 /** VaultDO 的 RPC（卡片匯出到 R2，ADR 0004）。 */
 export interface VaultClient {
@@ -176,6 +187,15 @@ export interface VaultClient {
   exportProgress(since: number): Promise<ExportProgress | null>;
   exportNow(options: { confirmDelete: boolean }): Promise<ExportResult>;
   stats(): Promise<VaultStats>;
+  /** /audit 的分段排名（#14、#30 之後）：一直呼叫到 finished；job 為 null 時開始新的排名。 */
+  auditRank(job: string | null): Promise<{ job: string; finished: false } | { job: string; finished: true; stale?: boolean;
+    stats?: { cards: number; vectors: number; judged: number; total: number } }>;
+  /** 排好的候選，從 offset 開始最多 limit 張；job 不是目前的排名時為 null。 */
+  auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null>;
+  /** /audit 給使用者看過的卡片（#30）：分類與標籤是看的時候的值；applied 是套用後的新值。 */
+  markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
+  /** 自動整理寫卡片前找相似卡片（#26）；Workers AI 沒開或用量到 95% 時為 null。 */
+  similarCards(text: string, limit: number): Promise<{ cards: SimilarCard[] } | null>;
 }
 
 /** READY_SQL 的一列：到期、輪得到的事件，連同訊息與來源。 */
@@ -258,8 +278,13 @@ export interface InboxHost {
   /** 自動整理（GLEANER_AUTO_ORGANIZE=1 才有）：寫卡片的模型與卡片資料庫。 */
   cardWriter: CardWriterClient | null;
   cards: CardsClient | null;
+  /** /audit（#14）：判斷標籤的模型（Claude Sonnet）與改卡片標籤的 client。 */
+  auditor: CardWriterClient | null;
+  auditCards: AuditCardsClient | null;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
+  /** 沒有設定的選用金鑰（新手模式，#54）：/status 說明少了什麼功能。 */
+  missingKeys: MissingKeys;
   /** 這個 InboxDO 的 ID（字串），通道回呼時用。 */
   readonly inboxId: string;
 
@@ -277,6 +302,7 @@ export interface InboxHost {
   readonly lanes: Lanes;
   readonly domains: Domains;
   readonly services: Services;
+  readonly audit: Audit;
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
   exa: ((url: string) => Promise<ExaOutcome>) | null;
 }

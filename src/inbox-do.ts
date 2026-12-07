@@ -1,5 +1,7 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
+import { missingKeysFromEnv } from "./config.ts";
+import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
@@ -9,7 +11,7 @@ import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Organize } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
-import type { CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
+import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
   from "./inbox/host.ts";
 import { LANE_COUNT, type LaneClient, Lanes } from "./inbox/lanes.ts";
 import { Domains, FORCE_BLOCK_PREFIX, UNALLOW_PREFIX, UNBLOCK_PREFIX } from "./inbox/domains.ts";
@@ -18,14 +20,16 @@ import { COMMAND_KINDS, Intake, type IngestResult } from "./inbox/ingest.ts";
 import { Reading } from "./inbox/reading.ts";
 import { Services } from "./inbox/services.ts";
 import { type ExaOutcome, fetchExa } from "./platforms/exa.ts";
-import { type AnnounceResult, Releases, type VersionInfo } from "./inbox/releases.ts";
+import { type AnnounceResult, Releases, type UpdateResult, type VersionInfo } from "./inbox/releases.ts";
 import { CHANGELOG } from "./release-notes.ts";
 import { REPLIES_PER_RUN, Replies } from "./inbox/replies.ts";
 import { Schedule } from "./inbox/schedule.ts";
 import { MetaStore } from "./inbox/store.ts";
 import { EVENTS_PER_RUN, Writer } from "./inbox/writer.ts";
 import { migrate } from "./inbox-schema.ts";
-import { cardWriterFromEnv, classifierFromEnv } from "./llm.ts";
+import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv } from "./llm.ts";
+import { Audit } from "./inbox/audit.ts";
+import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
 import { vaultClient } from "./vault-client.ts";
@@ -50,7 +54,7 @@ export { EXPORT_PROGRESS_SECONDS, PROGRESS_EDIT_SECONDS, REPLIES_PER_RUN } from 
 export { MAX_ATTEMPTS } from "./inbox/store.ts";
 export { EVENTS_PER_RUN, NOTION_DOWN_RECHECK_SECONDS, TELEGRAM_FILE_ATTEMPTS, UPLOAD_REUSE_SECONDS } from "./inbox/writer.ts";
 
-/** 本機驗收才有的設定（scripts/dev.ps1 -Acceptance 以 --var 傳入；部署的 Worker 沒有）。 */
+/** 本機驗收才有的設定（npm run dev -- --acceptance 以 --var 傳入；部署的 Worker 沒有）。 */
 type InboxEnv = Env & AcceptanceVars;
 
 /** alarm 失敗時記進 log 的狀態：錯誤代碼或類型名稱。 */
@@ -83,11 +87,24 @@ export class InboxDO extends DurableObject<InboxEnv> {
   vault: VaultClient | null;
   cardWriter: CardWriterClient | null;
   cards: CardsClient | null;
+  /** /audit（#14）：判斷標籤的模型與改卡片標籤的 Notion client；沒有設定時為 null。 */
+  auditor: CardWriterClient | null;
+  auditCards: AuditCardsClient | null;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients: LaneClient[] | null;
+  missingKeys: MissingKeys;
   readonly inboxId: string;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
+  /** 背景跑的 /audit 工作（測試用來等它做完）。 */
+  readonly auditing = new Set<Promise<void>>();
+
+  /** 在背景跑，不等它；Durable Object 會等它做完才休眠。 */
+  private background(work: Promise<void>): void {
+    this.auditing.add(work);
+    void work.finally(() => this.auditing.delete(work));
+    this.ctx.waitUntil(work);
+  }
 
   // 各模組在呼叫時才讀上面的欄位，測試可以在建構之後換掉 notion、telegram、clock 等。
   readonly store = new MetaStore(this);
@@ -105,6 +122,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly domains = new Domains(this);
   readonly services = new Services(this);
   readonly releases = new Releases(this);
+  readonly audit = new Audit(this);
 
   constructor(ctx: DurableObjectState, rawEnv: InboxEnv) {
     super(ctx, rawEnv);
@@ -141,7 +159,13 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
     this.cards = this.cardWriter
-      ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone }) : null;
+      ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
+    // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
+    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
+    this.missingKeys = missingKeysFromEnv(env);
+    this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
+      ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
+      : null;
     this.inboxId = ctx.id.toString();
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
@@ -177,6 +201,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       if (result.status === "accepted" && share && COMMAND_KINDS.has(share.kind)) {
         this.replying = this.replies.replyNow();
         this.ctx.waitUntil(this.replying);
+        this.background(this.replying.then(() => this.replies.replyAudit()));
       } else if (this.immediateWrite && result.status === "accepted" && share) {
         // 分享立刻寫進收件匣並回「已存入」，不等 alarm：alarm 可能正在等分類或整理的模型（#86 第二段）。
         this.ctx.waitUntil(this.writeNow());
@@ -239,6 +264,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       }
       // 寫入確認後的回覆先送，不等分類（分類可能要等模型幾十秒，#41）。兩次送出共用每次 alarm 的回覆上限。
       this.replies.refreshReplies();
+      this.audit.queue();
       let replyBudget = REPLIES_PER_RUN - (await this.replies.flushReplies());
       // 補讀舊頁排在收件與分類之後：這次 alarm 沒寫事件、也沒有新分享等著分類時才做一頁（subrequest 上限）。
       const classifyDue = this.classify.classifyDue(this.clock());
@@ -256,6 +282,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.replies.refreshReplies();
       await this.replies.prepareStatus();
       await this.replies.prepareExport();
+      await this.replies.prepareFind();
+      // /audit 的判斷與套用在背景跑，alarm 不等（套用要等 Notion，不能卡住回覆的重試）。
+      this.background(this.replies.replyAudit());
       if (!this.governor.paused("core")) await this.replies.refreshProgressReplies();
       if (replyBudget > 0) replyBudget -= await this.replies.flushReplies({ limit: replyBudget });
       await this.organize.retryNotices();
@@ -290,7 +319,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const command = parseCommandPress(data);
     if (command) {
       await this.answerButton(callbackId, this.replies.pressCommand(command));
-      await this.replies.replyNow();
+      // 背景執行，不拖住 webhook：Telegram 等這個回應才送下一個按鈕，/audit 套用要等 Notion 好幾秒，
+      // 等完才回應的話，套用中按「下一批」要等套用完才有反應（2026-12-05 使用者回報）。
+      this.replying = this.replies.replyNow();
+      this.ctx.waitUntil(this.replying);
+      this.background(this.replying.then(() => this.replies.replyAudit()));
       await this.schedule.scheduleAt(this.clock());
       this.meter.flush(this.clock());
       return;
@@ -407,6 +440,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async announceVersion(version: VersionInfo, fromDeploy = false): Promise<AnnounceResult> {
     return this.releases.announce(version, CHANGELOG, { fromDeploy });
+  }
+
+  /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
+  async checkUpdate(enabled: boolean): Promise<UpdateResult> {
+    return this.releases.checkUpdate(CHANGELOG, { enabled });
   }
 
   // 本機開發用的健康檢查：寫入一筆再讀回，確認 SQLite 儲存可讀寫。

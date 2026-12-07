@@ -3,9 +3,10 @@
 import { ApiError } from "./http.ts";
 import { Notion } from "./notion.ts";
 import { cardApiProperties, cardBlocks, inlineRich } from "./core/card-blocks.ts";
+import { paragraphs } from "./core/notion-text.ts";
 import type { CardImages } from "./core/card-blocks.ts";
 import type { Card } from "./core/cards.ts";
-import type { CardSummary } from "./core/organize.ts";
+import type { Labels } from "./core/audit.ts";
 import { cardFromProperties } from "./core/vault-card.ts";
 import type { CardPageProperties } from "./core/vault-card.ts";
 import type { MarkdownBlock } from "./core/notion-markdown.ts";
@@ -15,6 +16,7 @@ export interface CardPage {
   properties: CardPageProperties;
   in_trash?: boolean;
   last_edited_time?: unknown;
+  created_time?: unknown;
 }
 
 /** 讀取內容時的區塊：清單項目的子區塊會一起附上（children）。 */
@@ -60,28 +62,6 @@ export class NotionCards extends Notion {
       if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
     } while (cursor);
     return cards;
-  }
-
-  /**
-   * 全部卡片的摘要（ID、標題、分類、標籤、來源 Key），給自動整理判斷「可能同主題」（第 4 段）。
-   * 直接讀 Notion（ADR 0004 的唯一來源）：VaultDO 的匯出最多晚 15 分鐘，本機驗收時也沒有匯出資料。每頁 100 張。
-   */
-  async summaries(): Promise<CardSummary[]> {
-    const out: CardSummary[] = [];
-    let cursor: string | null | undefined;
-    do {
-      const data = await this.call<ListData<{ id?: unknown; in_trash?: boolean; properties?: CardPageProperties } | null>>(
-        `data_sources/${this.source}/query`, "POST", { page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) });
-      if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
-      for (const page of data.results) {
-        if (typeof page?.id !== "string" || page.in_trash) continue;
-        const card = cardFromProperties(page.id, page.properties);
-        if (card?.title) out.push({ id: page.id, title: card.title, category: card.category, tags: card.tags, keys: card.keys });
-      }
-      cursor = data.has_more ? data.next_cursor : null;
-      if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
-    } while (cursor);
-    return out;
   }
 
   /**
@@ -231,6 +211,21 @@ export class NotionCards extends Notion {
     return id;
   }
 
+  /**
+   * X 長文或文章只讀到開頭、使用者在收件匣補了「人工補充」（原文）之後：把原文加在卡片最後（「人工補充」標題加段落，
+   * 會匯出到 Obsidian），回傳加上的區塊 ID（復原用）。超過一次請求的上限（100 個區塊）時不截斷也不寫入，丟 supplement_too_long：
+   * 收件匣頁面留著（原文不會跟著頁面被刪），重試用完後留給 /gleaner-organize。
+   */
+  async appendSupplement(cardId: string, text: string): Promise<string[]> {
+    const blocks = [{ object: "block", type: "heading_2", heading_2: { rich_text: inlineRich("人工補充") } },
+      ...paragraphs(text.trim())];
+    if (blocks.length > MAX_CHILDREN) throw new ApiError("supplement_too_long");
+    const added = await this.call<{ results?: Array<{ id?: unknown }> }>(`blocks/${cardId}/children`, "PATCH", { children: blocks });
+    const ids = (added?.results ?? []).map((r) => r?.id).filter((id): id is string => typeof id === "string");
+    if (ids.length !== blocks.length) throw new ApiError("invalid_response");
+    return ids;
+  }
+
   /** 刪除一個區塊（復原併入時拿掉加上的分享紀錄）。已經不在（404）也算完成。 */
   async deleteBlock(id: string): Promise<void> {
     try {
@@ -244,6 +239,21 @@ export class NotionCards extends Notion {
   /** 更新卡片的「更新日期」（YYYY-MM-DD）。 */
   async touchCard(cardId: string, date: string): Promise<void> {
     await this.call(`pages/${cardId}`, "PATCH", { properties: { 更新日期: { date: { start: date } } } });
+  }
+
+  /** /audit（#14）：卡片目前的分類與標籤；卡片不存在或在垃圾桶時為 null。 */
+  async labels(id: string): Promise<Labels | null> {
+    const page = await this.page(id);
+    if (!page) return null;
+    const props = page.properties;
+    return { category: props?.分類?.select?.name ?? "",
+      tags: (props?.標籤?.multi_select ?? []).map((o) => o.name).filter((name): name is string => Boolean(name)) };
+  }
+
+  /** /audit 套用（#14）：只改分類與標籤（呼叫端再用 labels 讀回確認）。 */
+  async setLabels(id: string, labels: Labels): Promise<void> {
+    await this.call(`pages/${id}`, "PATCH", { properties: { 分類: { select: { name: labels.category } },
+      標籤: { multi_select: labels.tags.map((name) => ({ name })) } } });
   }
 
   /** 單一圖片區塊目前的下載網址（Notion 的檔案網址約 1 小時過期，每次匯出前重新讀）。區塊已刪除時回 null。 */
