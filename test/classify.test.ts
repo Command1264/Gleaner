@@ -84,6 +84,17 @@ describe("分類純函式", () => {
       .toBe("網址＋oEmbed 貼文內容與作者");
   });
 
+  it("向 Exa 補讀的 YouTube 字幕與 Threads 全文寫進閱讀範圍，並交給模型（2026-12-07）", () => {
+    expect(readingScope({ note: "", meta: { kind: "youtube", title: "T", description: "說明", transcript: "字幕" } }))
+      .toBe("網址＋YouTube 標題、說明與字幕");
+    expect(readingScope({ note: "", meta: { kind: "oembed", title: "T", transcript: "字幕" } })).toBe("網址＋oEmbed 標題與作者＋YouTube 字幕");
+    expect(readingScope({ note: "", meta: { kind: "threads", description: "全文", fullText: true } })).toBe("網址＋Threads 貼文全文與作者");
+    const block = linkReadingBlock({ kind: "youtube", title: "T", transcript: "大家好" }, "k");
+    expect(JSON.stringify(block)).toContain("影片字幕（節錄，經 Exa 取得）：大家好");
+    expect(buildPrompt({ url: "https://youtu.be/p5bC9gIP3hQ", notes: "", meta: { kind: "youtube", title: "T", transcript: "大家好" }, tags: [] })
+      .user).toContain("影片字幕（節錄，經 Exa 取得）：大家好");
+  });
+
   it("摘要要求 2～4 句、300 字以內", () => {
     expect(buildPrompt({ url: "https://a.com", notes: "", meta: null, tags: [] }).system).toContain("2～4 句、300 字以內");
   });

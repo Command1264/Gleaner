@@ -20,7 +20,7 @@
 | Notion integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣 | 必要 |
 | YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節；沒有時只讀得到標題與作者 | 選用 |
 | Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類、自動整理與 `/audit`；花 API 額度。沒有時分類只用免費的 Workers AI | 開啟自動整理時必要 |
-| Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容 | 選用 |
+| Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容，也補讀 YouTube 字幕與 Threads 全文 | 選用 |
 | Node.js 24、Git | 部署工具 | 必要 |
 
 ## 2. 取得程式

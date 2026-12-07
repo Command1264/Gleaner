@@ -2,7 +2,10 @@
 // 改向 Exa 拿這一頁的標題與內文。Exa 先用自己的快取，沒有才即時抓；每頁 US$0.001（官方價目，查證文件 G8）。
 // 官方文件：https://docs.exa.ai/reference/get-contents（2026-12-03 查證）。API key 只放在標頭，不寫進 log 或回傳值。
 // 失敗一律回傳狀態碼、不丟例外：呼叫端依狀態碼降級（key 失效、額度用完時暫停，其他只這一則改標待人工補充）。
+import type { LinkMeta } from "../core/classify.ts";
 import type { PageMeta } from "../metadata.ts";
+import { THREADS_HOST } from "./threads.ts";
+import { youtubeVideoId } from "./youtube.ts";
 
 const ENDPOINT = "https://api.exa.ai/contents";
 /** 內文最多取這麼多字（和讀網頁的正文上限同一個量級，分類與整理用不到更多）。 */
@@ -43,4 +46,66 @@ export async function fetchExa(url: string, key: string, fetcher: typeof fetch =
   return { ok: true, meta: { kind: "exa", title: String(result.title ?? "").trim().slice(0, MAX_TITLE), description: "",
     author: String(result.author ?? "").trim().slice(0, MAX_TITLE), body: text.slice(0, EXA_MAX_CHARACTERS), skipped: null,
     finalUrl: url } };
+}
+
+// 讀得到、但內容不完整的平台向 Exa 補讀（2026-12-07 使用者同意，查證文件 G8、G13）：
+// - YouTube：Data API 只給標題、說明與留言；Exa 回的是影片字幕（實測 2026-12-07）。
+// - Threads：og 標籤只有開頭；Exa 回的是全文（含附加的長文）。
+// X、Facebook、Instagram 的網址 Exa 一律回 403 SOURCE_NOT_AVAILABLE（2026-12-07 實測），不問。
+
+/** 補讀的字幕或全文最多給模型這麼多字（和網頁正文的上限 MAX_ARTICLE_TEXT 相同）。 */
+export const MAX_EXA_EXTRA = 3000;
+
+/** 要補讀什麼、用哪個網址問 Exa。 */
+export interface ExaExtraTarget {
+  kind: "youtube" | "threads";
+  url: string;
+}
+
+/** 這個結果要不要向 Exa 補讀；不需要時回 null。讀取失敗（有 problem）時不補讀，交給原本的「讀不到的網站」流程。 */
+export function exaExtraTarget(url: string, meta: LinkMeta | null): ExaExtraTarget | null {
+  if (!meta || meta.problem || meta.kind === "exa") return null;
+  const where = meta.finalUrl || url;
+  const video = youtubeVideoId(where) ?? youtubeVideoId(url);
+  // YouTube 的各種網址（watch、youtu.be、Shorts）換成同一個 watch 網址，Exa 的快取比較容易命中。
+  if (video && (meta.kind === "youtube" || meta.kind === "oembed")) {
+    return { kind: "youtube", url: `https://www.youtube.com/watch?v=${video}` };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(where);
+  } catch {
+    return null;
+  }
+  if (!THREADS_HOST.test(parsed.hostname.toLowerCase())) return null;
+  if (meta.kind !== "threads" && meta.kind !== "url_text" && meta.kind !== null && meta.kind !== undefined) return null;
+  // 分享短網址（/share/…）沒有跳到貼文時，照原網址問；查詢字串多半是追蹤參數，去掉。
+  return { kind: "threads", url: `${parsed.origin}${parsed.pathname.replace(/\/$/u, "")}` };
+}
+
+/** 比對用：去掉空白與標點，只留文字。 */
+const bare = (text: string): string => text.replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
+
+/** 把 Exa 讀到的內容併進原本的結果；Exa 的內容沒有比較多時回原本的結果。 */
+export function withExaText<T extends LinkMeta>(meta: T, exa: LinkMeta, kind: ExaExtraTarget["kind"]): T & Pick<LinkMeta, "transcript" | "fullText"> {
+  const text = String(exa.body ?? "").trim();
+  if (!text) return meta;
+  if (kind === "youtube") {
+    // 影片沒有字幕時，Exa 可能只回說明欄：內容跟說明差不多就不當成字幕。
+    const description = bare(String(meta.description ?? ""));
+    const got = bare(text);
+    if (description && (description.includes(got) || got.includes(description) && got.length < description.length * 1.2)) return meta;
+    return { ...meta, transcript: text.slice(0, MAX_EXA_EXTRA),
+      title: meta.title || String(exa.title ?? "").slice(0, MAX_TITLE), author: meta.author || String(exa.author ?? "") };
+  }
+  const before = String(meta.description || meta.title || "");
+  if (text.length <= before.length) return meta;
+  const handle = (() => {
+    try {
+      return new URL(String(meta.finalUrl ?? "")).pathname.split("/").find((part) => part.startsWith("@")) ?? "";
+    } catch {
+      return "";
+    }
+  })();
+  return { ...meta, kind: "threads", title: "", author: meta.author || handle, description: text.slice(0, MAX_EXA_EXTRA), fullText: true };
 }

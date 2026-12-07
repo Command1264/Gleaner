@@ -25,6 +25,10 @@ export interface LinkMeta {
    * 讀到的不是全文時的原因（例如「X 長文只讀到開頭」）：卡片照建、收件匣頁面保留並標「待人工補充」（2026-12-06 使用者決定，只針對 X）。
    */
   incomplete?: string;
+  /** YouTube 影片向 Exa 補讀到的字幕（2026-12-07 使用者同意，查證文件 G13）；沒有字幕或沒補讀時沒有這個欄位。 */
+  transcript?: string;
+  /** Threads 貼文內容是向 Exa 補讀到的全文，不是 og 標籤的開頭（2026-12-07）。 */
+  fullText?: true;
 }
 
 /** 驗證後的分類結果。 */
@@ -131,16 +135,18 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
   if (note) parts.push("分享備註");
   if (meta?.kind === "youtube") {
     const read = ["標題", meta.description ? "說明" : null, meta.chapters?.length ? "章節" : null,
-      meta.comments?.length ? "熱門留言" : null].filter(Boolean);
+      meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null].filter(Boolean);
     parts.push(`YouTube ${read.length > 1 ? `${read.slice(0, -1).join("、")}與${read.at(-1)}` : read[0]}`);
   } else if (meta?.title || meta?.description || meta?.body) {
     // X 的 oEmbed 沒有標題，讀到的是貼文本身（description）。
     const oembed = !meta.title && meta.description ? "oEmbed 貼文內容與作者" : "oEmbed 標題與作者";
     const html = meta.body ? (meta.title || meta.description ? "網頁標題、簡介與正文" : "網頁正文") : "網頁標題與簡介";
     const scopes: Record<string, string> = { oembed, url_text: "網址內的貼文文字", x_post: meta.incomplete ? `X 貼文與作者（${meta.incomplete}）` : "X 貼文全文與作者",
-      threads: "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
+      threads: meta.fullText ? "Threads 貼文全文與作者" : "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
       facebook: "Facebook 影片標題、說明與發佈者" };
     parts.push(scopes[meta.kind ?? ""] ?? html);
+    // YouTube Data API 失敗改用 oEmbed 時，字幕另外列出。
+    if (meta.transcript) parts.push("YouTube 字幕");
   }
   let scope = parts.join("＋");
   if (meta?.skipped) scope += `（${meta.skipped}）`;
@@ -236,6 +242,7 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
   if (meta.chapters?.length) lines.push(`章節：${meta.chapters.join("；")}`);
   if (meta.comments?.length) lines.push(`熱門留言：${meta.comments.map((c) => `「${c}」`).join("、")}`);
   if (meta.body) lines.push(`網頁正文（節錄，自動擷取）：${meta.body}`);
+  if (meta.transcript) lines.push(`影片字幕（節錄，經 Exa 取得）：${meta.transcript}`);
   return lines;
 }
 
@@ -247,7 +254,8 @@ export const linkReadingMarker = (key: string): string => `inbox-reading:link:${
  * 原本只交給分類模型，頁面上只剩一句被截斷的摘要，整理卡片時讀不到內容。沒讀到內容時回 null。
  */
 export function linkReadingBlock(meta: LinkMeta | null | undefined, key: string): NotionBlock | null {
-  if (!meta || !(meta.title || meta.description || meta.body || meta.quoted || meta.chapters?.length || meta.comments?.length)) {
+  if (!meta || !(meta.title || meta.description || meta.body || meta.quoted || meta.chapters?.length || meta.comments?.length
+    || meta.transcript)) {
     return null;
   }
   const text = ["網址讀到的內容（自動擷取）：", ...metaLines(meta)].join("\n");

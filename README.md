@@ -19,7 +19,8 @@ classifies it, and can turn it into Notion cards that sync to Obsidian. It runs 
   and only then replies that it is saved. Sharing the same source again adds to the same page.
 - **Content reading**: article text, YouTube (title, description, chapters, comments), X, Threads,
   Instagram (including Reels videos), Bluesky, Reddit, Vimeo, and forwarded videos and images
-  (transcripts and frame descriptions). When a site blocks reading, Gleaner can get the content from Exa instead.
+  (transcripts and frame descriptions). When a site blocks reading, Gleaner can get the content from Exa instead;
+  with an Exa key it also gets YouTube captions and the full text of Threads posts from Exa.
 - **Automatic classification** (optional): Claude or Workers AI writes the category, recommendation, summary and tags,
   following the [taxonomy](docs/TAXONOMY.md) (Chinese).
 - **Automatic organizing** (optional): after classification, Claude writes a Notion card. Shares on the same topic
@@ -45,10 +46,10 @@ approved. Facts checked on 2026-12-06 unless another date is given. Details, sou
 | Platform | Gleaner reads | Gleaner cannot read | How to get more |
 |---|---|---|---|
 | X | Author, post text (up to 2,000 characters), quoted post, first video (transcript) | Long posts past the first ~275 characters; X Article body (only the title and ~38 characters); images; threads and replies | Official X API v2: US$0.005 per post read, needs a developer account and prepaid credit. Gleaner does not support it yet |
-| Threads | Author and the start of the post (~200 characters in a test) | Full text, threads, images, videos, comments | Official Threads API: reading other people's posts needs `threads_basic` advanced access (Meta App Review). Not supported yet; whether an individual developer can pass the review is not confirmed |
+| Threads | Author and the start of the post (~200 characters in a test); with an Exa key, the full text (up to 3,000 characters) | Threads, images, videos, comments | Official Threads API: reading other people's posts needs `threads_basic` advanced access (Meta App Review). Not supported yet; whether an individual developer can pass the review is not confirmed |
 | Instagram | Caption, author, Reels video (transcript, or 3 frames when there is no speech; up to 10 minutes and 20 MB) | Carousel images, comments | No official way to read more. Forward the images or the video file to the bot |
 | Facebook | Nothing from Cloudflare: the official oEmbed returns only an empty embed box (tested 2026-11-30), so links are saved as bookmarks | Post and video text | No official way. Forward a screenshot, or write in the supplement field |
-| YouTube | Title, channel, description, chapters, 5 top comments, length (with a YouTube API key; without it, title and author only) | Captions, speech and frames of the video | Captions through the official API need edit permission on the video, so this is not possible for other people's videos |
+| YouTube | Title, channel, description, chapters, 5 top comments, length (with a YouTube API key; without it, title and author only); with an Exa key, captions (up to 3,000 characters) | Speech and frames of videos without captions | Captions through the official API need edit permission on the video, so this is not possible for other people's videos |
 | Bluesky | Author, full text, link card | Threads, images, quoted posts | — |
 | Web pages | Title, description, main text (up to 3,000 characters) | Content that needs JavaScript, paywalled or login-only pages | When a site blocks Gleaner, it can ask Exa for the page: US$0.001 per page, free plan US$10 per month (checked 2026-12-03) |
 

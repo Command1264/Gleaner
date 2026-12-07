@@ -153,7 +153,7 @@ describe("/usage 摘要（#116：第一頁只放摘要，明細放按鈕）", ()
     expect(claude).not.toContain("Exa");
     // 有設定 Exa 時列出本月讀了幾篇（#140）。
     expect(usageClaudeText({ rows: [], vault: null, at: AT, classify: { spendUsd: 1, budgetUsd: 100, hasFree: true, exaPages: 7 } }))
-      .toContain("Exa（讀不到的網站）：本月 7 篇，約 US$0.007（免費方案每月 US$10）");
+      .toContain("Exa（讀不到的網站、YouTube 字幕、Threads 全文）：本月 7 篇，約 US$0.007（免費方案每月 US$10）");
     expect(usageClaudeText({ rows: [], vault: null, at: AT })).toBe("Claude 用量明細\n自動分類沒有開啟，沒有 Claude 費用。");
   });
 });
