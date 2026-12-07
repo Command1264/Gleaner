@@ -163,6 +163,13 @@ name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY` or `EXA_API_KEY`. Send `/status` to 
 
 Do not commit the credentials file or paste it into chats or issues.
 
+**Change a key** (for example, a new `ANTHROPIC_API_KEY`): change that line in the credentials file, save it, and deploy again
+(`npm run deploy` from step 6, with the options you normally use). Every deployment writes the credentials file into the Worker,
+so if you change only the Cloudflare dashboard, the next deployment puts the old value from the file back.
+After the deployment, send a link to the bot in Telegram. When it classifies the link and replies as usual, the new key works. Then disable the old key in the
+service it came from (for example, the Anthropic Console). If you deployed with the Deploy to Cloudflare button, you have no
+credentials file: open this Worker in the Cloudflare dashboard and edit the secret under **Settings** → **Variables and Secrets**.
+
 ## 5. Fill in the config file
 
 Copy [gleaner.config.example.json](../../gleaner.config.example.json) to `gleaner.config.json` in the repository root

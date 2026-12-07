@@ -37,6 +37,13 @@ describe("/find 的文字", () => {
     expect(text).toContain("2. LoRA 原理（AI／概念，相似度 0.60）");
   });
 
+  it("命中關鍵字的卡片標「含關鍵字」，沒命中的不標", () => {
+    const text = findText("Discord", { kind: "cards", cards: [{ ...PEFT, score: 0.54, keyword: true },
+      { id: "ffff0000ffff0000ffff0000ffff0000", title: "LoRA 原理", category: "AI／概念", tags: [], score: 0.6, keyword: false }] });
+    expect(text).toContain("1. Hugging Face PEFT 參數高效微調（AI／工具，含關鍵字，相似度 0.54）");
+    expect(text).toContain("2. LoRA 原理（AI／概念，相似度 0.60）");
+  });
+
   it("最像的卡片相似度也低於門檻時，提醒可能沒有相關卡片，仍列出結果", () => {
     const weak = { ...PEFT, score: FIND_WEAK_SCORE - 0.01 };
     expect(findText("腳踏車鍊條掉了怎麼修", { kind: "cards", cards: [weak] })).toContain("可能還沒有相關的卡片");
