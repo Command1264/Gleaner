@@ -143,7 +143,7 @@ describe("InboxDO.ingest：存入之後才出錯", () => {
     expect(out.message.startsWith(INGEST_COMMITTED)).toBe(true);
     expect(isQuotaError(new Error(out.message))).toBe(true);
     expect(out.stored).toBe(1);
-  }, 20_000); // 第一次啟動 Durable Object 要載入整個 Worker（含加密套件），全套測試同時跑時可能超過 5 秒。
+  });
 });
 
 describe("webhook：按鈕處理失敗（#93）", () => {
