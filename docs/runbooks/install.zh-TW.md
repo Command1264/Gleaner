@@ -104,10 +104,10 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket
 並執行 `node scripts/vault-key.ts`。
 
-## 另一種方式：Deploy to Cloudflare 按鈕（測試中）
+## 另一種方式：Deploy to Cloudflare 按鈕
 
 這個按鈕不需要 Node.js、Git 或終端機就能部署 Gleaner。憑證只輸入在 Cloudflare 自己的頁面，存成 Worker 的 secret，
-不會存在妳的電腦上。這條路還在測試中（Issue #54）。
+不會存在妳的電腦上。
 
 按鈕網址（它複製預設分支，所以下一個正式版本起才包含這些修正）：
 `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`

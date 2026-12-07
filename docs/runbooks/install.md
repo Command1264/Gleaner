@@ -115,10 +115,10 @@ At the end it asks whether to deploy now and set the webhook. If you answer yes,
 and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.
 Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`.
 
-## Other way: the Deploy to Cloudflare button (beta)
+## Other way: the Deploy to Cloudflare button
 
 The button deploys Gleaner without Node.js, Git or a terminal. You type the credentials only on Cloudflare's own page;
-they are stored as Worker secrets and are not saved on your computer. This path is still being tested (issue #54).
+they are stored as Worker secrets and are not saved on your computer.
 
 Button address (it copies the default branch, so it has these fixes from the next release on):
 `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
