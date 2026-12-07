@@ -40,7 +40,7 @@
         "description": "Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations)). Share the inbox database with this integration."
       },
       "NOTION_DATA_SOURCE_ID": {
-        "description": "ID of the Notion inbox (the database from [step 3](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#3-create-the-notion-databases)). Copy the database link and use the 32-character ID in it."
+        "description": "ID of the Notion inbox (the database from [step 3](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#3-create-the-notion-databases)). Copy it from the database settings (Manage data sources → Copy data source ID). The ID in the database link is a different ID and does not work."
       },
       "GLEANER_CLASSIFY": {
         "description": "`1` turns on automatic classification. The inbox needs the classification columns first. Keep `0` if you are not sure."
