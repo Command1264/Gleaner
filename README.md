@@ -65,7 +65,8 @@ With automatic organizing off, no card is written; the page is marked and the re
 
 - No terminal: the button above deploys Gleaner from your browser. Create the Notion inbox first and read
   [the button section](docs/runbooks/install.md#other-way-the-deploy-to-cloudflare-button) before you press it.
-  Obsidian sync is off on this path, and you upgrade from the Actions tab of your copy.
+  Obsidian sync is off on this path, and you upgrade from the Actions tab of your copy
+  (add the update workflow once first; see the upgrade guide).
 - First deployment: [Install and first deployment](docs/runbooks/install.md).
 - Upgrade to a new version: [Releases and upgrades](docs/runbooks/release.md).
 - Go back to an earlier version: [Rollback](docs/runbooks/rollback.md).

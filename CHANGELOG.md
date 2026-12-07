@@ -23,9 +23,13 @@
 
 ### 重點
 
+- 用 Deploy to Cloudflare 按鈕安裝的人，第一次升級前要先在 GitHub 複本加入「更新 Gleaner」：按鈕不會複製這個檔案，步驟見升級說明。
+
 ### 新功能
 
 ### 修正
+
+- 升級說明補上按鈕安裝的第一次設定：按鈕建立的 GitHub 複本沒有「更新 Gleaner」，要照說明在複本加入 `.github/workflows/update.yml` 一次，之後才能在 Actions 分頁一鍵升級。
 
 ## 1.1.0（2026-12-07）
 
