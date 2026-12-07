@@ -31,43 +31,43 @@
   "cloudflare": {
     "bindings": {
       "TELEGRAM_BOT_TOKEN": {
-        "description": "Token of your Telegram bot, from [@BotFather](https://t.me/BotFather). No other program may poll this bot. See [step 1](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#1-prepare-accounts-and-tools)."
+        "description": "Telegram Bot 的 token，向 [@BotFather](https://t.me/BotFather) 取得（見[第 1 步](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#1-準備帳號與工具)）。不能有其他程式同時讀取這個 Bot。／Token of your Telegram bot, from [@BotFather](https://t.me/BotFather) (see [step 1](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#1-prepare-accounts-and-tools)). No other program may poll this bot."
       },
       "TELEGRAM_ALLOWED_USER_ID": {
-        "description": "Your numeric Telegram user ID. The bot accepts messages only from this user."
+        "description": "妳的 Telegram 數字 ID。Bot 只接受這個帳號傳來的訊息。／Your numeric Telegram user ID. The bot accepts messages only from this user."
       },
       "NOTION_TOKEN": {
-        "description": "Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations)). Share the inbox database with this integration."
+        "description": "Notion integration 的 secret（在 [My integrations](https://www.notion.so/profile/integrations) 建立，權限要有讀取、更新、插入內容）。收件匣所在的頁面要開放給這個 integration。／Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations); it needs read, update and insert content). Give it access to the page that holds the inbox."
       },
       "NOTION_DATA_SOURCE_ID": {
-        "description": "ID of the Notion inbox (the database from [step 3](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#3-create-the-notion-databases)). Copy it from the database settings (Manage data sources → Copy data source ID). The ID in the database link is a different ID and does not work."
+        "description": "Notion 收件匣（[第 3 步](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#3-建立-notion-資料庫)建立的資料庫）的 data source ID：在資料庫設定的 Manage data sources 裡按 Copy data source ID。資料庫連結裡的 ID 是另一個 ID，不能用。／Data source ID of your Notion inbox (the database from [step 3](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#3-create-the-notion-databases)): in the database settings, open Manage data sources and select Copy data source ID. The ID in the database link is a different ID and does not work."
       },
       "GLEANER_CLASSIFY": {
-        "description": "`1` turns on automatic classification. The inbox needs the classification columns first. Keep `0` if you are not sure."
+        "description": "`1` 開啟自動分類：收到的連結會自動填「分類」與「建議」。收件匣要先有分類欄位。不確定就保持 `0`。／`1` turns on automatic classification: new shares get a category and a suggestion. The inbox needs the classification columns first. Keep `0` if you are not sure."
       },
       "GLEANER_AUTO_ORGANIZE": {
-        "description": "`1` turns on automatic organizing: the Worker writes classified pages into a cards database with Claude. Needs classification and a cards database. Keep `0`."
+        "description": "`1` 開啟自動整理：Worker 用 Claude 把分類好的頁面寫成卡片資料庫裡的卡片（要 Anthropic API key、自動分類與卡片資料庫，會花 API 費用）。保持 `0`。／`1` turns on automatic organizing: the Worker writes classified pages into a cards database with Claude (needs an Anthropic API key, classification and a cards database; costs API credit). Keep `0`."
       },
       "GLEANER_CLASSIFY_MODELS": {
-        "description": "Classification models in the order they are tried, comma-separated `provider:model`. Keep the default."
+        "description": "分類模型，依序嘗試，逗號分隔的 `供應者:模型`；前一個失敗就用下一個。沒有 Anthropic key 時只用免費的 Workers AI。保持預設。／Classification models in the order they are tried, comma-separated `provider:model`. Without an Anthropic key only the free Workers AI model is used. Keep the default."
       },
       "GLEANER_MONTHLY_BUDGET_USD": {
-        "description": "Monthly limit for Claude spending in US dollars. At the limit, classification uses only the free model and organizing pauses."
+        "description": "每月 Claude 花費上限（美元）。到上限後分類只用免費模型，自動整理暫停。／Monthly limit for Claude spending in US dollars. At the limit, classification uses only the free model and organizing pauses."
       },
       "GLEANER_BUDGET_RESET_DAY": {
-        "description": "Day of the month (1–28, UTC) when the Claude budget starts again. Set it to the day your API credit renews."
+        "description": "每月 Claude 預算重新計算的日子（1–28，UTC）。設成 API 額度入帳的日子。／Day of the month (1–28, UTC) when the Claude budget starts again. Set it to the day your API credit renews."
       },
       "GLEANER_TIMEZONE": {
-        "description": "Your time zone as an IANA name, for example `Asia/Taipei` or `Europe/London`. Used for times the bot shows."
+        "description": "妳的時區（IANA 名稱，例如 `Asia/Taipei`），Bot 顯示時間時使用。／Your time zone as an IANA name, for example `Asia/Taipei` or `Europe/London`. Used for times the bot shows."
       },
       "GLEANER_LANES": {
-        "description": "How many shares are classified and organized at the same time: `0` to `3`. Keep the default."
+        "description": "同時分類與整理幾則分享：`0` 到 `3`。保持預設。／How many shares are classified and organized at the same time: `0` to `3`. Keep the default."
       },
       "GLEANER_AUTO_WEBHOOK": {
-        "description": "`1` = when you open the Worker's home page and the bot has no webhook yet, point the webhook at this Worker. Keep the default."
+        "description": "`1`＝打開 Worker 首頁時，如果 Bot 還沒有 webhook，就自動設成這個 Worker。保持預設。／`1` = when you open the Worker's home page and the bot has no webhook yet, point the webhook at this Worker. Keep the default."
       },
       "GLEANER_UPDATE_CHECK": {
-        "description": "`1` = once a day, check GitHub for a newer Gleaner release and tell you in Telegram. `0` turns it off."
+        "description": "`1`＝每天查一次 GitHub 有沒有新的正式版本，有就在 Telegram 提醒；`0` 關掉。／`1` = once a day, check GitHub for a newer Gleaner release and tell you in Telegram. `0` turns it off."
       }
     }
   }

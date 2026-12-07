@@ -119,7 +119,7 @@ test("關閉同步時，repo 的 wrangler.jsonc 照樣不綁 R2，匯出變數�
   assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
 });
 
-test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars）都在 package.json 寫了說明", () => {
+test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars）都在 package.json 寫了中英說明", () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
   const names = readFileSync(join(root, ".env.example"), "utf8").split(/\r?\n/u)
     .filter((line) => /^[A-Z][A-Z0-9_]*=/u.test(line)).map((line) => line.split("=")[0]);
@@ -127,6 +127,12 @@ test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars�
   const bindings = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
     { cloudflare?: { bindings?: Record<string, { description?: string }> } }).cloudflare?.bindings ?? {};
   for (const name of [...names, ...Object.keys(vars)]) assert.ok(bindings[name]?.description, `${name} 沒有說明`);
+  // 說明中英並列（「中文／English」）：按鈕頁面只能顯示一種寫死的說明，不能讓使用者選語言。
+  for (const [name, { description = "" }] of Object.entries(bindings)) {
+    const [zh = "", en = ""] = description.split("／");
+    assert.match(zh, /\p{Script=Han}/u, `${name} 沒有中文說明`);
+    assert.match(en, /^[\x20-\x7e–]+$/u, `${name} 的英文說明不是在「／」之後，或混了中文`);
+  }
 });
 
 test("本機 wrangler dev：憑證檔有填的選用 secret 加進 secrets.required，Worker 才拿得到（#54）", () => {
