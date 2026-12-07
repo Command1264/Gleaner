@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `78fb0d4a-3e80-4752-9794-6e9be235018b` | 2026-12-07 | **1.2.0 正式版**（tag `v1.2.0`，`1f3a366`）。Bot 行為只有 PR #87：`/find` 混入標題與摘要的關鍵字比對，單字查詢也找得到（ADR 0008 修訂）。1.1.1 只改文件，沒有部署；PR #86（CI）、#88（`/gleaner-find` Skill）、#89（README 預填連結）、#90（發版）不改 Bot 行為 | 回到 `b4076ebd`：沒有 schema 變更；VaultDO `similarCards` 多的選填參數舊版會忽略，回退後 `/find` 恢復只用向量 |
 | `b4076ebd-9cda-477f-94b2-0904a14b47ef` | 2026-12-07 | **1.1.0 正式版**（tag `v1.1.0`，`d663a31`）。Bot 行為只有 PR #81：部署通知只列 CHANGELOG 的「重點」，其他附 GitHub 連結（#80）。PR #76、#77（按鈕複本的「更新 Gleaner」workflow）、#78（發版、按鈕欄位說明）不改 Bot 行為 | 回到 `5e32fee4`：沒有 schema 變更；meta `deploy_notes` 可能多了 `highlights` 欄位，舊版會忽略。回退後部署通知恢復列出全部項目 |
 | `5e32fee4-bef0-4a9e-bd80-127f3e4f2466` | 2026-12-07 | 公開 repo PR #74：每天查一次 GitHub 最新 Release，有新的正式版本時 Bot 靜音提醒（`GLEANER_UPDATE_CHECK`，設定檔 `updateCheck`）。PR #67（設定精靈建立 Notion 資料庫）、#73（README 按鈕）不改 Bot 行為 | 回到 `641c3c4a`：沒有 schema 變更；舊版不查新版本，meta 的 `update_check_at`、`update_notified` 留著不影響 |
 | `641c3c4a-4cd0-40b3-bd23-0e806a4895f9` | 2026-12-07 | 公開 repo PR #69：讀取成功後，YouTube 影片向 Exa 補讀字幕、Threads 貼文向 Exa 補讀全文（需要 `EXA_API_KEY`）。PR #65、#66、#68 只有文件、CI 與測試設定 | 回到 `0eda060c`：沒有 schema 變更；YouTube 與 Threads 回到只讀 Data API、og 標籤，`/usage` 的 Exa 一行改回「讀不到的網站」；已寫進收件匣頁面與卡片的字幕和全文不受影響 |
