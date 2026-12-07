@@ -1,7 +1,8 @@
 # 更新 Gleaner（#54）：給用 Deploy to Cloudflare 按鈕部署的人。到自己 repo 的 Actions 分頁按「Run workflow」，
 # 就把檔案換成 Command1264/Gleaner 最新的正式版本並推送；Cloudflare Workers Builds 收到推送後自動重新部署。
 # Worker 名稱與 wrangler.jsonc 的設定值會保留（scripts/upgrade.ts）；.github 資料夾不會更新（GITHUB_TOKEN 不能改 workflow 檔）。
-# 按鈕建立複本時不會複製 .github，使用者第一次升級前要自己把這個檔案加進複本（docs/runbooks/release.zh-TW.md「升級」）。
+# 按鈕建立複本時不會複製 .github，使用者第一次升級前要自己把這個檔案加進複本：README 的連結已預填內容（docs/runbooks/release.zh-TW.md「升級」）。
+# 改了這個檔案之後執行 node scripts/readme-link.ts 更新 README 的連結。
 name: 更新 Gleaner
 
 on:

@@ -23,11 +23,13 @@
 **第一次升級前，先加入「更新 Gleaner」（只要做一次）**：按鈕建立複本時不會複製 `.github` 資料夾，
 所以複本裡沒有這個 workflow（2026-12-07 實測）。
 
-1. 打開按鈕在妳的 GitHub 建立的 Gleaner 複本，在 **Code** 分頁按 **Add file** → **Create new file**。
-2. 檔名輸入 `.github/workflows/update.yml`。
-3. 打開 https://raw.githubusercontent.com/Command1264/Gleaner/main/.github/workflows/update.yml，全選複製，貼到內容欄。
-4. 按 **Commit changes...**，再按 **Commit changes**。Cloudflare 會因為這次推送重新部署一次，內容不變。
-5. 點 **Actions** 分頁，左邊出現「更新 Gleaner」就完成了。之後每次升級都會留著，不用再加。
+1. 打開按鈕在妳的 GitHub 建立的 Gleaner 複本，在 README 的「安裝與升級」按 **加入「更新 Gleaner」**。
+   GitHub 會開啟建立檔案的頁面，檔名和內容都已經填好。要用妳的複本裡的 README：上游 repo 的同一個連結會開到妳不能改的頁面。
+2. 按 **Commit changes...**，再按 **Commit changes**。Cloudflare 會因為這次推送重新部署一次，內容不變。
+3. 內容欄是空的時（這個連結用的是 GitHub 沒寫進文件的功能），改成手動建立：在 **Code** 分頁按 **Add file** → **Create new file**，
+   檔名輸入 `.github/workflows/update.yml`，打開 https://raw.githubusercontent.com/Command1264/Gleaner/main/.github/workflows/update.yml
+   全選複製，貼到內容欄，再照第 2 步 commit。
+4. 點 **Actions** 分頁，左邊出現「更新 Gleaner」就完成了。之後每次升級都會留著，不用再加。
 
 **每次升級**：
 
