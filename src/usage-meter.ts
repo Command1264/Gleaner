@@ -1,6 +1,6 @@
 // 用量計量（架構第 3 節「用量與熔斷」）：包住 Durable Object 的 SQL，累加每次查詢的讀寫列數，
 // 再加上請求、執行時間、Workers AI 與抽畫面的估算；累積在記憶體，alarm 結束時寫進 usage 表一次。
-import { HISTORY_RETENTION_DAYS, USAGE_METRICS, periodId } from "./core/usage.ts";
+import { HISTORY_RETENTION_DAYS, SQL_READ_FLUSH, SQL_READ_PREFIX, USAGE_METRICS, periodId, sqlFingerprint } from "./core/usage.ts";
 import type { UsageHistoryRow, UsagePeriod } from "./core/usage.ts";
 import { takeLogCount } from "./log.ts";
 
@@ -24,7 +24,9 @@ export const LOG_EVENT_MB = 0.0015;
 
 export class UsageMeter {
   raw: SqlStorage;
-  cursors: Array<SqlStorageCursor<Record<string, SqlStorageValue>>>;
+  cursors: Array<{ cursor: SqlStorageCursor<Record<string, SqlStorageValue>>; query: string }>;
+  /** 每種查詢還沒滿 SQL_READ_FLUSH 的讀取列數（依查詢分項，2026-12-08）。 */
+  sqlReads: Map<string, number>;
   pending: Map<string, number>;
   /** 快照項目（例如 R2 已存大小）：寫最後的值、不累加。 */
   snapshots: Map<string, number>;
@@ -35,13 +37,14 @@ export class UsageMeter {
   constructor(raw: SqlStorage) {
     this.raw = raw;
     this.cursors = [];
+    this.sqlReads = new Map();
     this.pending = new Map();
     this.snapshots = new Map();
     // 包住 exec：之後讀完或寫完的列數都在 cursor 上（rowsRead／rowsWritten 會隨讀取更新）。
     this.sql = {
       exec: <T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]): SqlStorageCursor<T> => {
         const c = raw.exec<T>(query, ...bindings);
-        this.cursors.push(c);
+        this.cursors.push({ cursor: c as unknown as SqlStorageCursor<Record<string, SqlStorageValue>>, query });
         return c;
       },
     };
@@ -74,9 +77,19 @@ export class UsageMeter {
 
   /** 把已執行查詢的讀寫列數結算成數字（cursor 不再留在記憶體；熔斷判斷也看得到，#45）。 */
   settle(): void {
-    for (const c of this.cursors) {
+    for (const { cursor: c, query } of this.cursors) {
       this.add("do_rows_read", c.rowsRead);
       this.add("do_rows_written", c.rowsWritten);
+      if (c.rowsRead > 0) {
+        const key = sqlFingerprint(query);
+        const sum = (this.sqlReads.get(key) ?? 0) + c.rowsRead;
+        if (sum >= SQL_READ_FLUSH) {
+          this.add(SQL_READ_PREFIX + key, sum);
+          this.sqlReads.delete(key);
+        } else {
+          this.sqlReads.set(key, sum);
+        }
+      }
     }
     this.cursors = [];
   }
