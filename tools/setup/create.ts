@@ -80,14 +80,15 @@ function failure(result: { status: number } | null, denied: string): string {
 }
 
 /**
- * 在 parentPage（頁面 ID）底下建立資料庫，回傳新的 data source ID。卡片資料庫建好後再加「可能同主題」；
+ * 在 parentPage（頁面 ID）底下建立資料庫，回傳新的 data source ID。parentPage 是 null 時建在工作區最上層；
+ * Notion 文件說內部整合建立頁面一定要有父頁面，資料庫沒有明說，所以照試，被拒絕時由精靈請使用者改選頁面。卡片資料庫建好後再加「可能同主題」；
  * 這一步失敗時資料庫照樣可用（選用欄位），warnings 列出沒加上的欄位，重跑精靈的補欄位可以補。
  */
-export async function createDatabase(token: string, parentPage: string, kind: DatabaseKind, title: string,
+export async function createDatabase(token: string, parentPage: string | null, kind: DatabaseKind, title: string,
   fetcher: typeof fetch = fetch): Promise<CreateResult> {
   const names = Object.keys(allFields(kind)).filter((name) => name !== SELF_RELATION);
   const created = await call(fetcher, token, "POST", `${API}/databases`, {
-    parent: { type: "page_id", page_id: parentPage },
+    parent: parentPage ? { type: "page_id", page_id: parentPage } : { type: "workspace", workspace: true },
     title: [{ type: "text", text: { content: title } }],
     initial_data_source: { properties: propertySchema(kind, names, "") },
   });

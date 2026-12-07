@@ -43,6 +43,8 @@ function setup({ answers = [] as string[], secrets = [] as string[], files = {} 
     "https://api.anthropic.com/v1/models": [200, { data: [] }],
     [`https://api.notion.com/v1/data_sources/${INBOX}`]: [200, { properties: props({ ...INBOX_FIELDS, ...CLASSIFY_FIELDS }) }],
     [`https://api.notion.com/v1/data_sources/${CARDS}`]: [200, { properties: props(CARD_FIELDS) }],
+    "https://www.googleapis.com/youtube/v3/videos": [200, { items: [] }],
+    "https://api.exa.ai/contents": [200, { results: [] }],
     ...routes,
   };
   const fetcher = (async (input: string | URL | Request) => {
@@ -141,7 +143,7 @@ test("貼上資料庫網址：查出 data source 存它；缺欄位時列出，�
 test("自動建立（#53）：資料庫輸入 new，貼父頁面、看過要建立的欄位並同意後才建立，存新的 data source", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
-    answers: ["2", "1", "y", "n", "n", "new", `https://www.notion.so/me/Home-${page.replaceAll("-", "")}`, "y",
+    answers: ["2", "1", "y", "n", "n", "new", "2", `https://www.notion.so/me/Home-${page.replaceAll("-", "")}`, "y",
       "1", "100", "Asia/Taipei", "3", "n"],
     secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
     routes: { "https://api.notion.com/v1/databases": [200, { id: "db", data_sources: [{ id: INBOX }] }] },
@@ -165,7 +167,7 @@ test("自動建立（#53）：資料庫輸入 new，貼父頁面、看過要建�
 test("自動建立：不同意就不建立，改問既有的資料庫；建立失敗（頁面沒連到整合）時說明並重問", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
-    answers: ["2", "1", "n", "n", "n", "new", page, "n", "new", page, "y", INBOX, "1", "100", "Asia/Taipei", "3", "n"],
+    answers: ["2", "1", "n", "n", "n", "new", "2", page, "n", "new", "2", page, "y", INBOX, "1", "100", "Asia/Taipei", "3", "n"],
     secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
     routes: { "https://api.notion.com/v1/databases": [404, {}] },
   });
@@ -265,4 +267,74 @@ test("部署失敗時不設定 webhook，回傳部署的結束碼", async () => 
 test("setEnvValue：原地換值、保留註解、順序與換行；重複的行只留一行；沒有就加在最後", () => {
   assert.equal(setEnvValue("# 註解\r\nA=1\r\nB=2\r\nA=3\r\n", "A", "x"), "# 註解\r\nA=x\r\nB=2\r\n");
   assert.equal(setEnvValue("A=1\n", "C", "y"), "A=1\nC=y\n");
+});
+
+test("建在工作區最上層（#53）：選 1 不問頁面；Notion 拒絕時說明並改選頁面", async () => {
+  const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", "new", "1", "y", "2", page, "y", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  const parents: any[] = [];
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
+      const parent = JSON.parse(String(init.body)).parent;
+      parents.push(parent);
+      return new Response(JSON.stringify(parent.type === "workspace" ? { code: "validation_error" } : { id: "db", data_sources: [{ id: INBOX }] }),
+        { status: parent.type === "workspace" ? 400 : 200 });
+    }
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.deepEqual(parents.map((p) => p.type), ["workspace", "page_id"]);
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  assert.ok(t.said.join("\n").includes("工作區最上層"));
+});
+
+test("YouTube key 無效時說明並重問，可以留空略過；Exa key 先問要不要花約 US$0.001 驗證", async () => {
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", INBOX, "y", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, "yt-wrong", "", "exa-good"],
+    routes: { "https://www.googleapis.com/youtube/v3/videos?part=id&id=dQw4w9WgXcQ&key=yt-wrong": [400, {}] },
+  });
+  let exaCalls = 0;
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).startsWith("https://api.exa.ai/")) exaCalls++;
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(envOf(t).YOUTUBE_API_KEY, "");
+  assert.equal(envOf(t).EXA_API_KEY, "exa-good");
+  assert.equal(exaCalls, 1);
+  const screen = t.said.join("\n");
+  assert.ok(screen.includes("YouTube 不接受"));
+  assert.ok(screen.includes("Exa API key 有效"));
+  assert.ok(t.asked.some((q) => q.includes("0.001")));
+});
+
+test("Exa：不同意花費就不呼叫，key 照樣保存", async () => {
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", INBOX, "n", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, "exa-unchecked"],
+  });
+  let exaCalls = 0;
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).startsWith("https://api.exa.ai/")) exaCalls++;
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(exaCalls, 0);
+  assert.equal(envOf(t).EXA_API_KEY, "exa-unchecked");
+});
+
+test("開了自動整理時 Anthropic key 的問題寫明為什麼必填", async () => {
+  const t = setup({
+    answers: ["2", "1", "y", "y", "n", INBOX, CARDS, "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.ok(t.asked.some((q) => q.includes("Anthropic API key") && q.includes("自動整理")));
 });

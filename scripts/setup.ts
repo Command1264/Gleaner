@@ -1,7 +1,7 @@
 // 設定精靈（#51）：一步一步問 Telegram、Notion、API key 與部署設定，當場驗證，寫入 repo 外的憑證檔與
 // gleaner.config.json，最後問要不要部署並設定 webhook。只由使用者在自己的電腦上執行。Windows、macOS、Linux 都能執行。
 //
-// - 驗證只呼叫唯讀 API（Telegram getMe、Notion 讀資料庫、Anthropic 列模型）。Notion 資料庫可以讓精靈建立或補欄位（#53），
+// - 驗證只呼叫唯讀 API（Telegram getMe、Notion 讀資料庫、Anthropic 列模型、YouTube 查一部影片）；Exa 要花約 US$0.001，先問才驗證。Notion 資料庫可以讓精靈建立或補欄位（#53），
 //   先列出內容、使用者同意才寫入。
 // - 憑證用隱藏輸入，不顯示、不寫進 log。重跑時直接按 Enter 保留原本的值。
 // - 部署與 webhook 用既有的 scripts/deploy.ts 與 scripts/telegram-webhook.ts，使用者同意才執行。

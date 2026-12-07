@@ -2,7 +2,7 @@
 // 執行：npm run test:tools
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkAnthropic, checkNotionSource, checkTelegram, notionId } from "./checks.ts";
+import { checkAnthropic, checkExa, checkNotionSource, checkTelegram, checkYouTube, notionId } from "./checks.ts";
 import { INBOX_FIELDS } from "../../src/core/notion-schema.ts";
 
 type Call = { url: string; init?: RequestInit };
@@ -73,4 +73,26 @@ test("Anthropic：列模型（不花費）確認 key 有效", async () => {
     { ok: true, detail: "" });
   assert.equal((calls[0].init?.headers as Record<string, string>)["x-api-key"], "sk-x");
   assert.deepEqual(await checkAnthropic("bad", fakeFetch({ "https://api.anthropic.com/": [401, {}] })), { ok: false, detail: "unauthorized" });
+});
+
+test("YouTube：讀一部公開影片（videos.list，1 單位額度，不花錢）；key 錯誤、沒有開 API 分開說明，不含 key", async () => {
+  const calls: Call[] = [];
+  assert.deepEqual(await checkYouTube("yt-key", fakeFetch({ "https://www.googleapis.com/youtube/v3/videos": [200, { items: [] }] }, calls)),
+    { ok: true, detail: "" });
+  assert.ok(calls[0].url.includes("key=yt-key"));
+  assert.equal(calls[0].init?.method, "GET");
+  assert.deepEqual(await checkYouTube("bad", fakeFetch({ "https://www.googleapis.com/": [400, {}] })), { ok: false, detail: "invalid" });
+  assert.deepEqual(await checkYouTube("bad", fakeFetch({ "https://www.googleapis.com/": [403, {}] })), { ok: false, detail: "forbidden" });
+  assert.deepEqual(await checkYouTube("x", fakeFetch({})), { ok: false, detail: "network" });
+});
+
+test("Exa：讀一頁內容確認 key 有效（約 US$0.001，精靈先問過才呼叫）；401 是 key 無效", async () => {
+  const calls: Call[] = [];
+  assert.deepEqual(await checkExa("exa-key", fakeFetch({ "https://api.exa.ai/contents": [200, { results: [] }] }, calls)),
+    { ok: true, detail: "" });
+  assert.equal(calls[0].init?.method, "POST");
+  assert.equal((calls[0].init?.headers as Record<string, string>)["x-api-key"], "exa-key");
+  assert.deepEqual(JSON.parse(String(calls[0].init?.body)).urls.length, 1);
+  assert.deepEqual(await checkExa("bad", fakeFetch({ "https://api.exa.ai/": [401, {}] })), { ok: false, detail: "unauthorized" });
+  assert.deepEqual(await checkExa("x", fakeFetch({})), { ok: false, detail: "network" });
 });

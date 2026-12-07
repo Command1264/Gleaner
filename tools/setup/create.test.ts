@@ -109,3 +109,11 @@ test("補欄位：沒有缺少的欄位時不呼叫 API；失敗時回報原因"
   assert.deepEqual(await addMissingFields("ntn_x", SOURCE, "inbox", [{ name: "Status", expected: "select", actual: null }],
     failed.fetcher), { ok: false, detail: "no_update" });
 });
+
+test("建在工作區最上層：parent 用 workspace；Notion 拒絕時回報原因（內部整合可能不允許）", async () => {
+  const ok = fakeFetch([[200, { id: DB, data_sources: [{ id: SOURCE }] }]]);
+  assert.deepEqual(await createDatabase("ntn_x", null, "inbox", "t", ok.fetcher), { ok: true, source: SOURCE, warnings: [] });
+  assert.deepEqual(ok.calls[0].body!.parent, { type: "workspace", workspace: true });
+  const refused = fakeFetch([[400, { code: "validation_error" }]]);
+  assert.deepEqual(await createDatabase("ntn_x", null, "inbox", "t", refused.fetcher), { ok: false, detail: "http_400" });
+});

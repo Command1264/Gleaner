@@ -89,12 +89,14 @@ npm run setup
 ```
 
 精靈先問語言（English 或繁體中文），再一項一項問，並當場用唯讀的呼叫檢查：Telegram Bot token（`getMe`）、
-Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）。最後寫入憑證檔與 `gleaner.config.json`。
+Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）、YouTube API key（查一部影片，用免費額度）。Exa 沒有免費的檢查方式：
+精靈會先問，妳同意才讀一頁內容（約花 US$0.001 的 Exa 額度）。key 被拒絕時可以重新輸入，或按 Enter 略過。最後寫入憑證檔與 `gleaner.config.json`。
 重跑時直接按 Enter 保留原本的值。憑證的值不會顯示在畫面上。
 
 問到 Notion 資料庫時，輸入 `new` 讓精靈建立。事先在 https://www.notion.so/profile/integrations 打開 integration 的
-**Insert content** 權限，並在要放資料庫的頁面「⋯」→「Connections」加入 integration。精靈會問這個頁面的網址，
-列出要建立的欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
+**Insert content** 權限。接著選建在哪裡：工作區最上層，或某個頁面底下（先在那個頁面「⋯」→「Connections」加入
+integration，再貼頁面網址）。Notion 可能不讓內部 integration 建在最上層，這時精靈會說明並重新問。精靈會列出要建立的
+欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
 欄位與選項；型別不對的欄位要自己改。
 
 最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，

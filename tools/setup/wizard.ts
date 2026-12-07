@@ -7,7 +7,7 @@ import { CARD_FIELDS, CARD_OPTIONAL_FIELDS, CLASSIFY_FIELDS, type FieldProblem, 
   INBOX_OPTIONAL_FIELDS } from "../../src/core/notion-schema.ts";
 import { parseJsonc, resolveConfig } from "../deploy/config.ts";
 import { readEnvValues, WEBHOOK_SECRET } from "../deploy/cli.ts";
-import { checkAnthropic, checkNotionSource, checkTelegram, notionId } from "./checks.ts";
+import { checkAnthropic, checkExa, checkNotionSource, checkTelegram, checkYouTube, notionId } from "./checks.ts";
 import { addMissingFields, allFields, createDatabase, type DatabaseKind, optionNames } from "./create.ts";
 
 export type WizardIO = {
@@ -76,11 +76,11 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
       io.say(L("請回答 y 或 n。", "Please answer y or n."));
     }
   }
-  /** 問憑證；已有值時按 Enter 保留。required 時不接受空白。 */
-  async function secret(label: string, current: string, required: boolean): Promise<string> {
+  /** 問憑證；已有值時按 Enter 保留。required 時不接受空白；why 是必填的原因（寫在問題裡）。 */
+  async function secret(label: string, current: string, required: boolean, why = ""): Promise<string> {
     for (;;) {
       const hint = current ? L("（已設定，按 Enter 保留）", " (already set, press Enter to keep)")
-        : required ? "" : L("（選用，按 Enter 略過）", " (optional, press Enter to skip)");
+        : required ? why : L("（選用，按 Enter 略過）", " (optional, press Enter to skip)");
       const typed = (await io.secret(`${label}${hint}`)).trim();
       if (typed) return typed;
       if (current || !required) return current;
@@ -188,26 +188,42 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
 
   /** 在使用者指定的頁面底下建立資料庫（列出內容、同意才建立）。回傳 data source ID；不建立或失敗時回 null。 */
   async function createSource(kind: DatabaseKind, title: string): Promise<string | null> {
-    const pageText = await value(L("要建在哪個 Notion 頁面底下？貼頁面網址（這個頁面要先在「連線」加入整合）",
-      "Which Notion page should hold it? Paste the page URL (add the integration to that page under Connections first)"), "",
-    (v) => (notionId(v) ? null : L("找不到 32 位的 ID，請貼頁面網址。", "No 32-character ID found; paste the page URL.")));
-    io.say(L(`會在這個頁面底下建立「${title}」，欄位如下（之後可以自己加欄位，不要改這些欄位的名稱）：`,
-      `This creates "${title}" under that page with these fields (you can add more later; do not rename these):`));
-    for (const line of describeFields(kind, Object.keys(allFields(kind)))) io.say(line);
-    if (!await yesNo(L("建立嗎？", "Create it?"), false)) return null;
-    const result = await createDatabase(env.NOTION_TOKEN, notionId(pageText)!, kind, title, deps.fetch);
-    if (!result.ok) {
-      io.say(result.detail === "not_found"
-        ? L("找不到這個頁面：確認網址，並在頁面的「連線」加入整合。", "Page not found: check the URL and add the integration to the page under Connections.")
-        : notionError(result.detail));
-      return null;
+    for (;;) {
+      const where = await value(L("建在哪裡？1) 工作區最上層  2) 某個頁面底下", "Where? 1) top level of the workspace  2) under a page"), "",
+        (v) => (v === "1" || v === "2" ? null : L("請輸入 1 或 2。", "Please enter 1 or 2.")));
+      let parent: string | null = null;
+      if (where === "2") {
+        const pageText = await value(L("貼頁面網址（這個頁面要先在「連線」加入整合）",
+          "Paste the page URL (add the integration to that page under Connections first)"), "",
+        (v) => (notionId(v) ? null : L("找不到 32 位的 ID，請貼頁面網址。", "No 32-character ID found; paste the page URL.")));
+        parent = notionId(pageText);
+      }
+      io.say(parent
+        ? L(`會在這個頁面底下建立「${title}」，欄位如下（之後可以自己加欄位，不要改這些欄位的名稱）：`,
+          `This creates "${title}" under that page with these fields (you can add more later; do not rename these):`)
+        : L(`會在工作區最上層建立「${title}」，欄位如下（之後可以自己加欄位，不要改這些欄位的名稱）：`,
+          `This creates "${title}" at the top level of the workspace with these fields (you can add more later; do not rename these):`));
+      for (const line of describeFields(kind, Object.keys(allFields(kind)))) io.say(line);
+      if (!await yesNo(L("建立嗎？", "Create it?"), false)) return null;
+      const result = await createDatabase(env.NOTION_TOKEN, parent, kind, title, deps.fetch);
+      if (!result.ok && !parent && !["network", "unauthorized"].includes(result.detail)) {
+        io.say(L(`Notion 不讓這個整合建在工作區最上層（${result.detail}；內部整合可能一定要有父頁面）。請改選 2，建在某個頁面底下。`,
+          `Notion did not let this integration create it at the top level of the workspace (${result.detail}; internal integrations may need a parent page). Choose 2 and pick a page instead.`));
+        continue;
+      }
+      if (!result.ok) {
+        io.say(result.detail === "not_found"
+          ? L("找不到這個頁面：確認網址，並在頁面的「連線」加入整合。", "Page not found: check the URL and add the integration to the page under Connections.")
+          : notionError(result.detail));
+        return null;
+      }
+      io.say(L(`已建立「${title}」。`, `Created "${title}".`));
+      if (result.warnings.length) {
+        io.say(L(`沒有加上選用欄位：${result.warnings.join("、")}（Relation，連到這個資料庫自己）。要的話自己在 Notion 加上；之後其他欄位缺少時輸入 a 也會一起補。`,
+          `Optional fields not added: ${result.warnings.join(", ")} (a relation to this database itself). Add it yourself in Notion if you want it; choosing a for other missing fields later adds it too.`));
+      }
+      return result.source;
     }
-    io.say(L(`已建立「${title}」。`, `Created "${title}".`));
-    if (result.warnings.length) {
-      io.say(L(`沒有加上選用欄位：${result.warnings.join("、")}（Relation，連到這個資料庫自己）。要的話自己在 Notion 加上；之後其他欄位缺少時輸入 a 也會一起補。`,
-        `Optional fields not added: ${result.warnings.join(", ")} (a relation to this database itself). Add it yourself in Notion if you want it; choosing a for other missing fields later adds it too.`));
-    }
-    return result.source;
   }
 
   /** 問資料庫 ID 並檢查欄位；輸入 new 時由精靈建立。回傳 data source ID。 */
@@ -276,7 +292,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
     "\n== API keys ==\nAnthropic: the API Keys page at https://platform.claude.com."));
   // 新手模式（#54）：沒開自動整理時 Anthropic key 是選用的，沒有就只用免費的 Workers AI 分類。
   for (;;) {
-    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", autoOrganize);
+    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", autoOrganize,
+      L("（開了自動整理，所以必填：整理成卡片要用 Claude）", " (required because card organizing is on: it uses Claude)"));
     if (!env.ANTHROPIC_API_KEY) {
       io.say(L("沒有 Anthropic key：自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。",
         "No Anthropic key: classification uses only the free Workers AI model; automatic organizing and /audit are off."));
@@ -293,12 +310,39 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   }
   io.say(L("YouTube Data API v3 key：在 Google Cloud Console 建立（讀影片標題、說明與留言）。",
     "YouTube Data API v3 key: create one in Google Cloud Console (reads video titles, descriptions and comments)."));
-  env.YOUTUBE_API_KEY = await secret("YouTube API key", env.YOUTUBE_API_KEY ?? "", false);
+  for (;;) {
+    env.YOUTUBE_API_KEY = await secret("YouTube API key", env.YOUTUBE_API_KEY ?? "", false);
+    if (!env.YOUTUBE_API_KEY) break;
+    const result = await checkYouTube(env.YOUTUBE_API_KEY, deps.fetch);
+    if (result.ok) { io.say(L("YouTube API key 有效。", "The YouTube API key works.")); break; }
+    if (result.detail === "network") {
+      if (!await yesNo(L("連不上 YouTube。再試一次嗎？（n = 先不檢查）", "Cannot reach YouTube. Try again? (n = skip the check)"), true)) break;
+      continue;
+    }
+    io.say(result.detail === "forbidden"
+      ? L("YouTube 拒絕這個 key：確認 Google Cloud 專案已啟用 YouTube Data API v3，或今天的額度用完了。重新輸入，或按 Enter 略過。",
+        "YouTube refused this key: check that YouTube Data API v3 is enabled in the Google Cloud project, or today's quota is used up. Enter it again, or press Enter to skip.")
+      : L("YouTube 不接受這個 key，請重新複製；或按 Enter 略過。", "YouTube rejected this key. Copy it again, or press Enter to skip."));
+    env.YOUTUBE_API_KEY = "";
+  }
   if (!env.YOUTUBE_API_KEY) {
     io.say(L("沒有 YouTube key：YouTube 影片只讀得到標題與作者。", "No YouTube key: only the title and author of YouTube videos are read."));
   }
   io.say(L("Exa API key（選用）：網站擋掉讀取時改向 Exa 拿內容。", "Exa API key (optional): fetches content when a site blocks reading."));
-  env.EXA_API_KEY = await secret("Exa API key", env.EXA_API_KEY ?? "", false);
+  for (;;) {
+    const before = env.EXA_API_KEY ?? "";
+    env.EXA_API_KEY = await secret("Exa API key", before, false);
+    // 沒有改（按 Enter 保留）或留空就不驗證：Exa 沒有免費的驗證方式，每次驗證都要花錢。
+    if (!env.EXA_API_KEY || env.EXA_API_KEY === before) break;
+    if (!await yesNo(L("要驗證這個 Exa key 嗎？會讀一頁內容，約花 US$0.001（從 Exa 額度扣）", "Check this Exa key? It reads one page and costs about US$0.001 of Exa credit"),
+      false)) break;
+    const result = await checkExa(env.EXA_API_KEY, deps.fetch);
+    if (result.ok) { io.say(L("Exa API key 有效。", "The Exa API key works.")); break; }
+    if (result.detail === "network") { io.say(L("連不上 Exa，先不檢查。", "Cannot reach Exa; skipping the check.")); break; }
+    io.say(result.detail === "unauthorized" ? L("Exa 不接受這個 key，請重新複製；或按 Enter 略過。", "Exa rejected this key. Copy it again, or press Enter to skip.")
+      : L(`Exa 回應錯誤（${result.detail}），可能是額度用完。重新輸入，或按 Enter 略過。`, `Exa returned an error (${result.detail}); the credit may be used up. Enter it again, or press Enter to skip.`));
+    env.EXA_API_KEY = "";
+  }
 
   // 5. Obsidian 與其他設定
   let vaultBase = str("vaultBase");
