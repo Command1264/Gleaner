@@ -147,6 +147,11 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 
 憑證檔不要提交、不要貼進聊天或 Issue。
 
+**更換 key**（例如換新的 `ANTHROPIC_API_KEY`）：在憑證檔把那一行改成新的值，存檔後重新部署（第 6 步的 `npm run deploy`，
+平常加的參數照舊）。每次部署都會把憑證檔的值寫進 Worker，所以只改 Cloudflare 後台的話，下次部署會被憑證檔的舊值蓋回去。
+部署後在 Telegram 傳一個連結給 Bot，分類與回覆正常就代表新的 key 可用，再到原服務（例如 Anthropic Console）停用舊的 key。
+用 Deploy to Cloudflare 按鈕部署的人沒有憑證檔：在 Cloudflare 後台這個 Worker 的 **設定** → **變數和秘密** 編輯那個秘密。
+
 ## 5. 填寫設定檔
 
 把 [gleaner.config.example.json](../../gleaner.config.example.json) 複製成 repo 根目錄的 `gleaner.config.json`
