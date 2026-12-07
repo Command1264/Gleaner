@@ -80,6 +80,21 @@ export const HISTORY_KEYS = {
   // 卡片向量（#14）用掉的 Neurons（也算在 ai_neurons 裡）。
   embedNeurons: "ai_embed_neurons",
 } as const;
+/**
+ * 資料庫讀取依查詢分項（2026-12-08 使用者同意）：usage 表的項目名稱是這個前綴加上查詢文字（sqlFingerprint）。
+ * 每種查詢在記憶體累積滿 SQL_READ_FLUSH 列才記一次，寫入量才不會跟著查詢次數變多；沒滿的部分在 Durable Object
+ * 被回收時遺失，所以數字偏少，只用來找出讀最多的查詢。
+ */
+export const SQL_READ_PREFIX = "sql_read:";
+export const SQL_READ_FLUSH = 2_000;
+/** 查詢文字的上限（字元）：夠認出是哪個查詢就好。 */
+const SQL_TEXT_MAX = 120;
+
+/** 查詢文字正規化：空白合成一個、去掉頭尾，太長時截斷。參數不在文字裡，同一個查詢會合在一起。 */
+export function sqlFingerprint(query: string): string {
+  return query.replace(/\s+/gu, " ").trim().slice(0, SQL_TEXT_MAX);
+}
+
 /** usage 表保留的天數（約 13 個月，2026-12-02 使用者同意；之前是 62 天）。 */
 export const HISTORY_RETENTION_DAYS = 400;
 /** usage 表的一列：period 是 UTC 日期（YYYY-MM-DD）或年月（YYYY-MM，每月的項目）。 */
@@ -580,6 +595,7 @@ export function usageDetailText({ rows, period, vaultMissing = false }: {
     }));
     lines.push("", "每月上限的項目", ...usageRows(s.totals).filter((r) => r.period === "month").map(metricLine));
   }
+  lines.push(...sqlReadLines(s.totals));
   lines.push("", `R2 寫入：${amount(s.totals[HISTORY_KEYS.r2Puts] ?? 0)} 次`);
   // 卡片向量（#14）：Workers AI 的 Neurons 裡有多少是算向量用的。
   const embed = s.totals[HISTORY_KEYS.embedNeurons] ?? 0;
@@ -592,6 +608,16 @@ export function usageDetailText({ rows, period, vaultMissing = false }: {
     for (const k of CLAUDE_KINDS) if (c.cache[k].calls) lines.push(`提示快取（${KIND_LABEL[k]}）：${cacheKindText(c.cache[k])}`);
   }
   return lines.join("\n");
+}
+
+/** 讀取最多的 5 種查詢（列數、占這段期間資料庫讀取的百分比）；沒有紀錄時不列。 */
+function sqlReadLines(totals: Record<string, number>): string[] {
+  const top = Object.entries(totals).filter(([k]) => k.startsWith(SQL_READ_PREFIX))
+    .sort((a, b) => b[1] - a[1]).slice(0, 5);
+  if (!top.length) return [];
+  const all = totals.do_rows_read ?? 0;
+  return ["", `讀取最多的查詢（每種累積滿 ${SQL_READ_FLUSH.toLocaleString("en-US")} 列才記一次，數字偏少）`,
+    ...top.map(([k, n], i) => `${i + 1}. ${amount(n)} 列${all > 0 ? `（${percent(n, all)}%）` : ""}：${k.slice(SQL_READ_PREFIX.length)}`)];
 }
 
 /** 按鈕切換的月份數（#117：最近 3 個月，含本月）。 */

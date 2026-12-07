@@ -542,6 +542,9 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   每次 alarm 與 RPC 算 1 次 Durable Object 請求，執行時間以 128 MB × 經過時間估算；每則 Telegram 更新與每次 Cron 算 1 次 Worker 請求；
   Workers AI 的 Neurons 依 Whisper 音訊長度與模型回應的 token 數估算；抽畫面與抽音訊各算 1 次 Media Transformations；Workers Logs 以每行 log 與每次請求各約 1.5 KB 估資料量（`LOG_EVENT_MB`）。
   累積在記憶體，每次收件與 alarm 結束時寫進 `usage` 表（每個週期、每個項目一列；舊週期保留 400 天，見下方「用量歷史」）。
+  讀取列數另外依查詢分項（2026-12-08 使用者同意，為了找出每處理一則就讀 1 萬多列的來源）：項目名稱是 `sql_read:` 加上
+  正規化的查詢文字（空白合一、最多 120 字元，`sqlFingerprint`）；每種查詢在記憶體累積滿 2,000 列才記一次（`SQL_READ_FLUSH`），
+  寫入量不隨查詢次數增加，沒滿的部分在 Durable Object 被回收時遺失，所以數字偏少。`/usage 某天`、`/usage 某月` 列出讀取最多的 5 種查詢。
 - 上限與週期（`src/core/usage.ts`，查證文件 B1、B2、B6、B9）：資料庫讀取 500 萬列／日、寫入 10 萬列／日、Durable Object 請求 10 萬次／日、
   執行時間 13,000 GB-s／日、Worker 請求 10 萬次／日、Workers Logs 0.5 GB／日（2026-12-01 起；用 500 MB 估）、Workers AI 10,000 Neurons／日、抽畫面 5,000 次／月。
   Log 用完只是暫停記錄、不收費也不影響功能，所以這一項只在 80% 提醒、不熔斷（`warnOnly`）。

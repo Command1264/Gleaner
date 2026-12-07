@@ -173,3 +173,46 @@ describe("Log 資料量估算（2026-12-01 Workers Logs 改成依資料量計算
     expect(meter2.pendingLogMb(takeLogCount())).toBeCloseTo(4 * LOG_EVENT_MB, 10);
   });
 });
+
+describe("資料庫讀取依查詢分項（2026-12-08 使用者同意）", () => {
+  it("同一種查詢（空白不同、參數不同）合在一起；累積滿門檻才記成一項，沒滿的留在記憶體", async () => {
+    const { UsageMeter } = await import("../src/usage-meter.ts");
+    const { SQL_READ_FLUSH, SQL_READ_PREFIX, sqlFingerprint } = await import("../src/core/usage.ts");
+    expect(sqlFingerprint("SELECT *\n   FROM events  WHERE id = ?")).toBe("SELECT * FROM events WHERE id = ?");
+    expect(sqlFingerprint(`SELECT ${"x".repeat(300)}`).length).toBeLessThanOrEqual(120);
+    let reads = 0;
+    const fakeSql = { exec: () => ({ rowsRead: reads, rowsWritten: 0, toArray: () => [], one: () => ({}) }) } as unknown as SqlStorage;
+    const meter = new UsageMeter(fakeSql);
+    reads = SQL_READ_FLUSH - 1;
+    meter.sql.exec("SELECT * FROM events WHERE id = ?", 1);
+    reads = 5;
+    meter.sql.exec("SELECT  *  FROM events WHERE id = ?", 2);
+    meter.sql.exec("SELECT 1");
+    meter.settle();
+    const key = `${SQL_READ_PREFIX}SELECT * FROM events WHERE id = ?`;
+    expect(meter.pending.get(key)).toBe(SQL_READ_FLUSH + 4);
+    expect(meter.pending.get(`${SQL_READ_PREFIX}SELECT 1`)).toBeUndefined();
+    expect(meter.pending.get("do_rows_read")).toBe(SQL_READ_FLUSH + 9);
+    // 沒滿門檻的查詢下次繼續累加。
+    reads = SQL_READ_FLUSH;
+    meter.sql.exec("SELECT 1");
+    meter.settle();
+    expect(meter.pending.get(`${SQL_READ_PREFIX}SELECT 1`)).toBe(SQL_READ_FLUSH + 5);
+  });
+
+  it("/usage 某天或某月列出讀取最多的查詢（兩個 Durable Object 合計，最多 5 個）", async () => {
+    const { SQL_READ_PREFIX, usageDetailText } = await import("../src/core/usage.ts");
+    const rows = [
+      { period: "2026-12-08", metric: "do_rows_read", amount: 1_000_000 },
+      ...Array.from({ length: 7 }, (_, i) => ({ period: "2026-12-08", metric: `${SQL_READ_PREFIX}SELECT q${i}`, amount: (i + 1) * 10_000 })),
+      { period: "2026-12-08", metric: `${SQL_READ_PREFIX}SELECT q0`, amount: 100_000 },
+    ];
+    const text = usageDetailText({ rows, period: "2026-12-08" });
+    expect(text).toContain("讀取最多的查詢（每種累積滿 2,000 列才記一次，數字偏少）");
+    expect(text).toContain("1. 11.0 萬 列（11%）：SELECT q0");
+    expect(text).toContain("2. 7.0 萬 列（7%）：SELECT q6");
+    expect(text).not.toContain("SELECT q1");
+    expect(usageDetailText({ rows, period: "2026-12" })).toContain("1. 11.0 萬 列（11%）：SELECT q0");
+    expect(usageDetailText({ rows: rows.slice(0, 1), period: "2026-12-08" })).not.toContain("讀取最多的查詢");
+  });
+});
