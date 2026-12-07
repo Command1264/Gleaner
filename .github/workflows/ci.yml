@@ -12,6 +12,8 @@ permissions:
 
 jobs:
   check:
+    # 部署按鈕在使用者 GitHub 建立的複本也有這個檔案：只在上游 repo 跑，不花使用者的 Actions 額度（macOS 分鐘數另計倍率，#54）。
+    if: github.repository == 'Command1264/Gleaner'
     strategy:
       fail-fast: false
       matrix:

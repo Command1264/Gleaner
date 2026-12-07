@@ -21,6 +21,7 @@
 ### 新功能
 
 - 有新的正式版本時，Bot 會靜音提醒一次，附上更新內容與升級方式的連結。Worker 每天查一次 GitHub，只送固定的網址，不帶妳的任何資料；不想要可以在設定檔寫 `updateCheck: false` 關掉。
+- 用 Deploy to Cloudflare 按鈕安裝的人可以一鍵升級：到 GitHub 複本的 Actions 分頁執行「更新 Gleaner」，換成最新的正式版本並自動重新部署，Worker 名稱與設定值不變。
 - YouTube 影片會多讀字幕（Exa 有字幕的影片才有，實測約四分之一）、Threads 貼文會讀全文（分享短網址也可以），向 Exa 補讀，需要設定 Exa API key。補讀失敗時照原本的內容整理；X、Facebook、Instagram 的貼文 Exa 讀不到，不受影響。
 
 - Worker 首頁：打開 Worker 的網址會顯示設定狀態（只顯示有沒有填，不顯示值）。用 Deploy to Cloudflare 按鈕安裝時，打開首頁就會自動設定 Telegram webhook，也不必自己產生 webhook secret。

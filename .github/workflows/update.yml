@@ -1,0 +1,54 @@
+# 更新 Gleaner（#54）：給用 Deploy to Cloudflare 按鈕部署的人。到自己 repo 的 Actions 分頁按「Run workflow」，
+# 就把檔案換成 Command1264/Gleaner 最新的正式版本並推送；Cloudflare Workers Builds 收到推送後自動重新部署。
+# Worker 名稱與 wrangler.jsonc 的設定值會保留（scripts/upgrade.ts）；.github 資料夾不會更新（GITHUB_TOKEN 不能改 workflow 檔）。
+name: 更新 Gleaner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-gleaner
+
+jobs:
+  update:
+    # 上游 repo 自己不需要更新。
+    if: github.repository != 'Command1264/Gleaner'
+    runs-on: ubuntu-latest
+    steps:
+      # 版本用 commit SHA 鎖定（與 ci.yml 相同）。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: 下載最新的正式版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/Command1264/Gleaner/releases/latest --jq .tag_name)
+          if ! [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::最新版本的名稱看不懂：$tag"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/gleaner"
+          gh api "repos/Command1264/Gleaner/tarball/$tag" > "$RUNNER_TEMP/gleaner.tar.gz"
+          tar -xzf "$RUNNER_TEMP/gleaner.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/gleaner"
+          if [ ! -f "$RUNNER_TEMP/gleaner/scripts/upgrade.ts" ]; then echo "::error::$tag 還不支援自動更新。"; exit 1; fi
+          echo "GLEANER_TAG=$tag" >> "$GITHUB_ENV"
+      - name: 換成新版的檔案
+        run: node "$RUNNER_TEMP/gleaner/scripts/upgrade.ts" --to "$GITHUB_WORKSPACE"
+      - name: 推送（Cloudflare 會自動重新部署）
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "已經是最新的 $GLEANER_TAG，不需要更新。" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "chore: 更新到 Gleaner $GLEANER_TAG"
+          git push
+          {
+            echo "已更新到 Gleaner $GLEANER_TAG。Cloudflare 會在幾分鐘內重新部署，之後 15 分鐘內 Bot 會在 Telegram 通知新版本的內容。"
+            echo ""
+            echo "更新內容：https://github.com/Command1264/Gleaner/releases/tag/$GLEANER_TAG"
+          } >> "$GITHUB_STEP_SUMMARY"

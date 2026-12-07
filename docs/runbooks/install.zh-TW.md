@@ -128,7 +128,7 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 目前的限制：
 
 - 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
-- 還沒有自動升級：妳的複本不會自己跟上 Gleaner 的新版本。
+- 複本不會自己跟上新版本：有新版本時 Bot 會提醒，到複本的 **Actions** 分頁執行「更新 Gleaner」（見[升級](release.zh-TW.md#升級使用者)）。
 
 按鈕不會問選用的 key（Anthropic、YouTube、Exa）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY` 或 `EXA_API_KEY`。

@@ -15,7 +15,22 @@
 ## 升級（使用者）
 
 有新的正式版本時，Bot 會在 Telegram 靜音提醒一次（Worker 每天查一次 GitHub；設定檔 `updateCheck: false` 可以關掉）。
-用 Deploy to Cloudflare 按鈕部署的，升級方式還在準備中（#54）。
+
+### 用 Deploy to Cloudflare 按鈕部署的
+
+不需要安裝任何工具，在 GitHub 網頁上操作：
+
+1. 看 [CHANGELOG](../../CHANGELOG.md) 或 [Releases](https://github.com/Command1264/Gleaner/releases) 中，目前版本之後每一版的內容。
+2. 打開按鈕在妳的 GitHub 建立的 Gleaner 複本，點上方的 **Actions** 分頁，左邊選「更新 Gleaner」，
+   按右邊的 **Run workflow**，再按綠色的 **Run workflow**。
+3. 約一分鐘後，這次執行出現綠色勾勾。點進去，摘要會寫「已更新到 Gleaner X.Y.Z」或「已經是最新的」。
+   Cloudflare 收到推送後自動重新部署，15 分鐘內 Bot 會在 Telegram 通知新版本的內容。
+
+更新會把複本的檔案換成最新的正式版本，只保留 Worker 名稱與 `wrangler.jsonc` 的設定值（`GLEANER_*`）；
+妳自己改過的其他檔案會被換掉（舊內容還在 git 歷史裡），`.github` 資料夾不會更新。在 Cloudflare 後台設定的 secret（API key）不受影響。
+1.0.0 的複本沒有「更新 Gleaner」：從下一個正式版本起，用按鈕建立的複本才有。
+
+### 用 npm run deploy 部署的
 
 1. 看 [CHANGELOG](../../CHANGELOG.md) 或 [Releases](https://github.com/Command1264/Gleaner/releases) 中，
    目前版本之後每一版的內容。主版本變了的話，照該版的說明先改設定。
@@ -33,7 +48,8 @@
 3. 部署後 Bot 會在 Telegram 靜音送出一則通知，列出上次通知之後每一版的新功能與修正；太長時截斷並附上 Releases 的連結。
 
 Worker 的資料庫結構（schema）在新版本第一次執行時自動升級，而且只增不改，所以可以直接跨好幾版升級。
-升級後有問題，用 `npm run deploy -- --versions` 找到之前的版本 ID，再用 `--rollback` 回去（見 [回退](rollback.zh-TW.md)）。
+升級後有問題，用 `npm run deploy -- --versions` 找到之前的版本 ID，再用 `--rollback` 回去（見 [回退](rollback.zh-TW.md)）；
+用按鈕部署的，在 Cloudflare 後台這個 Worker 的 **Deployments** 頁回到之前的版本。
 
 ## 發版（維護者）
 
@@ -55,5 +71,7 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
    ```
 
 4. 部署到自己的環境，確認 Bot 的通知標題是「已更新到 X.Y.Z」。
+5. 有第 1 步的按鈕測試複本時，在它的 **Actions** 分頁執行「更新 Gleaner」：推送成功、Workers Builds 重新部署、
+   Worker 名稱與設定值沒變。第一個含「更新 Gleaner」的版本一定要做（#54）。
 
 更新 `main`、打 tag、建立 Release 都屬於 L4，Agent 每一步都要先取得擁有者的同意（全域規則「自主等級與授權」）。
