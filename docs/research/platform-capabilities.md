@@ -710,6 +710,33 @@ Bilibili 使用者偶爾會看，但只有非官方端點；2026-11-29 使用者
 - 影片網址有簽名與期限，Gleaner 在分類當下讀嵌入頁並立刻下載，不保存網址。
 - Threads 影片：沒有找到可測的公開影片貼文，公開頁是否有 `og:video` 未確認。Facebook 影片：oEmbed 不給影片網址，要拿影片得解析 Facebook 網頁，不在同意範圍內。
 
+### G13. Exa 讀社群平台實測（2026-12-07）
+
+使用者用自己的 Exa key 執行 `tools/probe/exa-social.mjs`（一次請求送出全部網址，`text.maxCharacters` 8,000），快取優先與
+`maxAgeHours: 0`（即時抓）各跑一次，結果相同。
+
+| 網址 | 結果 |
+|---|---|
+| X 一般貼文 `jack/status/20`、長文 `poteto/status/2116576229319233596`、文章 `Remake___/status/2114696368883429580` | 403 `SOURCE_NOT_AVAILABLE`，沒有內容 |
+| Facebook 影片 `facebook/videos/10153231379946729` | 403 `SOURCE_NOT_AVAILABLE` |
+| Instagram `p/CoLINANJtMV` | 403 `SOURCE_NOT_AVAILABLE` |
+| YouTube `watch?v=dQw4w9WgXcQ`、同一支的 `/shorts/` 網址 | 成功，2,089 字，內容是**字幕**（含 `♪` 等字幕標記），另有標題與作者（頻道）；沒有說明欄與留言 |
+| Threads `@zuck/post/DOMD1yDj9M4` | 成功，1,898 字：開頭、`# Thread`、作者帳號、日期，以及附加的長文全文；作者欄位是 null |
+
+- 費用：每次 US$0.003，只算成功的 3 頁；回 403 的頁面不收費（回應的 `costDollars`）。
+- 官方文件（<https://docs.exa.ai/reference/get-contents>，2026-12-07 查證）沒有列出支援或封鎖的網域，也沒寫 YouTube 會回字幕；
+  搜尋的 `category: "tweet"` 已移除（回 400）。以上都以實測為準。
+- 真實樣本（`--real`，使用者 2026-12-02～12-07 轉傳的 8 支 YouTube 與 4 篇 Threads，US$0.011）：
+  - YouTube 一般影片 6 支：1 支回中文字幕（8,000 字，達上限）；5 支回的是**完整說明欄**（含連結與章節），不是字幕。
+    Gleaner 用 Data API 說明的開頭 60 字比對，含這段就不當成字幕。
+  - YouTube Shorts 2 支：1 支回英文內容（4,332 字，疑似 YouTube 自動翻譯的字幕，原片是中文）；1 支 `status: error`，沒有內容。
+  - Threads 4 篇（含 1 個 `/share/` 分享短網址）：都讀到全文與帳號。這幾篇都是短貼文，og 標籤本來就有全文；
+    Exa 的格式是「開頭、`# Thread`、帳號、日期、內文」，有一篇的內文少了第一行（開頭比較完整），Gleaner 取比較長的那段。
+- 結論：YouTube 只有部分影片拿得到字幕（這次 8 支中 2 支）；Threads 對短貼文沒有多讀到東西，主要幫助分享短網址與附加長文的貼文。
+- 未實測：超過 10 分鐘以上的長片字幕完整度、Threads 影片貼文。
+- 用量估計（Notion 卡片 2026-12-02～12-06）：每天約 8 支 YouTube（含 Shorts）、5 篇 Threads，每月約 400 頁、約 US$0.4，
+  免費方案每月 US$10 的 4% 左右。
+
 ### G8. 使用者已同意的官方以外端點（2026-11-28）
 
 AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner 自己的 User-Agent、低頻、有快取，失敗就退回官方端點：
@@ -726,11 +753,14 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
   （2026-12-03 查證）：每頁內文 US$0.001；免費方案每月 US$10 額度、不需要信用卡；額度用完回 402。
   2026-12-03 實測：HKEPC 5 篇、關鍵評論網 1 篇、INSIDE 1 篇被 Cloudflare 擋下的文章，7 篇都從 Exa 快取讀到（1,130～3,000 字），共 US$0.007。
   key 沒設定、失效或額度用完時照原本標「待人工補充」（`src/inbox/services.ts`）。
+- Exa 的 `/contents` 補讀 YouTube 字幕與 Threads 全文（2026-12-07 使用者同意）：讀取成功後，YouTube 影片向 Exa 拿字幕、
+  Threads 貼文向 Exa 拿全文（實測見 G13）。YouTube 條款禁止直接抓網頁內嵌字幕（下方「不同意」），這裡由 Exa 自己的索引提供，
+  使用者知道拿到的是同一份字幕後同意採用。補讀失敗時照原本讀到的內容處理。X、Facebook、Instagram 的網址 Exa 回 403，不問。
 - 評估過、沒有採用（2026-12-03，#140）：Internet Archive Wayback（同 7 篇只有 1 篇有存檔）；Brave Search API（條款禁止儲存搜尋結果）；
   Google Custom Search JSON API（不開放新用戶，2027-01-01 停用）；Bing Search API（2025-08-11 停用）；
   網站自己的 WordPress REST、oEmbed、AMP 頁面（一樣被 Cloudflare 擋下）。
 - 不同意：冒用 `facebookexternalhit` 等其他服務的 User-Agent；YouTube 網頁內嵌字幕、timedtext、innertube；
-  任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外。
+  任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外（被擋的網站、YouTube 字幕、Threads 全文）。
 
 ## 決策重點摘要
 1. Workers Free 可用 Durable Objects，但僅限 SQLite 後端；Queues 也可用（Free 保留 24 小時，每日 10,000 operations）。DO alarms 可用。

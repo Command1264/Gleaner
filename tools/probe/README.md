@@ -14,3 +14,9 @@ pwsh -NoProfile -File tools/probe/probe.ps1 dry-run
 pwsh -NoProfile -File tools/probe/probe.ps1 deploy
 pwsh -NoProfile -File tools/probe/probe.ps1 delete
 ```
+
+## Exa 讀社群平台（`exa-social.mjs`，2026-12-07）
+
+一次性實測 Exa 的 `/contents` 能不能讀 X、YouTube、Threads、Facebook、Instagram，結果記在
+[平台查證 G13](../../docs/research/platform-capabilities.md)。由使用者用自己的 Exa key 執行（Agent 不讀憑證檔），
+用法寫在腳本開頭；`--dry-run` 不呼叫 Exa，`--real` 改用使用者最近轉傳的網址。結果寫到 repo 根目錄的 `data/`（已忽略）。

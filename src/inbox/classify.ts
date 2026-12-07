@@ -10,6 +10,7 @@ import { ApiError } from "../http.ts";
 import { chargedCaches } from "../llm.ts";
 import { log } from "../log.ts";
 import { mayHaveLinkVideo } from "../metadata.ts";
+import { exaExtraTarget, withExaText } from "../platforms/exa.ts";
 import { STATUS_NEEDS_INFO } from "../notion.ts";
 import type { Classifier, ClassifyResult, FailureOutcome, InboxHost, LinkMeta, ReadingItem } from "./host.ts";
 import { transcriptsOf } from "./organize.ts";
@@ -193,6 +194,21 @@ export class Classify {
             problem = null;
             host.services.record("exa", 0);
             log("INFO", "classify_read_via_exa", {});
+          } else {
+            host.services.record("exa", exa.status, { pause: true });
+          }
+        }
+        // 讀得到但不完整的平台向 Exa 補讀（2026-12-07 使用者同意）：YouTube 的字幕、Threads 的全文。
+        // 補讀失敗只是少了這段，照原本讀到的內容分類；key 失效或額度用完時跟上面一樣暫停。
+        const extra = host.exa && !problem && !host.services.paused("exa", now) ? exaExtraTarget(sourceUrl, meta) : null;
+        if (extra && meta && host.exa) {
+          step = "exa_extra";
+          const exa = await host.exa(extra.url);
+          host.meter.add("exa_pages", 1);
+          if (exa.ok) {
+            meta = withExaText(meta, exa.meta, extra.kind);
+            host.services.record("exa", 0);
+            log("INFO", "classify_extra_via_exa", { kind: extra.kind, added: Boolean(meta.transcript || meta.fullText) });
           } else {
             host.services.record("exa", exa.status, { pause: true });
           }
