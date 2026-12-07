@@ -76,7 +76,9 @@ export function findText(query: string, outcome: FindOutcome): string {
   const lines = [`和「${query}」最像的 ${outcome.cards.length} 張卡片：`];
   if (outcome.cards[0].score < FIND_WEAK_SCORE && !outcome.cards[0].keyword) lines.push("（相似度都偏低，可能還沒有相關的卡片。）");
   outcome.cards.forEach((c, i) => {
-    lines.push("", `${i + 1}. ${c.title}（${c.category}，相似度 ${c.score.toFixed(2)}）`, pageUrl(c.id));
+    // 命中關鍵字的卡片可能排在相似度較高的卡片前面（hybridRank），標出來免得看起來排錯（2026-12-08 使用者要求）。
+    const mark = c.keyword ? "含關鍵字，" : "";
+    lines.push("", `${i + 1}. ${c.title}（${c.category}，${mark}相似度 ${c.score.toFixed(2)}）`, pageUrl(c.id));
   });
   return lines.join("\n");
 }
