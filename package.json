@@ -65,6 +65,9 @@
       },
       "GLEANER_AUTO_WEBHOOK": {
         "description": "`1` = when you open the Worker's home page and the bot has no webhook yet, point the webhook at this Worker. Keep the default."
+      },
+      "GLEANER_UPDATE_CHECK": {
+        "description": "`1` = once a day, check GitHub for a newer Gleaner release and tell you in Telegram. `0` turns it off."
       }
     }
   }

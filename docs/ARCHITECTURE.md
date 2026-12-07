@@ -614,6 +614,10 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   「未發布」的新功能與修正；變更說明和上一次通知的新版本相同（只改設定的重新部署，meta `deploy_notes`）時改寫「只更新設定」；
   回到比最新版本舊的版本送「已回退」；回退後再換回最新版本送「已換回」，後兩種不列變更。超過 4000 字時截斷，
   最後一行寫「還有 N 項，完整內容見 CHANGELOG.md」（Telegram 一則最多 4096 字，#137）。
+- **新版本提醒（#54，2026-12-07）**：每 15 分鐘的排程呼叫 InboxDO 的 `checkUpdate`，一天最多查一次 GitHub 的
+  `releases/latest`（平台查證 H）。比打包的 `CHANGELOG.md` 裡最新的正式版本新，就靜音提醒一次（meta `update_notified`），
+  附上 Release 與升級說明的連結。只送固定網址與 Gleaner 的 User-Agent，不帶使用者資料；查不到（限流、網路）一小時後再試、
+  不通知。送出與失敗規則同部署通知。`GLEANER_UPDATE_CHECK=0`（設定檔 `updateCheck: false`）關掉。
   一律靜音送出（`disable_notification`，平台查證 A6），走 `notifyOwner` 的同一套重送規則（被拒絕的重送時間記在 `deploy_notice_retry_at`）。
   通常部署後幾秒內收到；腳本沒打成功時新版本最晚 15 分鐘，回退則沒有通知（腳本會顯示警告）。
   `CHANGELOG.md` 由 `wrangler.jsonc` 的 `rules` 當成文字模組打包（`src/release-notes.ts`）。

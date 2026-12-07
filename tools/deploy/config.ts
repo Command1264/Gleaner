@@ -24,6 +24,8 @@ export type DeployConfig = {
   timezone: string;
   /** 同時分類與整理幾則（0～3）。 */
   lanes: number;
+  /** 每天查一次 GitHub 上有沒有更新的正式版本，有就在 Telegram 提醒（#54）。 */
+  updateCheck: boolean;
   /** Worker 的網址；部署後呼叫 <workerUrl>/deployed 立刻發部署通知。空白時由排程 15 分鐘內補送。 */
   workerUrl: string;
   /** 憑證檔路徑；相對路徑以設定檔所在的資料夾為準。空白時用部署腳本的預設位置。 */
@@ -32,8 +34,8 @@ export type DeployConfig = {
 
 const DEFAULTS: DeployConfig = {
   notionDataSource: "", classify: false, autoOrganize: false, cardsDataSource: "", obsidianSync: false, vaultBase: "",
-  r2Bucket: "gleaner-vault", budgetResetDay: 1, monthlyBudgetUsd: 100, timezone: "Asia/Taipei", lanes: 3, workerUrl: "",
-  secretsFile: "",
+  r2Bucket: "gleaner-vault", budgetResetDay: 1, monthlyBudgetUsd: 100, timezone: "Asia/Taipei", lanes: 3, updateCheck: true,
+  workerUrl: "", secretsFile: "",
 };
 
 const DATA_SOURCE_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/iu;
@@ -152,6 +154,7 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   vars.GLEANER_VAULT_BASE = config.obsidianSync ? config.vaultBase : "";
   // 首頁自動設定 webhook 只給部署按鈕用；npm run deploy 的 webhook 由 scripts/telegram-webhook.ts 管理（#54）。
   vars.GLEANER_AUTO_WEBHOOK = "0";
+  vars.GLEANER_UPDATE_CHECK = config.updateCheck ? "1" : "0";
   wrangler.vars = vars;
   const secrets = wrangler.secrets as { required?: string[] } | undefined;
   // repo 的 wrangler.jsonc 不綁 R2、不要求匯出金鑰（給部署按鈕用，#54）；同步開啟時在這裡加上。
@@ -174,6 +177,7 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
     `同時處理：${config.lanes} 則${config.lanes === 0 ? "（關閉通道，一則一則做）" : ""}`,
     `Claude 預算：每月 US$${config.monthlyBudgetUsd}，每月 ${config.budgetResetDay} 日（UTC 00:00）換月`,
     `時區：${config.timezone}`,
+    `新版本提醒：${config.updateCheck ? "開啟（每天查一次 GitHub）" : "關閉"}`,
     config.obsidianSync
       ? `Obsidian 同步：開啟（卡片 → R2 bucket ${config.r2Bucket} 的 ${config.vaultBase}/）`
       : "Obsidian 同步：關閉（不綁定 R2；額度用完時的分享暫存也一起關閉）",

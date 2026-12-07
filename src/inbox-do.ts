@@ -20,7 +20,7 @@ import { COMMAND_KINDS, Intake, type IngestResult } from "./inbox/ingest.ts";
 import { Reading } from "./inbox/reading.ts";
 import { Services } from "./inbox/services.ts";
 import { type ExaOutcome, fetchExa } from "./platforms/exa.ts";
-import { type AnnounceResult, Releases, type VersionInfo } from "./inbox/releases.ts";
+import { type AnnounceResult, Releases, type UpdateResult, type VersionInfo } from "./inbox/releases.ts";
 import { CHANGELOG } from "./release-notes.ts";
 import { REPLIES_PER_RUN, Replies } from "./inbox/replies.ts";
 import { Schedule } from "./inbox/schedule.ts";
@@ -440,6 +440,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async announceVersion(version: VersionInfo, fromDeploy = false): Promise<AnnounceResult> {
     return this.releases.announce(version, CHANGELOG, { fromDeploy });
+  }
+
+  /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
+  async checkUpdate(enabled: boolean): Promise<UpdateResult> {
+    return this.releases.checkUpdate(CHANGELOG, { enabled });
   }
 
   // 本機開發用的健康檢查：寫入一筆再讀回，確認 SQLite 儲存可讀寫。

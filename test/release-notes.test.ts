@@ -3,8 +3,9 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
-  type ReleaseNotes, type ReleaseSection, RELEASES_URL, type SeenVersion, changelogSections, compareVersions, deployNoticeText,
-  latestRelease, pendingSections, rememberVersion, unreleasedNotes, versionAt, versionChange,
+  LATEST_RELEASE_API, type ReleaseNotes, type ReleaseSection, RELEASES_URL, type SeenVersion, UPGRADE_GUIDE_URL, changelogSections,
+  compareVersions, deployNoticeText, latestRelease, parseLatestRelease, pendingSections, rememberVersion, unreleasedNotes, versionAt,
+  versionChange,
 } from "../src/core/release-notes.ts";
 import { ApiError } from "../src/http.ts";
 import type { TelegramClient } from "../src/inbox/host.ts";
@@ -434,18 +435,25 @@ describe("Telegram 靜音送出", () => {
 describe("Worker 排程", () => {
   it("把目前的版本交給 InboxDO（排程，不判斷回退）；沒有版本 ID 時不呼叫", async () => {
     const calls: unknown[] = [];
+    const checks: boolean[] = [];
     const waits: Promise<unknown>[] = [];
-    const inbox = { idFromName: (name: string) => name, get: () => ({ announceVersion: async (v: unknown, fromDeploy?: boolean) => {
-      calls.push({ ...(v as object), fromDeploy });
-      return "same";
-    } }) };
+    const inbox = { idFromName: (name: string) => name, get: () => ({
+      announceVersion: async (v: unknown, fromDeploy?: boolean) => {
+        calls.push({ ...(v as object), fromDeploy });
+        return "same";
+      },
+      checkUpdate: async (enabled: boolean) => { checks.push(enabled); return "waiting"; },
+    }) };
     const ctx = { waitUntil: (p: Promise<unknown>) => { waits.push(p); } };
-    const run = (version: unknown) => worker.scheduled({} as ScheduledController,
-      { INBOX: inbox, CF_VERSION_METADATA: version } as unknown as Env, ctx as unknown as ExecutionContext);
-    await run({ id: "v-1", tag: "", timestamp: "2026-12-03T00:00:00.000Z" });
-    await run({ id: "", tag: "", timestamp: "" });
+    const run = (version: unknown, updateCheck?: string) => worker.scheduled({} as ScheduledController,
+      { INBOX: inbox, CF_VERSION_METADATA: version, GLEANER_UPDATE_CHECK: updateCheck } as unknown as Env,
+      ctx as unknown as ExecutionContext);
+    await run({ id: "v-1", tag: "", timestamp: "2026-12-03T00:00:00.000Z" }, "1");
+    await run({ id: "", tag: "", timestamp: "" }, "0");
     await Promise.all(waits);
     expect(calls).toEqual([{ id: "v-1", timestamp: "2026-12-03T00:00:00.000Z", fromDeploy: false }]);
+    // 新版本提醒（#54）：每次排程都交給 InboxDO（它自己一天只查一次）；GLEANER_UPDATE_CHECK=0 時傳 false。
+    expect(checks).toEqual([true, false]);
   });
 });
 
@@ -512,5 +520,124 @@ describe("部署腳本通知 Worker（POST /deployed）", () => {
     const t = setupWorker({ id: "", tag: "", timestamp: "" });
     expect((await t.post(SECRET)).status).toBe(503);
     expect(t.calls).toHaveLength(0);
+  });
+});
+
+// 新版本提醒（#54 升級方式）：Worker 每天查一次 GitHub 上最新的正式版本，比打包的版本新就靜音提醒一次。
+const RELEASE_CHANGELOG = `# 變更紀錄
+
+## 未發布
+
+### 新功能
+
+## 1.1.0（2026-12-10）
+
+### 新功能
+
+- 舊的項目。
+`;
+
+function releaseResponse(tag: string, url = `${RELEASES_URL}/tag/${tag}`, status = 200) {
+  return new Response(JSON.stringify({ tag_name: tag, html_url: url, draft: false, prerelease: false }), { status });
+}
+
+async function updateSetup(telegram = new FakeTelegram()) {
+  const t = await setup(telegram);
+  const requests: { url: string; headers: Headers }[] = [];
+  let reply: () => Response | Promise<Response> = () => releaseResponse("v1.2.0");
+  const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+    requests.push({ url: String(input), headers: new Headers(init?.headers) });
+    return reply();
+  }) as typeof fetch;
+  return {
+    ...t, requests,
+    reply: (r: () => Response | Promise<Response>) => { reply = r; },
+    check: (enabled = true, changelog = RELEASE_CHANGELOG) =>
+      runInDurableObject(t.stub, (instance) => instance.releases.checkUpdate(changelog, { enabled, fetcher })),
+  };
+}
+
+describe("最新正式版本的回應", () => {
+  it("讀出版本號與 Release 連結；不是 Gleaner 的 Release 連結時改用 Releases 頁", () => {
+    expect(parseLatestRelease({ tag_name: "v1.2.0", html_url: `${RELEASES_URL}/tag/v1.2.0` }))
+      .toEqual({ version: "1.2.0", url: `${RELEASES_URL}/tag/v1.2.0` });
+    expect(parseLatestRelease({ tag_name: "1.2.0", html_url: "https://evil.example/x" })).toEqual({ version: "1.2.0", url: RELEASES_URL });
+  });
+
+  it("版本號讀不懂、草稿或預覽版：null", () => {
+    expect(parseLatestRelease({ tag_name: "nightly" })).toBeNull();
+    expect(parseLatestRelease({ tag_name: "v1.2.0", draft: true })).toBeNull();
+    expect(parseLatestRelease({ tag_name: "v1.2.0", prerelease: true })).toBeNull();
+    expect(parseLatestRelease(null)).toBeNull();
+  });
+});
+
+describe("每天檢查有沒有新的正式版本", () => {
+  it("有新版本：靜音提醒一次，寫出新舊版本、更新內容與升級方式；同一版不再提醒", async () => {
+    const t = await updateSetup();
+    expect(await t.check()).toBe("sent");
+    t.clock.now += 86400;
+    expect(await t.check()).toBe("notified");
+    expect(t.telegram.alerts).toHaveLength(1);
+    expect(t.telegram.alerts[0]).toMatchObject({ chat: OWNER, silent: true });
+    const text = t.telegram.alerts[0].text;
+    expect(text).toContain("1.2.0");
+    expect(text).toContain("1.1.0");
+    expect(text).toContain(`${RELEASES_URL}/tag/v1.2.0`);
+    expect(text).toContain(UPGRADE_GUIDE_URL);
+  });
+
+  it("一天只查一次；只送固定的網址與 Gleaner 的 User-Agent，不帶使用者的資料", async () => {
+    const t = await updateSetup();
+    t.reply(() => releaseResponse("v1.1.0"));
+    expect(await t.check()).toBe("current");
+    t.clock.now += 3600;
+    expect(await t.check()).toBe("waiting");
+    t.clock.now += 86400;
+    await t.check();
+    expect(t.requests.map((r) => r.url)).toEqual([LATEST_RELEASE_API, LATEST_RELEASE_API]);
+    expect(t.requests[0].headers.get("user-agent")).toMatch(/^Gleaner/u);
+  });
+
+  it("版本相同或較舊：不提醒", async () => {
+    const t = await updateSetup();
+    t.reply(() => releaseResponse("v1.0.9"));
+    expect(await t.check()).toBe("current");
+    expect(t.telegram.alerts).toHaveLength(0);
+  });
+
+  it("GitHub 失敗（限流或網路）：不提醒，一小時後再試", async () => {
+    const t = await updateSetup();
+    t.reply(() => new Response("{}", { status: 403 }));
+    expect(await t.check()).toBe("failed");
+    t.reply(() => { throw new TypeError("fetch failed"); });
+    t.clock.now += 3600;
+    expect(await t.check()).toBe("failed");
+    t.reply(() => releaseResponse("v1.2.0"));
+    t.clock.now += 1800;
+    expect(await t.check()).toBe("waiting");
+    t.clock.now += 1800;
+    expect(await t.check()).toBe("sent");
+  });
+
+  it("Telegram 明確拒絕：還原紀錄，等一小時後重送", async () => {
+    const telegram = new FakeTelegram();
+    telegram.failure = new ApiError("remote_error", 400);
+    const t = await updateSetup(telegram);
+    expect(await t.check()).toBe("rejected");
+    telegram.failure = null;
+    expect(await t.check()).toBe("paused");
+    t.clock.now += ALERT_INTERVAL_SECONDS;
+    expect(await t.check()).toBe("sent");
+    expect(telegram.alerts).toHaveLength(1);
+  });
+
+  it("關掉（GLEANER_UPDATE_CHECK=0）、沒有設定 Telegram，或打包的版本沒有正式版本號：不查", async () => {
+    const t = await updateSetup();
+    expect(await t.check(false)).toBe("disabled");
+    expect(await t.check(true, "# 變更紀錄\n\n## 未發布\n")).toBe("current");
+    await runInDurableObject(t.stub, (instance) => { instance.owner = null; });
+    expect(await t.check()).toBe("unconfigured");
+    expect(t.requests).toHaveLength(0);
   });
 });

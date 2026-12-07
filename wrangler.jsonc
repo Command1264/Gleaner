@@ -64,7 +64,9 @@
     "GLEANER_LANES": "3",
     // 打開 Worker 首頁時，沒有 webhook 就設成自己的網址（src/home.ts，#54）。給部署按鈕用；
     // npm run deploy 與本機開發一律改成 "0"（tools/deploy/config.ts），正式 Bot 的 webhook 由 scripts/telegram-webhook.ts 管理。
-    "GLEANER_AUTO_WEBHOOK": "1"
+    "GLEANER_AUTO_WEBHOOK": "1",
+    // 每天查一次 GitHub 上有沒有更新的正式版本，有就在 Telegram 提醒（#54）；"0" 關掉。
+    "GLEANER_UPDATE_CHECK": "1"
   },
   // Workers Free 只能使用 SQLite 型的 Durable Object。
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InboxDO"] }, { "tag": "v2", "new_sqlite_classes": ["VaultDO"] },

@@ -12,6 +12,10 @@ Version numbers follow [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.
 
 ## Upgrade (users)
 
+When a new release is out, the bot tells you once, silently, in Telegram (the Worker checks GitHub once a day; set
+`updateCheck: false` in the config file to turn this off). If you deployed with the Deploy to Cloudflare button, the
+upgrade path is still being prepared (#54).
+
 1. Read every version after your current one in the [CHANGELOG](../../CHANGELOG.md) (Chinese) or on
    [Releases](https://github.com/Command1264/Gleaner/releases). If the MAJOR version changed, change your settings
    as that version describes first.

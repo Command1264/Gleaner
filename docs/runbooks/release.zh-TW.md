@@ -14,6 +14,9 @@
 
 ## 升級（使用者）
 
+有新的正式版本時，Bot 會在 Telegram 靜音提醒一次（Worker 每天查一次 GitHub；設定檔 `updateCheck: false` 可以關掉）。
+用 Deploy to Cloudflare 按鈕部署的，升級方式還在準備中（#54）。
+
 1. 看 [CHANGELOG](../../CHANGELOG.md) 或 [Releases](https://github.com/Command1264/Gleaner/releases) 中，
    目前版本之後每一版的內容。主版本變了的話，照該版的說明先改設定。
 2. 取得新版本並重新部署：
