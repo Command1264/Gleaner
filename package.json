@@ -37,7 +37,7 @@
         "description": "妳的 Telegram 數字 ID。Bot 只接受這個帳號傳來的訊息。／Your numeric Telegram user ID. The bot accepts messages only from this user."
       },
       "NOTION_TOKEN": {
-        "description": "Notion integration 的 secret（在 [My integrations](https://www.notion.so/profile/integrations) 建立，權限要有讀取、更新、插入內容）。收件匣所在的頁面要開放給這個 integration。／Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations); it needs read, update and insert content). Give it access to the page that holds the inbox."
+        "description": "Notion integration 的 secret（在 [My integrations](https://www.notion.so/profile/integrations) 建立，權限要有讀取、更新、插入內容）。在 integration 的內容存取權限加入收件匣本身，或收件匣所在的頁面（權限只往下繼承）。／Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations); it needs read, update and insert content). Give it access to the inbox itself or to the page that holds it (access only passes down)."
       },
       "NOTION_DATA_SOURCE_ID": {
         "description": "Notion 收件匣（[第 3 步](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#3-建立-notion-資料庫)建立的資料庫）的 data source ID：在資料庫設定的 Manage data sources 裡按 Copy data source ID。資料庫連結裡的 ID 是另一個 ID，不能用。／Data source ID of your Notion inbox (the database from [step 3](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#3-create-the-notion-databases)): in the database settings, open Manage data sources and select Copy data source ID. The ID in the database link is a different ID and does not work."

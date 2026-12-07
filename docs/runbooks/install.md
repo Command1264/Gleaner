@@ -51,7 +51,9 @@ You can skip this step and let the setup wizard create the databases (see "Short
 To create them by hand:
 
 1. Create an inbox database with at least the columns in the table below. Names and types must match exactly.
-2. In the database menu "⋯" → "Connections", add your integration.
+2. In the database menu "⋯" → "Connections", add your integration. You can also add the page that holds the database
+   under "Content access" in the integration settings, but access only passes down: the database must be **inside** that
+   page. The integration cannot read a database somewhere else (button test, 2026-12-07).
 3. Copy the inbox data source ID from the database settings (the Notion interface may move it; if you cannot find it,
    search the Notion help for "data source"). You put it in `notionDataSource` in the config file later.
 

@@ -47,7 +47,8 @@ npm ci
 可以跳過這一步，讓設定精靈建立資料庫（見下面的「捷徑：設定精靈」）。要自己建立的話：
 
 1. 建立收件匣資料庫，至少要有下表的欄位（名稱與型別要完全相同）。
-2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。
+2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。也可以在 integration 設定的「內容存取權限」加入資料庫所在的頁面，
+   但權限只往下繼承：資料庫要在那個頁面**底下**，放在別處的資料庫 integration 讀不到（2026-12-07 按鈕實測）。
 3. 在資料庫的設定裡複製收件匣的 data source ID（Notion 介面的位置可能改版，找不到時查 Notion 說明的「data source」），
    之後填進設定檔的 `notionDataSource`。
 
