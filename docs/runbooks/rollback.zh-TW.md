@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `5e32fee4-bef0-4a9e-bd80-127f3e4f2466` | 2026-12-07 | 公開 repo PR #74：每天查一次 GitHub 最新 Release，有新的正式版本時 Bot 靜音提醒（`GLEANER_UPDATE_CHECK`，設定檔 `updateCheck`）。PR #67（設定精靈建立 Notion 資料庫）、#73（README 按鈕）不改 Bot 行為 | 回到 `641c3c4a`：沒有 schema 變更；舊版不查新版本，meta 的 `update_check_at`、`update_notified` 留著不影響 |
 | `641c3c4a-4cd0-40b3-bd23-0e806a4895f9` | 2026-12-07 | 公開 repo PR #69：讀取成功後，YouTube 影片向 Exa 補讀字幕、Threads 貼文向 Exa 補讀全文（需要 `EXA_API_KEY`）。PR #65、#66、#68 只有文件、CI 與測試設定 | 回到 `0eda060c`：沒有 schema 變更；YouTube 與 Threads 回到只讀 Data API、og 標籤，`/usage` 的 Exa 一行改回「讀不到的網站」；已寫進收件匣頁面與卡片的字幕和全文不受影響 |
 | `0eda060c-0cef-4b99-ab0d-df9eab765e18` | 2026-12-07 | 公開 repo PR #63：X 長文與文章只讀到開頭時，收件匣頁面保留並標「待人工補充」，Bot 提醒在「人工補充」貼上原文、再傳一次連結就併進卡片；README 說明各平台能拿到多少內容。PR #64 只有文件 | 回到 `1625ead3`：沒有 schema 變更；舊版不認得「只讀到開頭」的跳過原因，這些收件匣頁面會留在「待人工補充」，貼好原文後改用 `/gleaner-organize` 整理 |
 | `1625ead3-36d5-4410-958c-5a1165f3c8e9` | 2026-12-06 | 公開 repo PR #61：Worker 首頁（`GET /`）顯示設定有沒有填；部署按鈕裝的 Worker 打開首頁時自動設定 webhook（正式部署 `GLEANER_AUTO_WEBHOOK=0`）；沒設定 `TELEGRAM_WEBHOOK_SECRET` 時由 Bot token 推導 | 回到 `808297d6`：沒有 schema 變更；舊版 `GET /` 回 404，`TELEGRAM_WEBHOOK_SECRET` 一定要有（正式環境有設定，不受影響） |
