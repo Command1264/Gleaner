@@ -21,12 +21,15 @@ You do not need any tools; everything happens on the GitHub website.
 **Before your first upgrade, add 「更新 Gleaner」 (Update Gleaner) once.** The button does not copy the `.github`
 folder, so your copy does not have this workflow (tested 2026-12-07).
 
-1. Open the copy of Gleaner that the button created in your GitHub account. On the **Code** tab, select
-   **Add file** → **Create new file**.
-2. Type the file name `.github/workflows/update.yml`.
-3. Open https://raw.githubusercontent.com/Command1264/Gleaner/main/.github/workflows/update.yml, copy all of it, and paste it into the content field.
-4. Select **Commit changes...**, then **Commit changes**. Cloudflare deploys once more because of this push; nothing changes.
-5. Open the **Actions** tab. When 「更新 Gleaner」 shows on the left, you are done. It stays for later upgrades.
+1. Open the copy of Gleaner that the button created in your GitHub account. In its README, under "Install and upgrade",
+   select the link **Add the 「更新 Gleaner」 update workflow**. GitHub opens a new file with the name and content already
+   filled in. Use the link in your copy's README: the same link in the upstream repo opens a page you cannot edit.
+2. Select **Commit changes...**, then **Commit changes**. Cloudflare deploys once more because of this push; nothing changes.
+3. If the content field is empty (the link relies on GitHub behavior that is not documented), add the file by hand:
+   on the **Code** tab select **Add file** → **Create new file**, type the file name `.github/workflows/update.yml`,
+   open https://raw.githubusercontent.com/Command1264/Gleaner/main/.github/workflows/update.yml, copy all of it,
+   paste it into the content field, and commit as in step 2.
+4. Open the **Actions** tab. When 「更新 Gleaner」 shows on the left, you are done. It stays for later upgrades.
 
 **Each upgrade:**
 
