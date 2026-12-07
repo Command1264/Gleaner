@@ -173,7 +173,9 @@ export function nearestCards<T extends { vector: Float32Array }>(query: Float32A
 }
 
 /** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度。 */
-export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number }
+export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number;
+  /** /find 才有：標題或內文命中查詢的關鍵字（core/find.ts 的 hybridRank）。 */
+  keyword?: boolean }
 
 /** 分類與標籤合成一個字串（標籤排序，順序不同視為相同）：/audit 判斷紀錄與判斷快取比對用。 */
 export function labelsKey(category: string, tags: readonly string[]): string {

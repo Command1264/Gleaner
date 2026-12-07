@@ -428,7 +428,7 @@ export class Replies {
       const query = findQuery(row.raw_text);
       let outcome: FindOutcome = { kind: "no_vault" };
       if (host.vault) {
-        const result = await host.vault.similarCards(query, FIND_LIMIT).then(released, (error: unknown) => {
+        const result = await host.vault.similarCards(query, FIND_LIMIT, { keywords: true }).then(released, (error: unknown) => {
           log("WARN", "find_failed", { status: statusOf(error) });
           return "failed" as const;
         });

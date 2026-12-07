@@ -811,6 +811,22 @@ describe("卡片向量（#14）", () => {
     });
   });
 
+  it("/find 加上關鍵字比對：標題有查詢字詞的卡片標成 keyword，排在前面", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      Object.assign(vault, { ai: fakeAi() });
+      notion.add("d1", "開發工具");
+      notion.add("h1", "健康飲食");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      const found = await vault.similarCards("健康的吃法 開發工具", 2, { keywords: true });
+      expect(found!.cards[0]).toMatchObject({ id: "d1", keyword: true });
+      expect(found!.cards[1]).toMatchObject({ id: "h1", keyword: false });
+      // 自動整理找「可能同主題」不加關鍵字。
+      expect((await vault.similarCards("健康的吃法 開發工具", 2))!.cards[0]).not.toHaveProperty("keyword");
+    });
+  });
+
   it("找相似卡片：沒有開啟 Workers AI 時回 null；模型回傳格式不對時丟出錯誤", async () => {
     await setup(async ({ vault }) => {
       Object.assign(vault, { ai: null });
