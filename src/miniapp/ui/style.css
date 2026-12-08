@@ -38,7 +38,6 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .card { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .note { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
-.top-note { margin: -4px 0 8px; }
 .lines { margin: 0; padding-left: 1.1em; }
 .lines li { margin: 2px 0; }
 .meter { margin: 8px 0; }

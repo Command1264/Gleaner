@@ -20,8 +20,10 @@ export function StatusView({ data }: { data: Dashboard | null }) {
       {sections.map((lines) => (
         <Card key={lines[0]} title={lines[0]}>
           {lines.length > 1
-            ? <ul class="lines">{lines.slice(1).map((line, i) => <li key={i}>{line.replace(/^・\s*/u, "")}</li>)}</ul>
+            ? <ul class="lines">{lines.slice(1).filter((line) => !line.startsWith("＊"))
+              .map((line, i) => <li key={i}>{line.replace(/^・\s*/u, "")}</li>)}</ul>
             : null}
+          {lines.slice(1).filter((line) => line.startsWith("＊")).map((line, i) => <p class="note" key={i}>{line}</p>)}
         </Card>
       ))}
     </>
@@ -104,18 +106,18 @@ export function ListsView({ data }: { data: Dashboard | null }) {
   const audits = data?.audits ?? [];
   return (
     <>
-      <Card title="讀不到的網站">
-        <p class="note top-note">分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」。30 天後自動再試。</p>
+      <Card title="讀不到的網站（改用 Exa）">
         {blocked.length ? (
           <ul class="lines">
             {blocked.map((d) => <li key={d.host}><b>{d.host}</b> <span class="muted">
               {d.status === null ? "手動加入" : `HTTP ${d.status}`}・{d.since} 起</span></li>)}
           </ul>
         ) : <p class="muted">{data ? "沒有" : "--"}</p>}
+        <p class="note">＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試</p>
       </Card>
       <Card title="白名單">
-        <p class="note top-note">有專門讀法的平台：被拒絕幾次都不會列入讀不到的網站。</p>
         <p class="chips">{allowed.length ? allowed.map((h) => <span class="chip" key={h}>{h}</span>) : <span class="muted">--</span>}</p>
+        <p class="note">＊被拒絕幾次都不會列入讀不到的網站</p>
       </Card>
       <Card title="稽核紀錄">
         {audits.length ? audits.map((run) => (

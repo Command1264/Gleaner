@@ -1174,8 +1174,8 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.sql(`INSERT INTO domains (host, refusals, last_status, blocked_at) VALUES ('hkepc.com', 3, 403, ${START - 86400})`);
     await t.share("/status");
     await t.drain();
-    expect(texts(t).at(-1)).toContain("讀不到的網站（分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」；30 天後自動再試）\n・ hkepc.com （HTTP 403，01/14 起）\n"
-      + "管理清單：/block");
+    expect(texts(t).at(-1)).toContain("讀不到的網站（改用 Exa）\n・ hkepc.com （HTTP 403，01/14 起）\n"
+      + "＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試\n管理清單：/block");
   });
 
   it("/block 列出清單，每個網站一個「移除」按鈕；按下就移除並更新同一則訊息", async () => {
@@ -1185,8 +1185,8 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.share("/block");
     await t.drain();
     const listed = t.telegram.sent.at(-1)!;
-    expect(listed.text).toBe("讀不到的網站（分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」；30 天後自動再試）\n"
-      + "・ hkepc.com （HTTP 403，01/14 起）\n・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
+    expect(listed.text).toBe("讀不到的網站（改用 Exa）\n"
+      + "・ hkepc.com （HTTP 403，01/14 起）\n・ a.com （HTTP 503，01/15 起）\n＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
     // 按鈕帶 ID 與列入時間（#136）。
     const rows = (await t.sql("SELECT rowid AS id, host, blocked_at FROM domains ORDER BY blocked_at"))
       .map((r) => ({ ...r, id: `${r.id}:${r.blocked_at}` }));
@@ -1197,8 +1197,8 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.run((i) => i.pressButton("cb-1", `unblock:${rows[0].id}`));
     await t.drain();
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "已移除 hkepc.com，之後分享會照常讀網頁。" });
-    expect(t.telegram.edits.at(-1)).toEqual({ text: "讀不到的網站（分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」；30 天後自動再試）\n"
-      + "・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
+    expect(t.telegram.edits.at(-1)).toEqual({ text: "讀不到的網站（改用 Exa）\n"
+      + "・ a.com （HTTP 503，01/15 起）\n＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
     buttons: [{ text: "移除 a.com", data: `unblock:${rows[1].id}` }, ...allowButtons()] });
     await t.run((i) => i.pressButton("cb-2", `unblock:${rows[0].id}`));
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-2", text: "這個網站已經不在清單裡了。" });
@@ -1224,7 +1224,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(texts(t).at(-1)).toBe("讀不到的網站清單是空的。要手動加入：/block 網域" + allowSection());
     await t.share("/block https://www.HKEPC.com/27358");
     await t.drain();
-    expect(texts(t).at(-1)).toBe("已把 hkepc.com 加入讀不到的網站：之後分享不直接讀，改用 Exa 讀（沒設定 Exa 或 Exa 也讀不到才標「待人工補充」），30 天後自動再試。");
+    expect(texts(t).at(-1)).toBe("已把 hkepc.com 加入讀不到的網站：之後分享改用 Exa 讀（Exa 也讀不到才標「待人工補充」），30 天後自動再試。");
     expect(await t.sql("SELECT host, blocked_at FROM domains")).toEqual([{ host: "hkepc.com", blocked_at: START }]);
     await t.share("/block remove hkepc.com");
     await t.drain();
