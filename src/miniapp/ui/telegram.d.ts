@@ -5,6 +5,9 @@ interface TelegramWebApp {
   ready(): void;
   expand(): void;
   onEvent(event: "themeChanged", handler: () => void): void;
+  /** Bot API 6.2 起才有；舊版沒有這兩個（core.telegram.org/bots/webapps，2026-12-08 查證）。 */
+  showConfirm?(message: string, callback?: (ok: boolean) => void): void;
+  isVersionAtLeast?(version: string): boolean;
 }
 
 interface Window {

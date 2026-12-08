@@ -37,9 +37,27 @@ export interface DashboardData {
     days: UsagePoint[];
     months: UsagePoint[];
   };
-  domains: { blocked: Array<{ host: string; status: number | null; since: string }>; allowed: string[] };
+  domains: DashboardDomains;
   audits: DashboardAuditRun[];
 }
+
+/** 管理畫面的網域名單（GET dashboard 與 POST domains 共用）。 */
+export interface DashboardDomains { blocked: Array<{ host: string; status: number | null; since: string }>; allowed: string[] }
+
+/** 管理畫面第二版（#52）的名單動作：加入或移除讀不到的網站、加入或移出白名單、確定封鎖白名單上的網域。 */
+export const DOMAIN_ACTIONS = ["block", "unblock", "allow", "unallow", "forceblock"] as const;
+export type DomainAction = typeof DOMAIN_ACTIONS[number];
+
+/**
+ * 名單動作的結果。done：有沒有改到名單；confirm：要使用者確認後改用 forceblock 再送一次（白名單上的網域）；
+ * host：解析後的網域；message：給使用者看的一句話；domains：改完的名單。
+ */
+export interface DomainActionResult { done: boolean; confirm: boolean; host: string | null; message: string; domains: DashboardDomains }
+
+/** POST /app/api/domains 的回應。 */
+export type DomainActionResponse =
+  | { ok: true; result: DomainActionResult }
+  | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
 
 /** 設定區塊的一項：只放開關、數字與「有沒有設定」，絕不放金鑰或 token 的值。 */
 export interface SettingItem { label: string; value: string }

@@ -39,8 +39,8 @@ import { Notion } from "./notion.ts";
 import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
 import { UsageMeter } from "./usage-meter.ts";
-import { dashboardData } from "./inbox/dashboard.ts";
-import type { DashboardData } from "./miniapp/types.ts";
+import { dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
+import type { DashboardData, DomainAction, DomainActionResult } from "./miniapp/types.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
@@ -458,6 +458,21 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.meter.add("worker_requests", 1);
     try {
       return await dashboardData(this, this.replies);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 管理畫面第二版（#52）的名單動作；Worker 驗證過擁有者才呼叫。改到名單時排 alarm，讓 /block 清單訊息跟著更新。 */
+  async domainAction(action: DomainAction, input: string): Promise<DomainActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      const now = this.clock();
+      const result = this.domains.appAction(action, input, now);
+      if (result.done) await this.schedule.scheduleAt(now);
+      return { ...result, domains: dashboardDomains(this) };
     } finally {
       this.meter.request(Date.now() - started);
       this.meter.flush(this.clock());

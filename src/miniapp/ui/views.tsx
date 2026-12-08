@@ -1,6 +1,7 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
-import type { DashboardAuditItem, DashboardData, SettingGroup } from "../types.ts";
-import { BarChart, Card, KeyValues, Meter } from "./components.tsx";
+import type { DashboardAuditItem, DashboardData, DomainAction, SettingGroup } from "../types.ts";
+import { AddForm, BarChart, Card, KeyValues, Meter } from "./components.tsx";
+import { confirmBox } from "./webapp.ts";
 
 export type Dashboard = DashboardData & { settings: SettingGroup[] };
 
@@ -100,23 +101,48 @@ const RESULT_TEXT: Record<DashboardAuditItem["result"], string> = {
 
 const labels = (l: { category: string; tags: string[] }): string => [l.category, ...l.tags].filter(Boolean).join("、") || "--";
 
-export function ListsView({ data }: { data: Dashboard | null }) {
+/** 名單動作：送出後回傳有沒有改到名單（畫面依此清空輸入框）；結果訊息由呼叫端顯示。 */
+export type DomainActor = (action: DomainAction, host: string) => Promise<boolean>;
+
+export function ListsView({ data, act, acting, message }: {
+  data: Dashboard | null; act: DomainActor; acting: boolean; message: string;
+}) {
   const blocked = data?.domains.blocked ?? [];
   const allowed = data?.domains.allowed ?? [];
   const audits = data?.audits ?? [];
+  const ready = Boolean(data) && !acting;
+  // 移除類先確認（使用者 2026-12-08 決定：只有刪除類要確認）。
+  const unblock = async (host: string) => {
+    if (await confirmBox(`把 ${host} 移出讀不到的網站？之後分享會先直接讀網頁，被拒絕 3 次會再列入。`)) await act("unblock", host);
+  };
+  const unallow = async (host: string) => {
+    if (await confirmBox(`把 ${host} 移出白名單？之後被拒絕 3 次就會列入讀不到的網站。`)) await act("unallow", host);
+  };
   return (
     <>
+      <p class="action-message" role="status" aria-live="polite">{acting ? "處理中…" : message}</p>
       <Card title="讀不到的網站（改用 Exa）">
         {blocked.length ? (
-          <ul class="lines">
-            {blocked.map((d) => <li key={d.host}><b>{d.host}</b> <span class="muted">
-              {d.status === null ? "手動加入" : `HTTP ${d.status}`}・{d.since} 起</span></li>)}
+          <ul class="rows">
+            {blocked.map((d) => (
+              <li key={d.host}>
+                <span><b>{d.host}</b> <span class="muted">{d.status === null ? "手動加入" : `HTTP ${d.status}`}・{d.since} 起</span></span>
+                <button type="button" class="row-action" disabled={!ready} onClick={() => void unblock(d.host)}>移除</button>
+              </li>
+            ))}
           </ul>
         ) : <p class="muted">{data ? "沒有" : "--"}</p>}
+        <AddForm placeholder="網域或網址，例如 hkepc.com" button="加入" disabled={!ready} onAdd={(v) => act("block", v)} />
         <p class="note">＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試</p>
       </Card>
       <Card title="白名單">
-        <p class="chips">{allowed.length ? allowed.map((h) => <span class="chip" key={h}>{h}</span>) : <span class="muted">--</span>}</p>
+        <p class="chips">{allowed.length ? allowed.map((h) => (
+          <span class="chip" key={h}>{h}
+            <button type="button" class="chip-remove" aria-label={`移出白名單 ${h}`} disabled={!ready}
+              onClick={() => void unallow(h)}>×</button>
+          </span>
+        )) : <span class="muted">--</span>}</p>
+        <AddForm placeholder="網域或網址，例如 example.com" button="加入白名單" disabled={!ready} onAdd={(v) => act("allow", v)} />
         <p class="note">＊被拒絕幾次都不會列入讀不到的網站</p>
       </Card>
       <Card title="稽核紀錄">

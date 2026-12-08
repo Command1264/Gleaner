@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { INIT_DATA_MAX_AGE_SECONDS, verifyInitData } from "../src/miniapp/auth.ts";
 import { INIT_DATA_HEADER, handleMiniApp, settingGroups } from "../src/miniapp/routes.ts";
 import { usageSeries } from "../src/core/usage.ts";
-import type { DashboardResponse } from "../src/miniapp/types.ts";
+import type { DashboardResponse, DomainActionResponse } from "../src/miniapp/types.ts";
 
 const TOKEN = "123456:fake-token-for-miniapp-test";
 const OWNER = 42;
@@ -128,6 +128,66 @@ describe("管理畫面的路由", () => {
     expect((await get("/app/nothing"))?.status).toBe(404);
     expect(await get("/application")).toBeNull();
     expect(await get("/")).toBeNull();
+  });
+});
+
+describe("管理畫面第二版：網域名單的增刪", () => {
+  const testEnv = () => ({ ...env, TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: String(OWNER) }) as typeof env;
+  const post = async (body: string, { owner = true, type = "application/json" } = {}) => {
+    const headers: Record<string, string> = { "content-type": type };
+    if (owner) headers[INIT_DATA_HEADER] = await initData({ ...base(), auth_date: String(nowSeconds()) });
+    const url = "https://gleaner.test/app/api/domains";
+    return (await handleMiniApp(new Request(url, { method: "POST", headers, body }), testEnv(), new URL(url)))!;
+  };
+  const act = async (action: string, host: string) => {
+    const res = await post(JSON.stringify({ action, host }));
+    expect(res.status).toBe(200);
+    const body = await res.json() as DomainActionResponse;
+    if (!body.ok) throw new Error(body.error);
+    return body.result;
+  };
+
+  it("不是擁有者回 401，不改名單；GET 回 405", async () => {
+    const res = await post(JSON.stringify({ action: "block", host: "stranger.example" }), { owner: false });
+    expect(res.status).toBe(401);
+    expect((await act("unblock", "stranger.example")).done).toBe(false);
+    const url = "https://gleaner.test/app/api/domains";
+    expect((await handleMiniApp(new Request(url), testEnv(), new URL(url)))?.status).toBe(405);
+  });
+
+  it("格式不對的請求回 400：不是 JSON、未知的動作、缺網域、太長", async () => {
+    expect((await post("action=block&host=a.example", { type: "application/x-www-form-urlencoded" })).status).toBe(400);
+    expect((await post("{")).status).toBe(400);
+    expect((await post(JSON.stringify({ action: "drop", host: "a.example" }))).status).toBe(400);
+    expect((await post(JSON.stringify({ action: "block", host: " " }))).status).toBe(400);
+    expect((await post(JSON.stringify({ action: "block", host: "a".repeat(3000) }))).status).toBe(400);
+  });
+
+  it("加入、移除讀不到的網站；網址也可以；看不懂的不改", async () => {
+    const added = await act("block", "https://www.Edit-Test.example/post/1");
+    expect(added).toMatchObject({ done: true, confirm: false, host: "edit-test.example" });
+    expect(added.domains.blocked.map((d) => d.host)).toContain("edit-test.example");
+    const removed = await act("unblock", "edit-test.example");
+    expect(removed.done).toBe(true);
+    expect(removed.domains.blocked.map((d) => d.host)).not.toContain("edit-test.example");
+    expect(await act("unblock", "edit-test.example")).toMatchObject({ done: false, message: "讀不到的網站裡沒有 edit-test.example。" });
+    expect(await act("block", "not a domain")).toMatchObject({ done: false, host: null });
+  });
+
+  it("白名單：加入、移出；封鎖白名單上的網域要先確認，確認後用 forceblock", async () => {
+    const allowed = await act("allow", "allow-test.example");
+    expect(allowed.done).toBe(true);
+    expect(allowed.domains.allowed).toContain("allow-test.example");
+    const asked = await act("block", "allow-test.example");
+    expect(asked).toMatchObject({ done: false, confirm: true, host: "allow-test.example" });
+    expect(asked.domains.blocked.map((d) => d.host)).not.toContain("allow-test.example");
+    const forced = await act("forceblock", "allow-test.example");
+    expect(forced.done).toBe(true);
+    expect(forced.domains.allowed).not.toContain("allow-test.example");
+    expect(forced.domains.blocked.map((d) => d.host)).toContain("allow-test.example");
+    await act("unblock", "allow-test.example");
+    expect((await act("unallow", "youtube.com")).domains.allowed).not.toContain("youtube.com");
+    expect((await act("allow", "youtube.com")).domains.allowed).toContain("youtube.com");
   });
 });
 

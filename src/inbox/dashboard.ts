@@ -2,7 +2,7 @@
 // 狀態與用量沿用 /status、/usage 的計算（replies.ts），畫面和指令看到的數字一樣。
 import type { AuditChange, ApplyResult } from "../core/audit.ts";
 import { usageClaudeText, usageRows, usageSeries } from "../core/usage.ts";
-import type { DashboardAuditItem, DashboardAuditRun, DashboardData } from "../miniapp/types.ts";
+import type { DashboardAuditItem, DashboardAuditRun, DashboardData, DashboardDomains } from "../miniapp/types.ts";
 import { formatLocal } from "../core/time.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
@@ -51,12 +51,17 @@ export async function dashboardData(host: InboxHost, replies: Replies): Promise<
     status,
     usage: { rows, r2: vault?.usage ?? null, vectors: vault?.vectors ?? null, vaultMissing: vaultMissing || history.vaultMissing,
       claude: input.classify ?? null, claudeLines: usageClaudeText(input).split("\n").slice(1), ...series },
-    domains: {
-      blocked: host.domains.blocked().map((b) => ({ host: b.host, status: b.last_status,
-        since: formatLocal(b.blocked_at, host.timeZone).slice(0, 10) })),
-      allowed: host.domains.allowList(),
-    },
+    domains: dashboardDomains(host),
     audits: auditRuns(host),
+  };
+}
+
+/** 管理畫面的網域名單：讀不到的網站（含列入日期）與白名單。 */
+export function dashboardDomains(host: InboxHost): DashboardDomains {
+  return {
+    blocked: host.domains.blocked().map((b) => ({ host: b.host, status: b.last_status,
+      since: formatLocal(b.blocked_at, host.timeZone).slice(0, 10) })),
+    allowed: host.domains.allowList(),
   };
 }
 
