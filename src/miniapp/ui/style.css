@@ -98,6 +98,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 .audit summary { cursor: pointer; }
 .audit-items { padding-left: 1.3em; margin: 6px 0 0; }
 .audit-items li { margin-bottom: 8px; }
+.audit-batch + .audit-batch { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--track); }
+.audit-result { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.row-action.apply { color: var(--accent); }
+.audit-actions { display: flex; gap: 8px; margin: 4px 0 2px; }
 .result { font-size: 13px; color: var(--muted); }
 .result-applied { color: var(--accent); }
 .result-failed { color: var(--break); }

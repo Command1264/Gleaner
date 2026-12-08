@@ -58,9 +58,11 @@ async function appExport(host: InboxHost, confirmDelete: boolean): Promise<Comma
     progress: result.ready ? "export" : null };
 }
 
-/** 管理畫面的進度：從畫面按「匯出」後 30 分鐘內的匯出，以及正在進行的補讀。 */
+/** 管理畫面的進度：從畫面按「匯出」後 30 分鐘內的匯出、正在進行的補讀，以及正在套用的稽核建議。 */
 export async function appProgress(host: InboxHost): Promise<DashboardProgress> {
-  return { export: await appProgressExport(host), backfill: appProgressBackfill(host) };
+  const audit = host.audit.applyingText();
+  return { export: await appProgressExport(host), backfill: appProgressBackfill(host),
+    audit: audit === null ? null : { text: audit, final: false } };
 }
 
 async function appProgressExport(host: InboxHost): Promise<ProgressItem | null> {

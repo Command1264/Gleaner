@@ -252,6 +252,39 @@ export class Audit {
     return AUDIT_STALE_TEXT;
   }
 
+  // ── 管理畫面（#52 第五版） ──────────────────────────────────────────────
+
+  /** 一批在管理畫面上的狀態：還能不能套用或不套用（和按鈕同一套條件）、是不是正在套用。 */
+  appState(id: number): { canApply: boolean; applying: boolean } {
+    const b = this.batch(id);
+    if (!b) return { canApply: false, applying: false };
+    return { canApply: b.state === "shown" && !b.note && this.changesOf(b).length > 0 && this.open(b).length > 0 && !this.expired(b),
+      applying: b.state === "applying" };
+  }
+
+  /**
+   * 管理畫面的「全部套用」「套用」（其中一筆）與「不套用」：和 /audit 的按鈕同一套認領規則（連按或同時按只有一次成功）。
+   * 成功時重排這批在聊天室的訊息（之後由背景的 fill 套用並送出）。
+   */
+  appAction(id: number, action: "apply" | "cancel", n: number | null): { done: boolean; message: string } {
+    const b = this.batch(id);
+    if (!b) return { done: false, message: AUDIT_NONE_TEXT };
+    const refused = action === "cancel" ? this.cancel(b) : this.claimApply(b, n === null ? "all" : [n], null);
+    if (refused) return { done: false, message: refused };
+    this.render();
+    const picked = action === "apply" ? parse<number[]>(this.batch(id)?.todo ?? "[]", []).length : 0;
+    return { done: true, message: action === "cancel" ? AUDIT_CANCEL_TEXT
+      : `開始套用 ${picked} 筆建議到 Notion，寫入後讀回確認；完成後每筆會標出結果。` };
+  }
+
+  /** 正在套用的進度（管理畫面自動更新用）；沒有在套用時為 null。 */
+  applyingText(): string | null {
+    const rows = this.host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE state = 'applying'").toArray();
+    if (!rows.length) return null;
+    const left = rows.reduce((sum, b) => sum + parse<number[]>(b.todo, []).length, 0);
+    return `正在套用稽核建議到 Notion：還有 ${left} 筆`;
+  }
+
   /**
    * 認領套用：只有顯示中、還沒過期、還有沒處理的建議時，才把狀態從 shown 改成 applying（條件式 UPDATE，
    * 連按或同時按只有一次成功）。replyId 是打字的「/audit apply」那則（套用完把結果填進去）。成功回空字串。

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { INIT_DATA_MAX_AGE_SECONDS, verifyInitData } from "../src/miniapp/auth.ts";
 import { INIT_DATA_HEADER, handleMiniApp, settingGroups } from "../src/miniapp/routes.ts";
 import { usageSeries } from "../src/core/usage.ts";
-import type { CommandActionResponse, DashboardResponse, DomainActionResponse, ProgressResponse } from "../src/miniapp/types.ts";
+import type { AuditActionResponse, CommandActionResponse, DashboardResponse, DomainActionResponse, ProgressResponse } from "../src/miniapp/types.ts";
 
 const TOKEN = "123456:fake-token-for-miniapp-test";
 const OWNER = 42;
@@ -220,6 +220,26 @@ describe("管理畫面第三版：動作按鈕的路由", () => {
     expect(body.ok && "export" in body.progress && "backfill" in body.progress).toBe(true);
   });
 
+  it("稽核動作：不是擁有者回 401；GET 回 405；格式不對回 400；找不到那批時照實說明", async () => {
+    const aurl = "https://gleaner.test/app/api/audit";
+    const send = async (body: string, owner = true) => {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (owner) headers[INIT_DATA_HEADER] = await initData({ ...base(), auth_date: String(nowSeconds()) });
+      return (await handleMiniApp(new Request(aurl, { method: "POST", headers, body }), testEnv(), new URL(aurl)))!;
+    };
+    expect((await send(JSON.stringify({ action: "apply", batch: 1 }), false)).status).toBe(401);
+    expect((await handleMiniApp(new Request(aurl), testEnv(), new URL(aurl)))?.status).toBe(405);
+    for (const bad of [{ action: "drop", batch: 1 }, { action: "apply" }, { action: "apply", batch: 0 }, { action: "apply", batch: 1.5 },
+      { action: "apply", batch: "1" }, { action: "apply", batch: 1, n: 0 }, { action: "apply", batch: 1, n: 101 },
+      { action: "cancel", batch: 1, n: 1 }]) {
+      expect((await send(JSON.stringify(bad))).status).toBe(400);
+    }
+    const res = await send(JSON.stringify({ action: "apply", batch: 987654 }));
+    expect(res.status).toBe(200);
+    const body = await res.json() as AuditActionResponse;
+    expect(body.ok && body.result.done).toBe(false);
+  });
+
   it("擁有者按「重試」拿到結果文字", async () => {
     const res = await post(JSON.stringify({ action: "retry" }));
     expect(res.status).toBe(200);
@@ -251,8 +271,8 @@ describe("管理畫面的資料", () => {
     expect(data.domains.allowed).toContain("mine.example");
     expect(data.audits).toHaveLength(1);
     expect(data.audits[0]).toMatchObject({ cards: 120, judged: 20, total: 40 });
-    expect(data.audits[0].items.map((i) => [i.title, i.result])).toEqual([["甲", "applied"], ["乙", "skipped"], ["丙", "failed"],
-      ["丁", "open"]]);
+    expect(data.audits[0].batches.map((b) => [b.canApply, b.items.map((i) => [i.n, i.title, i.result])])).toEqual([
+      [false, [[1, "甲", "applied"], [2, "乙", "skipped"], [3, "丙", "failed"]]], [true, [[1, "丁", "open"]]]]);
   });
 
   it("用量圖表：每天的最高項目與每月的 Claude 花費，算法和 /usage history 相同", () => {

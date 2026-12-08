@@ -5,6 +5,7 @@
 //   GET /app/api/dashboard  資料：標頭 X-Telegram-Init-Data 帶 Telegram.WebApp.initData，驗證是擁有者才回傳
 //   POST /app/api/domains   第二版：網域名單的增刪（JSON {action, host}），同樣驗證擁有者。
 //   POST /app/api/commands  第三版：動作按鈕（JSON {action}：retry、export、export-delete、backfill），同樣驗證擁有者。
+//   POST /app/api/audit     第五版：稽核建議的套用與不套用（JSON {action, batch, n?}），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
@@ -15,7 +16,7 @@ import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
-import { COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup } from "./types.ts";
+import { AUDIT_ACTIONS, type AuditAction, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
 export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
@@ -165,6 +166,35 @@ async function commands(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
+/** 正整數（批次與建議的編號）。 */
+const positive = (v: unknown, max: number): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v <= max;
+
+/** 解析稽核動作的請求：套用可以指定其中一筆（n），不套用只能整批；格式不對回 null。 */
+async function auditBody(request: Request): Promise<{ action: AuditAction; batch: number; n: number | null } | null> {
+  const body = await jsonBody(request);
+  if (!body) return null;
+  const { action, batch, n } = body;
+  if (typeof action !== "string" || !(AUDIT_ACTIONS as readonly string[]).includes(action)) return null;
+  if (!positive(batch, Number.MAX_SAFE_INTEGER)) return null;
+  if (n !== undefined && n !== null && (action !== "apply" || !positive(n, 100))) return null;
+  return { action: action as AuditAction, batch, n: typeof n === "number" ? n : null };
+}
+
+async function audit(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  const body = await auditBody(request);
+  if (!body) return json({ ok: false, error: "bad_request" }, 400);
+  try {
+    const result = released(await env.INBOX.get(env.INBOX.idFromName("inbox")).auditAction(body.action, body.batch, body.n));
+    log("INFO", "miniapp_audit_action", { action: body.action, one: body.n !== null, done: result.done });
+    return json({ ok: true, result });
+  } catch (error) {
+    log("ERROR", "miniapp_audit_action_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "unavailable" }, 502);
+  }
+}
+
 async function progress(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
@@ -193,6 +223,9 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
   if (url.pathname !== MINIAPP_PATH && !url.pathname.startsWith(`${MINIAPP_PATH}/`)) return null;
   if (url.pathname === `${MINIAPP_PATH}/api/domains`) {
     return request.method === "POST" ? domains(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
+  if (url.pathname === `${MINIAPP_PATH}/api/audit`) {
+    return request.method === "POST" ? audit(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
   }
   if (url.pathname === `${MINIAPP_PATH}/api/commands`) {
     return request.method === "POST" ? commands(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);

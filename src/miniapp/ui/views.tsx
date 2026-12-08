@@ -1,5 +1,5 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
-import type { CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction, SettingGroup } from "../types.ts";
+import type { AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction, SettingGroup } from "../types.ts";
 import { AddForm, BarChart, Card, KeyValues, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
@@ -24,8 +24,8 @@ const COMMANDS: Array<{ action: CommandAction; title: string; detail: string; bu
 ];
 
 /** 進度顯示在哪一張狀態卡片（卡片標題同 /status 的段落標題）。 */
-const PROGRESS_CARDS: Record<keyof DashboardProgress, string> = { export: "匯出到 Obsidian", backfill: "自動分類" };
-const progressId = (key: keyof DashboardProgress): string => `progress-${key}`;
+const PROGRESS_CARDS: Record<CardProgress, string> = { export: "匯出到 Obsidian", backfill: "自動分類" };
+const progressId = (key: CardProgress): string => `progress-${key}`;
 /** /status 自動分類段落裡的補讀那幾行；有即時進度時改顯示進度區塊，不重複。 */
 const isBackfillLine = (line: string): boolean => line.startsWith("補讀：") || line.startsWith("　已補");
 
@@ -41,7 +41,7 @@ function ProgressBox({ id, item, stopped }: { id: string; item: { text: string; 
 
 export function StatusView({ data, command, commanding, message, progress, watch, pollStopped }: {
   data: Dashboard | null; command: (action: CommandAction) => Promise<void>; commanding: boolean; message: string;
-  progress: DashboardProgress | null; watch: keyof DashboardProgress | null; pollStopped: boolean;
+  progress: DashboardProgress | null; watch: CardProgress | null; pollStopped: boolean;
 }) {
   // 第一段只有「Gleaner 狀態」標題，畫面已經有分頁名稱，不重複。只有一行的段落（例如用量摘要）整行當標題。
   const sections = data ? data.status.slice(1) : [["狀態", "--"]];
@@ -71,7 +71,7 @@ export function StatusView({ data, command, commanding, message, progress, watch
         ) : null}
       </Card>
       {sections.map((lines) => {
-        const key = (Object.keys(PROGRESS_CARDS) as Array<keyof DashboardProgress>).find((k) => PROGRESS_CARDS[k] === lines[0]);
+        const key = (Object.keys(PROGRESS_CARDS) as CardProgress[]).find((k) => PROGRESS_CARDS[k] === lines[0]);
         const item = key ? progress?.[key] ?? null : null;
         const shown = lines.slice(1).filter((line) => !line.startsWith("＊") && !(key === "backfill" && item && isBackfillLine(line)));
         return (
@@ -161,13 +161,18 @@ const labels = (l: { category: string; tags: string[] }): string => [l.category,
 /** 名單動作：送出後回傳有沒有改到名單（畫面依此清空輸入框）；結果訊息由呼叫端顯示。 */
 export type DomainActor = (action: DomainAction, host: string) => Promise<boolean>;
 
-export function ListsView({ data, act, acting, message }: {
+/** 稽核動作（第五版）：套用（整批或其中一筆 n）、不套用（整批）。 */
+export type AuditActor = (action: AuditAction, batch: number, n: number | null) => Promise<void>;
+
+export function ListsView({ data, act, acting, message, auditAct, auditing, auditMessage, progress, pollStopped }: {
   data: Dashboard | null; act: DomainActor; acting: boolean; message: string;
+  auditAct: AuditActor; auditing: boolean; auditMessage: string; progress: DashboardProgress | null; pollStopped: boolean;
 }) {
   const blocked = data?.domains.blocked ?? [];
   const allowed = data?.domains.allowed ?? [];
   const audits = data?.audits ?? [];
   const ready = Boolean(data) && !acting;
+  const auditReady = Boolean(data) && !auditing;
   // 移除類先確認（使用者 2026-12-08 決定：只有刪除類要確認）。
   const unblock = async (host: string) => {
     if (await confirmBox(`把 ${host} 移出讀不到的網站？之後分享會先直接讀網頁，被拒絕 3 次會再列入。`)) await act("unblock", host);
@@ -203,23 +208,44 @@ export function ListsView({ data, act, acting, message }: {
         <p class="note">＊被拒絕幾次都不會列入讀不到的網站</p>
       </Card>
       <Card title="稽核紀錄">
-        {audits.length ? audits.map((run) => (
-          <details class="audit" key={run.at}>
-            <summary>{run.at}・建議 {run.items.length} 筆</summary>
-            {run.items.length ? (
-              <ol class="audit-items">
-                {run.items.map((item, i) => (
-                  <li key={i}>
-                    <b>{item.title}</b>
-                    <div class="muted">{labels(item.from)} → {labels(item.to)}</div>
-                    <div>{item.reason}</div>
-                    <div class={`result result-${item.result}`}>{RESULT_TEXT[item.result]}</div>
-                  </li>
-                ))}
-              </ol>
-            ) : <p class="muted">這次沒有建議修改的卡片。</p>}
-          </details>
-        )) : <p class="muted">{data ? "還沒有稽核紀錄（傳 /audit 開始）。" : "--"}</p>}
+        <p class="action-message" role="status" aria-live="polite">{auditing ? "處理中…" : auditMessage}</p>
+        {progress?.audit ? <ProgressBox id="progress-audit" item={progress.audit} stopped={pollStopped} /> : null}
+        {audits.length ? audits.map((run, r) => {
+          const count = run.batches.reduce((sum, b) => sum + b.items.length, 0);
+          const pending = run.batches.some((b) => b.canApply || b.applying);
+          return (
+            <details class="audit" key={run.at} open={r === 0 && pending}>
+              <summary>{run.at}・建議 {count} 筆{pending ? "・待處理" : ""}</summary>
+              {run.batches.length ? run.batches.map((b) => (
+                <div class="audit-batch" key={b.id}>
+                  <ol class="audit-items">
+                    {b.items.map((item) => (
+                      <li key={item.n} value={item.n}>
+                        <b>{item.title}</b>
+                        <div class="muted">{labels(item.from)} → {labels(item.to)}</div>
+                        <div>{item.reason}</div>
+                        <div class="audit-result">
+                          <span class={`result result-${item.result}`}>{b.applying && item.result === "open" ? "套用中…" : RESULT_TEXT[item.result]}</span>
+                          {b.canApply && item.result === "open" ? (
+                            <button type="button" class="row-action apply" disabled={!auditReady}
+                              onClick={() => void auditAct("apply", b.id, item.n)}>套用</button>
+                          ) : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                  {b.canApply ? (
+                    <div class="audit-actions">
+                      <button type="button" class="command" disabled={!auditReady} onClick={() => void auditAct("apply", b.id, null)}>全部套用</button>
+                      <button type="button" class="row-action" disabled={!auditReady} onClick={() => void auditAct("cancel", b.id, null)}>不套用</button>
+                    </div>
+                  ) : null}
+                </div>
+              )) : <p class="muted">這次沒有建議修改的卡片。</p>}
+            </details>
+          );
+        }) : <p class="muted">{data ? "還沒有稽核紀錄（傳 /audit 開始）。" : "--"}</p>}
+        <p class="note">＊套用前會確認卡片沒被改過；聊天室裡那則稽核訊息也會跟著更新</p>
       </Card>
     </>
   );

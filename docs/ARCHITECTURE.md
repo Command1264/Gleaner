@@ -890,11 +890,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     剛建立、還沒算向量的卡片從 `organized` 表補上。2026-12-04 起取代全部卡片清單的快照（#26）。
   - InboxDO schema v12：`sources` 加整理狀態（意義同分類狀態；既有來源是 NULL，舊頁不自動整理），`organized` 表記每次整理（復原用）。
 
-### 管理畫面（Telegram Mini App，#52，2026-12-08～09 第一到四版範圍經使用者決定）
+### 管理畫面（Telegram Mini App，#52，2026-12-08～09 第一到五版範圍經使用者決定）
 
 第一版只能看：狀態（同 `/status`）、用量與費用圖表（同 `/usage` 的數字）、目前設定、網域黑白名單與 `/audit` 稽核紀錄。
 第二版加上網域名單的增刪（同 `/block` 的加入、移除、`allow`、`unallow` 與「確定封鎖」）。第三版在「狀態」分頁加上動作按鈕
-（`/retry`、`/export`、`/backfill`），第四版讓匯出與補讀的進度在畫面上自動更新。稽核套用與不用部署就能改的設定留到之後的版本。
+（`/retry`、`/export`、`/backfill`），第四版讓匯出與補讀的進度在畫面上自動更新，第五版在稽核紀錄上套用或不套用建議。不用部署就能改的設定留到之後的版本。
 
 - 路由（`src/miniapp/routes.ts`）：`GET /app` 是畫面本身，不含任何資料，誰都能打開；`/app/app.js`、`/app/app.css` 是前端；
   `GET /app/api/dashboard` 回資料，標頭 `X-Telegram-Init-Data` 帶 `Telegram.WebApp.initData`。回應一律 `no-store`。
@@ -915,6 +915,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   和聊天室的進度條相同），`backfill` 是正在進行的補讀（不論從哪裡開始）。畫面把進度放在「匯出到 Obsidian」「自動分類」卡片裡，
   按鈕下方的結果附「看下方…的進度」連結；有沒結束的項目時每 5 秒（只有補讀時 10 秒）只讀進度、不重抓整個畫面也不檢查 Notion，
   全部結束時重新整理一次；畫面在背景時不讀，最多自動更新 30 分鐘。
+- 稽核套用（第五版，`POST /app/api/audit` 收 JSON `{action, batch, n?}`：`apply` 整批或其中一筆 `n`、`cancel` 整批；
+  InboxDO `auditAction()` → `Audit.appAction`）：和 `/audit` 的「全部套用」「不套用」按鈕同一套認領（條件式 UPDATE，
+  連按或聊天室與畫面同時按只有一次成功），成功時重排聊天室裡那批的訊息，並在背景跑 `replyAudit`（套用到 Notion、讀回確認、
+  編輯訊息）。dashboard 的稽核紀錄依批次分組（`batches`），每批帶 `canApply`、`applying`（`Audit.appState`，條件和按鈕相同）。
+  套用中時進度（`progress.audit`）讓畫面自動更新，結束後重新整理。套用與不套用都不刪資料，不先確認（使用者 2026-12-08 決定只有刪除類要確認）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
