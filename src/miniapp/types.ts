@@ -136,10 +136,14 @@ export type CommandActionResponse =
   | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
 
 /**
- * 不用部署就能改的設定（#52，2026-12-09 使用者決定第一批：只有 InboxDO 用到的設定）。key 是部署設定的變數名稱，
- * 值也用同樣的字串格式（開關是 "1"／"0"）。自動分類、時區與模型 VaultDO 或 Worker 也會讀，之後再做。
+ * 不用部署就能改的設定（#52，2026-12-09 使用者決定）。key 是部署設定的變數名稱，值也用同樣的字串格式（開關是 "1"／"0"）。
+ * 第一批是只有 InboxDO 用到的設定；第二批加上自動分類（VaultDO 也讀，由 InboxDO 同步過去）與分類、整理模型。
+ * 時區維持只能在部署設定改（額度用完、資料庫不能用時 Worker 也要用對的時區回覆，使用者決定）。
  */
 export const SETTING_DEFS = [
+  { key: "GLEANER_CLASSIFY", label: "自動分類", kind: "bool" },
+  { key: "GLEANER_CLASSIFY_MODELS", label: "分類模型（依序備援）", kind: "models" },
+  { key: "GLEANER_ORGANIZE_MODEL", label: "整理模型", kind: "model" },
   { key: "GLEANER_AUTO_ORGANIZE", label: "自動整理成卡片", kind: "bool" },
   { key: "GLEANER_AUTO_AUDIT", label: "自動稽核", kind: "bool" },
   { key: "GLEANER_AUTO_AUDIT_DAYS", label: "自動稽核間隔（天）", kind: "int", min: 1, max: 90 },
@@ -147,9 +151,13 @@ export const SETTING_DEFS = [
   { key: "GLEANER_BUDGET_RESET_DAY", label: "預算換月日（每月幾日）", kind: "int", min: 1, max: 28 },
   { key: "GLEANER_LANES", label: "同時處理數", kind: "int", min: 0, max: 3 },
   { key: "GLEANER_UPDATE_CHECK", label: "檢查新版本", kind: "bool" },
-] as const satisfies ReadonlyArray<{ key: string; label: string; kind: "bool" | "int" | "number"; min?: number; max?: number }>;
+] as const satisfies ReadonlyArray<{ key: string; label: string; kind: SettingKind; min?: number; max?: number }>;
 export type SettingKey = typeof SETTING_DEFS[number]["key"];
-export type SettingDef = { key: SettingKey; label: string; kind: "bool" | "int" | "number"; min?: number; max?: number };
+/** 開關、整數、數字（最多兩位小數）、模型清單（逗號分隔、依序備援）、單一模型。 */
+export type SettingKind = "bool" | "int" | "number" | "models" | "model";
+export type SettingDef = { key: SettingKey; label: string; kind: SettingKind; min?: number; max?: number };
+/** 模型類的設定可以「測試」：實際呼叫一次模型，會花一點額度。 */
+export const settingTestable = (kind: SettingKind): boolean => kind === "models" || kind === "model";
 export const settingDef = (key: string): SettingDef | undefined =>
   (SETTING_DEFS as readonly SettingDef[]).find((d) => d.key === key);
 /** 開關是不是開著：檢查新版本預設開（"0" 才關），其他預設關（"1" 才開）。 */
@@ -160,9 +168,9 @@ export const settingOn = (key: string, value: string | undefined): boolean =>
  * 一項可以改的設定。value 是目前生效的值，deployValue 是部署設定的值（都已正規化）；
  * source 是值從哪裡來：app 是在管理畫面改的，deploy 是部署設定（部署設定的值改過時一律用部署設定：最後改的生效）。
  */
-export interface AppSetting { key: SettingKey; value: string; deployValue: string; source: "app" | "deploy" }
+export interface AppSetting { key: SettingKey; value: string; deployValue: string; source: "app" | "deploy"; options?: string[] }
 
-/** POST /app/api/settings 的結果：value 是 null 時改回部署設定。 */
+/** POST /app/api/settings 的結果：value 是 null 時改回部署設定；test 時只測試呼叫模型、不改設定。 */
 export interface SettingActionResult { done: boolean; message: string; editable: AppSetting[] }
 export type SettingActionResponse =
   | { ok: true; result: SettingActionResult }

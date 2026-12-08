@@ -1,7 +1,9 @@
 // 不用部署就能改的設定（#52，2026-12-09 使用者決定）：管理畫面改的值存在 InboxDO 的 settings 表，蓋過部署設定（env）。
 // 最後改的生效：每筆同時記下改的時候部署設定的值；之後重新部署、部署設定的值變了，就改用部署設定（那筆不再生效）。
-// 第一批只有 InboxDO 用到的設定（SETTING_DEFS）；自動分類、時區、模型 VaultDO 或 Worker 也會讀，之後再做。
+// 可改的設定列在 SETTING_DEFS。自動分類 VaultDO 也讀（算卡片向量）：InboxDO 改設定時把那幾項的紀錄同步給 VaultDO，
+// 兩邊用同一條規則（activeOverrides）算出生效的值。時區維持只能在部署設定改。
 import { autoAuditDays } from "../config.ts";
+import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL, DEFAULT_WORKERS_AI_MODEL } from "../llm.ts";
 import { type AppSetting, SETTING_DEFS, type SettingKey, settingDef, settingOn } from "../miniapp/types.ts";
 import { budgetFromEnv, budgetResetDayFromEnv } from "./governor.ts";
 
@@ -15,9 +17,49 @@ const raw = (env: Env, key: string): string => {
   return typeof v === "string" ? v : v === undefined || v === null ? "" : String(v);
 };
 
+/** VaultDO 也要知道的設定（InboxDO 改了就同步過去）。 */
+export const VAULT_SETTING_KEYS: readonly SettingKey[] = ["GLEANER_CLASSIFY"];
+
+/** 一筆管理畫面改的紀錄：值，以及改的時候部署設定的值。 */
+export type SettingRows = Record<string, { value: string; env: string }>;
+
+/** 還在生效的紀錄（部署設定的值和記下的一樣），回傳要蓋過 env 的值。 */
+export function activeOverrides(rows: SettingRows, env: Env): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, row] of Object.entries(rows)) {
+    if (settingDef(key) && row.env === raw(env, key)) out[key] = row.value;
+  }
+  return out;
+}
+
+/** 模型清單的一項是不是認得的格式：anthropic:<價目表裡的 Claude 模型> 或 workers-ai:@cf/<模型>。 */
+export function knownModel(entry: string): boolean {
+  const at = entry.indexOf(":");
+  const provider = entry.slice(0, at);
+  const model = entry.slice(at + 1);
+  if (at <= 0) return false;
+  if (provider === "anthropic") return Object.hasOwn(ANTHROPIC_PRICES, model);
+  return provider === "workers-ai" && /^@cf\/[\w./-]+$/u.test(model);
+}
+
+/** 模型清單拆成一項一項（去掉空白與空項）。 */
+export const modelEntries = (value: string): string[] => value.split(",").map((s) => s.trim()).filter(Boolean);
+
+/** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入）。 */
+export function settingOptions(key: SettingKey): string[] | undefined {
+  const workers = `workers-ai:${DEFAULT_WORKERS_AI_MODEL}`;
+  if (key === "GLEANER_ORGANIZE_MODEL") return Object.keys(ANTHROPIC_PRICES);
+  if (key === "GLEANER_CLASSIFY_MODELS") {
+    return [...new Set([DEFAULT_CLASSIFY_MODELS, ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m},${workers}`), workers])];
+  }
+  return undefined;
+}
+
 /** 設定值正規化成實際生效的值（沒設定時是預設值），畫面上顯示與比較都用它。 */
 export function normalSetting(key: SettingKey, value: string): string {
   switch (key) {
+    case "GLEANER_CLASSIFY_MODELS": return modelEntries(value).join(",") || DEFAULT_CLASSIFY_MODELS;
+    case "GLEANER_ORGANIZE_MODEL": return Object.hasOwn(ANTHROPIC_PRICES, value.trim()) ? value.trim() : DEFAULT_ORGANIZE_MODEL;
     case "GLEANER_MONTHLY_BUDGET_USD": return String(budgetFromEnv({ GLEANER_MONTHLY_BUDGET_USD: value }));
     case "GLEANER_BUDGET_RESET_DAY": return String(budgetResetDayFromEnv({ GLEANER_BUDGET_RESET_DAY: value }));
     case "GLEANER_AUTO_AUDIT_DAYS": return String(autoAuditDays({ GLEANER_AUTO_AUDIT: "1", GLEANER_AUTO_AUDIT_DAYS: value }));
@@ -32,6 +74,12 @@ export function parseSetting(key: string, value: unknown): { key: SettingKey; va
   if (!def || typeof value !== "string") return null;
   const text = value.trim();
   if (def.kind === "bool") return text === "1" || text === "0" ? { key: def.key, value: text } : null;
+  if (def.kind === "model") return Object.hasOwn(ANTHROPIC_PRICES, text) ? { key: def.key, value: text } : null;
+  if (def.kind === "models") {
+    const entries = modelEntries(text);
+    if (!entries.length || entries.length > 5 || new Set(entries).size !== entries.length || !entries.every(knownModel)) return null;
+    return { key: def.key, value: entries.join(",") };
+  }
   if (!/^\d+(\.\d{1,2})?$/u.test(text)) return null;
   const n = Number(text);
   if (def.kind === "int" && !Number.isInteger(n)) return null;
@@ -43,6 +91,11 @@ export function parseSetting(key: string, value: unknown): { key: SettingKey; va
 export const settingText = (key: SettingKey, value: string): string =>
   settingDef(key)?.kind === "bool" ? (settingOn(key, value) ? "開" : "關") : value;
 
+const options = (key: SettingKey): { options?: string[] } => {
+  const list = settingOptions(key);
+  return list ? { options: list } : {};
+};
+
 export class Settings {
   private readonly sql: SqlExec;
   private readonly clock: () => number;
@@ -52,18 +105,15 @@ export class Settings {
     this.clock = clock;
   }
 
-  private rows(): Map<string, { value: string; env: string }> {
-    return new Map(this.sql.exec<{ key: string; value: string; env: string }>("SELECT key, value, env FROM settings").toArray()
-      .map((r) => [r.key, { value: r.value, env: r.env }]));
+  /** 存著的紀錄（包含部署設定改過、已不生效的）；keys 只取其中幾項（同步給 VaultDO 用）。 */
+  stored(keys?: readonly string[]): SettingRows {
+    const rows = this.sql.exec<{ key: string; value: string; env: string }>("SELECT key, value, env FROM settings").toArray();
+    return Object.fromEntries(rows.filter((r) => !keys || keys.includes(r.key)).map((r) => [r.key, { value: r.value, env: r.env }]));
   }
 
   /** 還在生效的管理畫面設定（部署設定沒變的），用來蓋過 env。 */
   overrides(env: Env): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [key, row] of this.rows()) {
-      if (settingDef(key) && row.env === raw(env, key)) out[key] = row.value;
-    }
-    return out;
+    return activeOverrides(this.stored(), env);
   }
 
   /** 每項設定目前的值、部署設定的值與來源。 */
@@ -72,8 +122,8 @@ export class Settings {
     return SETTING_DEFS.map(({ key }) => {
       const deployValue = normalSetting(key, raw(env, key));
       return Object.hasOwn(active, key)
-        ? { key, value: normalSetting(key, active[key]), deployValue, source: "app" as const }
-        : { key, value: deployValue, deployValue, source: "deploy" as const };
+        ? { key, value: normalSetting(key, active[key]), deployValue, source: "app" as const, ...options(key) }
+        : { key, value: deployValue, deployValue, source: "deploy" as const, ...options(key) };
     });
   }
 
@@ -82,6 +132,17 @@ export class Settings {
     this.sql.exec(`INSERT INTO settings (key, value, env, at) VALUES (?, ?, ?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value, env = excluded.env, at = excluded.at`,
     key, value, raw(env, key), this.clock());
+  }
+
+  /** 還原成之前的紀錄（同步 VaultDO 失敗時用）；null 表示原本沒有紀錄。 */
+  restore(key: SettingKey, row: { value: string; env: string } | null): void {
+    if (!row) {
+      this.reset(key);
+      return;
+    }
+    this.sql.exec(`INSERT INTO settings (key, value, env, at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, env = excluded.env, at = excluded.at`,
+    key, row.value, row.env, this.clock());
   }
 
   /** 改回部署設定。 */

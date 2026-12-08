@@ -49,8 +49,22 @@ describe("設定值的檢查", () => {
     expect(parseSetting("GLEANER_BUDGET_RESET_DAY", "29")).toBeNull();
     expect(parseSetting("GLEANER_LANES", "3")).toEqual({ key: "GLEANER_LANES", value: "3" });
     expect(parseSetting("GLEANER_LANES", "4")).toBeNull();
-    expect(parseSetting("GLEANER_CLASSIFY", "1")).toBeNull();
+    expect(parseSetting("GLEANER_TIMEZONE", "Asia/Tokyo")).toBeNull();
     expect(parseSetting("GLEANER_AUTO_AUDIT", 1)).toBeNull();
+  });
+
+  it("模型：整理模型要是價目表裡的 Claude 模型；分類模型清單 1～5 個、格式對、不重複", () => {
+    expect(parseSetting("GLEANER_ORGANIZE_MODEL", "claude-sonnet-5-5")).toEqual({ key: "GLEANER_ORGANIZE_MODEL", value: "claude-sonnet-5-5" });
+    expect(parseSetting("GLEANER_ORGANIZE_MODEL", "gpt-5")).toBeNull();
+    expect(parseSetting("GLEANER_CLASSIFY_MODELS", " anthropic:claude-haiku-5-5 , workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast "))
+      .toEqual({ key: "GLEANER_CLASSIFY_MODELS", value: "anthropic:claude-haiku-5-5,workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast" });
+    expect(parseSetting("GLEANER_CLASSIFY_MODELS", "anthropic:claude-haiku-4")).toBeNull();
+    expect(parseSetting("GLEANER_CLASSIFY_MODELS", "workers-ai:llama")).toBeNull();
+    expect(parseSetting("GLEANER_CLASSIFY_MODELS", "anthropic:claude-haiku-5-5,anthropic:claude-haiku-5-5")).toBeNull();
+    expect(parseSetting("GLEANER_CLASSIFY_MODELS", " , ")).toBeNull();
+    expect(parseSetting("GLEANER_CLASSIFY_MODELS", Array.from({ length: 6 }, (_, i) => `workers-ai:@cf/m${i}`).join(","))).toBeNull();
+    expect(normalSetting("GLEANER_ORGANIZE_MODEL", "")).toBe("claude-opus-5-5");
+    expect(normalSetting("GLEANER_CLASSIFY_MODELS", "")).toContain("anthropic:claude-sonnet-5-5");
   });
 
   it("沒設定時顯示實際生效的預設值；檢查新版本沒設定是開", () => {
@@ -112,7 +126,7 @@ describe("InboxDO 的可改設定", () => {
     const bad = await stub.settingAction("GLEANER_AUTO_AUDIT_DAYS", "200");
     expect(bad).toMatchObject({ done: false, message: "「自動稽核間隔（天）」要是 1～90 的整數。" });
     expect((await stub.settingAction("GLEANER_AUTO_AUDIT", "maybe")).message).toBe("「自動稽核」只能是開或關。");
-    expect((await stub.settingAction("GLEANER_CLASSIFY", "1")).message).toBe("沒有這項設定。");
+    expect((await stub.settingAction("GLEANER_TIMEZONE", "Asia/Tokyo")).message).toBe("沒有這項設定。");
     // 測試環境沒有 Anthropic API key 與卡片資料庫：自動整理、自動稽核都不開。
     const organize = await stub.settingAction("GLEANER_AUTO_ORGANIZE", "1");
     expect(organize.done).toBe(false);
@@ -130,6 +144,81 @@ describe("InboxDO 的可改設定", () => {
   });
 });
 
+describe("第二批：自動分類與模型", () => {
+  const workers = "workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+  /** 假的 Workers AI：不連網，回一份分類結果。 */
+  const fakeAi = { run: async () => ({ response: { category: "AI", adoption: "參考", summary: "測試", tags: [] } }) };
+
+  it("自動分類可以開關，立刻建立或拿掉分類模型，並同步給 VaultDO（算卡片向量）", async () => {
+    const stub = env.INBOX.get(env.INBOX.newUniqueId());
+    await runInDurableObject(stub, (instance) => {
+      redeploy(instance, { GLEANER_CLASSIFY: "0" });
+      expect(instance.classifier).toBeNull();
+    });
+    const on = await stub.settingAction("GLEANER_CLASSIFY", "1");
+    expect(on.done).toBe(true);
+    expect(byKey(on.editable, "GLEANER_CLASSIFY")).toMatchObject({ value: "1", source: "app" });
+    await runInDurableObject(stub, (instance) => { expect(instance.classifier).not.toBeNull(); });
+    const vault = env.VAULT.get(env.VAULT.idFromName("vault"));
+    await runInDurableObject(vault, (instance) => {
+      expect(JSON.parse(instance.meta("app_settings") ?? "{}")).toMatchObject({ GLEANER_CLASSIFY: { value: "1", env: "0" } });
+      expect(instance.ai).not.toBeNull();
+    });
+    expect((await stub.settingAction("GLEANER_CLASSIFY", null)).done).toBe(true);
+    await runInDurableObject(stub, (instance) => { expect(instance.classifier).toBeNull(); });
+    await runInDurableObject(vault, (instance) => {
+      expect(JSON.parse(instance.meta("app_settings") ?? "{}")).toEqual({});
+      expect(instance.ai).toBeNull();
+    });
+  });
+
+  it("VaultDO 沒回應時不改，兩邊維持一致", async () => {
+    const stub = env.INBOX.get(env.INBOX.newUniqueId());
+    await runInDurableObject(stub, (instance) => {
+      redeploy(instance, { GLEANER_CLASSIFY: "0" });
+      (instance as unknown as { vault: object }).vault = { applySettings: () => Promise.reject(new Error("vault_timeout")) };
+    });
+    const res = await stub.settingAction("GLEANER_CLASSIFY", "1");
+    expect(res.done).toBe(false);
+    expect(res.message).toContain("沒有改");
+    expect(byKey(res.editable, "GLEANER_CLASSIFY").source).toBe("deploy");
+    await runInDurableObject(stub, (instance) => { expect(instance.classifier).toBeNull(); });
+  });
+
+  it("分類模型：缺 API key 的模型不改；整理模型改了就用新的模型寫卡片", async () => {
+    const stub = env.INBOX.get(env.INBOX.newUniqueId());
+    const refused = await stub.settingAction("GLEANER_CLASSIFY_MODELS", `anthropic:claude-haiku-5-5,${workers}`);
+    expect(refused).toMatchObject({ done: false, message: "這些模型缺少 API key 或 Workers AI binding，沒有改：anthropic:claude-haiku-5-5。" });
+    expect((await stub.settingAction("GLEANER_CLASSIFY_MODELS", workers)).done).toBe(true);
+    const model = await stub.settingAction("GLEANER_ORGANIZE_MODEL", "claude-haiku-5-5");
+    expect(model.done).toBe(true);
+    expect(byKey(model.editable, "GLEANER_ORGANIZE_MODEL")).toMatchObject({ value: "claude-haiku-5-5", source: "app" });
+    expect(byKey(model.editable, "GLEANER_ORGANIZE_MODEL").options).toContain("claude-opus-5-5");
+    await runInDurableObject(stub, (instance) => {
+      redeploy(instance, { ANTHROPIC_API_KEY: "sk-ant-fake-for-test", GLEANER_AUTO_ORGANIZE: "1",
+        GLEANER_CARDS_DATA_SOURCE_ID: "cards-test" });
+      expect(instance.cardWriter?.name).toBe("anthropic:claude-haiku-5-5");
+    });
+  });
+
+  it("測試：照輸入的值呼叫每個模型一次，不改設定；缺 key 的照實說明", async () => {
+    const stub = env.INBOX.get(env.INBOX.newUniqueId());
+    await runInDurableObject(stub, (instance) => { redeploy(instance, { AI: fakeAi } as unknown as Record<string, string>); });
+    const res = await stub.settingAction("GLEANER_CLASSIFY_MODELS", `anthropic:claude-haiku-5-5,${workers}`, true);
+    expect(res.done).toBe(false);
+    expect(res.message).toContain("沒有改設定");
+    expect(res.message).toContain("anthropic:claude-haiku-5-5：不能用（缺少 Anthropic API key）");
+    expect(res.message).toContain(`${workers}：可以用（Workers AI 免費額度）`);
+    expect(byKey(res.editable, "GLEANER_CLASSIFY_MODELS").source).toBe("deploy");
+    const ok = await stub.settingAction("GLEANER_CLASSIFY_MODELS", workers, true);
+    expect(ok.done).toBe(true);
+    const organize = await stub.settingAction("GLEANER_ORGANIZE_MODEL", "claude-haiku-5-5", true);
+    expect(organize.message).toContain("claude-haiku-5-5：不能用（缺少 Anthropic API key）");
+    expect((await stub.settingAction("GLEANER_LANES", "1", true)).message).toBe("「同時處理數」不用測試。");
+    expect((await stub.settingAction("GLEANER_ORGANIZE_MODEL", "gpt-5", true)).message).toContain("Claude 模型的名稱");
+  });
+});
+
 describe("管理畫面第六版：改設定的路由", () => {
   const testEnv = () => ({ ...env, TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: String(OWNER) }) as typeof env;
   const url = "https://gleaner.test/app/api/settings";
@@ -142,8 +231,8 @@ describe("管理畫面第六版：改設定的路由", () => {
   it("不是擁有者回 401；GET 回 405；格式不對或未知的設定回 400", async () => {
     expect((await post(JSON.stringify({ key: "GLEANER_LANES", value: "0" }), false)).status).toBe(401);
     expect((await handleMiniApp(new Request(url), testEnv(), new URL(url)))?.status).toBe(405);
-    for (const bad of [{ key: "GLEANER_CLASSIFY", value: "1" }, { key: "GLEANER_LANES" }, { key: "GLEANER_LANES", value: 1 },
-      { value: "1" }, { key: "GLEANER_LANES", value: "1".repeat(30) }]) {
+    for (const bad of [{ key: "GLEANER_TIMEZONE", value: "Asia/Tokyo" }, { key: "GLEANER_LANES" }, { key: "GLEANER_LANES", value: 1 },
+      { value: "1" }, { key: "GLEANER_LANES", value: "1".repeat(301) }, { key: "GLEANER_ORGANIZE_MODEL", value: "x", test: "yes" }]) {
       expect((await post(JSON.stringify(bad))).status).toBe(400);
     }
   });

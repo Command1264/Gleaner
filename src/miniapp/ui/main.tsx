@@ -88,12 +88,12 @@ async function sendAudit(action: AuditAction, batch: number, n: number | null): 
   }
 }
 
-async function sendSetting(key: string, value: string | null): Promise<{ result: SettingActionResult } | { error: string }> {
+async function sendSetting(key: string, value: string | null, test: boolean): Promise<{ result: SettingActionResult } | { error: string }> {
   const initData = webApp?.initData ?? "";
   if (!initData) return { error: ERROR_TEXT.outside };
   try {
     const response = await fetch("/app/api/settings", { method: "POST", cache: "no-store",
-      headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" }, body: JSON.stringify({ key, value }) });
+      headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" }, body: JSON.stringify({ key, value, test }) });
     const body = await response.json() as SettingActionResponse;
     if (body.ok) return { result: body.result };
     return { error: ERROR_TEXT[body.error] ?? ACTION_ERROR };
@@ -203,17 +203,18 @@ function App() {
   };
 
   // 改設定（第六版）：立刻生效，不用確認（只有刪除類的動作才確認，2026-12-08 使用者決定）；成功時只換掉可改的設定。
-  const changeSetting = async (key: string, value: string | null): Promise<void> => {
+  // 測試模型（test）只回報結果、不改設定。結果顯示在卡片上方，按的是下面的設定時捲回去讓結果看得到。
+  const changeSetting = async (key: string, value: string | null, test = false): Promise<void> => {
     setChanging(true);
-    const res = await sendSetting(key, value);
+    const res = await sendSetting(key, value, test);
     setChanging(false);
-    if ("error" in res) {
-      setSettingMessage(res.error);
-      return;
+    if ("error" in res) setSettingMessage(res.error);
+    else {
+      const { result } = res;
+      setData((d) => (d ? { ...d, editable: result.editable } : d));
+      setSettingMessage(result.message);
     }
-    const { result } = res;
-    setData((d) => (d ? { ...d, editable: result.editable } : d));
-    setSettingMessage(result.message);
+    document.getElementById("setting-message")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
 
   // 手動重新整理：按鈕顯示「更新中…」；失敗時保留上一次的資料，只在保留的位置顯示錯誤。

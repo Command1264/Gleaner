@@ -197,6 +197,8 @@ export interface VaultClient {
   markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
   /** 找相似卡片（自動整理 #26、/find）；keywords：/find 混入關鍵字比對。Workers AI 沒開或用量到 95% 時為 null。 */
   similarCards(text: string, limit: number, options?: { keywords?: boolean }): Promise<{ cards: SimilarCard[] } | null>;
+  /** 管理畫面改了 VaultDO 也讀的設定（自動分類，#52）：同步紀錄過去。測試用的假 client 可以沒有。 */
+  applySettings?(rows: Record<string, { value: string; env: string }>): Promise<void>;
 }
 
 /** READY_SQL 的一列：到期、輪得到的事件，連同訊息與來源。 */

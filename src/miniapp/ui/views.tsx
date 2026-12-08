@@ -2,7 +2,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
   SettingGroup } from "../types.ts";
-import { settingDef } from "../types.ts";
+import { settingDef, settingTestable } from "../types.ts";
 import { AddForm, BarChart, Card, KeyValues, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
@@ -146,37 +146,64 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   );
 }
 
-/** 改設定：value 是 null 時改回部署設定。 */
-export type ChangeSetting = (key: AppSetting["key"], value: string | null) => Promise<void>;
+/** 改設定：value 是 null 時改回部署設定；test 時只測試呼叫模型、不改設定。 */
+export type ChangeSetting = (key: AppSetting["key"], value: string | null, test?: boolean) => Promise<void>;
+
+/** 測試前的提醒（使用者要求：測試會花一點額度）。 */
+const TEST_CONFIRM = "測試會照輸入的內容實際呼叫每個模型一次：Claude 模型會花一點 Anthropic API 額度（通常每個不到 US$0.01，記進本月預算），"
+  + "Workers AI 用免費額度。只測試，不會改設定。要測試嗎？";
 
 /** 給使用者看的值：開關是「開」「關」，數字照原樣。 */
 const settingValueText = (s: AppSetting, value: string): string =>
   settingDef(s.key)?.kind === "bool" ? (value === "1" ? "開" : "關") : value;
 
-/** 一項可改的設定：開關按一下就切換；數字改完按「儲存」。下面一行是來源，管理畫面改過的可以改回部署設定。 */
+/**
+ * 一項可改的設定：開關按一下就切換；數字改完按「儲存」；模型可以從下拉選單挑，也可以自己輸入，按「測試」實際呼叫一次再「儲存」。
+ * 下面一行是來源，管理畫面改過的可以改回部署設定。
+ */
 function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabled: boolean; change: ChangeSetting }) {
   const def = settingDef(setting.key)!;
   const [draft, setDraft] = useState(setting.value);
   useEffect(() => setDraft(setting.value), [setting.value]);
   const fromApp = setting.source === "app";
+  const text = draft.trim();
+  const save = (e: Event) => {
+    e.preventDefault();
+    if (text && text !== setting.value) void change(setting.key, text);
+  };
+  const test = async () => {
+    if (await confirmBox(TEST_CONFIRM)) await change(setting.key, text || setting.value, true);
+  };
+  const testable = settingTestable(def.kind);
   return (
     <div class="setting">
       <div class="setting-head">
         <label for={`setting-${setting.key}`}>{def.label}</label>
-        {def.kind === "bool" ? (
+        {testable ? null : def.kind === "bool" ? (
           <button id={`setting-${setting.key}`} type="button" role="switch" aria-checked={setting.value === "1"}
             class={`switch${setting.value === "1" ? " on" : ""}`} disabled={disabled}
             onClick={() => void change(setting.key, setting.value === "1" ? "0" : "1")}>
             {setting.value === "1" ? "開" : "關"}
           </button>
         ) : (
-          <form class="setting-form" onSubmit={(e) => { e.preventDefault(); if (draft.trim() && draft.trim() !== setting.value) void change(setting.key, draft.trim()); }}>
+          <form class="setting-form" onSubmit={save}>
             <input id={`setting-${setting.key}`} type="text" inputMode={def.kind === "int" ? "numeric" : "decimal"} value={draft}
               onInput={(e) => setDraft((e.target as HTMLInputElement).value)} />
-            <button type="submit" disabled={disabled || !draft.trim() || draft.trim() === setting.value}>儲存</button>
+            <button type="submit" disabled={disabled || !text || text === setting.value}>儲存</button>
           </form>
         )}
       </div>
+      {testable ? (
+        <form class="setting-form model-form" onSubmit={save}>
+          <input id={`setting-${setting.key}`} type="text" list={`options-${setting.key}`} value={draft} autoCapitalize="off"
+            autoCorrect="off" spellcheck={false} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} />
+          <datalist id={`options-${setting.key}`}>
+            {(setting.options ?? []).map((o) => <option key={o} value={o} />)}
+          </datalist>
+          <button type="button" class="secondary" disabled={disabled || !text} onClick={() => void test()}>測試</button>
+          <button type="submit" disabled={disabled || !text || text === setting.value}>儲存</button>
+        </form>
+      ) : null}
       <div class="setting-source muted">
         {fromApp ? `管理畫面改的（部署設定是 ${settingValueText(setting, setting.deployValue)}）` : "部署設定"}
         {fromApp ? <button type="button" class="link" disabled={disabled} onClick={() => void change(setting.key, null)}>改回部署設定</button> : null}
@@ -192,7 +219,7 @@ export function SettingsView({ data, change, changing, message }: {
   return (
     <>
       <Card title="可以直接改的設定">
-        <p class="action-message" role="status" aria-live="polite">{message}</p>
+        <p id="setting-message" class="action-message setting-message" role="status" aria-live="polite">{message}</p>
         {data ? data.editable.map((s) => <SettingRow key={s.key} setting={s} disabled={changing} change={change} />)
           : <KeyValues items={[{ label: "--", value: "--" }]} />}
       </Card>
