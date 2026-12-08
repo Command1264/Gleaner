@@ -211,3 +211,14 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 
 設定後在 Telegram 傳 `/help` 給 Bot，會列出所有指令；傳 `/status` 確認 Notion 與分類的狀態。
 轉傳一個連結，Bot 回覆「已存入」，Notion 收件匣就會多一頁。
+
+## 9. 加上管理畫面（選用）
+
+管理畫面是 Telegram 裡的一個頁面（Mini App），可以看狀態、用量圖表、目前設定、讀不到的網站與白名單，以及 `/audit` 的稽核紀錄。
+目前只能看、不能改。只有妳看得到資料：Worker 會檢查 Telegram 的簽章與妳的使用者 ID。
+
+1. 在 Telegram 打開 @BotFather，傳 `/mybots`，選妳的 Bot，再選 **Bot Settings** → **Menu Button**。
+2. 傳網址 `https://gleaner.<子網域>.workers.dev/app`，再傳按鈕名稱，例如 `管理`。
+3. 打開和 Bot 的聊天，按左下角的按鈕，就會打開管理畫面。
+
+這個按鈕會取代原本列出指令的選單。要看指令，在輸入框打 `/`。

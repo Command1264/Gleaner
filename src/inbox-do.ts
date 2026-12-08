@@ -39,6 +39,8 @@ import { Notion } from "./notion.ts";
 import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
 import { UsageMeter } from "./usage-meter.ts";
+import { dashboardData } from "./inbox/dashboard.ts";
+import type { DashboardData } from "./miniapp/types.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
@@ -448,6 +450,18 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
   async checkUpdate(enabled: boolean): Promise<UpdateResult> {
     return this.releases.checkUpdate(CHANGELOG, { enabled });
+  }
+
+  /** 管理畫面（Telegram Mini App，#52）的資料；Worker 驗證過擁有者才呼叫。 */
+  async dashboard(): Promise<DashboardData> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      return await dashboardData(this, this.replies);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
   }
 
   // 本機開發用的健康檢查：寫入一筆再讀回，確認 SQLite 儲存可讀寫。

@@ -2,7 +2,7 @@
 import { FIND_LIMIT, type FindOutcome, findQuery, findText } from "../core/find.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
-import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
+import { type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
 import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, backfillConfirmButton,
   exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
@@ -401,15 +401,30 @@ export class Replies {
     const usage = usageRows(await host.governor.usageTotals());
     const at = { now: host.clock(), timeZone: host.timeZone };
     const texts: Record<string, string> = {};
-    if (rows.some((r) => r.kind === "status")) {
-      texts.status = statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
-        usageLine: usageSummaryLine(usage, at),
-        blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
-    }
+    if (rows.some((r) => r.kind === "status")) texts.status = await this.statusFor(usage, vault, at);
     for (const row of rows) {
       const text = row.kind === "usage" ? await this.usageReply(row.raw_text, usage, vault, at, vaultMissing) : texts[row.kind];
       host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", text, row.message_id);
     }
+  }
+
+  /** /status 的文字（管理畫面 #52 也用）：實際檢查一次 Notion。 */
+  async statusFor(usage: UsageRow[], vault: VaultStats | null, at: TimeContext): Promise<string> {
+    const { host } = this;
+    return statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
+      usageLine: usageSummaryLine(usage, at), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
+  }
+
+  /** /usage 摘要與明細的輸入（管理畫面 #52 也用）。 */
+  usageInput(usage: UsageRow[], vault: VaultStats | null, at: TimeContext, vaultMissing = false): UsageInput {
+    const { host } = this;
+    return { rows: usage, vault, vaultMissing, at, classify: host.classifier
+      ? { spendUsd: host.governor.monthSpend(), budgetUsd: host.budgetUsd, hasFree: Boolean(host.classifier.hasFree),
+        resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
+        ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),
+        cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
+        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
+        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };
   }
 
   /** /usage 的回覆：沒有參數是摘要；cloudflare／claude 看本期明細；history 看歷史；年月或日期看那段期間的明細。 */
@@ -427,13 +442,7 @@ export class Replies {
       const to = period.length === 10 ? period : `${period}-99`;
       return usageDetailText({ ...(await host.governor.usageHistory(period, to)), period });
     }
-    const input = { rows: usage, vault, vaultMissing, at, classify: host.classifier
-      ? { spendUsd: host.governor.monthSpend(), budgetUsd: host.budgetUsd, hasFree: Boolean(host.classifier.hasFree),
-        resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
-        ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),
-        cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
-        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
-        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };
+    const input = this.usageInput(usage, vault, at, vaultMissing);
     // 第一頁是摘要，明細放在回覆下方的按鈕（#116）。
     if (query.kind === "cloudflare") return usageCloudflareText(input);
     if (query.kind === "claude") return usageClaudeText(input);

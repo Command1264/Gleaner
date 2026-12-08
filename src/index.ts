@@ -8,6 +8,7 @@ import { fetchMeta } from "./metadata.ts";
 import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
 import { released } from "./rpc.ts";
 import { handleHome } from "./home.ts";
+import { handleMiniApp } from "./miniapp/routes.ts";
 
 export { InboxDO } from "./inbox-do.ts";
 export { VaultDO } from "./vault-do.ts";
@@ -69,6 +70,10 @@ export default {
     if (request.method === "GET" && url.pathname === "/") {
       return handleHome(env, url.origin);
     }
+
+    // 管理畫面（Telegram Mini App，#52）：畫面本身與擁有者才拿得到的資料。
+    const miniApp = await handleMiniApp(request, env, url);
+    if (miniApp) return miniApp;
 
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ ok: true });

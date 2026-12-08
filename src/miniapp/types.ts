@@ -1,0 +1,51 @@
+// 管理畫面（Telegram Mini App，#52）Worker 與前端共用的資料型別。前端也會載入這個檔案，所以只能 import 不依賴 Workers 的模組。
+import type { AuditChange, ApplyResult } from "../core/audit.ts";
+import type { ClassifyUsage, R2Usage, UsagePoint, UsageRow, VectorStats } from "../core/usage.ts";
+
+export interface DashboardAuditItem {
+  title: string;
+  from: AuditChange["from"];
+  to: AuditChange["to"];
+  reason: string;
+  /** applied 已套用、changed 卡片已被改過沒套用、failed 套用失敗、open 還沒處理、skipped 沒套用。 */
+  result: ApplyResult["result"] | "open" | "skipped";
+}
+
+export interface DashboardAuditRun {
+  /** 開始時間（當地時間 YYYY-MM-DD HH:MM）。 */
+  at: string;
+  cards: number;
+  judged: number;
+  total: number;
+  items: DashboardAuditItem[];
+}
+
+export interface DashboardData {
+  /** 產生時間（當地時間 YYYY-MM-DD HH:MM）。 */
+  at: string;
+  timeZone: string;
+  /** /status 的文字，一段一個陣列（第一行是段落標題）。 */
+  status: string[][];
+  usage: {
+    rows: UsageRow[];
+    r2: R2Usage | null;
+    vectors: VectorStats | null;
+    vaultMissing: boolean;
+    claude: ClassifyUsage | null;
+    /** /usage 的「Claude 明細」（去掉標題），快取與 Exa 等細項照文字顯示。 */
+    claudeLines: string[];
+    days: UsagePoint[];
+    months: UsagePoint[];
+  };
+  domains: { blocked: Array<{ host: string; status: number | null; since: string }>; allowed: string[] };
+  audits: DashboardAuditRun[];
+}
+
+/** 設定區塊的一項：只放開關、數字與「有沒有設定」，絕不放金鑰或 token 的值。 */
+export interface SettingItem { label: string; value: string }
+export interface SettingGroup { title: string; items: SettingItem[] }
+
+/** GET /app/api/dashboard 的回應。 */
+export type DashboardResponse =
+  | { ok: true; data: DashboardData & { settings: SettingGroup[] } }
+  | { ok: false; error: "unauthorized" | "expired" | "unavailable" | string };

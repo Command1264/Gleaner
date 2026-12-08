@@ -236,3 +236,15 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<subdomain>.workers
 
 Then send `/help` to the bot in Telegram to list all commands, and `/status` to check Notion and classification.
 Forward a link: the bot replies 「已存入」 (saved), and a new page appears in your Notion inbox.
+
+## 9. Add the management screen (optional)
+
+The management screen is a page inside Telegram (a Mini App) that shows the status, usage charts, current settings,
+the blocked and allowed sites, and the `/audit` history. It is read-only. Only you can see its data: the Worker checks
+the Telegram signature and your user ID.
+
+1. In Telegram, open @BotFather and send `/mybots`. Select your bot, then **Bot Settings** → **Menu Button**.
+2. Send the URL `https://gleaner.<subdomain>.workers.dev/app`, then a title such as `管理`.
+3. Open the chat with your bot and select the button at the bottom left. The screen opens.
+
+The button replaces the menu that listed the commands. To see the commands, type `/` in the message box.

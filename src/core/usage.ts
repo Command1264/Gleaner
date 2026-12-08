@@ -530,6 +530,35 @@ function claudeParts(s: PeriodSummary, withSaved: boolean): string[] {
   return parts;
 }
 
+/** 管理畫面（#52）圖表的一點：一天（YYYY-MM-DD）或一個月（YYYY-MM）。top 是占每日免費額度最高的一項（月份看最高單日）。 */
+export interface UsagePoint {
+  period: string;
+  top: { label: string; pct: number } | null;
+  /** 這段期間各項每日上限項目的百分比（月份是最高單日）。 */
+  daily: Record<string, number>;
+  claudeUsd: Record<ClaudeKind, number>;
+  cacheCalls: number;
+  cacheHits: number;
+}
+
+/** 管理畫面（#52）的用量歷史：最近 days 天（舊到新）與最近 12 個月（舊到新），算法和 /usage history 相同。 */
+export function usageSeries(rows: UsageHistoryRow[], nowSeconds: number, days = 30): { days: UsagePoint[]; months: UsagePoint[] } {
+  const point = (period: string): UsagePoint => {
+    const s = summarize(rows, period);
+    const top = topDaily(s);
+    const c = claudeOf(s.totals);
+    return { period, top: top ? { label: top.label, pct: top.pct } : null,
+      daily: Object.fromEntries(DAILY_METRICS.filter((m) => s.peaks[m.key]).map((m) => [m.key, percent(s.peaks[m.key].amount, m.limit)])),
+      claudeUsd: c.spend, cacheCalls: c.calls, cacheHits: c.hits };
+  };
+  const d = new Date(nowSeconds * 1000);
+  return {
+    days: Array.from({ length: days }, (_, i) => point(periodId("day", nowSeconds - (days - 1 - i) * DAY))),
+    months: Array.from({ length: 12 }, (_, i) =>
+      point(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - (11 - i), 1)).toISOString().slice(0, 7))),
+  };
+}
+
 /**
  * /usage 歷史：最近 7 天每天一行、最近 12 個月每月一行（日期是 UTC，和 Cloudflare 免費額度同時換日）。
  * rows：兩個 Durable Object 合計的用量歷史。
