@@ -20,6 +20,7 @@ import type { VaultCipher } from "./vault-crypt.ts";
 import { backoff, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
+import { type SettingRows, activeOverrides } from "./inbox/settings.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
 import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
@@ -212,7 +213,9 @@ export class VaultDO extends DurableObject<Env> {
   // 卡片的建立、更新時間依部署設定的時區寫進 frontmatter。
   timeZone: string;
   // 算卡片向量的 Workers AI（#14）；自動分類沒開（GLEANER_CLASSIFY 不是 1）或沒有 binding 時為 null，不算向量。
-  ai: AiBinding | null;
+  // 自動分類可以在管理畫面改（#52）：InboxDO 改了就呼叫 applySettings 同步過來。
+  ai!: AiBinding | null;
+  private readonly baseEnv: Env;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
   declare selfBreak: { at: number; until: number } | null | undefined;
@@ -235,9 +238,28 @@ export class VaultDO extends DurableObject<Env> {
     this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "");
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
     this.timeZone = timeZoneFromEnv(env);
-    this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
+    this.baseEnv = env;
+    this.useSettings();
     // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
     this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY ?? ""}`;
+  }
+
+  /** 管理畫面改的設定（InboxDO 同步過來的紀錄），和 InboxDO 用同一條規則（部署設定沒變才生效）。 */
+  private useSettings(): void {
+    let rows: SettingRows = {};
+    try {
+      rows = JSON.parse(this.meta("app_settings") ?? "{}") as SettingRows;
+    } catch {
+      log("WARN", "vault_settings_unreadable", {});
+    }
+    const env = { ...this.baseEnv, ...activeOverrides(rows, this.baseEnv) } as Env;
+    this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
+  }
+
+  /** InboxDO 改了自動分類（#52）：存下紀錄並立刻套用；下一次匯出或算向量時跟著新的開關。 */
+  async applySettings(rows: SettingRows): Promise<void> {
+    this.setMeta("app_settings", JSON.stringify(rows));
+    this.useSettings();
   }
 
   ready(): boolean {

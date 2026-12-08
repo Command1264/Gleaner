@@ -1,8 +1,9 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
 import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
-import { Settings, parseSetting, settingText } from "./inbox/settings.ts";
-import { type AppSetting, type SettingActionResult, type SettingKey, settingDef } from "./miniapp/types.ts";
+import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
+import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
+import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
@@ -30,7 +31,7 @@ import { Schedule } from "./inbox/schedule.ts";
 import { MetaStore } from "./inbox/store.ts";
 import { EVENTS_PER_RUN, Writer } from "./inbox/writer.ts";
 import { migrate } from "./inbox-schema.ts";
-import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv } from "./llm.ts";
+import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv, modelsFromSpec } from "./llm.ts";
 import { Audit } from "./inbox/audit.ts";
 import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
@@ -79,12 +80,12 @@ export class InboxDO extends DurableObject<InboxEnv> {
   notion: NotionClient;
   telegram: TelegramClient;
   owner: number | null;
-  classifier: Classifier | null;
+  classifier!: Classifier | null;
   budgetUsd!: number;
   budgetResetDay!: number;
   /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
   immediateWrite = true;
-  reader: Reader | null;
+  reader!: Reader | null;
   fetchMeta: (url: string) => Promise<LinkMeta | null>;
   exa: ((url: string) => Promise<ExaOutcome>) | null;
   downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
@@ -93,7 +94,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   cardWriter!: CardWriterClient | null;
   cards!: CardsClient | null;
   /** /audit（#14）：判斷標籤的模型與改卡片標籤的 Notion client；沒有設定時為 null。 */
-  auditor: CardWriterClient | null;
+  auditor!: CardWriterClient | null;
   auditCards!: AuditCardsClient | null;
   /** 自動稽核（ADR 0007 補充）：每幾天一次；關閉時為 null。 */
   autoAudit!: number | null;
@@ -153,10 +154,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const telegram = new Telegram(env.TELEGRAM_BOT_TOKEN);
     this.telegram = telegram;
     this.owner = ownerId(env);
-    // 自動分類（階段 (b)）：GLEANER_CLASSIFY=1 且 GLEANER_CLASSIFY_MODELS 裡有可用的模型才開啟；沒開時完全不排分類。
-    this.classifier = classifierFromEnv(env);
-    // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
-    this.reader = readerFromEnv(env);
     // YouTube 有 API key 時讀 Data API（階段 (c) 第 5 步），沒有時用 oEmbed。
     this.fetchMeta = (url) => fetchMeta(url, { youtubeKey: env.YOUTUBE_API_KEY || "" });
     // 讀不到的網站改向 Exa 拿內容（#140）：EXA_API_KEY 是選用的 secret，沒設定就照原本標「待人工補充」。
@@ -169,19 +166,24 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 卡片匯出到 R2（ADR 0004）：/export 與 /status 用。
     // 每個呼叫都有逾時（#53）：VaultDO 卡住時不讓這裡的 alarm 一直等。
     this.vault = env.VAULT ? vaultClient(env.VAULT.get(env.VAULT.idFromName("vault"))) : null;
-    // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
-    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.inboxId = ctx.id.toString();
     this.applySettings();
     this.recoverInterrupted();
   }
 
   /**
-   * 依部署設定加上管理畫面改的設定（#52），重設跟著這些設定的欄位：預算、換月日、自動整理、自動稽核、通道數、檢查新版本。
+   * 依部署設定加上管理畫面改的設定（#52），重設跟著這些設定的欄位：自動分類與模型、預算、換月日、自動整理、自動稽核、
+   * 通道數、檢查新版本。
    * 建構時與每次改設定後呼叫，立刻生效。
    */
   applySettings(): void {
-    const env = { ...this.baseEnv, ...this.settings.overrides(this.baseEnv) } as InboxEnv;
+    const env = this.effectiveEnv();
+    // 自動分類（階段 (b)）：GLEANER_CLASSIFY=1 且 GLEANER_CLASSIFY_MODELS 裡有可用的模型才開啟；沒開時完全不排分類。
+    this.classifier = classifierFromEnv(env);
+    // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
+    this.reader = readerFromEnv(env);
+    // /audit（#14）：有 Claude 金鑰、自動分類開著才請模型判斷；有卡片資料庫才能套用。
+    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.budgetUsd = budgetFromEnv(env);
     this.budgetResetDay = budgetResetDayFromEnv(env);
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
@@ -200,6 +202,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.updateCheck = env.GLEANER_UPDATE_CHECK !== "0";
   }
 
+  /** 部署設定加上還生效的管理畫面設定；extra 是準備要改的值（檢查與測試用）。 */
+  private effectiveEnv(extra: Record<string, string> = {}): InboxEnv {
+    return { ...this.baseEnv, ...this.settings.overrides(this.baseEnv), ...extra } as InboxEnv;
+  }
+
   /** 管理畫面的可改設定（目前的值與來源）。 */
   editableSettings(): AppSetting[] {
     return this.settings.list(this.baseEnv);
@@ -207,7 +214,14 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   /** 改了這項設定之後還不能運作的原因（缺的部署設定）；可以時為 null。 */
   private settingProblem(key: SettingKey, value: string): string | null {
-    const env = { ...this.baseEnv, ...this.settings.overrides(this.baseEnv), [key]: value } as InboxEnv;
+    const env = this.effectiveEnv({ [key]: value });
+    if (key === "GLEANER_CLASSIFY" && value === "1" && !classifierFromEnv(env)) {
+      return "自動分類需要至少一個能用的分類模型（Anthropic API key 或 Workers AI binding）；目前沒有，所以沒有開啟。";
+    }
+    if (key === "GLEANER_CLASSIFY_MODELS") {
+      const unusable = modelEntries(value).filter((entry) => !modelsFromSpec(entry, env).length);
+      if (unusable.length) return `這些模型缺少 API key 或 Workers AI binding，沒有改：${unusable.join("、")}。`;
+    }
     if (key === "GLEANER_AUTO_ORGANIZE" && value === "1" && !cardWriterFromEnv(env, ORGANIZE_SCHEMA)) {
       return "自動整理需要自動分類、Anthropic API key 與卡片資料庫，這些要在部署設定開好；目前缺少，所以沒有開啟。";
     }
@@ -218,16 +232,34 @@ export class InboxDO extends DurableObject<InboxEnv> {
     return null;
   }
 
+  /** 值不合法時給使用者看的說明。 */
+  private static badValue(def: SettingDef): string {
+    switch (def.kind) {
+      case "bool": return `「${def.label}」只能是開或關。`;
+      case "model": return `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-5）。`;
+      case "models": return `「${def.label}」要用逗號分隔 1～5 個模型，每個是 anthropic:<Claude 模型> 或 workers-ai:@cf/<模型>，不能重複。`;
+      default: return `「${def.label}」要是 ${def.min}～${def.max} 的${def.kind === "int" ? "整數" : "數字（最多兩位小數）"}。`;
+    }
+  }
+
+  /** 自動分類這類 VaultDO 也讀的設定：把紀錄同步過去（#52）。沒有 VaultDO 時不用同步。 */
+  private async syncVaultSettings(): Promise<void> {
+    await this.vault?.applySettings?.(this.settings.stored(VAULT_SETTING_KEYS));
+  }
+
   /**
    * 管理畫面改設定（#52）：value 是 null 時改回部署設定。檢查值與需要的部署設定，存起來後立刻生效，不用重新部署。
+   * test 為 true 時只照這個值實際呼叫模型一次（會花一點額度），不改設定。
    * 只有擁有者能呼叫（Worker 驗證過 initData）。
    */
-  async settingAction(key: string, value: string | null): Promise<SettingActionResult> {
+  async settingAction(key: string, value: string | null, test = false): Promise<SettingActionResult> {
     const started = Date.now();
     this.meter.add("worker_requests", 1);
     try {
       const def = settingDef(key);
       if (!def) return { done: false, message: "沒有這項設定。", editable: this.editableSettings() };
+      if (test) return await this.testSetting(def, value);
+      const previous = this.settings.stored([def.key]);
       let message: string;
       if (value === null) {
         this.settings.reset(def.key);
@@ -236,15 +268,24 @@ export class InboxDO extends DurableObject<InboxEnv> {
         message = `已把「${def.label}」改回部署設定：${settingText(def.key, now.value)}。`;
       } else {
         const parsed = parseSetting(def.key, value);
-        if (!parsed) {
-          return { done: false, editable: this.editableSettings(), message: def.kind === "bool" ? `「${def.label}」只能是開或關。`
-            : `「${def.label}」要是 ${def.min}～${def.max} 的${def.kind === "int" ? "整數" : "數字（最多兩位小數）"}。` };
-        }
+        if (!parsed) return { done: false, editable: this.editableSettings(), message: InboxDO.badValue(def) };
         const problem = this.settingProblem(parsed.key, parsed.value);
         if (problem) return { done: false, message: problem, editable: this.editableSettings() };
         this.settings.set(parsed.key, parsed.value, this.baseEnv);
         this.applySettings();
         message = `已把「${def.label}」改成 ${settingText(parsed.key, parsed.value)}，立刻生效，不用重新部署。`;
+      }
+      if (VAULT_SETTING_KEYS.includes(def.key)) {
+        try {
+          await this.syncVaultSettings();
+        } catch (error) {
+          // VaultDO 沒回應：改回原本的紀錄，兩邊才不會不一致。
+          this.settings.restore(def.key, previous[def.key] ?? null);
+          this.applySettings();
+          log("WARN", "setting_vault_sync_failed", { key: def.key, state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+          return { done: false, message: `Obsidian 同步那邊暫時沒有回應，「${def.label}」沒有改，請稍後再試。`,
+            editable: this.editableSettings() };
+        }
       }
       log("INFO", "setting_changed", { key: def.key, reset: value === null });
       // 自動稽核、通道等跟著設定排的 alarm 重新計算。
@@ -254,6 +295,22 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.meter.request(Date.now() - started);
       this.meter.flush(this.clock());
     }
+  }
+
+  /** 照輸入的值測試呼叫模型（不改設定）；花費記進本月預算。 */
+  private async testSetting(def: SettingDef, value: string | null): Promise<SettingActionResult> {
+    if (!settingTestable(def.kind)) return { done: false, message: `「${def.label}」不用測試。`, editable: this.editableSettings() };
+    const current = this.editableSettings().find((s) => s.key === def.key)!.value;
+    const parsed = parseSetting(def.key, value ?? current);
+    if (!parsed) return { done: false, message: InboxDO.badValue(def), editable: this.editableSettings() };
+    const env = this.effectiveEnv({ [parsed.key]: parsed.value });
+    const host = { paidAllowed: () => this.governor.paidAllowed(),
+      addSpend: (cost: number, kind: "classify" | "organize") => this.governor.addSpend(cost, kind) };
+    const lines = def.kind === "models" ? await testClassifyModels(parsed.value, env, host) : await testOrganizeModel(parsed.value, env, host);
+    log("INFO", "setting_tested", { key: def.key, models: lines.length });
+    const ok = lines.every((l) => l.includes("：可以用"));
+    return { done: ok, message: `測試「${def.label}」（沒有改設定）：\n${lines.map((l) => `・${l}`).join("\n")}`,
+      editable: this.editableSettings() };
   }
 
   /**

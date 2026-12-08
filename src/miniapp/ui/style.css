@@ -130,3 +130,15 @@ button:disabled { opacity: 0.5; cursor: default; }
 .switch.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
 .setting-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 2px; font-size: 12px; }
 .setting-source .link { margin-top: 0; font-size: 12px; }
+.setting-message { white-space: pre-line; }
+.model-form { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
+.model-form input { flex: 1 1 100%; min-width: 0; width: auto; text-align: left; font-size: 13px; }
+.setting-form button.secondary { border: 1px solid var(--accent); background: none; color: var(--accent); }
+.model-rows { flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; }
+.model-row { display: flex; align-items: center; gap: 4px; }
+.model-row input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--track); border-radius: 6px; background: var(--bg);
+  color: var(--text); font: inherit; font-size: 13px; }
+.model-n { flex: none; width: 1.4em; font-size: 12px; text-align: right; }
+.model-row button.icon { flex: none; width: 28px; padding: 4px 0; border: 1px solid var(--track); border-radius: 6px; background: none;
+  color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.model-rows .link { align-self: flex-start; margin-top: 0; padding: 0; border: 0; background: none; color: var(--accent); font-size: 13px; }

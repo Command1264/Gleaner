@@ -936,7 +936,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   每次稽核另帶 `vectors`、`checked`、`remaining`，展開後先顯示一次和聊天室 `/audit` 訊息相同的統計；全部標對的那批在還能按「下一批」時也列出。套用中、剛傳 `/audit` 還在檢查，
   或正在準備下一批時，進度（`progress.audit`，`Audit.progressText`）讓畫面自動更新，結束後重新整理。
   每筆建議只列有變的分類與標籤（刪掉的劃線、加上的標色），「套用」和標題同一列，窄螢幕也好按。套用與不套用都不刪資料，不先確認（使用者 2026-12-08 決定只有刪除類要確認）。
-- 不用部署就能改的設定（第六版，`POST /app/api/settings` 收 JSON `{key, value}`，`value` 是 `null` 時改回部署設定；
+- 不用部署就能改的設定（第六版，`POST /app/api/settings` 收 JSON `{key, value, test?}`，`value` 是 `null` 時改回部署設定；
   InboxDO `settingAction()` → `src/inbox/settings.ts`）：可改的項目列在 `SETTING_DEFS`（`src/miniapp/types.ts`），2026-12-09 使用者
   決定第一批只放只有 InboxDO 用到的設定：`GLEANER_AUTO_ORGANIZE`、`GLEANER_AUTO_AUDIT`、`GLEANER_AUTO_AUDIT_DAYS`、
   `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`（自動分類、時區、模型 VaultDO
@@ -946,6 +946,15 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   生效的值為準（`checkUpdate` 不再用 Worker 傳來的部署值）。值不合法、或開啟後缺少需要的部署設定（自動整理要自動分類、
   Anthropic API key 與卡片資料庫；自動稽核要 Obsidian 同步、自動分類與 API key；沒有 `LANE` binding 時同時處理數只能是 0）時不改，
   回傳原因。改完重排一次 alarm（自動稽核、通道跟著新設定）。改設定不刪資料，不先確認。
+- 第二批（2026-12-09 使用者決定）：加上 `GLEANER_CLASSIFY`、`GLEANER_CLASSIFY_MODELS`、`GLEANER_ORGANIZE_MODEL`。`applySettings()`
+  也重建分類模型、讀附件與 `/audit` 的模型。自動分類 VaultDO 也讀（算卡片向量）：InboxDO 改了這類設定（`VAULT_SETTING_KEYS`）
+  就把紀錄送給 VaultDO `applySettings()`，存在 `vault_meta` 的 `app_settings`，VaultDO 用同一條規則（`activeOverrides`）算出生效的值；
+  VaultDO 沒回應時 InboxDO 把紀錄改回原本的，兩邊不會不一致。時區維持只能在部署設定改（使用者決定：額度用完、資料庫不能用時
+  Worker 也要用對的時區回覆）。開啟自動分類要有能用的模型；分類模型清單是 1～5 個 `anthropic:<價目表裡的模型>` 或
+  `workers-ai:@cf/<模型>`，缺 API key 或 binding 的不收；整理模型要是價目表裡的 Claude 模型。畫面上模型是可以自己輸入、
+  也可以從建議選單挑的輸入框（`<datalist>`）；分類模型清單一行一個模型（使用者要求），可以上下移動、拿掉、加一行，存的時候用逗號接起來，另有「測試」：`{key, value, test: true}` 照輸入的值實際呼叫每個模型一次
+  （`src/inbox/model-test.ts`，分類用很短的提示，整理請它縮短一個標題），只回報結果、不改設定；Claude 的花費記進本月預算，
+  預算用完時不測付費模型。測試前畫面先提醒會花一點額度（使用者要求）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
