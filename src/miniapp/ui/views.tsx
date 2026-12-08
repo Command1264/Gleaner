@@ -157,6 +157,44 @@ const TEST_CONFIRM = "測試會照輸入的內容實際呼叫每個模型一次�
 const settingValueText = (s: AppSetting, value: string): string =>
   settingDef(s.key)?.kind === "bool" ? (value === "1" ? "開" : "關") : value;
 
+/** 分類模型清單最多幾個（和後端的檢查相同）。 */
+const MAX_MODELS = 5;
+
+/**
+ * 分類模型清單：一行一個模型，照順序呼叫（前一個失敗才用下一個）。每行可以從建議選單挑或自己輸入，
+ * 可以上下移動、拿掉，或在最後加一行。存的時候用逗號接起來（和部署設定的格式相同）。
+ */
+function ModelRows({ id, rows, setRows, options, disabled }: {
+  id: string; rows: string[]; setRows: (rows: string[]) => void; options: string[]; disabled: boolean;
+}) {
+  const put = (i: number, value: string) => setRows(rows.map((r, j) => (j === i ? value : r)));
+  const move = (i: number, to: number) => {
+    const next = [...rows];
+    [next[i], next[to]] = [next[to], next[i]];
+    setRows(next);
+  };
+  return (
+    <div class="model-rows">
+      <datalist id={`${id}-options`}>{options.map((o) => <option key={o} value={o} />)}</datalist>
+      {rows.map((row, i) => (
+        <div class="model-row" key={i}>
+          <span class="model-n muted">{i + 1}.</span>
+          <input id={i === 0 ? id : undefined} type="text" list={`${id}-options`} value={row} autoCapitalize="off" autoCorrect="off"
+            spellcheck={false} aria-label={`第 ${i + 1} 個模型`} onInput={(e) => put(i, (e.target as HTMLInputElement).value)} />
+          <button type="button" class="icon" aria-label="往上移" disabled={disabled || i === 0} onClick={() => move(i, i - 1)}>↑</button>
+          <button type="button" class="icon" aria-label="往下移" disabled={disabled || i === rows.length - 1}
+            onClick={() => move(i, i + 1)}>↓</button>
+          <button type="button" class="icon" aria-label="拿掉這個模型" disabled={disabled || rows.length === 1}
+            onClick={() => setRows(rows.filter((_, j) => j !== i))}>×</button>
+        </div>
+      ))}
+      <button type="button" class="link" disabled={disabled || rows.length >= MAX_MODELS} onClick={() => setRows([...rows, ""])}>
+        ＋ 加一個模型
+      </button>
+    </div>
+  );
+}
+
 /**
  * 一項可改的設定：開關按一下就切換；數字改完按「儲存」；模型可以從下拉選單挑，也可以自己輸入，按「測試」實際呼叫一次再「儲存」。
  * 下面一行是來源，管理畫面改過的可以改回部署設定。
@@ -166,7 +204,10 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
   const [draft, setDraft] = useState(setting.value);
   useEffect(() => setDraft(setting.value), [setting.value]);
   const fromApp = setting.source === "app";
-  const text = draft.trim();
+  const listed = def.kind === "models";
+  const rows = draft.split(",").map((r) => r.trim());
+  // 清單的值：去掉空白行，用逗號接起來；畫面上的空白行保留在 draft 裡（剛按「加一個模型」時）。
+  const text = listed ? rows.filter(Boolean).join(",") : draft.trim();
   const save = (e: Event) => {
     e.preventDefault();
     if (text && text !== setting.value) void change(setting.key, text);
@@ -195,11 +236,18 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
       </div>
       {testable ? (
         <form class="setting-form model-form" onSubmit={save}>
-          <input id={`setting-${setting.key}`} type="text" list={`options-${setting.key}`} value={draft} autoCapitalize="off"
-            autoCorrect="off" spellcheck={false} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} />
-          <datalist id={`options-${setting.key}`}>
-            {(setting.options ?? []).map((o) => <option key={o} value={o} />)}
-          </datalist>
+          {listed ? (
+            <ModelRows id={`setting-${setting.key}`} rows={rows} setRows={(next) => setDraft(next.join(","))}
+              options={setting.options ?? []} disabled={disabled} />
+          ) : (
+            <>
+              <input id={`setting-${setting.key}`} type="text" list={`options-${setting.key}`} value={draft} autoCapitalize="off"
+                autoCorrect="off" spellcheck={false} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} />
+              <datalist id={`options-${setting.key}`}>
+                {(setting.options ?? []).map((o) => <option key={o} value={o} />)}
+              </datalist>
+            </>
+          )}
           <button type="button" class="secondary" disabled={disabled || !text} onClick={() => void test()}>測試</button>
           <button type="submit" disabled={disabled || !text || text === setting.value}>儲存</button>
         </form>

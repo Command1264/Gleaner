@@ -50,7 +50,8 @@ export function settingOptions(key: SettingKey): string[] | undefined {
   const workers = `workers-ai:${DEFAULT_WORKERS_AI_MODEL}`;
   if (key === "GLEANER_ORGANIZE_MODEL") return Object.keys(ANTHROPIC_PRICES);
   if (key === "GLEANER_CLASSIFY_MODELS") {
-    return [...new Set([DEFAULT_CLASSIFY_MODELS, ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m},${workers}`), workers])];
+    // 畫面一行放一個模型，建議也是一個一個的模型。
+    return [...new Set([...modelEntries(DEFAULT_CLASSIFY_MODELS), ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m}`), workers])];
   }
   return undefined;
 }

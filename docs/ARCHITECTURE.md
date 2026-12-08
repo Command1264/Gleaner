@@ -952,7 +952,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   VaultDO 沒回應時 InboxDO 把紀錄改回原本的，兩邊不會不一致。時區維持只能在部署設定改（使用者決定：額度用完、資料庫不能用時
   Worker 也要用對的時區回覆）。開啟自動分類要有能用的模型；分類模型清單是 1～5 個 `anthropic:<價目表裡的模型>` 或
   `workers-ai:@cf/<模型>`，缺 API key 或 binding 的不收；整理模型要是價目表裡的 Claude 模型。畫面上模型是可以自己輸入、
-  也可以從建議選單挑的輸入框（`<datalist>`），另有「測試」：`{key, value, test: true}` 照輸入的值實際呼叫每個模型一次
+  也可以從建議選單挑的輸入框（`<datalist>`）；分類模型清單一行一個模型（使用者要求），可以上下移動、拿掉、加一行，存的時候用逗號接起來，另有「測試」：`{key, value, test: true}` 照輸入的值實際呼叫每個模型一次
   （`src/inbox/model-test.ts`，分類用很短的提示，整理請它縮短一個標題），只回報結果、不改設定；Claude 的花費記進本月預算，
   預算用完時不測付費模型。測試前畫面先提醒會花一點額度（使用者要求）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
