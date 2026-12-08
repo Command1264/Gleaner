@@ -203,6 +203,9 @@ export const MIGRATIONS: readonly string[] = [
   // v17（2026-12-05 使用者回報）：套用後的分類標籤記到 VaultDO 成功了幾筆（results 裡 applied 的筆數）；
   // 記錄失敗時留著重試，不會遺失（否則匯出後卡片又出現，要使用者再審一次）。
   "ALTER TABLE audit_batches ADD COLUMN applied_marked INTEGER NOT NULL DEFAULT 0;",
+  // v18（2026-12-08 使用者回報）：首次發送結果不明（review）的回覆，整批完成後自動另發一則最終結果，只補發一次；
+  // recovered = 1 表示已經補發過（或 /retry 重送過），再不明就留給人工檢查。
+  "ALTER TABLE replies ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /**
