@@ -1,8 +1,9 @@
-// 管理畫面（Telegram Mini App，#52 第一版：唯讀）的進入點。
+// 管理畫面（Telegram Mini App，#52）的進入點。第二版起可以在「名單與稽核」增刪網域名單。
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import type { DashboardResponse } from "../types.ts";
+import type { DashboardResponse, DomainAction, DomainActionResponse, DomainActionResult } from "../types.ts";
 import { Tabs } from "./components.tsx";
+import { confirmBox, webApp } from "./webapp.ts";
 import { type Dashboard, ListsView, SettingsView, StatusView, UsageView } from "./views.tsx";
 
 type TabId = "status" | "usage" | "settings" | "lists";
@@ -20,7 +21,6 @@ const ERROR_TEXT: Record<string, string> = {
 };
 const fallbackError = "暫時讀不到資料，請稍後再按「重新整理」。";
 
-const webApp = window.Telegram?.WebApp;
 
 function applyScheme(): void {
   document.documentElement.dataset.scheme = webApp?.colorScheme ?? "light";
@@ -39,11 +39,49 @@ async function load(): Promise<{ data: Dashboard } | { error: string }> {
   }
 }
 
+const ACTION_ERROR = "沒有改成，請稍後再試一次。";
+
+async function sendAction(action: DomainAction, host: string): Promise<{ result: DomainActionResult } | { error: string }> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return { error: ERROR_TEXT.outside };
+  try {
+    const response = await fetch("/app/api/domains", { method: "POST", cache: "no-store",
+      headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" }, body: JSON.stringify({ action, host }) });
+    const body = await response.json() as DomainActionResponse;
+    if (body.ok) return { result: body.result };
+    return { error: ERROR_TEXT[body.error] ?? ACTION_ERROR };
+  } catch {
+    return { error: ACTION_ERROR };
+  }
+}
+
 function App() {
   const [tab, setTab] = useState<TabId>("status");
   const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState<string>("");
   const [busy, setBusy] = useState(true);
+  const [acting, setActing] = useState(false);
+  const [actionMessage, setActionMessage] = useState("");
+
+  // 名單動作：成功時只換掉名單（其他資料不重抓）；白名單上的網域要封鎖時先確認，再用 forceblock 送一次。
+  const act = async (action: DomainAction, host: string): Promise<boolean> => {
+    setActing(true);
+    const res = await sendAction(action, host);
+    setActing(false);
+    if ("error" in res) {
+      setActionMessage(res.error);
+      return false;
+    }
+    const { result } = res;
+    setData((d) => (d ? { ...d, domains: result.domains } : d));
+    if (result.confirm && result.host) {
+      if (await confirmBox(result.message)) return act("forceblock", result.host);
+      setActionMessage(`沒有封鎖 ${result.host}。`);
+      return false;
+    }
+    setActionMessage(result.message);
+    return result.done;
+  };
 
   // 手動重新整理：按鈕顯示「更新中…」；失敗時保留上一次的資料，只在保留的位置顯示錯誤。
   const refresh = async () => {
@@ -79,7 +117,7 @@ function App() {
         {tab === "status" ? <StatusView data={data} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
         {tab === "settings" ? <SettingsView data={data} /> : null}
-        {tab === "lists" ? <ListsView data={data} /> : null}
+        {tab === "lists" ? <ListsView data={data} act={act} acting={acting} message={actionMessage} /> : null}
       </div>
     </main>
   );

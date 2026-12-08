@@ -100,6 +100,25 @@ export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLab
   );
 }
 
+/** 一行輸入框加按鈕（加入網域）。onAdd 回傳 true 時清空輸入框。 */
+export function AddForm({ placeholder, button, disabled, onAdd }: {
+  placeholder: string; button: string; disabled: boolean; onAdd: (value: string) => Promise<boolean>;
+}) {
+  const [value, setValue] = useState("");
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (!value.trim() || disabled) return;
+    if (await onAdd(value.trim())) setValue("");
+  };
+  return (
+    <form class="add-form" onSubmit={(e) => void submit(e)}>
+      <input type="text" inputMode="url" autoCapitalize="off" autoCorrect="off" spellcheck={false} placeholder={placeholder}
+        aria-label={placeholder} value={value} onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
+      <button type="submit" disabled={disabled || !value.trim()}>{button}</button>
+    </form>
+  );
+}
+
 /** 鍵值清單（設定、統計）。 */
 export function KeyValues({ items }: { items: Array<{ label: string; value: string }> }) {
   return (

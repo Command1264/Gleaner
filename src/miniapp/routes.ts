@@ -1,8 +1,10 @@
-// 管理畫面（Telegram Mini App，#52 第一版：唯讀）的路由。
+// 管理畫面（Telegram Mini App，#52）的路由。
 //   GET /app            畫面本身（不含任何資料，誰都能打開）
 //   GET /app/app.js     打包好的前端（scripts/build-miniapp.ts 產生 bundle.generated.ts）
 //   GET /app/app.css
 //   GET /app/api/dashboard  資料：標頭 X-Telegram-Init-Data 帶 Telegram.WebApp.initData，驗證是擁有者才回傳
+//   POST /app/api/domains   第二版：網域名單的增刪（JSON {action, host}），同樣驗證擁有者。
+//     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
 import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL } from "../llm.ts";
@@ -11,7 +13,7 @@ import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
-import type { SettingGroup } from "./types.ts";
+import { DOMAIN_ACTIONS, type DomainAction, type SettingGroup } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
 export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
@@ -94,13 +96,53 @@ export function settingGroups(env: MiniAppEnv): SettingGroup[] {
   ];
 }
 
-async function dashboard(request: Request, env: MiniAppEnv): Promise<Response> {
+/** 驗證 initData 是擁有者；不是時回 401 的回應，是時回 null。 */
+async function denied(request: Request, env: MiniAppEnv): Promise<Response | null> {
   const result = await verifyInitData(request.headers.get(INIT_DATA_HEADER), env.TELEGRAM_BOT_TOKEN ?? "", ownerId(env),
     Math.floor(Date.now() / 1000));
-  if (!result.ok) {
-    log("WARN", "miniapp_denied", { state: result.reason });
-    return json({ ok: false, error: result.reason === "expired" ? "expired" : "unauthorized" }, 401);
+  if (result.ok) return null;
+  log("WARN", "miniapp_denied", { state: result.reason });
+  return json({ ok: false, error: result.reason === "expired" ? "expired" : "unauthorized" }, 401);
+}
+
+/** 名單動作的請求最多這麼長（網域最長 253 字，留足空間給網址與 JSON）。 */
+const MAX_ACTION_BODY = 2048;
+
+/** 解析名單動作的請求；格式不對回 null。 */
+async function actionBody(request: Request): Promise<{ action: DomainAction; host: string } | null> {
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
+  const raw = await request.text();
+  if (raw.length > MAX_ACTION_BODY) return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return null;
   }
+  const { action, host } = (body ?? {}) as { action?: unknown; host?: unknown };
+  if (typeof action !== "string" || !(DOMAIN_ACTIONS as readonly string[]).includes(action)) return null;
+  if (typeof host !== "string" || !host.trim() || host.length > 500) return null;
+  return { action: action as DomainAction, host };
+}
+
+async function domains(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  const body = await actionBody(request);
+  if (!body) return json({ ok: false, error: "bad_request" }, 400);
+  try {
+    const result = released(await env.INBOX.get(env.INBOX.idFromName("inbox")).domainAction(body.action, body.host));
+    log("INFO", "miniapp_domain_action", { action: body.action, done: result.done, confirm: result.confirm });
+    return json({ ok: true, result });
+  } catch (error) {
+    log("ERROR", "miniapp_domain_action_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "unavailable" }, 502);
+  }
+}
+
+async function dashboard(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
   try {
     const data = released(await env.INBOX.get(env.INBOX.idFromName("inbox")).dashboard());
     return json({ ok: true, data: { ...data, settings: settingGroups(env) } });
@@ -113,6 +155,9 @@ async function dashboard(request: Request, env: MiniAppEnv): Promise<Response> {
 /** 管理畫面的請求；不是這裡的路徑回 null。 */
 export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL): Promise<Response | null> {
   if (url.pathname !== MINIAPP_PATH && !url.pathname.startsWith(`${MINIAPP_PATH}/`)) return null;
+  if (url.pathname === `${MINIAPP_PATH}/api/domains`) {
+    return request.method === "POST" ? domains(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
   if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
   switch (url.pathname) {
     case MINIAPP_PATH:

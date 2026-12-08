@@ -4,6 +4,7 @@
 // Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出（官方文件 2026-12-03 查證），所以常用的動作做成按鈕。
 // 白名單（#143）：白名單上的網域（含子網域）被拒絕幾次都不列入黑名單；預設是有專門讀法的平台，使用者用
 // 「/block allow 網域」「/block unallow 網域」增減。「/block 網域」遇到白名單上的網域時先不封鎖，附「確定封鎖」按鈕。
+import type { DomainAction } from "../miniapp/types.ts";
 import type { InboxHost } from "./host.ts";
 import { BLOCK_SECONDS, REFUSAL_LIMIT, type ProblemKind, domainHost, isDomainName } from "../core/fetch-problem.ts";
 import { BLOCK_LIST_HEAD, BLOCK_LIST_NOTE } from "../core/status-text.ts";
@@ -169,6 +170,41 @@ export class Domains {
     if (this.allowed(domain)) return allowedPrompt(domain);
     this.blockNow(domain, now);
     return `已把 ${domain} 加入讀不到的網站：之後分享改用 Exa 讀（Exa 也讀不到才標「待人工補充」），30 天後自動再試。`;
+  }
+
+  /**
+   * 管理畫面（#52 第二版）的名單動作。input 是網域或網址；改到名單時同時更新還顯示清單的 /block 回覆。
+   * 移除類（unblock、unallow）由畫面先跳確認；block 遇到白名單上的網域時不封鎖，回 confirm 讓畫面確認後送 forceblock。
+   */
+  appAction(action: DomainAction, input: string, now: number): { done: boolean; confirm: boolean; host: string | null; message: string } {
+    const raw = input.trim();
+    const domain = raw ? domainHost(/^https?:\/\//iu.test(raw) ? raw : `https://${raw}`) : null;
+    if (!domain || !isDomainName(domain)) {
+      return { done: false, confirm: false, host: null, message: `看不懂「${raw.slice(0, 100)}」，請輸入網域或網址，例如 hkepc.com。` };
+    }
+    const result = (done: boolean, message: string, confirm = false) => {
+      if (done) this.refreshLists();
+      return { done, confirm, host: domain, message };
+    };
+    switch (action) {
+      case "block":
+        if (this.allowed(domain)) {
+          return result(false, `${domain} 在白名單上，被拒絕也不會列入讀不到的網站。確定要移出白名單並封鎖嗎？`, true);
+        }
+        this.blockNow(domain, now);
+        return result(true, `已把 ${domain} 加入讀不到的網站。`);
+      case "forceblock":
+        this.forceBlock(domain, now);
+        return result(true, `已封鎖 ${domain}：移出白名單並加入讀不到的網站。`);
+      case "unblock":
+        return this.unblock(domain) ? result(true, `已把 ${domain} 移出讀不到的網站，之後分享會先直接讀網頁。`)
+          : result(false, `讀不到的網站裡沒有 ${domain}。`);
+      case "allow":
+        this.allow(domain, now);
+        return result(true, `已把 ${domain} 加入白名單。`);
+      case "unallow":
+        return this.unallow(domain, now) ? result(true, `已把 ${domain} 移出白名單。`) : result(false, `白名單裡沒有 ${domain}。`);
+    }
   }
 
   /** 手動加入黑名單。 */
