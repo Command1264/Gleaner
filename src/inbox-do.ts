@@ -7,7 +7,7 @@ import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
 import { Alerts } from "./inbox/alerts.ts";
-import { appCommand } from "./inbox/app-commands.ts";
+import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Organize } from "./inbox/organize.ts";
@@ -41,7 +41,7 @@ import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
 import { UsageMeter } from "./usage-meter.ts";
 import { dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
-import type { CommandAction, CommandActionResult, DashboardData, DomainAction, DomainActionResult } from "./miniapp/types.ts";
+import type { CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult } from "./miniapp/types.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
@@ -486,6 +486,18 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.meter.add("worker_requests", 1);
     try {
       return await appCommand(this, action);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 管理畫面（#52）的匯出與補讀進度；畫面在有進行中的項目時定時呼叫，只讀進度，不檢查 Notion。 */
+  async progress(): Promise<DashboardProgress> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      return await appProgress(this);
     } finally {
       this.meter.request(Date.now() - started);
       this.meter.flush(this.clock());

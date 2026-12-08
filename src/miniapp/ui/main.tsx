@@ -1,8 +1,8 @@
-// 管理畫面（Telegram Mini App，#52）的進入點。第二版起可以在「名單與稽核」增刪網域名單，第三版在「狀態」加上動作按鈕。
+// 管理畫面（Telegram Mini App，#52）的進入點。第二版起可以在「名單與稽核」增刪網域名單，第三版在「狀態」加上動作按鈕，第四版的匯出與補讀進度會自動更新。
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
-import type { CommandAction, CommandActionResponse, CommandActionResult, DashboardResponse, DomainAction, DomainActionResponse,
-  DomainActionResult } from "../types.ts";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { CommandAction, CommandActionResponse, CommandActionResult, DashboardProgress, DashboardResponse, DomainAction,
+  DomainActionResponse, DomainActionResult, ProgressResponse } from "../types.ts";
 import { Tabs } from "./components.tsx";
 import { confirmBox, webApp } from "./webapp.ts";
 import { type Dashboard, ListsView, SettingsView, StatusView, UsageView } from "./views.tsx";
@@ -72,6 +72,26 @@ async function sendCommand(action: CommandAction): Promise<{ result: CommandActi
 
 const COMMAND_ERROR = "沒有執行成功，請稍後再試一次。";
 
+/** 讀進度；失敗時回 null（下一輪再試）。 */
+async function loadProgress(): Promise<DashboardProgress | null> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return null;
+  try {
+    const response = await fetch("/app/api/progress", { headers: { "X-Telegram-Init-Data": initData }, cache: "no-store" });
+    const body = await response.json() as ProgressResponse;
+    return body.ok ? body.progress : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 還有沒結束的匯出或補讀。 */
+const running = (p: DashboardProgress | null): boolean => Boolean(p && [p.export, p.backfill].some((item) => item && !item.final));
+/** 自動更新的間隔：匯出通常 1～2 分鐘就完成，讀得勤一點；只有補讀時放慢（每次都要數整張補讀表）。 */
+const pollDelay = (p: DashboardProgress): number => (p.export && !p.export.final ? 5000 : 10000);
+/** 自動更新最多持續這麼久，之後請使用者按「重新整理」（畫面開著忘了關時不一直讀）。 */
+const POLL_LIMIT_MS = 30 * 60 * 1000;
+
 function App() {
   const [tab, setTab] = useState<TabId>("status");
   const [data, setData] = useState<Dashboard | null>(null);
@@ -81,6 +101,12 @@ function App() {
   const [actionMessage, setActionMessage] = useState("");
   const [commanding, setCommanding] = useState(false);
   const [commandMessage, setCommandMessage] = useState("");
+  // 匯出與補讀的進度：和其他資料分開更新，進行中時定時只讀進度（不重抓整個畫面，也不檢查 Notion）。
+  const [progress, setProgress] = useState<DashboardProgress | null>(null);
+  const [watch, setWatch] = useState<keyof DashboardProgress | null>(null);
+  const [pollStopped, setPollStopped] = useState(false);
+  const [tick, setTick] = useState(0);
+  const pollStart = useRef(0);
 
   // 名單動作：成功時只換掉名單（其他資料不重抓）；白名單上的網域要封鎖時先確認，再用 forceblock 送一次。
   const act = async (action: DomainAction, host: string): Promise<boolean> => {
@@ -113,6 +139,7 @@ function App() {
     }
     const { result } = res;
     setCommandMessage(result.message);
+    setWatch(result.progress);
     void refresh();
     if (result.confirm) {
       if (await confirmBox(result.confirm)) await command("export-delete");
@@ -127,6 +154,7 @@ function App() {
     const result = await load();
     if ("data" in result) {
       setData(result.data);
+      setProgress(result.data.progress);
       setError("");
     } else {
       setError(result.error);
@@ -137,6 +165,30 @@ function App() {
   useEffect(() => {
     void refresh();
   }, []);
+
+  // 有進行中的項目就定時讀進度；全部結束時重新整理一次，讓卡片上的數字跟著更新。畫面在背景時先不讀。
+  useEffect(() => {
+    if (!running(progress)) {
+      pollStart.current = 0;
+      return undefined;
+    }
+    if (!pollStart.current) pollStart.current = Date.now();
+    if (Date.now() - pollStart.current > POLL_LIMIT_MS) {
+      setPollStopped(true);
+      return undefined;
+    }
+    setPollStopped(false);
+    const timer = setTimeout(async () => {
+      const next = document.hidden ? null : await loadProgress();
+      if (!next) {
+        setTick((t) => t + 1);
+        return;
+      }
+      setProgress(next);
+      if (!running(next)) void refresh();
+    }, pollDelay(progress!));
+    return () => clearTimeout(timer);
+  }, [progress, tick]);
 
   return (
     <main>
@@ -152,7 +204,8 @@ function App() {
       <p class="error" role="alert">{error}</p>
       <Tabs tabs={TABS} current={tab} onSelect={setTab} />
       <div class="content" role="tabpanel">
-        {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} message={commandMessage} /> : null}
+        {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} message={commandMessage}
+          progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
         {tab === "settings" ? <SettingsView data={data} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} message={actionMessage} /> : null}

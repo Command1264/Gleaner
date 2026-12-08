@@ -36,7 +36,8 @@ describe("管理畫面第三版：動作按鈕", () => {
     expect(first.message).not.toContain("確認刪除");
     expect(first.confirm).toContain("有 6 張卡片從 Notion 卡片資料庫消失");
     const second = await t.stub.commandAction("export-delete");
-    expect(second).toMatchObject({ confirm: null });
+    expect(first.progress).toBe("export");
+    expect(second).toMatchObject({ confirm: null, progress: "export" });
     expect(second.message).toContain("會從 Obsidian 刪除 6 張");
     expect(calls).toEqual([{ confirmDelete: false }, { confirmDelete: true }]);
     expect(t.telegram.sent).toEqual([]);
@@ -61,7 +62,7 @@ describe("管理畫面第三版：動作按鈕", () => {
     await runInDurableObject(t.stub, (instance) => {
       instance.store.setMeta("notion_pause", 1);
     });
-    expect(await t.stub.commandAction("retry")).toEqual({ message: "目前沒有需要人工檢查的網址。", confirm: null });
+    expect(await t.stub.commandAction("retry")).toEqual({ message: "目前沒有需要人工檢查的網址。", confirm: null, progress: null });
     expect(await runInDurableObject(t.stub, (instance) => instance.store.meta("notion_pause"))).toBe(0);
     expect(t.telegram.sent).toEqual([]);
   });
@@ -70,11 +71,51 @@ describe("管理畫面第三版：動作按鈕", () => {
     expect((await (await setup()).stub.commandAction("backfill")).message).toBe("自動分類沒有開啟，無法補讀舊頁。");
     const t = await setup(null, {});
     const started = await t.stub.commandAction("backfill");
-    expect(started.confirm).toBeNull();
+    expect(started).toEqual({ message: "已開始補讀舊頁。", confirm: null, progress: "backfill" });
     const meta = await runInDurableObject(t.stub, (instance) => ({
       listing: instance.store.meta("backfill_listing"), reply: instance.store.metaText("backfill_reply") }));
     expect(meta).toEqual({ listing: 1, reply: "" });
     expect((await t.stub.commandAction("backfill")).message).toContain("補讀已在進行中");
     expect(t.telegram.sent).toEqual([]);
+  });
+
+  it("進度：從畫面按「匯出」後讀得到這次匯出的進度，完成時 final；沒按過或超過 30 分鐘就沒有", async () => {
+    const since: number[] = [];
+    const state = { pendingCards: 2, done: 1 };
+    const vault = {
+      async exportNow() {
+        return { ready: true, missing: [], retriedImages: 0, deleteBlocked: 0, deleteConfirmed: 0, usageBreak: false, startedAt: START - 5 };
+      },
+      async exportProgress(from: number) {
+        since.push(from);
+        return { ready: true, scanned: true, done: state.done, pendingCards: state.pendingCards, pendingImages: 0, failed: 0, paused: null };
+      },
+    };
+    const t = await setup(vault);
+    expect(await t.stub.progress()).toEqual({ export: null, backfill: null });
+    await t.stub.commandAction("export");
+    const running = await t.stub.progress();
+    expect(running.export).toMatchObject({ final: false });
+    expect(running.export?.text).toContain("匯出到 Obsidian 中");
+    expect(since).toEqual([START - 5]);
+    Object.assign(state, { pendingCards: 0, done: 3 });
+    expect((await t.stub.progress()).export).toMatchObject({ final: true });
+    await runInDurableObject(t.stub, (instance) => {
+      Object.assign(instance, { clock: () => START + 31 * 60 });
+    });
+    expect((await t.stub.progress()).export).toBeNull();
+  });
+
+  it("進度：補讀進行中才有，文字不含聊天室訊息用的那一行；dashboard 也帶著目前的進度", async () => {
+    const t = await setup(null, {});
+    await t.stub.commandAction("backfill");
+    const p = await t.stub.progress();
+    expect(p.backfill).toMatchObject({ final: false });
+    expect(p.backfill?.text).toContain("補讀：正在找收件匣裡待整理的頁面");
+    expect(p.backfill?.text).not.toContain("這則訊息");
+    await runInDurableObject(t.stub, (instance) => {
+      instance.store.setMeta("backfill_listing", 0);
+    });
+    expect((await t.stub.progress()).backfill).toBeNull();
   });
 });

@@ -6,6 +6,7 @@ import type { DashboardAuditItem, DashboardAuditRun, DashboardData, DashboardDom
 import { formatLocal } from "../core/time.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
+import { appProgress } from "./app-commands.ts";
 import type { InboxHost } from "./host.ts";
 import type { Replies } from "./replies.ts";
 import { statusOf } from "./store.ts";
@@ -53,6 +54,7 @@ export async function dashboardData(host: InboxHost, replies: Replies): Promise<
       claude: input.classify ?? null, claudeLines: usageClaudeText(input).split("\n").slice(1), ...series },
     domains: dashboardDomains(host),
     audits: auditRuns(host),
+    progress: await appProgress(host),
   };
 }
 

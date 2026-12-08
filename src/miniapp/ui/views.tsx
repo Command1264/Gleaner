@@ -1,5 +1,5 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
-import type { CommandAction, DashboardAuditItem, DashboardData, DomainAction, SettingGroup } from "../types.ts";
+import type { CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction, SettingGroup } from "../types.ts";
 import { AddForm, BarChart, Card, KeyValues, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
@@ -23,8 +23,25 @@ const COMMANDS: Array<{ action: CommandAction; title: string; detail: string; bu
     confirm: "補讀會把收件匣所有「待整理」的頁面重新讀一次（網址影片轉逐字稿），重新判斷分類、建議、摘要與標籤。頁面多時會花不少模型費用，確定要開始嗎？" },
 ];
 
-export function StatusView({ data, command, commanding, message }: {
+/** 進度顯示在哪一張狀態卡片（卡片標題同 /status 的段落標題）。 */
+const PROGRESS_CARDS: Record<keyof DashboardProgress, string> = { export: "匯出到 Obsidian", backfill: "自動分類" };
+const progressId = (key: keyof DashboardProgress): string => `progress-${key}`;
+/** /status 自動分類段落裡的補讀那幾行；有即時進度時改顯示進度區塊，不重複。 */
+const isBackfillLine = (line: string): boolean => line.startsWith("補讀：") || line.startsWith("　已補");
+
+function ProgressBox({ id, item, stopped }: { id: string; item: { text: string; final: boolean }; stopped: boolean }) {
+  const note = item.final ? "" : stopped ? "已超過 30 分鐘，之後請按「重新整理」查看" : "自動更新中";
+  return (
+    <div class="progress-box" id={id}>
+      <p class="progress-text">{item.text}</p>
+      {note ? <p class="note">{note}</p> : null}
+    </div>
+  );
+}
+
+export function StatusView({ data, command, commanding, message, progress, watch, pollStopped }: {
   data: Dashboard | null; command: (action: CommandAction) => Promise<void>; commanding: boolean; message: string;
+  progress: DashboardProgress | null; watch: keyof DashboardProgress | null; pollStopped: boolean;
 }) {
   // 第一段只有「Gleaner 狀態」標題，畫面已經有分頁名稱，不重複。只有一行的段落（例如用量摘要）整行當標題。
   const sections = data ? data.status.slice(1) : [["狀態", "--"]];
@@ -46,16 +63,27 @@ export function StatusView({ data, command, commanding, message }: {
           ))}
         </ul>
         <p class="action-message command-message" role="status" aria-live="polite">{commanding ? "處理中…" : message}</p>
+        {!commanding && message && watch && progress?.[watch] ? (
+          <button type="button" class="link" onClick={() => document.getElementById(progressId(watch))
+            ?.scrollIntoView({ behavior: "smooth", block: "center" })}>
+            看下方「{PROGRESS_CARDS[watch]}」的進度 ↓
+          </button>
+        ) : null}
       </Card>
-      {sections.map((lines) => (
+      {sections.map((lines) => {
+        const key = (Object.keys(PROGRESS_CARDS) as Array<keyof DashboardProgress>).find((k) => PROGRESS_CARDS[k] === lines[0]);
+        const item = key ? progress?.[key] ?? null : null;
+        const shown = lines.slice(1).filter((line) => !line.startsWith("＊") && !(key === "backfill" && item && isBackfillLine(line)));
+        return (
         <Card key={lines[0]} title={lines[0]}>
-          {lines.length > 1
-            ? <ul class="lines">{lines.slice(1).filter((line) => !line.startsWith("＊"))
-              .map((line, i) => <li key={i}>{line.replace(/^・\s*/u, "")}</li>)}</ul>
+          {key && item ? <ProgressBox id={progressId(key)} item={item} stopped={pollStopped} /> : null}
+          {shown.length
+            ? <ul class="lines">{shown.map((line, i) => <li key={i}>{line.replace(/^・\s*/u, "")}</li>)}</ul>
             : null}
           {lines.slice(1).filter((line) => line.startsWith("＊")).map((line, i) => <p class="note" key={i}>{line}</p>)}
         </Card>
-      ))}
+        );
+      })}
     </>
   );
 }

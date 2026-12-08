@@ -5,6 +5,7 @@
 //   GET /app/api/dashboard  資料：標頭 X-Telegram-Init-Data 帶 Telegram.WebApp.initData，驗證是擁有者才回傳
 //   POST /app/api/domains   第二版：網域名單的增刪（JSON {action, host}），同樣驗證擁有者。
 //   POST /app/api/commands  第三版：動作按鈕（JSON {action}：retry、export、export-delete、backfill），同樣驗證擁有者。
+//   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
@@ -164,6 +165,17 @@ async function commands(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
+async function progress(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  try {
+    return json({ ok: true, progress: released(await env.INBOX.get(env.INBOX.idFromName("inbox")).progress()) });
+  } catch (error) {
+    log("ERROR", "miniapp_progress_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "unavailable" }, 502);
+  }
+}
+
 async function dashboard(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
@@ -195,6 +207,8 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
       return text(APP_CSS, "text/css");
     case `${MINIAPP_PATH}/api/dashboard`:
       return dashboard(request, env);
+    case `${MINIAPP_PATH}/api/progress`:
+      return progress(request, env);
     default:
       return json({ ok: false, error: "not_found" }, 404);
   }

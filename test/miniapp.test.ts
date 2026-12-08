@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { INIT_DATA_MAX_AGE_SECONDS, verifyInitData } from "../src/miniapp/auth.ts";
 import { INIT_DATA_HEADER, handleMiniApp, settingGroups } from "../src/miniapp/routes.ts";
 import { usageSeries } from "../src/core/usage.ts";
-import type { CommandActionResponse, DashboardResponse, DomainActionResponse } from "../src/miniapp/types.ts";
+import type { CommandActionResponse, DashboardResponse, DomainActionResponse, ProgressResponse } from "../src/miniapp/types.ts";
 
 const TOKEN = "123456:fake-token-for-miniapp-test";
 const OWNER = 42;
@@ -208,6 +208,16 @@ describe("管理畫面第三版：動作按鈕的路由", () => {
     expect((await post("null")).status).toBe(400);
     expect((await post(JSON.stringify({ action: "status" }))).status).toBe(400);
     expect((await post(JSON.stringify({ action: "retry", pad: "a".repeat(3000) }))).status).toBe(400);
+  });
+
+  it("進度：不是擁有者回 401；擁有者拿到匯出與補讀的進度", async () => {
+    const purl = "https://gleaner.test/app/api/progress";
+    expect((await handleMiniApp(new Request(purl), testEnv(), new URL(purl)))?.status).toBe(401);
+    const headers = { [INIT_DATA_HEADER]: await initData({ ...base(), auth_date: String(nowSeconds()) }) };
+    const res = (await handleMiniApp(new Request(purl, { headers }), testEnv(), new URL(purl)))!;
+    expect(res.status).toBe(200);
+    const body = await res.json() as ProgressResponse;
+    expect(body.ok && "export" in body.progress && "backfill" in body.progress).toBe(true);
   });
 
   it("擁有者按「重試」拿到結果文字", async () => {
