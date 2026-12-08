@@ -3,7 +3,7 @@ import { breakNotice, levelRank, periodId, r2PauseNotice, recoverNotice, usageRo
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
 import type { InboxHost } from "./host.ts";
-import { type CountRow, retryDelay } from "./store.ts";
+import { type CountRow, REPLIES_NEEDING_CHECK_SQL, retryDelay } from "./store.ts";
 import { SERVICE_NAMES, type ServiceName } from "./services.ts";
 
 // 兩次失敗通知至少相隔這麼久，避免一連串失敗變成一連串通知。
@@ -74,7 +74,7 @@ export class Alerts {
     const { host } = this;
     const { store } = host;
     const events = host.sql.exec<CountRow>("SELECT count(*) AS n FROM events WHERE state IN ('review', 'blocked')").one().n;
-    const replies = host.sql.exec<CountRow>("SELECT count(*) AS n FROM replies WHERE state IN ('review', 'blocked')").one().n;
+    const replies = host.sql.exec<CountRow>(REPLIES_NEEDING_CHECK_SQL).one().n;
     const waiting = host.sql.exec("SELECT 1 FROM events WHERE state IN ('pending', 'uncertain') LIMIT 1").toArray().length > 0;
     // Notion 整體的問題：1 = 設定缺漏；401／403／404 = 佇列因 Notion 不能用而暫停。只在有分享在等時才算。
     const notionProblem = !waiting ? 0 : !host.writer.notionReady() ? 1 : store.meta("notion_down");

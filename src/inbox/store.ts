@@ -8,6 +8,10 @@ export const MAX_ATTEMPTS = 12;
 export const MISCONFIGURED_RETRY_SECONDS = 3600;
 // 會併入批次、共用一則回覆的訊息種類。
 export const BATCH_KINDS = "('links', 'no_url', 'media')";
+// 需要人工檢查的 Bot 回覆：被拒絕（blocked），或結果不明（review）而且已經自動補發過。
+// 還沒補發的 review 等整批完成後自動補發（Replies.recoverReplies），先不算、不發警告。
+export const REPLIES_NEEDING_CHECK_SQL =
+  "SELECT count(*) AS n FROM replies WHERE state = 'blocked' OR (state = 'review' AND recovered = 1)";
 
 /** 重試的等待秒數：http.ts 的指數退避，另加 0 到 1 秒的隨機值，避免同時重試。 */
 export const retryDelay = (attempts: number): number => backoff(attempts, { jitter: true });

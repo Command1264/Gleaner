@@ -126,11 +126,18 @@ export class Intake {
     const backfill = host.sql.exec<CountRow>("SELECT count(*) AS n FROM backfill WHERE state = 'blocked'").one().n;
     host.sql.exec(`UPDATE backfill SET state = 'pending', attempts = 0, next_at = 0, reason = 'manual_retry'
       WHERE state = 'blocked'`);
+    // 沒有確認送達（review）或被拒絕（blocked）的 Bot 回覆：另發一則新訊息（拿不到原訊息可以編輯）。
+    // 批次回覆的文字由 refreshReplies 依目前狀態更新。
+    const replies = host.sql.exec<CountRow>("SELECT count(*) AS n FROM replies WHERE state IN ('review', 'blocked')").one().n;
+    host.sql.exec(`UPDATE replies SET state = 'pending', telegram_id = NULL, sent_text = NULL, attempts = 0, next_at = 0,
+      reason = 'manual_retry', recovered = 1 WHERE state IN ('review', 'blocked')`);
     host.store.setMeta("notion_pause", 0);
     host.store.setMeta("notion_down", 0);
     log("INFO", "manual_retry", { count: reset, events: classify + backfill });
+    if (replies) log("INFO", "manual_retry_replies", { count: replies });
     const lines: string[] = [];
     if (reset) lines.push(`已把 ${reset} 個需要人工檢查的網址重新排入佇列；完成後會更新原本的回覆。`);
+    if (replies) lines.push(`已把 ${replies} 則沒有確認送達的 Bot 回覆重新送出。`);
     if (classify) lines.push(`已把 ${classify} 個分類失敗的網址重新排入分類。`);
     if (backfill) lines.push(`已把 ${backfill} 個補讀失敗的頁面重新排入補讀。`);
     return lines.length ? lines.join("\n") : "目前沒有需要人工檢查的網址。";

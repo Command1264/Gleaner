@@ -11,12 +11,14 @@ import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
 import type { InboxHost, VaultStats } from "./host.ts";
 import { UNDO_PREFIX } from "./organize.ts";
-import { type AtRow, BATCH_EVENTS_SQL, BATCH_KINDS, type CountRow, MAX_ATTEMPTS, MISCONFIGURED_RETRY_SECONDS, retryDelay,
-  statusOf } from "./store.ts";
+import { type AtRow, BATCH_EVENTS_SQL, BATCH_KINDS, type CountRow, MAX_ATTEMPTS, MISCONFIGURED_RETRY_SECONDS,
+  REPLIES_NEEDING_CHECK_SQL, retryDelay, statusOf } from "./store.ts";
 import type { NotionHealth } from "./writer.ts";
 import { released } from "../rpc.ts";
 
 export const REPLIES_PER_RUN = 5;
+// 首次發送結果不明（review）之後至少等這麼久才自動補發：Telegram 逾時常連續發生，馬上重送多半也會逾時。
+export const REPLY_RECOVER_SECONDS = 60;
 // 進度回覆（/backfill、/export）最多每 20 秒編輯一次；完成時立刻編輯。Telegram 同一聊天約每秒 1 則。
 export const PROGRESS_EDIT_SECONDS = 20;
 // /export 的進度回覆最多追蹤 30 分鐘，之後留在背景處理（/status 可查）。
@@ -92,9 +94,33 @@ export class Replies {
       events: host.sql.exec<BatchEventRow>(BATCH_EVENTS_SQL, batchId).toArray() });
   }
 
+  /**
+   * 首次發送結果不明（review）的回覆自動補發一次（2026-12-08 使用者同意，架構第 1 節 #6）：Telegram 查不到那則訊息
+   * 有沒有送到，也拿不到 message_id 來編輯，所以另發一則新訊息。批次回覆等整批完成（final）才補發最終結果，
+   * 中間狀態不補；指令的回覆直接補發。補發後 recovered = 1，再結果不明就留給人工檢查（/retry）。
+   */
+  recoverReplies(): void {
+    const { host } = this;
+    const rows = host.sql.exec<{ message_id: string; batch: number }>(`SELECT r.message_id, m.kind IN ${BATCH_KINDS} AS batch
+      FROM replies r JOIN messages m ON m.id = r.message_id
+      WHERE r.state = 'review' AND r.recovered = 0 AND r.telegram_id IS NULL AND r.next_at <= ?`, host.clock()).toArray();
+    for (const row of rows) {
+      let text: string | null = null;
+      if (row.batch) {
+        const reply = this.batchReply(row.message_id);
+        if (!reply.final || reply.text === null) continue;
+        text = reply.text;
+      }
+      host.sql.exec(`UPDATE replies SET state = 'pending', text = coalesce(?, text), sent_text = NULL, attempts = 0, next_at = 0,
+        reason = 'recovered', recovered = 1 WHERE message_id = ? AND state = 'review'`, text, row.message_id);
+      log("INFO", "reply_recovering", { state: row.batch ? "batch" : "command" });
+    }
+  }
+
   /** 依事件狀態更新每一批的回覆文字；已送出的文字改變時，排入編輯同一則訊息。 */
   refreshReplies(): void {
     const { host } = this;
+    this.recoverReplies();
     const rows = host.sql.exec<Pick<ReplyRow, "message_id" | "text" | "sent_text" | "state" | "telegram_id" | "grace_at">>(
       `SELECT r.message_id, r.text, r.sent_text, r.state, r.telegram_id, r.grace_at
       FROM replies r JOIN messages m ON m.id = r.message_id
@@ -232,16 +258,16 @@ export class Replies {
         log("INFO", editing ? "reply_edited" : "reply_sent", { attempt: attempts });
       } catch (error) {
         if (!(error instanceof ApiError)) {
-          // 程式錯誤：回覆不能停在 sending（refreshReplies 與 scheduleNext 都看不到）；首次發送結果不明，轉 review、不補發。
-          host.sql.exec("UPDATE replies SET state = ?, reason = 'internal' WHERE message_id = ?", editing ? "pending" : "review",
-            row.message_id);
+          // 程式錯誤：回覆不能停在 sending（refreshReplies 與 scheduleNext 都看不到）；首次發送結果不明，轉 review（之後由 recoverReplies 補發一次）。
+          host.sql.exec("UPDATE replies SET state = ?, reason = 'internal', next_at = ? WHERE message_id = ?",
+            editing ? "pending" : "review", now + REPLY_RECOVER_SECONDS, row.message_id);
           log("ERROR", "reply_internal_error", { attempt: attempts });
           break;
         }
         const rejected = error.status >= 400 && error.status < 500 && error.status !== 408;
         const permanent = rejected && error.status !== 429;
         const state = !editing && !rejected ? "review" : permanent || attempts >= MAX_ATTEMPTS ? "blocked" : "pending";
-        const nextAt = now + (error.retryAfter ?? retryDelay(attempts));
+        const nextAt = now + (state === "review" ? REPLY_RECOVER_SECONDS : error.retryAfter ?? retryDelay(attempts));
         const reason = state === "review" ? "send_outcome_unknown" : error.code;
         host.sql.exec("UPDATE replies SET state = ?, next_at = ?, reason = ? WHERE message_id = ?",
           state, nextAt, reason, row.message_id);
@@ -337,7 +363,7 @@ export class Replies {
     const events: Record<string, number> = {};
     for (const row of host.sql.exec<{ state: string; n: number }>("SELECT state, count(*) AS n FROM events GROUP BY state")
       .toArray()) events[row.state] = row.n;
-    const replies = host.sql.exec<CountRow>("SELECT count(*) AS n FROM replies WHERE state IN ('review', 'blocked')").one().n;
+    const replies = host.sql.exec<CountRow>(REPLIES_NEEDING_CHECK_SQL).one().n;
     const now = host.clock();
     const last = host.store.meta("last_written_at");
     const oldest = host.sql.exec<{ at: string | null }>(`SELECT min(m.received_at) AS at FROM events e
@@ -592,6 +618,11 @@ export class Replies {
       "SELECT min(grace_at) AS at FROM replies WHERE state = 'pending' AND text = '' AND telegram_id IS NULL").one().at;
     if (grace !== null) candidates.push(grace);
     if (this.progressPending() && !host.governor.paused("core")) candidates.push(now + PROGRESS_EDIT_SECONDS);
+    // 等著自動補發的 review 回覆：等待時間到了要醒來看整批完成了沒。過了時間還沒完成的不排（否則 alarm 空轉），
+    // 由事件寫完時的 alarm 接手（recoverReplies 在 refreshReplies 裡）。
+    const recover = host.sql.exec<AtRow>(`SELECT min(next_at) AS at FROM replies
+      WHERE state = 'review' AND recovered = 0 AND telegram_id IS NULL AND next_at > ?`, now).one().at;
+    if (recover !== null) candidates.push(recover);
     return candidates;
   }
 }
