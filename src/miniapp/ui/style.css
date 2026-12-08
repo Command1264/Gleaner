@@ -89,6 +89,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 .action-message { min-height: 1.5em; margin: 0 0 6px; font-size: 13px; color: var(--muted); }
 .command-message { margin: 8px 0 0; white-space: pre-line; color: var(--text); }
 .command-message:empty { display: none; }
+.link { margin-top: 6px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; }
+.progress-box { margin: 0 0 8px; padding: 8px 10px; border-left: 3px solid var(--accent); border-radius: 6px; background: var(--bg); }
+.progress-text { margin: 0; white-space: pre-line; font-variant-numeric: tabular-nums; }
+.progress-box .note { margin: 4px 0 0; }
 .audit { border-top: 1px solid var(--track); padding: 6px 0; }
 .audit:first-of-type { border-top: 0; }
 .audit summary { cursor: pointer; }
