@@ -43,6 +43,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # 管理畫面（#52）的前端產物提交進 repo：檢查它和 src/miniapp/ui 一致。
+      - run: npm run build:miniapp -- --check
       - run: npm run test:tools
       - run: npm test
       - name: 部署腳本 dry run（假設定與假憑證）

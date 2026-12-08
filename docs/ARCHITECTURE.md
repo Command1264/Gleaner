@@ -890,6 +890,26 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     剛建立、還沒算向量的卡片從 `organized` 表補上。2026-12-04 起取代全部卡片清單的快照（#26）。
   - InboxDO schema v12：`sources` 加整理狀態（意義同分類狀態；既有來源是 NULL，舊頁不自動整理），`organized` 表記每次整理（復原用）。
 
+### 管理畫面（Telegram Mini App，#52，2026-12-08 第一版範圍經使用者決定）
+
+第一版只能看、不能改：狀態（同 `/status`）、用量與費用圖表（同 `/usage` 的數字）、目前設定、網域黑白名單與 `/audit` 稽核紀錄。
+可修改的設定留到之後的版本，到時再釐清哪些設定不用重新部署就能生效。
+
+- 路由（`src/miniapp/routes.ts`）：`GET /app` 是畫面本身，不含任何資料，誰都能打開；`/app/app.js`、`/app/app.css` 是前端；
+  `GET /app/api/dashboard` 回資料，標頭 `X-Telegram-Init-Data` 帶 `Telegram.WebApp.initData`。回應一律 `no-store`。
+- 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
+  在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
+  官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
+- 資料（`src/inbox/dashboard.ts`，InboxDO `dashboard()`）：狀態與用量沿用 `/status`、`/usage` 的計算（`Replies.statusFor`、
+  `usageInput`），畫面和指令看到的數字一樣；每次打開會檢查一次 Notion（同 `/status`）。用量圖表是最近 30 天與 12 個月
+  （`usageSeries`，算法同 `/usage history`）。設定由 Worker 從環境變數整理（`settingGroups`），只放開關、數字與「有沒有設定」，
+  不放金鑰、token 或資料庫 ID 的值。
+- 前端（`src/miniapp/ui`）：Preact（2026-12-08 使用者同意新增前端依賴），顏色跟著 Telegram 主題。`npm run build:miniapp`
+  用 esbuild 打包成 `src/miniapp/bundle.generated.ts` 並提交：Worker 直接 import，部署與部署按鈕都不需要另外的建置步驟；
+  CI 檢查產物和原始碼一致（`npm run build:miniapp -- --check`）。
+- 入口：擁有者在 @BotFather 把 Bot 的選單按鈕設成 `https://<Worker 網址>/app`（安裝文件第 9 步）。Worker 不呼叫
+  `setChatMenuButton`，不動正式 Bot 的設定。
+
 ## 5. 決定紀錄與待確認事項
 
 2026-11-24 使用者的決定：
