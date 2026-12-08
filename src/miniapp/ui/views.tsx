@@ -6,6 +6,11 @@ export type Dashboard = DashboardData & { settings: SettingGroup[] };
 
 const number = (n: number): string => n.toLocaleString("zh-TW", { maximumFractionDigits: n < 10 ? 2 : 0 });
 const usd = (n: number): string => `US$${n.toFixed(2)}`;
+/** 縱軸上限取 1、2、5 × 10 的次方中不小於 n 的最小值，格線數字才整齊。 */
+const niceCeil = (n: number): number => {
+  const unit = 10 ** Math.floor(Math.log10(n));
+  return ([1, 2, 5, 10].find((m) => m * unit >= n) ?? 10) * unit;
+};
 
 export function StatusView({ data }: { data: Dashboard | null }) {
   // 第一段只有「Gleaner 狀態」標題，畫面已經有分頁名稱，不重複。只有一行的段落（例如用量摘要）整行當標題。
@@ -31,7 +36,7 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   const days = usage?.days ?? [];
   const months = usage?.months ?? [];
   const spend = (p: { claudeUsd: Record<string, number> }) => Object.values(p.claudeUsd).reduce((a, b) => a + b, 0);
-  const monthMax = Math.max(1, ...months.map(spend));
+  const monthMax = niceCeil(Math.max(1, ...months.map(spend)));
   return (
     <>
       <Card title="Claude 本月花費">
@@ -64,13 +69,15 @@ export function UsageView({ data }: { data: Dashboard | null }) {
       </Card>
       <Card title="最近 30 天（占每日額度最高的一項）">
         <BarChart ariaLabel="最近 30 天每天占每日額度最高的百分比" max={100} limit={80} labelEvery={7}
+          ticks={[0, 50, 100].map((v) => ({ value: v, label: `${v}%` }))}
           bars={days.map((p) => ({ label: p.period.slice(5).replace("-", "/"), value: p.top?.pct ?? 0,
-            title: `${p.period}：${p.top ? `${p.top.label} ${p.top.pct}%` : "沒有紀錄"}` }))} />
+            tipTitle: p.period, tipValue: p.top ? `${p.top.label} ${p.top.pct}%` : "沒有紀錄" }))} />
       </Card>
       <Card title="最近 12 個月的 Claude 花費">
         <BarChart ariaLabel="最近 12 個月每月的 Claude 花費" max={monthMax} labelEvery={3}
+          ticks={[0, monthMax / 2, monthMax].map((v) => ({ value: v, label: `$${number(v)}` }))}
           bars={months.map((p) => ({ label: p.period.slice(2).replace("-", "/"), value: spend(p),
-            title: `${p.period}：${usd(spend(p))}` }))} />
+            tipTitle: p.period, tipValue: usd(spend(p)) }))} />
       </Card>
     </>
   );
@@ -98,6 +105,7 @@ export function ListsView({ data }: { data: Dashboard | null }) {
   return (
     <>
       <Card title="讀不到的網站">
+        <p class="note top-note">分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」。30 天後自動再試。</p>
         {blocked.length ? (
           <ul class="lines">
             {blocked.map((d) => <li key={d.host}><b>{d.host}</b> <span class="muted">
@@ -106,6 +114,7 @@ export function ListsView({ data }: { data: Dashboard | null }) {
         ) : <p class="muted">{data ? "沒有" : "--"}</p>}
       </Card>
       <Card title="白名單">
+        <p class="note top-note">有專門讀法的平台：被拒絕幾次都不會列入讀不到的網站。</p>
         <p class="chips">{allowed.length ? allowed.map((h) => <span class="chip" key={h}>{h}</span>) : <span class="muted">--</span>}</p>
       </Card>
       <Card title="稽核紀錄">

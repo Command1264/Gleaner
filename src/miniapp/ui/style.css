@@ -38,6 +38,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .card { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .note { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+.top-note { margin: -4px 0 8px; }
 .lines { margin: 0; padding-left: 1.1em; }
 .lines li { margin: 2px 0; }
 .meter { margin: 8px 0; }
@@ -47,19 +48,21 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .level-ok { background: var(--accent); }
 .level-warn { background: var(--warn); }
 .level-break { background: var(--break); }
-.chart-wrap { position: relative; padding-top: 30px; }
+.chart-wrap { position: relative; }
 .chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
 .chart-hit { fill: transparent; cursor: pointer; }
-.chart-bar.active { opacity: 0.7; }
-.chart-tip { position: absolute; top: 0; transform: translateX(-50%); max-width: 100%; padding: 3px 8px; border-radius: 6px;
-  background: var(--text); color: var(--bg); font-size: 12px; line-height: 1.6; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis; pointer-events: none; }
-.chart-tip.align-start, .chart-tip.align-end { transform: none; }
+.chart-band { fill: var(--track); }
 .chart-bar { fill: var(--accent); }
 .chart-bar.over { fill: var(--warn); }
 .chart-axis { stroke: var(--track); stroke-width: 1; }
+.chart-grid { stroke: var(--track); stroke-width: 0.5; }
 .chart-limit { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 3; }
-.chart-label { fill: var(--muted); font-size: 10px; }
+.chart-label { fill: var(--muted); font-size: 9px; }
+.chart-tip { position: absolute; margin: 0 6px; padding: 6px 10px; border-radius: 8px; pointer-events: none; white-space: nowrap;
+  background: var(--bg); color: var(--text); border: 1px solid var(--track); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
+.chart-tip.left { transform: translateX(calc(-100% - 12px)); }
+.chart-tip-title { color: var(--muted); font-size: 12px; }
+.chart-tip-value { font-weight: 600; font-size: 14px; }
 .kv { margin: 0; }
 .kv-row { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--track); }
 .kv-row:last-child { border-bottom: 0; }
