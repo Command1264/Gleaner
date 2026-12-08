@@ -62,7 +62,8 @@ export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLab
   const right = active !== null && x(active) + step / 2 > gutter + plot / 2;
   const tipStyle = shown && active !== null ? {
     left: `${((right ? x(active) : x(active) + step) / width) * 100}%`,
-    top: `${(Math.min(y(shown.value), top + span - 34) / height) * 100}%`,
+    // 卡片頂端對齊長條頂端，但底緣不低於 0% 的水平線（減掉 --tip-gap），不遮住橫軸日期（使用者 2026-12-08）。
+    top: `min(${(y(shown.value) / height) * 100}%, calc(${((top + span) / height) * 100}% - var(--tip-height) - var(--tip-gap)))`,
   } : {};
   return (
     <div class="chart-wrap">
