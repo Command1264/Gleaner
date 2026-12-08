@@ -47,7 +47,14 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .level-ok { background: var(--accent); }
 .level-warn { background: var(--warn); }
 .level-break { background: var(--break); }
-.chart { width: 100%; height: auto; display: block; }
+.chart-wrap { position: relative; padding-top: 30px; }
+.chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
+.chart-hit { fill: transparent; cursor: pointer; }
+.chart-bar.active { opacity: 0.7; }
+.chart-tip { position: absolute; top: 0; transform: translateX(-50%); max-width: 100%; padding: 3px 8px; border-radius: 6px;
+  background: var(--text); color: var(--bg); font-size: 12px; line-height: 1.6; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; pointer-events: none; }
+.chart-tip.align-start, .chart-tip.align-end { transform: none; }
 .chart-bar { fill: var(--accent); }
 .chart-bar.over { fill: var(--warn); }
 .chart-axis { stroke: var(--track); stroke-width: 1; }
