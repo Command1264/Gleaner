@@ -39,7 +39,22 @@ export interface DashboardData {
   };
   domains: DashboardDomains;
   audits: DashboardAuditRun[];
+  /** 進行中的匯出與補讀（第四版）：畫面打開時就在跑的也會顯示並自動更新。 */
+  progress: DashboardProgress;
 }
+
+/** 一項進度：text 是進度文字（可能多行），final 是已經結束、不用再更新。 */
+export interface ProgressItem { text: string; final: boolean }
+/**
+ * 管理畫面的進度（GET /app/api/progress 與 dashboard 共用）。export：從管理畫面按「匯出」後 30 分鐘內的匯出進度；
+ * backfill：正在進行的補讀（不論從哪裡開始），結束後為 null（結果看「自動分類」的補讀那幾行）。
+ */
+export interface DashboardProgress { export: ProgressItem | null; backfill: ProgressItem | null }
+
+/** GET /app/api/progress 的回應。 */
+export type ProgressResponse =
+  | { ok: true; progress: DashboardProgress }
+  | { ok: false; error: "unauthorized" | "expired" | "unavailable" | string };
 
 /** 管理畫面的網域名單（GET dashboard 與 POST domains 共用）。 */
 export interface DashboardDomains { blocked: Array<{ host: string; status: number | null; since: string }>; allowed: string[] }
@@ -66,8 +81,11 @@ export type DomainActionResponse =
 export const COMMAND_ACTIONS = ["retry", "export", "export-delete", "backfill"] as const;
 export type CommandAction = typeof COMMAND_ACTIONS[number];
 
-/** 動作的結果。message：給使用者看的文字（可能多行）；confirm：要使用者確認的問題，確認後改用 export-delete 再送一次。 */
-export interface CommandActionResult { message: string; confirm: string | null }
+/**
+ * 動作的結果。message：給使用者看的文字（可能多行）；confirm：要使用者確認的問題，確認後改用 export-delete 再送一次；
+ * progress：開始了匯出或補讀時，進度顯示在「狀態」分頁的哪一張卡片（畫面引導過去並自動更新）。
+ */
+export interface CommandActionResult { message: string; confirm: string | null; progress: keyof DashboardProgress | null }
 
 /** POST /app/api/commands 的回應。 */
 export type CommandActionResponse =

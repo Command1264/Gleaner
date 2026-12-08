@@ -587,8 +587,13 @@ export class Replies {
 
   /** /export 的進度；VaultDO 讀不到時回 null（這次不更新）。 */
   async exportReplyText(now: number): Promise<{ text: string; final: boolean } | null> {
+    const { store } = this.host;
+    return this.exportProgressFor(store.meta("export_started_at"), store.metaText("export_extra"), now);
+  }
+
+  /** 從 started（秒）開始的這次匯出的進度文字；/export 的回覆與管理畫面（#52）共用。VaultDO 讀不到時回 null。 */
+  async exportProgressFor(started: number, extra: string, now: number): Promise<{ text: string; final: boolean } | null> {
     const { host } = this;
-    const started = host.store.meta("export_started_at");
     const timedOut = now - started >= EXPORT_PROGRESS_SECONDS;
     const p = await host.vault?.exportProgress(started).then(released, (error: unknown) => {
       log("WARN", "vault_progress_failed", { status: statusOf(error) });
@@ -598,8 +603,7 @@ export class Replies {
     if (!p) return timedOut ? { text: "讀不到匯出進度，匯出會在背景繼續；可以傳 /status 查看。", final: true } : null;
     const finished = p.scanned && !p.pendingCards && !p.pendingImages;
     const last = p.lastExport ? { ...p.lastExport, at: formatLocal(p.lastExport.at, host.timeZone).slice(5).replace("-", "/") } : null;
-    const text = exportProgressText({ ...p, lastExport: last, timedOut: timedOut && !finished,
-      extra: host.store.metaText("export_extra") });
+    const text = exportProgressText({ ...p, lastExport: last, timedOut: timedOut && !finished, extra });
     return { text, final: finished || Boolean(p.paused) || Boolean(p.stalled) || timedOut || !p.ready };
   }
 
