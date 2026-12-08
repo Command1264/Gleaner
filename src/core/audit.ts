@@ -141,12 +141,12 @@ export function auditNextLines(remaining: number): string[] {
     : [];
 }
 
-/** 一筆修改的說明（只列有變的部分）。 */
-function changeLines(c: AuditChange): string[] {
+/** 一筆修改的說明（只列有變的部分）。reason：要不要附理由。 */
+function changeLines(c: AuditChange, reason = true): string[] {
   const lines: string[] = [];
   if (!sameTags(c.from.tags, c.to.tags)) lines.push(`   標籤：${c.from.tags.join("、") || "（沒有）"} → ${c.to.tags.join("、")}`);
   if (c.from.category !== c.to.category) lines.push(`   分類：${c.from.category} → ${c.to.category}`);
-  if (c.reason) lines.push(`   理由：${c.reason}`);
+  if (reason && c.reason) lines.push(`   理由：${c.reason}`);
   return lines;
 }
 
@@ -202,6 +202,45 @@ export function auditApplyText(results: readonly ApplyResult[], remaining = 0): 
   const failed = of("failed");
   if (failed.length) lines.push("", "失敗（Notion 寫入或讀回不符，請稍後再傳 /audit）：", ...failed.map((r) => `${r.n}. ${r.title}`));
   lines.push(...auditNextLines(remaining));
+  return lines.join("\n");
+}
+
+// ── 自動稽核（ADR 0007 補充，2026-12-09 使用者同意） ─────────────────────────
+
+/** 自動稽核的通知最多列幾張（Telegram 一則訊息最多 4096 字）。 */
+export const AUTO_AUDIT_LIST = 20;
+/** 自動稽核通知裡的復原說明（有這句才附「全部復原」按鈕）。 */
+export const AUTO_AUDIT_UNDO_HINT = "按下面的「全部復原」";
+
+/**
+ * 自動稽核跑完、有卡片被改時的靜音通知：列出改了什麼（最多 AUTO_AUDIT_LIST 張）。
+ * stopped：中途停下的原因（例如預算用完），剩下的卡片下次自動稽核再檢查。
+ */
+export function autoAuditNoticeText(changes: readonly AuditChange[], stopped: string | null): string {
+  return [...noticeLines(changes, stopped), "", `不同意就${AUTO_AUDIT_UNDO_HINT}：全部改回原本的標籤與分類；之後又改過的卡片不會動。`]
+    .join("\n");
+}
+
+function noticeLines(changes: readonly AuditChange[], stopped: string | null): string[] {
+  const shown = changes.slice(0, AUTO_AUDIT_LIST);
+  return [
+    `自動稽核：已更新 ${changes.length} 張卡片的標籤或分類（Notion 讀回確認）。Obsidian 最多 15 分鐘內會更新。`,
+    ...(stopped ? [`${stopped}，剩下的卡片下次自動稽核再檢查。`] : []),
+    "",
+    ...shown.flatMap((c, i) => [`${i + 1}. ${c.title}`, ...changeLines(c, false)]),
+    ...(changes.length > shown.length ? [`…還有 ${changes.length - shown.length} 張沒有列出。`] : []),
+  ];
+}
+
+/** 「全部復原」每張卡片的結果：reverted 已改回並讀回確認；changed 之後又改過（沒動）；failed 寫入或讀回失敗。 */
+export type UndoResult = "reverted" | "changed" | "failed";
+
+/** 「全部復原」做完後的通知：原本的變更清單加上復原結果。失敗的可以再按一次（按鈕留著）。 */
+export function autoAuditUndoneText(changes: readonly AuditChange[], stopped: string | null, results: readonly UndoResult[]): string {
+  const count = (kind: UndoResult) => results.filter((r) => r === kind).length;
+  const lines = [...noticeLines(changes, stopped), "", `已復原 ${count("reverted")} 張卡片（Notion 讀回確認）。`];
+  if (count("changed")) lines.push(`略過 ${count("changed")} 張：自動稽核之後又改過，沒有覆蓋。`);
+  if (count("failed")) lines.push(`失敗 ${count("failed")} 張（Notion 寫入或讀回不符）：${AUTO_AUDIT_UNDO_HINT}再試一次。`);
   return lines.join("\n");
 }
 

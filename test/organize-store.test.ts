@@ -2,7 +2,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { autoOrganizeEnabled } from "../src/config.ts";
+import { autoAuditDays, autoOrganizeEnabled } from "../src/config.ts";
 
 describe("InboxDO 整理狀態", () => {
   it("sources 多了整理狀態欄位（既有來源是 NULL：不自動整理舊頁）；organized 表可以寫入", async () => {
@@ -26,6 +26,18 @@ describe("GLEANER_AUTO_ORGANIZE", () => {
     expect(autoOrganizeEnabled({ GLEANER_AUTO_ORGANIZE: "1" })).toBe(true);
     for (const value of ["0", "", "true", undefined]) expect(autoOrganizeEnabled({ GLEANER_AUTO_ORGANIZE: value })).toBe(false);
     expect(autoOrganizeEnabled(null)).toBe(false);
+  });
+});
+
+describe("GLEANER_AUTO_AUDIT（ADR 0007 補充）", () => {
+  it("預設關閉；開啟時預設每 7 天，間隔最短 1 天、最長 90 天", () => {
+    for (const value of ["0", "", "true", undefined]) expect(autoAuditDays({ GLEANER_AUTO_AUDIT: value })).toBeNull();
+    expect(autoAuditDays(null)).toBeNull();
+    expect(autoAuditDays({ GLEANER_AUTO_AUDIT: "1" })).toBe(7);
+    expect(autoAuditDays({ GLEANER_AUTO_AUDIT: "1", GLEANER_AUTO_AUDIT_DAYS: "1" })).toBe(1);
+    expect(autoAuditDays({ GLEANER_AUTO_AUDIT: "1", GLEANER_AUTO_AUDIT_DAYS: "0" })).toBe(1);
+    expect(autoAuditDays({ GLEANER_AUTO_AUDIT: "1", GLEANER_AUTO_AUDIT_DAYS: "365" })).toBe(90);
+    expect(autoAuditDays({ GLEANER_AUTO_AUDIT: "1", GLEANER_AUTO_AUDIT_DAYS: "abc" })).toBe(7);
   });
 });
 

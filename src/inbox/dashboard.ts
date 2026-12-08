@@ -16,7 +16,7 @@ export const DASHBOARD_AUDIT_RUNS = 5;
 /** 用量圖表的天數。 */
 export const DASHBOARD_DAYS = 30;
 
-type RunRow = { id: number; cards: number; judged: number; total: number; at: number };
+type RunRow = { id: number; cards: number; judged: number; total: number; at: number; auto: number; undo: string | null };
 type BatchRow = { id: number; state: string; changes: string | null; results: string };
 
 const parse = <T>(text: string | null, fallback: T): T => {
@@ -69,13 +69,14 @@ export function dashboardDomains(host: InboxHost): DashboardDomains {
 
 /** 最近幾次的稽核紀錄，每次分成批次（同 /audit 的每則訊息），標出每批還能不能套用。 */
 export function auditRuns(host: InboxHost): DashboardAuditRun[] {
-  const runs = host.sql.exec<RunRow>(`SELECT id, cards, judged, total, at FROM audit_runs ORDER BY id DESC LIMIT ?`,
+  const runs = host.sql.exec<RunRow>(`SELECT id, cards, judged, total, at, auto, undo FROM audit_runs ORDER BY id DESC LIMIT ?`,
     DASHBOARD_AUDIT_RUNS).toArray();
   return runs.map((run) => {
     const batches: DashboardAuditBatch[] = [];
-    for (const b of host.sql.exec<BatchRow>(`SELECT id, state, changes, results FROM audit_batches WHERE run = ? AND message_id IS NOT NULL
-      ORDER BY seq`,
-      run.id).toArray()) {
+    // 自動稽核的批次沒有訊息，判斷過的都列出（還在等判斷的沒有建議可列）。
+    for (const b of host.sql.exec<BatchRow>(`SELECT id, state, changes, results FROM audit_batches WHERE run = ?
+      AND (message_id IS NOT NULL OR ?) ORDER BY seq`,
+      run.id, run.auto ? 1 : 0).toArray()) {
       const results = new Map(parse<ApplyResult[]>(b.results, []).map((r) => [r.n, r.result]));
       const items: DashboardAuditItem[] = parse<AuditChange[]>(b.changes, []).map((c, i) => {
         const done = results.get(i + 1);
@@ -86,6 +87,7 @@ export function auditRuns(host: InboxHost): DashboardAuditRun[] {
       const state = host.audit.appState(b.id);
       if (items.length || state.canNext || state.note) batches.push({ id: b.id, ...state, items });
     }
-    return { at: localMinute(run.at, host.timeZone), cards: run.cards, judged: run.judged, total: run.total, batches };
+    return { at: localMinute(run.at, host.timeZone), cards: run.cards, judged: run.judged, total: run.total, auto: run.auto === 1,
+      undone: run.undo === "done", batches };
   });
 }

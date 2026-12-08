@@ -96,6 +96,20 @@ test("第一次安裝：問完寫入憑證檔與設定檔，驗證過的值才�
   assert.ok(screen.includes("@GleanerBot"));
 });
 
+test("自動稽核（ADR 0007 補充）：開了 Obsidian 同步才問，開啟後問間隔，Anthropic key 變成必填", async () => {
+  const t = setup({
+    // 語言、使用者 ID、自動分類、自動整理、Obsidian、自動稽核、間隔、收件匣、卡片資料庫、vault 資料夾、bucket、換月日、預算、時區、同時處理數、不部署
+    answers: ["2", "987654321", "y", "n", "y", "y", "0", "1", INBOX, CARDS, "", "", "20", "50", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  const config = configOf(t);
+  assert.equal(config.autoAudit, true);
+  assert.equal(config.autoAuditDays, 1);
+  assert.ok(t.asked.some((q) => q.includes("自動稽核")));
+  assert.ok(t.asked.some((q) => q.includes("開了自動整理或自動稽核，所以必填")));
+});
+
 test("重跑：直接按 Enter 保留原本的值（憑證不重問內容，只說已設定）；不部署時列出之後的指令", async () => {
   const env = TEMPLATE.replace("TELEGRAM_BOT_TOKEN=", `TELEGRAM_BOT_TOKEN=${TOKEN}`)
     .replace("TELEGRAM_ALLOWED_USER_ID=", "TELEGRAM_ALLOWED_USER_ID=42")

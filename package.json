@@ -51,6 +51,12 @@
       "GLEANER_AUTO_ORGANIZE": {
         "description": "`1` 開啟自動整理：Worker 用 Claude 把分類好的頁面寫成卡片資料庫裡的卡片（要 Anthropic API key、自動分類與卡片資料庫，會花 API 費用）。保持 `0`。／`1` turns on automatic organizing: the Worker writes classified pages into a cards database with Claude (needs an Anthropic API key, classification and a cards database; costs API credit). Keep `0`."
       },
+      "GLEANER_AUTO_AUDIT": {
+        "description": "`1` 開啟自動稽核：定期檢查卡片的標籤與分類，直接套用 Claude 的建議，有改卡片時靜音通知並附「全部復原」（要 Anthropic API key 與 Obsidian 同步，會花 API 費用）。保持 `0`。／`1` turns on automatic audits: the Worker regularly checks card tags and categories, applies Claude's suggestions, and sends a silent notice with an \"undo all\" button when cards change (needs an Anthropic API key and Obsidian sync; costs API credit). Keep `0`."
+      },
+      "GLEANER_AUTO_AUDIT_DAYS": {
+        "description": "自動稽核每幾天一次（1–90，最短每天一次）。保持預設。／Days between automatic audits (1–90; at most once a day). Keep the default."
+      },
       "GLEANER_CLASSIFY_MODELS": {
         "description": "分類模型，依序嘗試，逗號分隔的 `供應者:模型`；前一個失敗就用下一個。沒有 Anthropic key 時只用免費的 Workers AI。保持預設。／Classification models in the order they are tried, comma-separated `provider:model`. Without an Anthropic key only the free Workers AI model is used. Keep the default."
       },

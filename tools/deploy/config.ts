@@ -8,6 +8,14 @@ export type DeployConfig = {
   classify: boolean;
   /** 自動整理成卡片（要 classify 與 cardsDataSource，花 Claude API 額度）。 */
   autoOrganize: boolean;
+  /**
+   * 自動稽核（ADR 0007 補充，2026-12-09）：每隔 autoAuditDays 天檢查所有卡片的標籤與分類、直接套用 Claude 的建議，
+   * 有改卡片時發靜音通知附「全部復原」。要 obsidianSync（卡片向量在匯出時計算），花 Claude API 額度。
+   * 之後要改成在管理畫面設定、不用重新部署（Telegram 管理畫面之後的版本，#52）。
+   */
+  autoAudit: boolean;
+  /** 自動稽核每幾天一次（1～90，預設 7，最短每天一次）。 */
+  autoAuditDays: number;
   /** Notion 卡片資料庫的 data source ID（自動整理與 Obsidian 同步用）。 */
   cardsDataSource: string;
   /** Obsidian 同步：卡片加密匯出到 Cloudflare R2。關閉時不需要建立 R2。 */
@@ -33,7 +41,7 @@ export type DeployConfig = {
 };
 
 const DEFAULTS: DeployConfig = {
-  notionDataSource: "", classify: false, autoOrganize: false, cardsDataSource: "", obsidianSync: false, vaultBase: "",
+  notionDataSource: "", classify: false, autoOrganize: false, autoAudit: false, autoAuditDays: 7, cardsDataSource: "", obsidianSync: false, vaultBase: "",
   r2Bucket: "gleaner-vault", budgetResetDay: 1, monthlyBudgetUsd: 100, timezone: "Asia/Taipei", lanes: 3, updateCheck: true,
   workerUrl: "", secretsFile: "",
 };
@@ -107,6 +115,10 @@ export function resolveConfig(file: unknown, overrides: Record<string, string>):
       fail("vaultBase 只能用英數、底線與連字號，例如 Gleaner。");
     }
   }
+  if (c.autoAudit && !c.obsidianSync) fail("autoAudit 要同時開啟 obsidianSync（卡片向量在匯出時計算）。");
+  if (!Number.isInteger(c.autoAuditDays) || c.autoAuditDays < 1 || c.autoAuditDays > 90) {
+    fail("autoAuditDays 要是 1～90 的整數（天）；最短每天一次。");
+  }
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u.test(c.r2Bucket)) fail("r2Bucket 只能用小寫英數與連字號，3～63 個字元。");
   if (!Number.isInteger(c.lanes) || c.lanes < 0 || c.lanes > 3) fail("lanes 要是 0～3 的整數。");
   if (!Number.isInteger(c.budgetResetDay) || c.budgetResetDay < 1 || c.budgetResetDay > 28) fail("budgetResetDay 要是 1～28 的整數。");
@@ -146,6 +158,8 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   const vars = { ...(wrangler.vars as Record<string, string> | undefined) };
   vars.GLEANER_CLASSIFY = config.classify ? "1" : "0";
   vars.GLEANER_AUTO_ORGANIZE = config.autoOrganize ? "1" : "0";
+  vars.GLEANER_AUTO_AUDIT = config.autoAudit ? "1" : "0";
+  vars.GLEANER_AUTO_AUDIT_DAYS = String(config.autoAuditDays);
   vars.GLEANER_LANES = String(config.lanes);
   vars.GLEANER_BUDGET_RESET_DAY = String(config.budgetResetDay);
   vars.GLEANER_MONTHLY_BUDGET_USD = String(config.monthlyBudgetUsd);
@@ -174,6 +188,7 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
     `Notion 寫入目標：${config.notionDataSource}`,
     `自動分類：${config.classify ? "開啟" : "關閉"}`,
     `自動整理：${config.autoOrganize ? `開啟（Claude 寫卡片，花 API 額度）→ 卡片資料庫 ${config.cardsDataSource}` : "關閉"}`,
+    `自動稽核：${config.autoAudit ? `開啟（每 ${config.autoAuditDays} 天，直接套用 Claude 的建議，花 API 額度）` : "關閉"}`,
     `同時處理：${config.lanes} 則${config.lanes === 0 ? "（關閉通道，一則一則做）" : ""}`,
     `Claude 預算：每月 US$${config.monthlyBudgetUsd}，每月 ${config.budgetResetDay} 日（UTC 00:00）換月`,
     `時區：${config.timezone}`,

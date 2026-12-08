@@ -32,6 +32,10 @@ export interface DashboardAuditRun {
   cards: number;
   judged: number;
   total: number;
+  /** 自動稽核（ADR 0007 補充）：不發聊天訊息、判斷好直接套用，這裡只看結果。 */
+  auto: boolean;
+  /** 自動稽核按過「全部復原」並做完。 */
+  undone: boolean;
   batches: DashboardAuditBatch[];
 }
 

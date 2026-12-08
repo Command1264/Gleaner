@@ -206,6 +206,14 @@ export const MIGRATIONS: readonly string[] = [
   // v18（2026-12-08 使用者回報）：首次發送結果不明（review）的回覆，整批完成後自動另發一則最終結果，只補發一次；
   // recovered = 1 表示已經補發過（或 /retry 重送過），再不明就留給人工檢查。
   "ALTER TABLE replies ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0;",
+  // v19（ADR 0007 補充，2026-12-09 使用者同意）：自動稽核。auto = 1 的稽核不發聊天訊息，判斷好直接套用；
+  // 跑完時 notice 記通知的狀態（pending、sending、sent、failed；沒有改任何卡片是 none），notice_id 是通知的訊息；
+  // 按「全部復原」後 undo 是 pending，做完是 done（有失敗時回到 NULL，可以再按一次），undo_results 是每張的結果。
+  `ALTER TABLE audit_runs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE audit_runs ADD COLUMN notice TEXT;
+   ALTER TABLE audit_runs ADD COLUMN notice_id INTEGER;
+   ALTER TABLE audit_runs ADD COLUMN undo TEXT;
+   ALTER TABLE audit_runs ADD COLUMN undo_results TEXT NOT NULL DEFAULT '[]';`,
 ];
 
 /**

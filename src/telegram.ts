@@ -136,11 +136,15 @@ export class Telegram {
     return checked(result, chat);
   }
 
-  /** 失敗通知：不接在任何訊息下的新訊息，只發給擁有者。silent 時靜音送出（部署通知，#124）。回傳 message_id。 */
-  async notify(chat: number, text: string, { silent = false }: { silent?: boolean } = {}): Promise<number> {
+  /**
+   * 通知：不接在任何訊息下的新訊息，只發給擁有者。silent 時靜音送出（部署通知，#124）；buttons 是訊息下方的按鈕
+   * （自動稽核的「全部復原」）。回傳 message_id。
+   */
+  async notify(chat: number, text: string, { silent = false, buttons = [] }: { silent?: boolean; buttons?: ReplyButton[] } = {}):
+    Promise<number> {
     if (!positive(chat)) throw new ApiError("invalid_reply_target", 400);
     const result = await this.call("sendMessage", { chat_id: chat, text, link_preview_options: { is_disabled: true },
-      ...(silent ? { disable_notification: true } : {}) });
+      ...(silent ? { disable_notification: true } : {}), ...(buttons.length ? markup(buttons) : {}) });
     return checked(result, chat);
   }
 

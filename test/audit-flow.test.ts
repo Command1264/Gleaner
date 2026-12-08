@@ -44,7 +44,12 @@ class FakeTelegram {
     this.log.push({ kind: "edit", id: messageId, text });
     return messageId;
   }
-  async notify() { return 800; }
+  /** 不接在訊息下的通知（自動稽核的靜音通知）。 */
+  notifies: Array<{ text: string; silent?: boolean; buttons?: Buttons }> = [];
+  async notify(_chat: number, text: string, options: { silent?: boolean; buttons?: Buttons } = {}) {
+    this.notifies.push({ text, ...options });
+    return 800;
+  }
   answers: string[] = [];
   async answer(_id: string, text: string) { this.answers.push(text); }
 }
@@ -739,5 +744,144 @@ describe("管理畫面：稽核的背景進度", () => {
     await t.drain();
     expect(during).toContain("正在檢查標籤與分類");
     expect(await runInDurableObject(t.stub, (inbox) => inbox.audit.progressText())).toBeNull();
+  });
+});
+
+describe("自動稽核（ADR 0007 補充）", () => {
+  const DAY = 86_400;
+  const ORIGINAL: Labels = { category: "生活與其他", tags: ["娛樂"] };
+  /** 開啟自動稽核（每 days 天）並排一次 alarm。 */
+  async function enable(t: Awaited<ReturnType<typeof setup>>, days = 7) {
+    await runInDurableObject(t.stub, async (inbox) => {
+      Object.assign(inbox, { autoAudit: days });
+      await inbox.schedule.scheduleAt(t.clock.now);
+    });
+  }
+
+  it("預設關閉：不會自己開始稽核", async () => {
+    const t = await setup();
+    await runInDurableObject(t.stub, (inbox) => inbox.schedule.scheduleAt(t.clock.now));
+    await t.drain();
+    expect(t.auditor.calls).toBe(0);
+    expect(t.vault.jobs).toBe(0);
+    expect(t.telegram.notifies).toEqual([]);
+  });
+
+  it("開啟後：判斷所有候選、直接套用，不發聊天訊息；跑完發一則靜音通知，列出改了什麼並附「全部復原」", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    await enable(t);
+    await t.drain();
+    expect(t.auditor.calls).toBe(3);
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p1", "p3"]);
+    expect(t.cards.labelsOf.get("p1")).toEqual(P1_TO);
+    expect(t.telegram.sent).toEqual([]);
+    expect(t.telegram.notifies).toHaveLength(1);
+    const notice = t.telegram.notifies[0];
+    expect(notice.silent).toBe(true);
+    expect(notice.text).toContain("自動稽核：已更新 2 張");
+    expect(notice.text).toContain("1. 卡片1");
+    expect(notice.text).toContain("2. 卡片3");
+    expect(notice.text).not.toContain("理由");
+    expect(texts(notice.buttons)).toEqual(["全部復原"]);
+    expect((await t.spend()).audit).toBeCloseTo(0.15);
+    // 判斷過的卡片都記到 VaultDO，下次不再列為候選（Claude 代替使用者看過）。
+    expect(t.vault.marked.filter((m) => !m.applied)).toHaveLength(45);
+    // 套用後的新標籤也記下（重送沒關係）。
+    expect([...new Set(t.vault.marked.filter((m) => m.applied).map((m) => m.id))]).toEqual(["p1", "p3"]);
+    const [run] = (await t.stub.dashboard()).audits;
+    expect(run).toMatchObject({ auto: true, undone: false });
+    expect(run.batches.flatMap((b) => b.items.map((i) => [i.title, i.result]))).toEqual([["卡片1", "applied"], ["卡片3", "applied"]]);
+  });
+
+  it("沒有要改的卡片時不發通知", async () => {
+    const t = await setup();
+    t.auditor.changes.clear();
+    await enable(t);
+    await t.drain();
+    expect(t.auditor.calls).toBe(1);
+    expect(t.telegram.notifies).toEqual([]);
+  });
+
+  it("依設定的間隔再跑：每 7 天一次，間隔到之前不會再開始", async () => {
+    const t = await setup();
+    await enable(t);
+    await t.drain();
+    expect(t.vault.jobs).toBe(1);
+    t.clock.now += 6 * DAY;
+    await runInDurableObject(t.stub, (inbox) => inbox.schedule.scheduleAt(t.clock.now));
+    await t.drain();
+    expect(t.vault.jobs).toBe(1);
+    t.clock.now += DAY;
+    await t.drain();
+    expect(t.vault.jobs).toBe(2);
+  });
+
+  it("預算用完就停，通知說明剩下的下次再檢查", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    await runInDurableObject(t.stub, (inbox) => Object.assign(inbox, { budgetUsd: 0.06 }));
+    await enable(t);
+    await t.drain();
+    expect(t.auditor.calls).toBe(2);
+    // 另一則是預算用完的警示（alerts）。
+    const notices = t.telegram.notifies.filter((n) => n.text.startsWith("自動稽核"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].text).toContain("本期 Claude 預算已用完，剩下的卡片下次自動稽核再檢查。");
+  });
+
+  it("使用者的 /audit 還能套用時不換掉它，過期後才開始", async () => {
+    const t = await setup();
+    await t.share("/audit");
+    await t.drain();
+    await enable(t);
+    await t.drain();
+    expect(t.vault.jobs).toBe(1);
+    expect(texts(t.message(0)!.buttons)).toEqual(["全部套用", "不套用"]);
+    t.clock.now += 8 * DAY;
+    await t.drain();
+    expect(t.vault.jobs).toBe(2);
+    expect(t.telegram.notifies).toHaveLength(1);
+  });
+
+  it("「全部復原」：改回原本的標籤與分類，之後又改過的不動；結果加在同一則通知上，再按一次不重做", async () => {
+    const t = await setup();
+    await enable(t);
+    await t.drain();
+    const undo = t.telegram.notifies[0].buttons![0].data;
+    t.cards.labelsOf.set("p3", { category: "生活與其他", tags: ["旅遊"] });
+    await t.press(undo);
+    await t.press(undo);
+    await t.drain();
+    expect(t.telegram.answers[0]).toBe("正在復原…");
+    expect(t.telegram.answers[1]).toMatch(/正在復原，請稍候|已經復原過了/u);
+    expect(t.cards.writes.filter((w) => w.id === "p1")).toHaveLength(2);
+    expect(t.cards.labelsOf.get("p1")).toEqual(ORIGINAL);
+    expect(t.cards.labelsOf.get("p3")).toEqual({ category: "生活與其他", tags: ["旅遊"] });
+    const edit = t.telegram.edits.find((e) => e.messageId === 800)!;
+    expect(edit.text).toContain("已復原 1 張");
+    expect(edit.text).toContain("略過 1 張");
+    expect(edit.buttons ?? []).toEqual([]);
+    await t.press(undo);
+    expect(t.telegram.answers.at(-1)).toBe("已經復原過了。");
+    expect((await t.stub.dashboard()).audits[0]).toMatchObject({ auto: true, undone: true });
+  });
+
+  it("復原失敗時按鈕留著，可以再按一次", async () => {
+    const t = await setup();
+    await enable(t);
+    await t.drain();
+    const undo = t.telegram.notifies[0].buttons![0].data;
+    t.cards.broken.add("p1");
+    await t.press(undo);
+    await t.drain();
+    const failed = t.telegram.edits.filter((e) => e.messageId === 800).at(-1)!;
+    expect(failed.text).toContain("失敗 1 張");
+    expect(texts(failed.buttons)).toEqual(["全部復原"]);
+    t.cards.broken.clear();
+    await t.press(undo);
+    await t.drain();
+    expect(t.cards.labelsOf.get("p1")).toEqual(ORIGINAL);
+    expect(t.telegram.edits.filter((e) => e.messageId === 800).at(-1)!.text).toContain("已復原 2 張");
   });
 });

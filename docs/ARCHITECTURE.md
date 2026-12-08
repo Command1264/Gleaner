@@ -782,6 +782,18 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     `applied_marked`，schema v17）；失敗 1 分鐘後重試，沒有進行中的稽核時也會補記。
   - 快取：每張卡片的 Claude 判斷存在 InboxDO `audit_judged`（文字雜湊加分類標籤為鍵），重新 `/audit` 時內容沒變就不再問 Claude。
   - 費用記在每月預算的「稽核」（`claude_audit_usd`），`/usage` 的 Claude 明細分開列；Cloudflare 明細列已算向量的張數與今天的 Neurons。
+  - 自動稽核（ADR 0007 補充，2026-12-09 使用者同意，預設關閉）：部署設定 `GLEANER_AUTO_AUDIT=1` 開啟，每
+    `GLEANER_AUTO_AUDIT_DAYS` 天（1～90，預設 7；`config.ts` 的 `autoAuditDays`）由 alarm 開始一次 `audit_runs.auto = 1` 的稽核
+    （schema v19）。不發聊天訊息（批次的 `message_id` 是 NULL），依序判斷全部候選（沒有 `AUDIT_LEAD` 的限制），判斷好直接套用
+    （同一套 `applyOne`：和稽核時不同就略過、寫入後讀回）；判斷過的批次也記到 VaultDO（Claude 代替使用者看過）。
+    Claude 不能用（預算用完、暫停、判斷失敗）時這次停下，判斷過的卡片有 `audit_judged` 快取，下次接著做不重複花錢。
+    使用者的 `/audit` 還在進行（排名、判斷、套用中，或 7 天內還能套用或按「下一批」）時不換掉它，一小時後再看；
+    到期時沒有 Claude 或卡片向量就略過這次。新的 `/audit` 可以取代進行中的自動稽核：已套用與套用中的批次留著。
+    跑完有改卡片時發一則靜音通知（`notify` 的 `disable_notification`，最多列 20 張，不附理由），附「全部復原」
+    （`audit:auto-undo:<run>`）；`audit_runs.notice` 記通知狀態（429 等限流後再送，其他失敗不重送）。「全部復原」認領 `undo`
+    後在背景逐張讀 Notion：還是自動稽核改的值才改回原本的值並讀回，已經是原本的值算已復原，之後又改過的不動；
+    結果改在同一則通知上，有失敗時按鈕留著可以再按。管理畫面的稽核紀錄列出自動稽核（「自動」「已全部復原」），只看不操作。
+    之後要和其他設定一起改成在管理畫面改、不用部署（Telegram 管理畫面之後的版本，#52）。
   - 自動整理寫卡片前也用卡片向量找相似卡片（#26、#29，見「自動整理」的可能同主題）；查詢文字的 Neurons 一樣記在卡片向量。
   - `/find 一句話`（2026-12-06 使用者同意，ADR 0008）：InboxDO 把指令後面的文字（最多 500 字）交給 VaultDO `similarCards`，
     列出最像的 8 張卡片（標題、分類、相似度、Notion 連結），不呼叫 Claude。沒有文字時立刻回用法；最像的一張低於 0.52 時加註

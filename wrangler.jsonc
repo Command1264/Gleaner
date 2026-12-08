@@ -48,9 +48,13 @@
   // GLEANER_AUTO_ORGANIZE：分類後由 Worker 自動整理成卡片（階段 (e) 第 4 步，ADR 0005）。預設關閉，
   //   驗收後才在正式環境開啟（ROADMAP 階段 (e) 第 7 步）。寫卡片用 Opus 5.5；要換模型可另設
   //   GLEANER_ORGANIZE_MODEL（ANTHROPIC_PRICES 裡的模型 ID）。
+  // GLEANER_AUTO_AUDIT：自動稽核（ADR 0007 補充）。預設關閉；開啟時每 GLEANER_AUTO_AUDIT_DAYS 天（1～90，預設 7）
+  //   檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有改卡片時發靜音通知附「全部復原」。要 Obsidian 同步。
   "vars": {
     "GLEANER_CLASSIFY": "0",
     "GLEANER_AUTO_ORGANIZE": "0",
+    "GLEANER_AUTO_AUDIT": "0",
+    "GLEANER_AUTO_AUDIT_DAYS": "7",
     "GLEANER_CLASSIFY_MODELS": "anthropic:claude-sonnet-5-5,workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "GLEANER_MONTHLY_BUDGET_USD": "100",
     // 每月 Claude 預算的換月日（1～28，UTC 00:00 換）：設成 API 額度的入帳日，預算週期就和實際能用的額度對齊（#151）。

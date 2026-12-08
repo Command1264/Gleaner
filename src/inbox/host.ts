@@ -99,8 +99,8 @@ export interface TelegramClient {
   token: string;
   send(chat: number, text: string, replyTo: number, buttons?: ReplyButton[]): Promise<number>;
   edit(chat: number, text: string, messageId: number, buttons?: ReplyButton[]): Promise<number>;
-  /** silent：靜音送出（Telegram 的 disable_notification，部署通知用，#124）。 */
-  notify(chat: number, text: string, options?: { silent?: boolean }): Promise<number>;
+  /** silent：靜音送出（Telegram 的 disable_notification，部署通知用，#124）；buttons：訊息下方的按鈕（自動稽核的「全部復原」）。 */
+  notify(chat: number, text: string, options?: { silent?: boolean; buttons?: ReplyButton[] }): Promise<number>;
   /** 回應按鈕（自動整理的「復原」）；沒有按鈕的測試替身可以不實作。 */
   answer?(callbackId: string, text: string): Promise<void>;
 }
@@ -281,6 +281,8 @@ export interface InboxHost {
   /** /audit（#14）：判斷標籤的模型（Claude Sonnet）與改卡片標籤的 client。 */
   auditor: CardWriterClient | null;
   auditCards: AuditCardsClient | null;
+  /** 自動稽核（ADR 0007 補充）：每幾天跑一次；關閉時為 null（GLEANER_AUTO_AUDIT，config.ts 的 autoAuditDays）。 */
+  autoAudit: number | null;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
   /** 沒有設定的選用金鑰（新手模式，#54）：/status 說明少了什麼功能。 */

@@ -157,6 +157,13 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   }
   const obsidianSync = await yesNo(L("同步卡片到 Obsidian（經 Cloudflare R2）？", "Sync cards to Obsidian (through Cloudflare R2)?"),
     bool("obsidianSync"));
+  // 自動稽核（ADR 0007 補充）：卡片向量在匯出時計算，所以要 Obsidian 同步。
+  const autoAudit = obsidianSync && await yesNo(L("定期自動稽核卡片的標籤與分類，直接套用 Claude 的建議（花 API 額度，有改卡片時通知並可全部復原）？",
+    "Audit card tags and categories automatically and apply Claude's suggestions (uses API credit; you get a notice with undo)?"),
+  bool("autoAudit"));
+  const autoAuditDays = autoAudit ? Number(await value(L("自動稽核每幾天一次（1～90，最短每天一次）", "Days between automatic audits (1–90)"),
+    num("autoAuditDays", 7), (v) => (/^[0-9]+$/u.test(v) && Number(v) >= 1 && Number(v) <= 90 ? null
+      : L("要是 1～90 的整數。", "Use a whole number from 1 to 90.")))) : Number(num("autoAuditDays", 7));
 
   // 3. Notion
   io.say(L("\n== Notion ==\n在 https://www.notion.so/profile/integrations 建立內部整合，複製它的 token，並在資料庫的「連線」加入這個整合。",
@@ -296,8 +303,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
     "\n== API keys ==\nAnthropic: the API Keys page at https://platform.claude.com."));
   // 新手模式（#54）：沒開自動整理時 Anthropic key 是選用的，沒有就只用免費的 Workers AI 分類。
   for (;;) {
-    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", autoOrganize,
-      L("（開了自動整理，所以必填：整理成卡片要用 Claude）", " (required because card organizing is on: it uses Claude)"));
+    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", autoOrganize || autoAudit,
+      L("（開了自動整理或自動稽核，所以必填：要用 Claude）", " (required because card organizing or automatic audits are on: they use Claude)"));
     if (!env.ANTHROPIC_API_KEY) {
       io.say(L("沒有 Anthropic key：自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。",
         "No Anthropic key: classification uses only the free Workers AI model; automatic organizing and /audit are off."));
@@ -374,7 +381,7 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   const lanes = Number(await value(L("同時分類與整理幾則（0～3）", "How many items to process at once (0–3)"), num("lanes", 3),
     (v) => (/^[0-3]$/u.test(v) ? null : L("要是 0～3 的整數。", "Use a whole number from 0 to 3."))));
 
-  Object.assign(config, { notionDataSource: inbox, classify, autoOrganize, cardsDataSource: cards, obsidianSync, vaultBase, r2Bucket,
+  Object.assign(config, { notionDataSource: inbox, classify, autoOrganize, autoAudit, autoAuditDays, cardsDataSource: cards, obsidianSync, vaultBase, r2Bucket,
     budgetResetDay, monthlyBudgetUsd, timezone, lanes });
   const saveConfig = () => {
     resolveConfig(config, {}); // 最後一道檢查：和部署腳本用同一套規則

@@ -7,6 +7,8 @@ interface __BaseEnv_Env {
 	CF_VERSION_METADATA: WorkerVersionMetadata;
 	GLEANER_CLASSIFY: string;
 	GLEANER_AUTO_ORGANIZE: string;
+	GLEANER_AUTO_AUDIT: string;
+	GLEANER_AUTO_AUDIT_DAYS: string;
 	GLEANER_CLASSIFY_MODELS: string;
 	GLEANER_MONTHLY_BUDGET_USD: string;
 	GLEANER_BUDGET_RESET_DAY: string;
@@ -34,7 +36,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "GLEANER_CLASSIFY" | "GLEANER_AUTO_ORGANIZE" | "GLEANER_CLASSIFY_MODELS" | "GLEANER_MONTHLY_BUDGET_USD" | "GLEANER_BUDGET_RESET_DAY" | "GLEANER_TIMEZONE" | "GLEANER_LANES" | "GLEANER_AUTO_WEBHOOK" | "GLEANER_UPDATE_CHECK" | "TELEGRAM_BOT_TOKEN" | "TELEGRAM_ALLOWED_USER_ID" | "NOTION_TOKEN" | "NOTION_DATA_SOURCE_ID">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "GLEANER_CLASSIFY" | "GLEANER_AUTO_ORGANIZE" | "GLEANER_AUTO_AUDIT" | "GLEANER_AUTO_AUDIT_DAYS" | "GLEANER_CLASSIFY_MODELS" | "GLEANER_MONTHLY_BUDGET_USD" | "GLEANER_BUDGET_RESET_DAY" | "GLEANER_TIMEZONE" | "GLEANER_LANES" | "GLEANER_AUTO_WEBHOOK" | "GLEANER_UPDATE_CHECK" | "TELEGRAM_BOT_TOKEN" | "TELEGRAM_ALLOWED_USER_ID" | "NOTION_TOKEN" | "NOTION_DATA_SOURCE_ID">> {}
 }
 declare module "*.mp4" {
 	const value: ArrayBuffer;

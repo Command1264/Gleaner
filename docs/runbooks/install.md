@@ -180,6 +180,8 @@ Copy [gleaner.config.example.json](../../gleaner.config.example.json) to `gleane
 | `notionDataSource` | Data source ID of the inbox | Required |
 | `classify` | Automatic classification (Claude first; Workers AI free quota if Claude fails) | `false` |
 | `autoOrganize` | After classification, write cards and delete the inbox pages. Needs `classify` and `cardsDataSource`; uses paid Claude API credit | `false` |
+| `autoAudit` | Automatic audits: check every card's tags and category on a schedule and apply Claude's suggestions directly. When cards change, the bot sends a silent notice with an "undo all" button. Needs `obsidianSync` (card vectors are computed during export); uses paid Claude API credit | `false` |
+| `autoAuditDays` | Days between automatic audits (1–90; at most once a day) | `7` |
 | `cardsDataSource` | Data source ID of the cards database | Empty |
 | `obsidianSync` | Export cards encrypted to Cloudflare R2 for Obsidian's Remotely Save. Needs `cardsDataSource` and `vaultBase` | `false` |
 | `vaultBase` | Vault folder on R2 (Remotely Save's Remote Base Directory) | `Gleaner` |

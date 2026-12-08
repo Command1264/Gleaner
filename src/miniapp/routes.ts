@@ -8,7 +8,7 @@
 //   POST /app/api/audit     第五版：稽核建議的套用與不套用（JSON {action, batch, n?}），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
-import { ownerId } from "../config.ts";
+import { autoAuditDays, ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
 import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL } from "../llm.ts";
 import { log } from "../log.ts";
@@ -79,6 +79,7 @@ export function settingGroups(env: MiniAppEnv): SettingGroup[] {
     { title: "功能", items: [
       { label: "自動分類", value: onOff(env.GLEANER_CLASSIFY) },
       { label: "自動整理成卡片", value: onOff(env.GLEANER_AUTO_ORGANIZE) },
+      { label: "自動稽核", value: autoAuditDays(env) ? `開（每 ${autoAuditDays(env)} 天）` : "關" },
       { label: "Obsidian 同步", value: env.VAULT_BUCKET && env.GLEANER_VAULT_BASE ? "開" : "關" },
       { label: "檢查新版本", value: env.GLEANER_UPDATE_CHECK === "0" ? "關" : "開" },
       { label: "同時處理數", value: env.GLEANER_LANES || "0" },
