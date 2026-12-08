@@ -254,35 +254,49 @@ export class Audit {
 
   // ── 管理畫面（#52 第五版） ──────────────────────────────────────────────
 
-  /** 一批在管理畫面上的狀態：還能不能套用或不套用（和按鈕同一套條件）、是不是正在套用。 */
-  appState(id: number): { canApply: boolean; applying: boolean } {
+  /**
+   * 一批在管理畫面上的狀態（和按鈕同一套條件）：還能不能套用或不套用、是不是正在套用、能不能按「下一批」
+   * （目前這次 /audit 最新顯示的那批，後面還有候選）；note 是 Claude 沒判斷時的說明。
+   */
+  appState(id: number): { canApply: boolean; applying: boolean; canNext: boolean; remaining: number; note: string | null } {
     const b = this.batch(id);
-    if (!b) return { canApply: false, applying: false };
+    if (!b) return { canApply: false, applying: false, canNext: false, remaining: 0, note: null };
+    const { canNext: next, remaining } = this.nextInfo(b, this.run(b.run));
+    // 還在判斷的那批（聊天室顯示「正在準備」）沒有按鈕，畫面也一樣。
+    const canNext = next && b.message_id !== null && b.state !== "waiting";
     return { canApply: b.state === "shown" && !b.note && this.changesOf(b).length > 0 && this.open(b).length > 0 && !this.expired(b),
-      applying: b.state === "applying" };
+      applying: b.state === "applying", canNext, remaining, note: b.note };
   }
 
   /**
    * 管理畫面的「全部套用」「套用」（其中一筆）與「不套用」：和 /audit 的按鈕同一套認領規則（連按或同時按只有一次成功）。
    * 成功時重排這批在聊天室的訊息（之後由背景的 fill 套用並送出）。
    */
-  appAction(id: number, action: "apply" | "cancel", n: number | null): { done: boolean; message: string } {
+  appAction(id: number, action: "apply" | "cancel" | "next", n: number | null): { done: boolean; message: string } {
     const b = this.batch(id);
     if (!b) return { done: false, message: AUDIT_NONE_TEXT };
-    const refused = action === "cancel" ? this.cancel(b) : this.claimApply(b, n === null ? "all" : [n], null);
+    const refused = action === "cancel" ? this.cancel(b) : action === "next" ? this.next(b)
+      : this.claimApply(b, n === null ? "all" : [n], null);
     if (refused) return { done: false, message: refused };
     this.render();
+    if (action === "next") return { done: true, message: "正在準備下一批，好了會出現在這裡（聊天室也會另發一則）。" };
     const picked = action === "apply" ? parse<number[]>(this.batch(id)?.todo ?? "[]", []).length : 0;
     return { done: true, message: action === "cancel" ? AUDIT_CANCEL_TEXT
       : `開始套用 ${picked} 筆建議到 Notion，寫入後讀回確認；完成後每筆會標出結果。` };
   }
 
-  /** 正在套用的進度（管理畫面自動更新用）；沒有在套用時為 null。 */
-  applyingText(): string | null {
-    const rows = this.host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE state = 'applying'").toArray();
-    if (!rows.length) return null;
-    const left = rows.reduce((sum, b) => sum + parse<number[]>(b.todo, []).length, 0);
-    return `正在套用稽核建議到 Notion：還有 ${left} 筆`;
+  /** 稽核的背景進度（管理畫面自動更新用）：正在套用、正在檢查或準備下一批；都沒有時為 null。 */
+  progressText(): string | null {
+    const applying = this.host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE state = 'applying'").toArray();
+    if (applying.length) {
+      return `正在套用稽核建議到 Notion：還有 ${applying.reduce((sum, b) => sum + parse<number[]>(b.todo, []).length, 0)} 筆`;
+    }
+    const run = this.run();
+    const waiting = run ? this.host.sql.exec<BatchRow>(`SELECT * FROM audit_batches WHERE run = ? AND state = 'waiting'
+      AND message_id IS NOT NULL ORDER BY seq LIMIT 1`, run.id).toArray()[0] : undefined;
+    if (!run || !waiting || run.phase === "failed") return null;
+    return waiting.seq === 0 ? "正在檢查標籤與分類：用卡片向量找候選，再請 Claude 判斷，大約要 1 分鐘"
+      : "正在準備下一批：請 Claude 判斷這批可疑的卡片";
   }
 
   /**

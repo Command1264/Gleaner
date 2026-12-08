@@ -915,11 +915,14 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   和聊天室的進度條相同），`backfill` 是正在進行的補讀（不論從哪裡開始）。畫面把進度放在「匯出到 Obsidian」「自動分類」卡片裡，
   按鈕下方的結果附「看下方…的進度」連結；有沒結束的項目時每 5 秒（只有補讀時 10 秒）只讀進度、不重抓整個畫面也不檢查 Notion，
   全部結束時重新整理一次；畫面在背景時不讀，最多自動更新 30 分鐘。
-- 稽核套用（第五版，`POST /app/api/audit` 收 JSON `{action, batch, n?}`：`apply` 整批或其中一筆 `n`、`cancel` 整批；
+- 稽核套用（第五版，`POST /app/api/audit` 收 JSON `{action, batch, n?}`：`apply` 整批或其中一筆 `n`、`cancel` 整批、
+  `next` 下一批（2026-12-09 使用者回報畫面上沒有「下一批」後補上，和聊天室一樣另發一則新訊息）；
   InboxDO `auditAction()` → `Audit.appAction`）：和 `/audit` 的「全部套用」「不套用」按鈕同一套認領（條件式 UPDATE，
   連按或聊天室與畫面同時按只有一次成功），成功時重排聊天室裡那批的訊息，並在背景跑 `replyAudit`（套用到 Notion、讀回確認、
-  編輯訊息）。dashboard 的稽核紀錄依批次分組（`batches`），每批帶 `canApply`、`applying`（`Audit.appState`，條件和按鈕相同）。
-  套用中時進度（`progress.audit`）讓畫面自動更新，結束後重新整理。套用與不套用都不刪資料，不先確認（使用者 2026-12-08 決定只有刪除類要確認）。
+  編輯訊息）。dashboard 的稽核紀錄依批次分組（`batches`，只列已經給使用者看過的批次），每批帶 `canApply`、`applying`、`canNext`、
+  `remaining`、`note`（`Audit.appState`，條件和按鈕相同）；全部標對的那批在還能按「下一批」時也列出。套用中、剛傳 `/audit` 還在檢查，
+  或正在準備下一批時，進度（`progress.audit`，`Audit.progressText`）讓畫面自動更新，結束後重新整理。
+  每筆建議只列有變的分類與標籤（刪掉的劃線、加上的標色），「套用」和標題同一列，窄螢幕也好按。套用與不套用都不刪資料，不先確認（使用者 2026-12-08 決定只有刪除類要確認）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。

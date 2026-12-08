@@ -652,7 +652,7 @@ describe("管理畫面第五版：稽核套用", () => {
     expect(batch).toMatchObject({ canApply: true, applying: false });
     expect(batch.items.map((i) => [i.n, i.title, i.result])).toEqual([[1, "卡片1", "open"], [2, "卡片3", "open"]]);
     let during: string | null = null;
-    t.cards.before = () => { during ??= t.inbox().audit.applyingText(); };
+    t.cards.before = () => { during ??= t.inbox().audit.progressText(); };
     const started = await t.stub.auditAction("apply", batch.id, 2);
     expect(started).toMatchObject({ done: true });
     expect(started.message).toContain("開始套用 1 筆");
@@ -693,5 +693,51 @@ describe("管理畫面第五版：稽核套用", () => {
     expect(await u.stub.auditAction("apply", 9999, null)).toMatchObject({ done: false });
     await u.drain();
     expect(u.cards.writes).toEqual([]);
+  });
+});
+
+describe("管理畫面：稽核的下一批", () => {
+  it("最新那批有「下一批」；按下後和聊天室一樣另發一則，畫面上接著列出下一批", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    t.auditor.changes.set("卡片21", P1_TO);
+    await t.share("/audit");
+    await t.drain();
+    const first = (await t.stub.dashboard()).audits[0].batches;
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ canApply: true, canNext: true, remaining: 25 });
+    const res = await t.stub.auditAction("next", first[0].id, null);
+    expect(res).toMatchObject({ done: true });
+    expect(res.audits[0].batches[0]).toMatchObject({ canNext: false });
+    await t.drain();
+    expect(t.telegram.sent).toHaveLength(2);
+    expect(t.message(1)!.text).toContain("卡片21");
+    const after = (await t.stub.dashboard()).audits[0].batches;
+    expect(after.map((b) => b.items.map((i) => i.result))).toEqual([["skipped", "skipped"], ["open"]]);
+    expect(after[1]).toMatchObject({ canApply: true, canNext: true, remaining: 5 });
+    expect(await t.stub.auditAction("next", first[0].id, null)).toMatchObject({ done: false });
+    expect((await t.stub.progress()).audit).toBeNull();
+  });
+
+  it("全部標對的那批也列出來，才能按「下一批」", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(25);
+    t.auditor.changes.clear();
+    await t.share("/audit");
+    await t.drain();
+    const [b] = (await t.stub.dashboard()).audits[0].batches;
+    expect(b).toMatchObject({ items: [], canApply: false, canNext: true, remaining: 5 });
+  });
+});
+
+describe("管理畫面：稽核的背景進度", () => {
+  it("剛傳 /audit、還在檢查時有進度；判斷完就沒有", async () => {
+    const t = await setup();
+    let during: string | null = null;
+    t.auditor.before = () => { during ??= t.inbox().audit.progressText(); };
+    await t.share("/audit");
+    await t.drain();
+    expect(during).toContain("正在檢查標籤與分類");
+    expect(await runInDurableObject(t.stub, (inbox) => inbox.audit.progressText())).toBeNull();
   });
 });
