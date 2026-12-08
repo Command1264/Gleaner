@@ -96,7 +96,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 .audit { border-top: 1px solid var(--track); padding: 6px 0; }
 .audit:first-of-type { border-top: 0; }
 .audit summary { cursor: pointer; }
-.audit-batch + .audit-batch { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--track); }
+.audit-summary { margin: 6px 0 4px; font-size: 13px; color: var(--muted); white-space: pre-line; }
+.audit-batch + .audit-batch { margin-top: 14px; }
+.audit-batch-head { margin: 8px 0 2px; padding: 6px 10px; border-left: 3px solid var(--accent); border-radius: 6px;
+  background: var(--bg); font-size: 13px; font-weight: 600; }
 .audit-item { padding: 8px 0; border-bottom: 1px solid var(--track); }
 .audit-item:last-of-type { border-bottom: 0; }
 .audit-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }

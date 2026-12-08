@@ -932,7 +932,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   InboxDO `auditAction()` → `Audit.appAction`）：和 `/audit` 的「全部套用」「不套用」按鈕同一套認領（條件式 UPDATE，
   連按或聊天室與畫面同時按只有一次成功），成功時重排聊天室裡那批的訊息，並在背景跑 `replyAudit`（套用到 Notion、讀回確認、
   編輯訊息）。dashboard 的稽核紀錄依批次分組（`batches`，只列已經給使用者看過的批次），每批帶 `canApply`、`applying`、`canNext`、
-  `remaining`、`note`（`Audit.appState`，條件和按鈕相同）；全部標對的那批在還能按「下一批」時也列出。套用中、剛傳 `/audit` 還在檢查，
+  `remaining`、`note`（`Audit.appState`，條件和按鈕相同），以及批次編號 `seq` 與候選張數 `candidates`（畫面上每批的標題列）；
+  每次稽核另帶 `vectors`、`checked`、`remaining`，展開後先顯示一次和聊天室 `/audit` 訊息相同的統計；全部標對的那批在還能按「下一批」時也列出。套用中、剛傳 `/audit` 還在檢查，
   或正在準備下一批時，進度（`progress.audit`，`Audit.progressText`）讓畫面自動更新，結束後重新整理。
   每筆建議只列有變的分類與標籤（刪掉的劃線、加上的標色），「套用」和標題同一列，窄螢幕也好按。套用與不套用都不刪資料，不先確認（使用者 2026-12-08 決定只有刪除類要確認）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
