@@ -43,9 +43,10 @@ class FakeTelegram {
   token = "fake-telegram-token";
   sent: Array<{ chat: number; text: string; replyTo: number }> = [];
   alerts: Array<{ chat: number; text: string }> = [];
-  failure: "send_lost" | null = null; // 回覆：'send_lost'
+  failure: "send_lost" | "send_reject" | null = null; // 回覆：'send_lost' 結果不明、'send_reject' 被拒絕
   alertFailure: "rate" | null = null; // 通知：'rate'
   async send(chat: number, text: string, replyTo: number) {
+    if (this.failure === "send_reject") throw new ApiError("remote_error", 400);
     this.sent.push({ chat, text, replyTo });
     if (this.failure === "send_lost") throw new ApiError("network");
     return 900 + this.sent.length;
@@ -112,9 +113,9 @@ describe("/status", () => {
 });
 
 describe("失敗通知", () => {
-  it("有 Bot 回覆無法確認送達時，另發一則通知；同一批問題只通知一次", async () => {
+  it("有 Bot 回覆被拒絕（需要人工檢查）時，另發一則通知；同一批問題只通知一次", async () => {
     const t = await setup();
-    t.telegram.failure = "send_lost";
+    t.telegram.failure = "send_reject";
     await t.share("https://example.com/a");
     await t.run();
     expect(t.telegram.alerts).toEqual([{ chat: OWNER,
@@ -126,7 +127,7 @@ describe("失敗通知", () => {
 
   it("問題變多時再通知，但兩次通知至少相隔一段時間；時間到才補發", async () => {
     const t = await setup();
-    t.telegram.failure = "send_lost";
+    t.telegram.failure = "send_reject";
     await t.share("https://example.com/a");
     await t.run();
     await t.share("https://example.com/b");
@@ -165,7 +166,7 @@ describe("失敗通知", () => {
 
   it("通知發送結果不明時不補發；被限流則照 Retry-After 之後重送", async () => {
     const lost = await setup();
-    lost.telegram.failure = "send_lost";
+    lost.telegram.failure = "send_reject";
     const notify = lost.telegram.notify.bind(lost.telegram);
     lost.telegram.notify = async (...args) => { await notify(...args); throw new ApiError("network"); };
     await lost.share("https://example.com/a");
@@ -175,7 +176,7 @@ describe("失敗通知", () => {
     expect(lost.telegram.alerts).toHaveLength(1);
 
     const rate = await setup();
-    rate.telegram.failure = "send_lost";
+    rate.telegram.failure = "send_reject";
     await rate.share("https://example.com/a");
     rate.telegram.alertFailure = "rate";
     await rate.run();
@@ -189,7 +190,7 @@ describe("失敗通知", () => {
 
   it("通知被明確拒絕（400）：等滿間隔再試，alarm 不會立刻重來", async () => {
     const t = await setup();
-    t.telegram.failure = "send_lost";
+    t.telegram.failure = "send_reject";
     await t.share("https://example.com/a");
     t.telegram.notify = async () => { throw new ApiError("remote_error", 400); };
     await t.run();

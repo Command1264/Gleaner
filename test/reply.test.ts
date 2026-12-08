@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { parseUpdate } from "../src/core/message.ts";
 import { ApiError } from "../src/http.ts";
 import { BATCH_WINDOW_SECONDS, EVENTS_PER_RUN, REPLY_GRACE_SECONDS } from "../src/inbox-do.ts";
+import { REPLY_RECOVER_SECONDS } from "../src/inbox/replies.ts";
 import { HELP_TEXT, NO_URL_TEXT, Telegram } from "../src/telegram.ts";
 import type { NotionClient, TelegramClient } from "../src/inbox/host.ts";
 import type { CreateEvent } from "../src/notion.ts";
@@ -188,18 +189,74 @@ describe("單一 Bot 回覆", () => {
     expect(await t.replies()).toHaveLength(1);
   });
 
-  it("首次發送結果不明：轉 review，之後永不補發或改發", async () => {
+  it("首次發送結果不明：轉 review；整批完成後自動補發一則最終結果，警告跟著消失", async () => {
     const t = await setup();
     t.telegram.failure = "send_lost";
     await t.share("https://example.com/lost");
     await t.run();
     expect((await t.replies())[0]).toMatchObject({ state: "review", reason: "send_outcome_unknown", telegram_id: null });
+    expect(await t.alarmAt()).toBe((START + REPLY_RECOVER_SECONDS) * 1000);
+    t.telegram.failure = null;
+    t.advance(REPLY_RECOVER_SECONDS - 1);
+    await t.run();
+    expect(t.telegram.sent).toHaveLength(1); // 等待時間還沒到
+    t.advance(1);
+    await t.run();
+    expect(t.telegram.sent.map((s) => [s.replyTo, s.text])).toEqual([[1, "已存入 Notion 收件匣。"], [1, "已存入 Notion 收件匣。"]]);
+    expect((await t.replies())[0]).toMatchObject({ state: "done", telegram_id: 902 });
+    expect(t.telegram.alerts).toEqual([]);
+  });
+
+  it("補發只有一次：補發也結果不明就留給人工檢查，不再自動送", async () => {
+    const t = await setup();
+    t.telegram.failure = "send_lost";
+    await t.share("https://example.com/lost");
+    await t.run();
+    t.advance(REPLY_RECOVER_SECONDS);
+    await t.run(); // 自動補發，又結果不明
+    expect((await t.replies())[0]).toMatchObject({ state: "review", reason: "send_outcome_unknown" });
+    expect(t.telegram.alerts.map((a) => a.text)).toEqual(["Gleaner 需要人工檢查：1 則 Bot 回覆沒有確認送達或被拒絕。傳 /status 查看。"]);
     t.telegram.failure = null;
     t.advance(4000);
     await t.run();
     await t.share("https://example.com/other");
     await t.run();
-    expect(t.telegram.sent.map((s) => s.replyTo)).toEqual([1, 2]); // 第 1 則只送過那一次
+    expect(t.telegram.sent.map((s) => s.replyTo)).toEqual([1, 1, 2]);
+  });
+
+  it("整批還沒完成時不補發，也先不發警告（等自動補發的結果）", async () => {
+    const t = await setup();
+    t.notion.failure = "before";
+    t.telegram.failure = "send_lost";
+    await t.share("https://example.com/slow");
+    await t.run();
+    expect((await t.replies())[0]).toMatchObject({ state: "review" });
+    t.telegram.failure = null;
+    t.advance(60);
+    await t.run();
+    expect(t.telegram.sent).toHaveLength(1);
+    expect(t.telegram.alerts).toEqual([]);
+    expect(await t.alarmAt()).not.toBe(t.clock.now * 1000); // 等待時間過了、整批還沒完成：不空轉
+    t.notion.failure = null;
+    t.advance(4000);
+    await t.run();
+    expect(t.telegram.sent.map((s) => s.text)).toEqual([expect.stringContaining("重試"), "已存入 Notion 收件匣。"]);
+    expect((await t.replies())[0]).toMatchObject({ state: "done" });
+  });
+
+  it("/retry 重新送出沒有確認送達或被拒絕的回覆（另發一則新訊息）", async () => {
+    const t = await setup();
+    t.telegram.failure = "send_reject";
+    await t.share("https://example.com/gone");
+    await t.run();
+    expect((await t.replies())[0]).toMatchObject({ state: "blocked" });
+    t.telegram.failure = null;
+    t.advance(60);
+    await t.share("/retry");
+    await t.run();
+    expect(t.telegram.sent.find((s) => s.replyTo === 2)!.text).toBe("已把 1 則沒有確認送達的 Bot 回覆重新送出。");
+    expect(t.telegram.sent.filter((s) => s.replyTo === 1).map((s) => s.text)).toEqual(["已存入 Notion 收件匣。"]);
+    expect((await t.replies())[0]).toMatchObject({ state: "done" });
   });
 
   it("首次發送被 Telegram 限流（429）：沒有送出，依 Retry-After 暫停後重送", async () => {
@@ -245,7 +302,7 @@ describe("單一 Bot 回覆", () => {
     expect(t.telegram.sent).toHaveLength(1);
   });
 
-  it("DO 在發送途中重啟：首次發送轉 review 不補發；編輯則重試", async () => {
+  it("DO 在發送途中重啟：首次發送轉 review，整批完成後補發一次；編輯則重試", async () => {
     const t = await setup();
     await t.share("https://example.com/a");
     t.advance(BATCH_WINDOW_SECONDS + 1); // 另起一批，才有兩則回覆
@@ -257,7 +314,7 @@ describe("單一 Bot 回覆", () => {
     const rows = await t.replies();
     expect(rows.map((r) => [r.state, r.reason])).toEqual([["review", "send_outcome_unknown"], ["pending", "edit_interrupted"]]);
     await t.run();
-    expect(t.telegram.sent).toEqual([]);
+    expect(t.telegram.sent.map((s) => [s.replyTo, s.text])).toEqual([[1, "已存入 Notion 收件匣。"]]);
     expect(t.telegram.edits.map((e) => e.messageId)).toEqual([555]);
   });
 

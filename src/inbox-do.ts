@@ -174,7 +174,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.recoverInterrupted();
   }
 
-  /** 上一個實例在發送途中結束：首次發送可能已送達，轉 review、絕不補發；編輯可以安全重試。「其他」的通知同樣不補發（#93）。 */
+  /**
+   * 上一個實例在發送途中結束：首次發送可能已送達，轉 review（整批完成後由 recoverReplies 補發一次最終結果）；
+   * 編輯可以安全重試。「其他」的通知不補發（#93）。
+   */
   recoverInterrupted(): void {
     this.sql.exec(`UPDATE replies SET
         state = CASE WHEN telegram_id IS NULL THEN 'review' ELSE 'pending' END,
