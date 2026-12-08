@@ -60,6 +60,9 @@ export const auditApplyButtons = (batch: number): CommandButton[] => [
 ];
 export const auditBusyButton = (batch: number): CommandButton =>
   ({ text: "正在套用…", data: commandData("audit", "b-busy", batch) });
+/** 自動稽核通知的「全部復原」（ADR 0007 補充）：最後一段是那次自動稽核的編號（audit_runs.id）。 */
+export const autoAuditUndoButton = (run: number): CommandButton =>
+  ({ text: "全部復原", data: commandData("audit", "auto-undo", run) });
 /** /audit 的「下一批」（#30）：另發一則新訊息顯示下一批（2026-12-04 使用者同意）。 */
 export const auditNextButton = (batch: number): CommandButton =>
   ({ text: "下一批", data: commandData("audit", "b-next", batch) });

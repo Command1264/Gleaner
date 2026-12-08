@@ -239,7 +239,7 @@ export function ListsView({ data, act, acting, message, auditAct, auditing, audi
           const pending = run.batches.some((b) => b.canApply || b.applying);
           return (
             <details class="audit" key={run.at} open={r === 0 && pending}>
-              <summary>{run.at}・建議 {count} 筆{pending ? "・待處理" : ""}</summary>
+              <summary>{run.at}{run.auto ? "・自動" : ""}・建議 {count} 筆{pending ? "・待處理" : ""}{run.undone ? "・已全部復原" : ""}</summary>
               {run.batches.length ? run.batches.map((b) => (
                 <div class="audit-batch" key={b.id}>
                   {b.items.length ? b.items.map((item) => (

@@ -162,6 +162,8 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 | `notionDataSource` | 收件匣的 data source ID | 必填 |
 | `classify` | 自動分類（先用 Claude，失敗時改用 Workers AI 的免費額度） | `false` |
 | `autoOrganize` | 分類後自動整理成卡片並刪除收件匣頁面；要 `classify` 與 `cardsDataSource`，花 Claude API 額度 | `false` |
+| `autoAudit` | 自動稽核：定期檢查所有卡片的標籤與分類，直接套用 Claude 的建議；有卡片被改時靜音通知，附「全部復原」。要 `obsidianSync`（卡片向量在匯出時計算），花 Claude API 額度 | `false` |
+| `autoAuditDays` | 自動稽核每幾天一次（1～90，最短每天一次） | `7` |
 | `cardsDataSource` | 卡片資料庫的 data source ID | 空白 |
 | `obsidianSync` | 把卡片加密匯出到 Cloudflare R2，再由 Obsidian 的 Remotely Save 同步；要 `cardsDataSource` 與 `vaultBase` | `false` |
 | `vaultBase` | R2 上的 vault 資料夾（Remotely Save 的 Remote Base Directory） | `Gleaner` |

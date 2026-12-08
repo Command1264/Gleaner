@@ -4,16 +4,20 @@
 // 3. 「全部套用」按下後按鈕變成「正在套用…」，寫入 Notion、讀回確認後換成結果（只在確認後說「已更新」）；
 //    「下一批」另發一則新訊息，和上一批的套用同時進行；連按、同時按都只會做一次（狀態用條件式 UPDATE 認領）。
 // 4. 給使用者看過的卡片記在 VaultDO（文字與標籤沒變就不再列出）；套用成功的另外記新標籤。
+// 自動稽核（ADR 0007 補充，2026-12-09 使用者同意，預設關閉）：每隔幾天自己開始一次稽核，不發聊天訊息，
+// 一批一批判斷所有候選、判斷好直接套用（預算用完就停，下次再接著做）；跑完有改卡片時發靜音通知，附「全部復原」。
+import { ApiError } from "../http.ts";
 import { AUDIT_APPLYING_TEXT, AUDIT_CANDIDATES, AUDIT_LEAD, AUDIT_MAX, AUDIT_PREPARING_TEXT, AUDIT_PROPOSAL_SECONDS,
   AUDIT_RUNNING_TEXT, AUDIT_SKIPPED_TEXT, type AuditChange, type ApplyResult, type Labels, auditApplyText, auditArgs,
-  auditCandidatesText, auditNextLines, auditPrompt, auditProposalText, parseAudit } from "../core/audit.ts";
-import { AUDIT_LEGACY_ACTIONS, type CommandButton, type CommandPress, auditApplyButtons, auditBusyButton, auditNextButton }
-  from "../core/command-buttons.ts";
+  type UndoResult, auditCandidatesText, auditNextLines, auditPrompt, auditProposalText, autoAuditNoticeText, autoAuditUndoneText,
+  parseAudit } from "../core/audit.ts";
+import { AUDIT_LEGACY_ACTIONS, type CommandButton, type CommandPress, auditApplyButtons, auditBusyButton, auditNextButton,
+  autoAuditUndoButton } from "../core/command-buttons.ts";
 import { type AuditCandidate, labelsKey } from "../core/vectors.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
 import type { InboxHost } from "./host.ts";
-import { statusOf } from "./store.ts";
+import { retryDelay, statusOf } from "./store.ts";
 
 export const AUDIT_CANCEL_TEXT = "已取消這份稽核建議，不套用；Notion 沒有變更。";
 export const AUDIT_NONE_TEXT = "沒有可以套用的稽核建議（已經套用、取消，或超過 7 天）；請重新傳 /audit。";
@@ -32,13 +36,21 @@ const MARK_RETRY_KEY = "audit_mark_retry";
 const MARK_RETRY_SECONDS = 60;
 /** 背景工作正在跑時，備用的 alarm 在幾秒後。 */
 const BACKGROUND_CHECK_SECONDS = 60;
-/** 還沒記到 VaultDO 的批次：看過的還沒記，或套用成功的筆數比已記的多（不分是哪一次 /audit）。 */
-const UNMARKED = `message_id IS NOT NULL AND ((marked = 0 AND state IN ('shown', 'applying', 'applied', 'cancelled', 'skipped'))
+/** 上一次自動稽核開始（或因為不能用 Claude 而略過）的時間（秒）。 */
+const AUTO_LAST_KEY = "audit_auto_at";
+/** 自動稽核到期、但使用者的 /audit 還在進行時，幾秒後再看一次。 */
+const AUTO_RETRY_SECONDS = 3600;
+const AUTO_UNDO_STALE_TEXT = "這個按鈕已經不能用了。";
+/**
+ * 還沒記到 VaultDO 的批次：看過的還沒記，或套用成功的筆數比已記的多（不分是哪一次 /audit）。
+ * 自動稽核的批次沒有訊息，判斷過就算看過（Claude 代替使用者看過）。
+ */
+const UNMARKED = `(message_id IS NOT NULL OR run IN (SELECT id FROM audit_runs WHERE auto = 1)) AND ((marked = 0 AND state IN ('shown', 'applying', 'applied', 'cancelled', 'skipped'))
   OR (SELECT count(*) FROM json_each(results) WHERE json_extract(value, '$.result') = 'applied') > applied_marked)`;
 
 type Candidate = AuditCandidate & { hash: string };
 type RunRow = { id: number; message_id: string; job: string | null; phase: string; cards: number; vectors: number; judged: number;
-  total: number };
+  total: number; auto: number; notice: string | null; notice_id: number | null; undo: string | null; undo_results: string };
 type BatchRow = { id: number; run: number; seq: number; message_id: string | null; state: string; candidates: string | null;
   changes: string | null; note: string | null; results: string; todo: string; apply_reply: string | null; advanced: number;
   marked: number; view: string | null; settled: number; shown_at: number; applied_marked: number };
@@ -220,8 +232,11 @@ export class Audit {
       ORDER BY seq DESC LIMIT 1`, run.id).toArray()[0] ?? null;
   }
 
-  /** 開始新的稽核：舊的那次還沒套用的批次改成「沒有套用」、拿掉按鈕（套用中的照樣做完）。 */
-  private start(messageId: string): void {
+  /**
+   * 開始新的稽核：舊的那次還沒套用的批次改成「沒有套用」、拿掉按鈕（套用中的照樣做完）。
+   * auto：自動稽核，沒有聊天訊息（第一批的 message_id 是 NULL）。
+   */
+  private start(messageId: string, auto = false): void {
     const { host } = this;
     const now = host.clock();
     host.storage.transactionSync(() => {
@@ -230,12 +245,13 @@ export class Audit {
         for (const b of host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE run = ? AND settled = 0", old.id).toArray()) {
           this.update(b.id, { state: b.state === "shown" && b.changes && this.open(b).length ? "skipped" : b.state });
         }
-        // 沒給使用者看過的批次用不到了（判斷結果留在 audit_judged）。
-        host.sql.exec("DELETE FROM audit_batches WHERE run = ? AND message_id IS NULL", old.id);
+        // 沒給使用者看過、還沒套用的批次用不到了（判斷結果留在 audit_judged）。
+        // 自動稽核正在套用或套用過的批次留著：照樣套用完，通知與「全部復原」要用。
+        host.sql.exec("DELETE FROM audit_batches WHERE run = ? AND message_id IS NULL AND state IN ('waiting', 'judged')", old.id);
       }
-      const run = host.sql.exec<{ id: number }>("INSERT INTO audit_runs (message_id, at) VALUES (?, ?) RETURNING id", messageId, now)
-        .one().id;
-      host.sql.exec("INSERT INTO audit_batches (run, seq, message_id) VALUES (?, 0, ?)", run, messageId);
+      const run = host.sql.exec<{ id: number }>("INSERT INTO audit_runs (message_id, at, auto) VALUES (?, ?, ?) RETURNING id",
+        messageId, now, auto ? 1 : 0).one().id;
+      host.sql.exec("INSERT INTO audit_batches (run, seq, message_id) VALUES (?, 0, ?)", run, auto ? null : messageId);
       host.store.setMeta(RUN_KEY, run);
     });
   }
@@ -243,6 +259,7 @@ export class Audit {
   /** 使用者按下 /audit 的按鈕：認領動作、改狀態（同步），回傳按鈕提示（空字串是不顯示）。畫面由 queue 排入。 */
   press(press: CommandPress): string {
     if (AUDIT_LEGACY_ACTIONS.includes(press.action)) return AUDIT_LEGACY_TEXT;
+    if (press.action === "auto-undo") return this.claimUndo(press.messageNumber);
     const b = this.batch(press.messageNumber);
     if (!b) return AUDIT_STALE_TEXT;
     if (press.action === "b-busy") return b.state === "applying" ? AUDIT_BUSY_TEXT : "";
@@ -292,6 +309,13 @@ export class Audit {
       return `正在套用稽核建議到 Notion：還有 ${applying.reduce((sum, b) => sum + parse<number[]>(b.todo, []).length, 0)} 筆`;
     }
     const run = this.run();
+    if (run?.auto) {
+      if (this.autoFinished(run)) return null;
+      if (run.phase === "ranking") return "自動稽核：正在用卡片向量找候選";
+      const done = this.host.sql.exec<{ n: number }>("SELECT count(*) AS n FROM audit_batches WHERE run = ? AND state != 'waiting'",
+        run.id).one().n;
+      return `自動稽核：已判斷 ${done} 批，共 ${Math.max(1, Math.ceil(run.total / AUDIT_CANDIDATES))} 批`;
+    }
     const waiting = run ? this.host.sql.exec<BatchRow>(`SELECT * FROM audit_batches WHERE run = ? AND state = 'waiting'
       AND message_id IS NOT NULL ORDER BY seq LIMIT 1`, run.id).toArray()[0] : undefined;
     if (!run || !waiting || run.phase === "failed") return null;
@@ -358,6 +382,7 @@ export class Audit {
    */
   async fill(): Promise<void> {
     const { host } = this;
+    this.startAutoIfDue();
     this.queue();
     // 已經在跑的工作只要求它再跑一次、不等它（kick）：誰都不會被正在套用的 Notion 寫入卡住。
     // 資料安全靠認領（條件式 UPDATE）與同名工作只跑一個；做完排下一次 alarm 接著做剩下的。
@@ -370,11 +395,17 @@ export class Audit {
       const at = this.wakeAt(host.clock());
       if (at.length) await host.schedule.scheduleAt(Math.min(...at));
     };
-    await Promise.all([then("audit-apply", () => this.applyAll()), then("audit-judge", () => this.judgeNext())]);
+    // 自動稽核有事要做（送通知、復原）時才排：沒事做的工作做完也會觸發記錄，套用途中會多記一次。
+    await Promise.all([then("audit-apply", () => this.applyAll()), then("audit-judge", () => this.judgeNext()),
+      ...(this.autoRuns().length ? [then("audit-auto", () => this.autoWork())] : [])]);
   }
 
-  /** 還有背景工作時馬上醒來（排名、範圍內還沒判斷的批次、套用中斷、還沒記的看過、畫面要重排）。 */
+  /** 還有背景工作時馬上醒來（排名、範圍內還沒判斷的批次、套用中斷、還沒記的看過、畫面要重排），以及自動稽核要做的事。 */
   wakeAt(now: number): number[] {
+    return [...this.workWakeAt(now), ...this.autoWakeAt(now)];
+  }
+
+  private workWakeAt(now: number): number[] {
     const { host } = this;
     const run = this.run();
     if (host.store.meta(DIRTY_KEY)) return [now + 1];
@@ -393,6 +424,11 @@ export class Audit {
   /** 範圍內（最新顯示那批之後 AUDIT_LEAD 批）最前面還沒判斷的批次。 */
   private waitingBatch(run: RunRow): BatchRow | null {
     const { host } = this;
+    // 自動稽核沒有「顯示到哪一批」：依序判斷全部候選。
+    if (run.auto) {
+      return host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE run = ? AND state = 'waiting' ORDER BY seq LIMIT 1", run.id)
+        .toArray()[0] ?? null;
+    }
     const shown = host.sql.exec<{ seq: number | null }>(
       "SELECT max(seq) AS seq FROM audit_batches WHERE run = ? AND message_id IS NOT NULL", run.id).one().seq ?? 0;
     return host.sql.exec<BatchRow>(`SELECT * FROM audit_batches WHERE run = ? AND state = 'waiting' AND seq <= ?
@@ -408,9 +444,11 @@ export class Audit {
       run = this.run(run.id);
       if (!run || this.host.store.meta(RUN_KEY) !== run.id) return;
     }
-    if (run.phase !== "ready") return;
-    const b = this.waitingBatch(run);
-    if (b) await this.judge(run, b);
+    if (run.phase === "ready") {
+      const b = this.waitingBatch(run);
+      if (b) await this.judge(run, b);
+    }
+    if (run.auto) this.settleAuto(run.id);
     this.render();
   }
 
@@ -633,5 +671,200 @@ export class Audit {
     await cards.setLabels(c.pageId, c.to);
     const back = await cards.labels(c.pageId);
     return back && sameLabels(back, c.to) ? "applied" : "failed";
+  }
+
+  // ── 自動稽核（ADR 0007 補充，2026-12-09 使用者同意） ──────────────────────────
+
+  /** 自動稽核下一次該開始的時間（秒）；沒開啟時為 null。第一次開啟時馬上開始。 */
+  private autoDue(): number | null {
+    const days = this.host.autoAudit;
+    return days ? this.host.store.meta(AUTO_LAST_KEY) + days * 86_400 : null;
+  }
+
+  /**
+   * 使用者的 /audit 還在進行（排名、判斷、套用中，或還在 7 天內、能套用或能按「下一批」）：
+   * 自動稽核等它結束，不把它換掉。
+   */
+  private manualBusy(): boolean {
+    const run = this.run();
+    if (!run || run.auto) return false;
+    if (run.phase === "ranking") return true;
+    return this.host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE run = ? AND message_id IS NOT NULL", run.id).toArray()
+      .some((b) => ["waiting", "judged", "applying"].includes(b.state)
+        || (!this.expired(b) && (b.state === "shown" || this.nextInfo(b, run).canNext)));
+  }
+
+  /** 到期就開始自動稽核（同步）；不能用 Claude 或沒有卡片向量時這次略過，下一個間隔再試。 */
+  private startAutoIfDue(): void {
+    const { host } = this;
+    const due = this.autoDue();
+    const now = host.clock();
+    if (due === null || now < due || this.manualBusy()) return;
+    host.store.setMeta(AUTO_LAST_KEY, now);
+    const reason = !host.vault ? "no_vault" : this.claudeUnavailable() ? "no_claude" : null;
+    if (reason) {
+      log("INFO", "audit_auto_skipped", { reason });
+      return;
+    }
+    this.start(`auto:${now}`, true);
+    log("INFO", "audit_auto_started", { days: host.autoAudit });
+  }
+
+  /**
+   * 自動稽核判斷好的批次直接套用（不給使用者看）。Claude 不能用（預算用完、暫停、判斷失敗）或讀不到候選時，
+   * 這次自動稽核停在這裡；判斷過的卡片有快取，下次自動稽核從這裡接著做、不再花錢。
+   */
+  private settleAuto(runId: number): void {
+    const { host } = this;
+    for (const b of host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE run = ? AND state = 'judged'", runId).toArray()) {
+      const changes = this.changesOf(b);
+      if (b.note || b.candidates === null) {
+        host.storage.transactionSync(() => {
+          this.update(b.id, { state: "cancelled" });
+          host.sql.exec("UPDATE audit_runs SET phase = 'done' WHERE id = ? AND phase = 'ready'", runId);
+        });
+      } else if (changes.length) {
+        this.update(b.id, { state: "applying", todo: JSON.stringify(changes.map((_, i) => i + 1)) });
+      } else {
+        this.update(b.id, { state: "applied" });
+      }
+    }
+  }
+
+  /** 自動稽核做完了沒：沒有正在套用的批次，而且不會再判斷下一批（被新的稽核取代、停下或全部判斷完）。 */
+  private autoFinished(run: RunRow): boolean {
+    const { host } = this;
+    if (host.sql.exec("SELECT 1 FROM audit_batches WHERE run = ? AND state IN ('judged', 'applying') LIMIT 1", run.id).toArray()
+      .length) return false;
+    if (host.store.meta(RUN_KEY) !== run.id) return true;
+    if (run.phase === "ranking") return false;
+    return run.phase !== "ready" || !this.waitingBatch(run);
+  }
+
+  /** 這次自動稽核套用成功的修改（依批次與編號的順序），以及中途停下的原因。 */
+  private autoChanges(run: RunRow): { changes: AuditChange[]; stopped: string | null } {
+    const rows = this.host.sql.exec<BatchRow>("SELECT * FROM audit_batches WHERE run = ? ORDER BY seq", run.id).toArray();
+    const changes = rows.flatMap((b) => {
+      const all = this.changesOf(b);
+      return this.resultsOf(b).filter((r) => r.result === "applied").sort((x, y) => x.n - y.n)
+        .flatMap((r) => all[r.n - 1] ? [all[r.n - 1]] : []);
+    });
+    return { changes, stopped: rows.find((b) => b.note)?.note ?? null };
+  }
+
+  /** 還沒送通知、已經做完的自動稽核，或等著送通知、等著復原的。 */
+  private autoRuns(): RunRow[] {
+    return this.host.sql.exec<RunRow>(`SELECT * FROM audit_runs WHERE auto = 1
+      AND (notice IS NULL OR notice = 'pending' OR undo = 'pending') ORDER BY id`).toArray()
+      .filter((run) => run.notice !== null || this.autoFinished(run));
+  }
+
+  /** 自動稽核什麼時候要醒來：到期（使用者的 /audit 還在進行時一小時後再看）、做完要送通知、要復原。 */
+  private autoWakeAt(now: number): number[] {
+    const { host } = this;
+    const out: number[] = [];
+    const due = this.autoDue();
+    if (due !== null) out.push(due <= now && this.manualBusy() ? now + AUTO_RETRY_SECONDS : due);
+    if (this.autoRuns().length) {
+      const soon = host.replies.isRunning("audit-auto") ? now + BACKGROUND_CHECK_SECONDS : now;
+      out.push(Math.max(soon, host.store.pausedUntil("telegram_pause")));
+    }
+    return out;
+  }
+
+  /** 自動稽核的背景工作：做完的送通知（只有改了卡片才送），按了「全部復原」的改回原本的標籤與分類。 */
+  private async autoWork(): Promise<void> {
+    const { host } = this;
+    for (const run of this.autoRuns()) {
+      if (run.notice === null) {
+        const { changes, stopped } = this.autoChanges(run);
+        host.sql.exec("UPDATE audit_runs SET notice = ? WHERE id = ? AND notice IS NULL", changes.length ? "pending" : "none", run.id);
+        log("INFO", "audit_auto_finished", { applied: changes.length, stopped: stopped !== null });
+      }
+      const current = this.run(run.id)!;
+      if (current.notice === "pending") await this.sendNotice(current);
+      if (current.undo === "pending") await this.undoRun(current);
+    }
+  }
+
+  /**
+   * 送自動稽核的靜音通知（附「全部復原」）。先記 sending 再送；Telegram 限流（429，確定沒送出）時留著等限流結束再送，
+   * 其他失敗或結果不明記 failed、不重送（避免重複訊息；卡片已經改好，Notion 上看得到）。
+   */
+  private async sendNotice(run: RunRow): Promise<void> {
+    const { host } = this;
+    if (host.store.pausedUntil("telegram_pause") > host.clock()) return;
+    const owner = host.owner;
+    if (!owner || !host.telegram.token) {
+      host.sql.exec("UPDATE audit_runs SET notice = 'failed' WHERE id = ?", run.id);
+      return;
+    }
+    const claimed = host.sql.exec("UPDATE audit_runs SET notice = 'sending' WHERE id = ? AND notice = 'pending'", run.id);
+    if (!claimed.rowsWritten) return;
+    const { changes, stopped } = this.autoChanges(run);
+    try {
+      const id = await host.telegram.notify(owner, autoAuditNoticeText(changes, stopped),
+        { silent: true, buttons: [autoAuditUndoButton(run.id)] });
+      host.sql.exec("UPDATE audit_runs SET notice = 'sent', notice_id = ? WHERE id = ?", id, run.id);
+    } catch (error) {
+      const limited = error instanceof ApiError && error.status === 429;
+      if (limited) host.store.setMeta("telegram_pause", host.clock() + (error.retryAfter ?? retryDelay(1)));
+      host.sql.exec("UPDATE audit_runs SET notice = ? WHERE id = ?", limited ? "pending" : "failed", run.id);
+      log("WARN", "audit_auto_notice_failed", { status: statusOf(error) });
+    }
+  }
+
+  /** 按下「全部復原」（同步認領，連按只有一次成功）：回傳按鈕上方的提示。 */
+  private claimUndo(runId: number): string {
+    const run = this.run(runId);
+    if (!run?.auto || run.notice !== "sent") return AUTO_UNDO_STALE_TEXT;
+    if (run.undo === "done") return "已經復原過了。";
+    const claimed = this.host.sql.exec("UPDATE audit_runs SET undo = 'pending' WHERE id = ? AND undo IS NULL", runId);
+    return claimed.rowsWritten ? "正在復原…" : "正在復原，請稍候。";
+  }
+
+  /**
+   * 全部復原：Notion 上還是自動稽核改的值才改回原本的值（寫入後讀回確認）；已經是原本的值算已復原（可以重做）；
+   * 之後又改過的不動。做完把結果加在通知上；有失敗時按鈕留著，可以再按一次。
+   */
+  private async undoRun(run: RunRow): Promise<void> {
+    const { host } = this;
+    const { changes, stopped } = this.autoChanges(run);
+    const results: UndoResult[] = [];
+    for (const c of changes) {
+      results.push(await this.revertOne(c).catch((error: unknown) => {
+        log("WARN", "audit_undo_failed", { status: statusOf(error) });
+        return "failed" as const;
+      }));
+    }
+    const failed = results.includes("failed");
+    host.sql.exec("UPDATE audit_runs SET undo = ?, undo_results = ? WHERE id = ?", failed ? null : "done", JSON.stringify(results),
+      run.id);
+    log("INFO", "audit_auto_undone", { reverted: results.filter((r) => r === "reverted").length, failed });
+    const text = autoAuditUndoneText(changes, stopped, results);
+    const buttons = failed ? [autoAuditUndoButton(run.id)] : [];
+    const owner = host.owner;
+    if (!owner) return;
+    try {
+      if (run.notice_id) await host.telegram.edit(owner, text, run.notice_id, buttons);
+      else await host.telegram.notify(owner, text, { silent: true, buttons });
+    } catch (error) {
+      // 改不了原本的通知（例如太舊）：另發一則，讓使用者知道復原的結果。
+      log("WARN", "audit_undo_notice_failed", { status: statusOf(error) });
+      await host.telegram.notify(owner, text, { silent: true, buttons }).catch((e: unknown) => {
+        log("WARN", "audit_undo_notice_failed", { status: statusOf(e) });
+      });
+    }
+  }
+
+  private async revertOne(c: AuditChange): Promise<UndoResult> {
+    const cards = this.host.auditCards;
+    if (!cards) return "failed";
+    const now = await cards.labels(c.pageId);
+    if (now && sameLabels(now, c.from)) return "reverted";
+    if (!now || !sameLabels(now, c.to)) return "changed";
+    await cards.setLabels(c.pageId, c.from);
+    const back = await cards.labels(c.pageId);
+    return back && sameLabels(back, c.from) ? "reverted" : "failed";
   }
 }

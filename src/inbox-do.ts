@@ -1,6 +1,6 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
-import { missingKeysFromEnv } from "./config.ts";
+import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
@@ -93,6 +93,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** /audit（#14）：判斷標籤的模型與改卡片標籤的 Notion client；沒有設定時為 null。 */
   auditor: CardWriterClient | null;
   auditCards: AuditCardsClient | null;
+  /** 自動稽核（ADR 0007 補充）：每幾天一次；關閉時為 null。 */
+  autoAudit: number | null;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients: LaneClient[] | null;
   missingKeys: MissingKeys;
@@ -166,6 +168,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
     this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.missingKeys = missingKeysFromEnv(env);
+    // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
+    this.autoAudit = autoAuditDays(env);
     this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
