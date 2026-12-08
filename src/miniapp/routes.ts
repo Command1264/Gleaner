@@ -6,9 +6,10 @@
 //   POST /app/api/domains   第二版：網域名單的增刪（JSON {action, host}），同樣驗證擁有者。
 //   POST /app/api/commands  第三版：動作按鈕（JSON {action}：retry、export、export-delete、backfill），同樣驗證擁有者。
 //   POST /app/api/audit     第五版：稽核建議的套用與不套用（JSON {action, batch, n?}），同樣驗證擁有者。
+//   POST /app/api/settings  第六版：不用部署就能改的設定（JSON {key, value}；value 是 null 時改回部署設定），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
-import { autoAuditDays, ownerId } from "../config.ts";
+import { ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
 import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL } from "../llm.ts";
 import { log } from "../log.ts";
@@ -16,7 +17,7 @@ import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
-import { AUDIT_ACTIONS, type AuditAction, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup } from "./types.ts";
+import { AUDIT_ACTIONS, type AuditAction, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup, settingDef } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
 export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
@@ -64,7 +65,10 @@ function text(body: string, type: string, extra: Record<string, string> = {}): R
 const onOff = (value: string | undefined, on = "1"): string => (value === on ? "開" : "關");
 const present = (value: unknown): string => (value ? "已設定" : "沒有設定");
 
-/** 目前設定（#52「目前設定」）：版本、功能開關、模型、預算與選用的金鑰有沒有設定。 */
+/**
+ * 目前設定（#52「目前設定」）：版本、部署才能改的功能與模型、選用的金鑰有沒有設定。
+ * 管理畫面可以改的設定（自動整理、自動稽核、預算、同時處理數、檢查新版本）由 InboxDO 回傳（editable），不在這裡。
+ */
 export function settingGroups(env: MiniAppEnv): SettingGroup[] {
   const release = changelogSections(CHANGELOG).find((s) => s.version !== null)?.version ?? "--";
   const version = env.CF_VERSION_METADATA?.id ? env.CF_VERSION_METADATA.id.slice(0, 8) : "--";
@@ -76,19 +80,11 @@ export function settingGroups(env: MiniAppEnv): SettingGroup[] {
       { label: "Gleaner", value: release },
       { label: "Worker 版本", value: version },
     ] },
-    { title: "功能", items: [
+    { title: "功能與模型（要重新部署才能改）", items: [
       { label: "自動分類", value: onOff(env.GLEANER_CLASSIFY) },
-      { label: "自動整理成卡片", value: onOff(env.GLEANER_AUTO_ORGANIZE) },
-      { label: "自動稽核", value: autoAuditDays(env) ? `開（每 ${autoAuditDays(env)} 天）` : "關" },
       { label: "Obsidian 同步", value: env.VAULT_BUCKET && env.GLEANER_VAULT_BASE ? "開" : "關" },
-      { label: "檢查新版本", value: env.GLEANER_UPDATE_CHECK === "0" ? "關" : "開" },
-      { label: "同時處理數", value: env.GLEANER_LANES || "0" },
-    ] },
-    { title: "模型與預算", items: [
       { label: "分類模型", value: models.join(" → ") || "--" },
       { label: "整理模型", value: organizeModel },
-      { label: "每月 Claude 預算", value: `US$${env.GLEANER_MONTHLY_BUDGET_USD || "--"}` },
-      { label: "預算換月日", value: `每月 ${env.GLEANER_BUDGET_RESET_DAY || "1"} 日` },
       { label: "時區", value: env.GLEANER_TIMEZONE || "--" },
     ] },
     { title: "Notion 與金鑰", items: [
@@ -196,6 +192,31 @@ async function audit(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
+/** 解析改設定的請求：key 要是可改的設定，value 是字串或 null（改回部署設定）；格式不對回 null。值的範圍由 InboxDO 檢查。 */
+async function settingBody(request: Request): Promise<{ key: string; value: string | null } | null> {
+  const body = await jsonBody(request);
+  if (!body) return null;
+  const { key, value } = body;
+  if (typeof key !== "string" || !settingDef(key)) return null;
+  if (value !== null && (typeof value !== "string" || value.length > 20)) return null;
+  return { key, value };
+}
+
+async function settings(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  const body = await settingBody(request);
+  if (!body) return json({ ok: false, error: "bad_request" }, 400);
+  try {
+    const result = released(await env.INBOX.get(env.INBOX.idFromName("inbox")).settingAction(body.key, body.value));
+    log("INFO", "miniapp_setting_action", { key: body.key, reset: body.value === null, done: result.done });
+    return json({ ok: true, result });
+  } catch (error) {
+    log("ERROR", "miniapp_setting_action_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "unavailable" }, 502);
+  }
+}
+
 async function progress(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
@@ -227,6 +248,9 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
   }
   if (url.pathname === `${MINIAPP_PATH}/api/audit`) {
     return request.method === "POST" ? audit(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
+  if (url.pathname === `${MINIAPP_PATH}/api/settings`) {
+    return request.method === "POST" ? settings(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
   }
   if (url.pathname === `${MINIAPP_PATH}/api/commands`) {
     return request.method === "POST" ? commands(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);

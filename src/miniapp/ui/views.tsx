@@ -1,5 +1,8 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
-import type { AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction, SettingGroup } from "../types.ts";
+import { useEffect, useState } from "preact/hooks";
+import type { AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
+  SettingGroup } from "../types.ts";
+import { settingDef } from "../types.ts";
 import { AddForm, BarChart, Card, KeyValues, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
@@ -143,10 +146,56 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   );
 }
 
-export function SettingsView({ data }: { data: Dashboard | null }) {
+/** 改設定：value 是 null 時改回部署設定。 */
+export type ChangeSetting = (key: AppSetting["key"], value: string | null) => Promise<void>;
+
+/** 給使用者看的值：開關是「開」「關」，數字照原樣。 */
+const settingValueText = (s: AppSetting, value: string): string =>
+  settingDef(s.key)?.kind === "bool" ? (value === "1" ? "開" : "關") : value;
+
+/** 一項可改的設定：開關按一下就切換；數字改完按「儲存」。下面一行是來源，管理畫面改過的可以改回部署設定。 */
+function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabled: boolean; change: ChangeSetting }) {
+  const def = settingDef(setting.key)!;
+  const [draft, setDraft] = useState(setting.value);
+  useEffect(() => setDraft(setting.value), [setting.value]);
+  const fromApp = setting.source === "app";
+  return (
+    <div class="setting">
+      <div class="setting-head">
+        <label for={`setting-${setting.key}`}>{def.label}</label>
+        {def.kind === "bool" ? (
+          <button id={`setting-${setting.key}`} type="button" role="switch" aria-checked={setting.value === "1"}
+            class={`switch${setting.value === "1" ? " on" : ""}`} disabled={disabled}
+            onClick={() => void change(setting.key, setting.value === "1" ? "0" : "1")}>
+            {setting.value === "1" ? "開" : "關"}
+          </button>
+        ) : (
+          <form class="setting-form" onSubmit={(e) => { e.preventDefault(); if (draft.trim() && draft.trim() !== setting.value) void change(setting.key, draft.trim()); }}>
+            <input id={`setting-${setting.key}`} type="text" inputMode={def.kind === "int" ? "numeric" : "decimal"} value={draft}
+              onInput={(e) => setDraft((e.target as HTMLInputElement).value)} />
+            <button type="submit" disabled={disabled || !draft.trim() || draft.trim() === setting.value}>儲存</button>
+          </form>
+        )}
+      </div>
+      <div class="setting-source muted">
+        {fromApp ? `管理畫面改的（部署設定是 ${settingValueText(setting, setting.deployValue)}）` : "部署設定"}
+        {fromApp ? <button type="button" class="link" disabled={disabled} onClick={() => void change(setting.key, null)}>改回部署設定</button> : null}
+      </div>
+    </div>
+  );
+}
+
+export function SettingsView({ data, change, changing, message }: {
+  data: Dashboard | null; change: ChangeSetting; changing: boolean; message: string;
+}) {
   const groups = data?.settings ?? [{ title: "設定", items: [{ label: "--", value: "--" }] }];
   return (
     <>
+      <Card title="可以直接改的設定">
+        <p class="action-message" role="status" aria-live="polite">{message}</p>
+        {data ? data.editable.map((s) => <SettingRow key={s.key} setting={s} disabled={changing} change={change} />)
+          : <KeyValues items={[{ label: "--", value: "--" }]} />}
+      </Card>
       {groups.map((g) => <Card key={g.title} title={g.title}><KeyValues items={g.items} /></Card>)}
     </>
   );

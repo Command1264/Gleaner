@@ -79,6 +79,8 @@ export interface DashboardData {
   audits: DashboardAuditRun[];
   /** 進行中的匯出與補讀（第四版）：畫面打開時就在跑的也會顯示並自動更新。 */
   progress: DashboardProgress;
+  /** 不用部署就能改的設定（目前的值與來源）。 */
+  editable: AppSetting[];
 }
 
 /** 一項進度：text 是進度文字（可能多行），final 是已經結束、不用再更新。 */
@@ -131,6 +133,39 @@ export interface CommandActionResult { message: string; confirm: string | null; 
 /** POST /app/api/commands 的回應。 */
 export type CommandActionResponse =
   | { ok: true; result: CommandActionResult }
+  | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
+
+/**
+ * 不用部署就能改的設定（#52，2026-12-09 使用者決定第一批：只有 InboxDO 用到的設定）。key 是部署設定的變數名稱，
+ * 值也用同樣的字串格式（開關是 "1"／"0"）。自動分類、時區與模型 VaultDO 或 Worker 也會讀，之後再做。
+ */
+export const SETTING_DEFS = [
+  { key: "GLEANER_AUTO_ORGANIZE", label: "自動整理成卡片", kind: "bool" },
+  { key: "GLEANER_AUTO_AUDIT", label: "自動稽核", kind: "bool" },
+  { key: "GLEANER_AUTO_AUDIT_DAYS", label: "自動稽核間隔（天）", kind: "int", min: 1, max: 90 },
+  { key: "GLEANER_MONTHLY_BUDGET_USD", label: "每月 Claude 預算（美元）", kind: "number", min: 1, max: 1000 },
+  { key: "GLEANER_BUDGET_RESET_DAY", label: "預算換月日（每月幾日）", kind: "int", min: 1, max: 28 },
+  { key: "GLEANER_LANES", label: "同時處理數", kind: "int", min: 0, max: 3 },
+  { key: "GLEANER_UPDATE_CHECK", label: "檢查新版本", kind: "bool" },
+] as const satisfies ReadonlyArray<{ key: string; label: string; kind: "bool" | "int" | "number"; min?: number; max?: number }>;
+export type SettingKey = typeof SETTING_DEFS[number]["key"];
+export type SettingDef = { key: SettingKey; label: string; kind: "bool" | "int" | "number"; min?: number; max?: number };
+export const settingDef = (key: string): SettingDef | undefined =>
+  (SETTING_DEFS as readonly SettingDef[]).find((d) => d.key === key);
+/** 開關是不是開著：檢查新版本預設開（"0" 才關），其他預設關（"1" 才開）。 */
+export const settingOn = (key: string, value: string | undefined): boolean =>
+  key === "GLEANER_UPDATE_CHECK" ? value !== "0" : value === "1";
+
+/**
+ * 一項可以改的設定。value 是目前生效的值，deployValue 是部署設定的值（都已正規化）；
+ * source 是值從哪裡來：app 是在管理畫面改的，deploy 是部署設定（部署設定的值改過時一律用部署設定：最後改的生效）。
+ */
+export interface AppSetting { key: SettingKey; value: string; deployValue: string; source: "app" | "deploy" }
+
+/** POST /app/api/settings 的結果：value 是 null 時改回部署設定。 */
+export interface SettingActionResult { done: boolean; message: string; editable: AppSetting[] }
+export type SettingActionResponse =
+  | { ok: true; result: SettingActionResult }
   | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
 
 /** 設定區塊的一項：只放開關、數字與「有沒有設定」，絕不放金鑰或 token 的值。 */

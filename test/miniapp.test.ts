@@ -120,7 +120,8 @@ describe("管理畫面的路由", () => {
     expect(body.data.usage.days).toHaveLength(30);
     expect(body.data.usage.months).toHaveLength(12);
     expect(body.data.domains.allowed).toContain("youtube.com");
-    expect(body.data.settings.map((g) => g.title)).toEqual(["版本", "功能", "模型與預算", "Notion 與金鑰"]);
+    expect(body.data.editable.map((s) => s.key)).toContain("GLEANER_MONTHLY_BUDGET_USD");
+    expect(body.data.settings.map((g) => g.title)).toEqual(["版本", "功能與模型（要重新部署才能改）", "Notion 與金鑰"]);
   });
 
   it("只接受 GET；其他路徑回 404，不是 /app 的路徑交給其他路由", async () => {

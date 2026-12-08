@@ -214,6 +214,9 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE audit_runs ADD COLUMN notice_id INTEGER;
    ALTER TABLE audit_runs ADD COLUMN undo TEXT;
    ALTER TABLE audit_runs ADD COLUMN undo_results TEXT NOT NULL DEFAULT '[]';`,
+  // v20（#52，2026-12-09 使用者決定）：管理畫面改的設定（不用部署）。key 是部署設定的變數名稱，value 是在畫面上改的值，
+  // env 是改的時候部署設定的值：部署設定之後改了（和 env 不同）就用部署設定（最後改的生效）。
+  "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, env TEXT NOT NULL, at REAL NOT NULL);",
 ];
 
 /**

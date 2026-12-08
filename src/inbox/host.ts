@@ -13,6 +13,7 @@ import type { Card } from "../core/cards.ts";
 import type { Labels } from "../core/audit.ts";
 import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
 import type { Audit } from "./audit.ts";
+import type { AppSetting } from "../miniapp/types.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
 import type { PageFields } from "../notion.ts";
@@ -305,6 +306,8 @@ export interface InboxHost {
   readonly domains: Domains;
   readonly services: Services;
   readonly audit: Audit;
+  /** 管理畫面的可改設定（目前的值與來源，#52）。 */
+  editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
   exa: ((url: string) => Promise<ExaOutcome>) | null;
 }

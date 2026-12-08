@@ -793,7 +793,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     （`audit:auto-undo:<run>`）；`audit_runs.notice` 記通知狀態（429 等限流後再送，其他失敗不重送）。「全部復原」認領 `undo`
     後在背景逐張讀 Notion：還是自動稽核改的值才改回原本的值並讀回，已經是原本的值算已復原，之後又改過的不動；
     結果改在同一則通知上，有失敗時按鈕留著可以再按。管理畫面的稽核紀錄列出自動稽核（「自動」「已全部復原」），只看不操作。
-    之後要和其他設定一起改成在管理畫面改、不用部署（Telegram 管理畫面之後的版本，#52）。
+    開關與間隔也可以在管理畫面改、不用部署（管理畫面第六版，#52）。
   - 自動整理寫卡片前也用卡片向量找相似卡片（#26、#29，見「自動整理」的可能同主題）；查詢文字的 Neurons 一樣記在卡片向量。
   - `/find 一句話`（2026-12-06 使用者同意，ADR 0008）：InboxDO 把指令後面的文字（最多 500 字）交給 VaultDO `similarCards`，
     列出最像的 8 張卡片（標題、分類、相似度、Notion 連結），不呼叫 Claude。沒有文字時立刻回用法；最像的一張低於 0.52 時加註
@@ -902,11 +902,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     剛建立、還沒算向量的卡片從 `organized` 表補上。2026-12-04 起取代全部卡片清單的快照（#26）。
   - InboxDO schema v12：`sources` 加整理狀態（意義同分類狀態；既有來源是 NULL，舊頁不自動整理），`organized` 表記每次整理（復原用）。
 
-### 管理畫面（Telegram Mini App，#52，2026-12-08～09 第一到五版範圍經使用者決定）
+### 管理畫面（Telegram Mini App，#52，2026-12-08～09 第一到六版範圍經使用者決定）
 
 第一版只能看：狀態（同 `/status`）、用量與費用圖表（同 `/usage` 的數字）、目前設定、網域黑白名單與 `/audit` 稽核紀錄。
 第二版加上網域名單的增刪（同 `/block` 的加入、移除、`allow`、`unallow` 與「確定封鎖」）。第三版在「狀態」分頁加上動作按鈕
-（`/retry`、`/export`、`/backfill`），第四版讓匯出與補讀的進度在畫面上自動更新，第五版在稽核紀錄上套用或不套用建議。不用部署就能改的設定留到之後的版本。
+（`/retry`、`/export`、`/backfill`），第四版讓匯出與補讀的進度在畫面上自動更新，第五版在稽核紀錄上套用或不套用建議，第六版在「設定」分頁直接改不用部署的設定。
 
 - 路由（`src/miniapp/routes.ts`）：`GET /app` 是畫面本身，不含任何資料，誰都能打開；`/app/app.js`、`/app/app.css` 是前端；
   `GET /app/api/dashboard` 回資料，標頭 `X-Telegram-Init-Data` 帶 `Telegram.WebApp.initData`。回應一律 `no-store`。
@@ -936,13 +936,23 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   每次稽核另帶 `vectors`、`checked`、`remaining`，展開後先顯示一次和聊天室 `/audit` 訊息相同的統計；全部標對的那批在還能按「下一批」時也列出。套用中、剛傳 `/audit` 還在檢查，
   或正在準備下一批時，進度（`progress.audit`，`Audit.progressText`）讓畫面自動更新，結束後重新整理。
   每筆建議只列有變的分類與標籤（刪掉的劃線、加上的標色），「套用」和標題同一列，窄螢幕也好按。套用與不套用都不刪資料，不先確認（使用者 2026-12-08 決定只有刪除類要確認）。
+- 不用部署就能改的設定（第六版，`POST /app/api/settings` 收 JSON `{key, value}`，`value` 是 `null` 時改回部署設定；
+  InboxDO `settingAction()` → `src/inbox/settings.ts`）：可改的項目列在 `SETTING_DEFS`（`src/miniapp/types.ts`），2026-12-09 使用者
+  決定第一批只放只有 InboxDO 用到的設定：`GLEANER_AUTO_ORGANIZE`、`GLEANER_AUTO_AUDIT`、`GLEANER_AUTO_AUDIT_DAYS`、
+  `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`（自動分類、時區、模型 VaultDO
+  或 Worker 也會讀，要同步到其他 DO，之後再做）。改的值存在 InboxDO 的 `settings` 表（schema v20），每筆同時記下改的時候部署設定的值；
+  InboxDO 以「部署設定 + 還生效的管理畫面設定」重算跟著設定的欄位（`applySettings()`，建構時與每次改設定後），立刻生效。
+  最後改的生效（使用者決定）：重新部署後部署設定的值和記下的不同，那筆就不再生效，改用部署設定。檢查新版本的開關也以 InboxDO
+  生效的值為準（`checkUpdate` 不再用 Worker 傳來的部署值）。值不合法、或開啟後缺少需要的部署設定（自動整理要自動分類、
+  Anthropic API key 與卡片資料庫；自動稽核要 Obsidian 同步、自動分類與 API key；沒有 `LANE` binding 時同時處理數只能是 0）時不改，
+  回傳原因。改完重排一次 alarm（自動稽核、通道跟著新設定）。改設定不刪資料，不先確認。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
 - 資料（`src/inbox/dashboard.ts`，InboxDO `dashboard()`）：狀態與用量沿用 `/status`、`/usage` 的計算（`Replies.statusFor`、
   `usageInput`），畫面和指令看到的數字一樣；每次打開會檢查一次 Notion（同 `/status`）。用量圖表是最近 30 天與 12 個月
-  （`usageSeries`，算法同 `/usage history`）。設定由 Worker 從環境變數整理（`settingGroups`），只放開關、數字與「有沒有設定」，
-  不放金鑰、token 或資料庫 ID 的值。
+  （`usageSeries`，算法同 `/usage history`）。唯讀的設定由 Worker 從環境變數整理（`settingGroups`），只放開關、數字與「有沒有設定」，
+  不放金鑰、token 或資料庫 ID 的值；可以改的設定由 InboxDO 回傳（`editable`：目前的值、部署設定的值與來源）。
 - 前端（`src/miniapp/ui`）：Preact（2026-12-08 使用者同意新增前端依賴），顏色跟著 Telegram 主題。`npm run build:miniapp`
   用 esbuild 打包成 `src/miniapp/bundle.generated.ts` 並提交：Worker 直接 import，部署與部署按鈕都不需要另外的建置步驟；
   CI 檢查產物和原始碼一致（`npm run build:miniapp -- --check`）。
