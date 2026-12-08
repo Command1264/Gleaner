@@ -73,7 +73,8 @@ export function auditRuns(host: InboxHost): DashboardAuditRun[] {
     DASHBOARD_AUDIT_RUNS).toArray();
   return runs.map((run) => {
     const batches: DashboardAuditBatch[] = [];
-    for (const b of host.sql.exec<BatchRow>("SELECT id, state, changes, results FROM audit_batches WHERE run = ? ORDER BY seq",
+    for (const b of host.sql.exec<BatchRow>(`SELECT id, state, changes, results FROM audit_batches WHERE run = ? AND message_id IS NOT NULL
+      ORDER BY seq`,
       run.id).toArray()) {
       const results = new Map(parse<ApplyResult[]>(b.results, []).map((r) => [r.n, r.result]));
       const items: DashboardAuditItem[] = parse<AuditChange[]>(b.changes, []).map((c, i) => {
@@ -81,8 +82,9 @@ export function auditRuns(host: InboxHost): DashboardAuditRun[] {
         const result = done ?? (["skipped", "cancelled", "applied"].includes(b.state) ? "skipped" : "open");
         return { n: i + 1, title: c.title, from: c.from, to: c.to, reason: c.reason, result };
       });
-      // 沒有建議的批次（全部合適，或 Claude 沒判斷）不列。
-      if (items.length) batches.push({ id: b.id, ...host.audit.appState(b.id), items });
+      // 沒有建議的批次（全部合適）只在還能按「下一批」或 Claude 沒判斷時列出，否則沒地方按「下一批」。
+      const state = host.audit.appState(b.id);
+      if (items.length || state.canNext || state.note) batches.push({ id: b.id, ...state, items });
     }
     return { at: localMinute(run.at, host.timeZone), cards: run.cards, judged: run.judged, total: run.total, batches };
   });

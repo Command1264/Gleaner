@@ -17,7 +17,14 @@ export interface DashboardAuditItem {
  * 一批稽核建議（同 /audit 的一則訊息）。canApply：還能套用或不套用（顯示中、7 天內、還有沒處理的）；
  * applying：正在套用到 Notion。
  */
-export interface DashboardAuditBatch { id: number; canApply: boolean; applying: boolean; items: DashboardAuditItem[] }
+export interface DashboardAuditBatch {
+  id: number; canApply: boolean; applying: boolean;
+  /** 能按「下一批」（目前這次 /audit 最新顯示的那批）；remaining 是之後還有幾張候選。 */
+  canNext: boolean; remaining: number;
+  /** Claude 沒判斷時的說明（只有向量候選，不能套用）。 */
+  note: string | null;
+  items: DashboardAuditItem[];
+}
 
 export interface DashboardAuditRun {
   /** 開始時間（當地時間 YYYY-MM-DD HH:MM）。 */
@@ -28,8 +35,8 @@ export interface DashboardAuditRun {
   batches: DashboardAuditBatch[];
 }
 
-/** 管理畫面第五版（#52）的稽核動作：套用（整批或其中一筆）、不套用（整批）。 */
-export const AUDIT_ACTIONS = ["apply", "cancel"] as const;
+/** 管理畫面第五版（#52）的稽核動作：套用（整批或其中一筆）、不套用（整批）、下一批。 */
+export const AUDIT_ACTIONS = ["apply", "cancel", "next"] as const;
 export type AuditAction = typeof AUDIT_ACTIONS[number];
 
 /** 稽核動作的結果。done：有沒有開始套用或取消；message：給使用者看的一句話；audits：改完的稽核紀錄。 */

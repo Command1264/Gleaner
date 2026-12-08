@@ -259,11 +259,14 @@ describe("管理畫面的資料", () => {
         "INSERT INTO audit_runs (message_id, cards, judged, total, at) VALUES ('m1', 120, 20, 40, ?) RETURNING id", NOW).one().id;
       const change = (title: string) => ({ pageId: `p-${title}`, title, from: { category: "AI", tags: ["舊"] },
         to: { category: "AI", tags: ["新"] }, reason: "理由" });
-      instance.sql.exec(`INSERT INTO audit_batches (run, seq, state, changes, results) VALUES (?, 1, 'applied', ?, ?)`, run,
+      instance.sql.exec(`INSERT INTO audit_batches (run, seq, state, changes, results, message_id) VALUES (?, 1, 'applied', ?, ?, 'm1')`, run,
         JSON.stringify([change("甲"), change("乙"), change("丙")]),
         JSON.stringify([{ n: 1, title: "甲", result: "applied" }, { n: 3, title: "丙", result: "failed" }]));
-      instance.sql.exec(`INSERT INTO audit_batches (run, seq, state, changes) VALUES (?, 2, 'shown', ?)`, run,
+      instance.sql.exec(`INSERT INTO audit_batches (run, seq, state, changes, message_id) VALUES (?, 2, 'shown', ?, 'm1:b2')`, run,
         JSON.stringify([change("丁")]));
+      // 先判斷好、還沒給使用者看的批次不列。
+      instance.sql.exec(`INSERT INTO audit_batches (run, seq, state, changes) VALUES (?, 3, 'judged', ?)`, run,
+        JSON.stringify([change("戊")]));
     });
     const data = await stub.dashboard();
     expect(data.domains.blocked.map((d) => d.host)).toEqual(["blocked.example"]);

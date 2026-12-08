@@ -156,7 +156,31 @@ const RESULT_TEXT: Record<DashboardAuditItem["result"], string> = {
   applied: "已套用", changed: "卡片已改過，沒有套用", failed: "套用失敗", open: "還沒處理", skipped: "沒有套用",
 };
 
-const labels = (l: { category: string; tags: string[] }): string => [l.category, ...l.tags].filter(Boolean).join("、") || "--";
+/** 一筆稽核建議：標題與「套用」在同一列，下面只列有變的分類與標籤（刪掉的劃線、加上的標色），最後是理由與結果。 */
+function AuditItemRow({ item, applying, onApply, disabled }: {
+  item: DashboardAuditItem; applying: boolean; onApply: (() => void) | null; disabled: boolean;
+}) {
+  const removed = item.from.tags.filter((t) => !item.to.tags.includes(t));
+  const added = item.to.tags.filter((t) => !item.from.tags.includes(t));
+  const status = applying && item.result === "open" ? "套用中…" : RESULT_TEXT[item.result];
+  return (
+    <div class="audit-item">
+      <div class="audit-head">
+        <b><span class="muted">{item.n}.</span> {item.title}</b>
+        {onApply ? <button type="button" class="row-action apply" disabled={disabled} onClick={onApply}>套用</button>
+          : <span class={`result result-${item.result}`}>{status}</span>}
+      </div>
+      {item.from.category !== item.to.category ? (
+        <div class="audit-diff"><span class="muted">分類</span> <s>{item.from.category || "--"}</s> → <ins>{item.to.category}</ins></div>
+      ) : null}
+      {removed.length || added.length ? (
+        <div class="audit-diff"><span class="muted">標籤</span> {removed.map((t) => <s class="tag" key={`-${t}`}>{t}</s>)}
+          {added.map((t) => <ins class="tag" key={`+${t}`}>{t}</ins>)}</div>
+      ) : null}
+      <div class="audit-reason">{item.reason}</div>
+    </div>
+  );
+}
 
 /** 名單動作：送出後回傳有沒有改到名單（畫面依此清空輸入框）；結果訊息由呼叫端顯示。 */
 export type DomainActor = (action: DomainAction, host: string) => Promise<boolean>;
@@ -218,28 +242,21 @@ export function ListsView({ data, act, acting, message, auditAct, auditing, audi
               <summary>{run.at}・建議 {count} 筆{pending ? "・待處理" : ""}</summary>
               {run.batches.length ? run.batches.map((b) => (
                 <div class="audit-batch" key={b.id}>
-                  <ol class="audit-items">
-                    {b.items.map((item) => (
-                      <li key={item.n} value={item.n}>
-                        <b>{item.title}</b>
-                        <div class="muted">{labels(item.from)} → {labels(item.to)}</div>
-                        <div>{item.reason}</div>
-                        <div class="audit-result">
-                          <span class={`result result-${item.result}`}>{b.applying && item.result === "open" ? "套用中…" : RESULT_TEXT[item.result]}</span>
-                          {b.canApply && item.result === "open" ? (
-                            <button type="button" class="row-action apply" disabled={!auditReady}
-                              onClick={() => void auditAct("apply", b.id, item.n)}>套用</button>
-                          ) : null}
-                        </div>
-                      </li>
-                    ))}
-                  </ol>
-                  {b.canApply ? (
+                  {b.items.length ? b.items.map((item) => (
+                    <AuditItemRow key={item.n} item={item} applying={b.applying}
+                      onApply={b.canApply && item.result === "open" ? () => void auditAct("apply", b.id, item.n) : null} disabled={!auditReady} />
+                  )) : <p class="muted">{b.note ?? "這批的卡片都標對了，沒有要修改的。"}</p>}
+                  {b.canApply || b.canNext ? (
                     <div class="audit-actions">
-                      <button type="button" class="command" disabled={!auditReady} onClick={() => void auditAct("apply", b.id, null)}>全部套用</button>
-                      <button type="button" class="row-action" disabled={!auditReady} onClick={() => void auditAct("cancel", b.id, null)}>不套用</button>
+                      {b.canApply ? <button type="button" class="command" disabled={!auditReady}
+                        onClick={() => void auditAct("apply", b.id, null)}>全部套用</button> : null}
+                      {b.canApply ? <button type="button" class="row-action" disabled={!auditReady}
+                        onClick={() => void auditAct("cancel", b.id, null)}>不套用</button> : null}
+                      {b.canNext ? <button type="button" class="row-action next" disabled={!auditReady}
+                        onClick={() => void auditAct("next", b.id, null)}>下一批（還有 {b.remaining} 張）</button> : null}
                     </div>
                   ) : null}
+                  {b.canApply && b.canNext ? <p class="note">＊按「下一批」時，這批沒套用的會標成沒有套用</p> : null}
                 </div>
               )) : <p class="muted">這次沒有建議修改的卡片。</p>}
             </details>
