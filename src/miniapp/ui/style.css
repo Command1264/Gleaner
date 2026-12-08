@@ -47,7 +47,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .level-ok { background: var(--accent); }
 .level-warn { background: var(--warn); }
 .level-break { background: var(--break); }
-.chart-wrap { position: relative; }
+.chart-wrap { position: relative; --tip-height: 52px; --tip-gap: 8px; }
 .chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
 .chart-hit { fill: transparent; cursor: pointer; }
 .chart-band { fill: var(--track); }
@@ -57,7 +57,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .chart-grid { stroke: var(--track); stroke-width: 0.5; }
 .chart-limit { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 3; }
 .chart-label { fill: var(--muted); font-size: 9px; }
-.chart-tip { position: absolute; margin: 0 6px; padding: 6px 10px; border-radius: 8px; pointer-events: none; white-space: nowrap;
+.chart-tip { position: absolute; height: var(--tip-height); margin: 0 6px; padding: 6px 10px; border-radius: 8px; pointer-events: none; white-space: nowrap;
   background: var(--bg); color: var(--text); border: 1px solid var(--track); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25); }
 .chart-tip.left { transform: translateX(calc(-100% - 12px)); }
 .chart-tip-title { color: var(--muted); font-size: 12px; }
