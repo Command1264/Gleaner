@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { INIT_DATA_MAX_AGE_SECONDS, verifyInitData } from "../src/miniapp/auth.ts";
 import { INIT_DATA_HEADER, handleMiniApp, settingGroups } from "../src/miniapp/routes.ts";
 import { usageSeries } from "../src/core/usage.ts";
-import type { DashboardResponse, DomainActionResponse } from "../src/miniapp/types.ts";
+import type { CommandActionResponse, DashboardResponse, DomainActionResponse } from "../src/miniapp/types.ts";
 
 const TOKEN = "123456:fake-token-for-miniapp-test";
 const OWNER = 42;
@@ -188,6 +188,33 @@ describe("管理畫面第二版：網域名單的增刪", () => {
     await act("unblock", "allow-test.example");
     expect((await act("unallow", "youtube.com")).domains.allowed).not.toContain("youtube.com");
     expect((await act("allow", "youtube.com")).domains.allowed).toContain("youtube.com");
+  });
+});
+
+describe("管理畫面第三版：動作按鈕的路由", () => {
+  const testEnv = () => ({ ...env, TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: String(OWNER) }) as typeof env;
+  const url = "https://gleaner.test/app/api/commands";
+  const post = async (body: string, { owner = true, type = "application/json" } = {}) => {
+    const headers: Record<string, string> = { "content-type": type };
+    if (owner) headers[INIT_DATA_HEADER] = await initData({ ...base(), auth_date: String(nowSeconds()) });
+    return (await handleMiniApp(new Request(url, { method: "POST", headers, body }), testEnv(), new URL(url)))!;
+  };
+
+  it("不是擁有者回 401；GET 回 405；格式不對或未知的動作回 400", async () => {
+    expect((await post(JSON.stringify({ action: "retry" }), { owner: false })).status).toBe(401);
+    expect((await handleMiniApp(new Request(url), testEnv(), new URL(url)))?.status).toBe(405);
+    expect((await post("action=retry", { type: "application/x-www-form-urlencoded" })).status).toBe(400);
+    expect((await post("[")).status).toBe(400);
+    expect((await post("null")).status).toBe(400);
+    expect((await post(JSON.stringify({ action: "status" }))).status).toBe(400);
+    expect((await post(JSON.stringify({ action: "retry", pad: "a".repeat(3000) }))).status).toBe(400);
+  });
+
+  it("擁有者按「重試」拿到結果文字", async () => {
+    const res = await post(JSON.stringify({ action: "retry" }));
+    expect(res.status).toBe(200);
+    const body = await res.json() as CommandActionResponse;
+    expect(body.ok && typeof body.result.message === "string" && body.result.confirm === null).toBe(true);
   });
 });
 

@@ -4,6 +4,7 @@
 //   GET /app/app.css
 //   GET /app/api/dashboard  資料：標頭 X-Telegram-Init-Data 帶 Telegram.WebApp.initData，驗證是擁有者才回傳
 //   POST /app/api/domains   第二版：網域名單的增刪（JSON {action, host}），同樣驗證擁有者。
+//   POST /app/api/commands  第三版：動作按鈕（JSON {action}：retry、export、export-delete、backfill），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
@@ -13,7 +14,7 @@ import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
-import { DOMAIN_ACTIONS, type DomainAction, type SettingGroup } from "./types.ts";
+import { COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
 export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
@@ -108,18 +109,24 @@ async function denied(request: Request, env: MiniAppEnv): Promise<Response | nul
 /** 名單動作的請求最多這麼長（網域最長 253 字，留足空間給網址與 JSON）。 */
 const MAX_ACTION_BODY = 2048;
 
-/** 解析名單動作的請求；格式不對回 null。 */
-async function actionBody(request: Request): Promise<{ action: DomainAction; host: string } | null> {
+/** 讀 JSON 請求本文；不是 JSON、太長或解析失敗時回 null。 */
+async function jsonBody(request: Request): Promise<Record<string, unknown> | null> {
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
   const raw = await request.text();
   if (raw.length > MAX_ACTION_BODY) return null;
-  let body: unknown;
   try {
-    body = JSON.parse(raw);
+    const body: unknown = JSON.parse(raw);
+    return body && typeof body === "object" ? body as Record<string, unknown> : null;
   } catch {
     return null;
   }
-  const { action, host } = (body ?? {}) as { action?: unknown; host?: unknown };
+}
+
+/** 解析名單動作的請求；格式不對回 null。 */
+async function actionBody(request: Request): Promise<{ action: DomainAction; host: string } | null> {
+  const body = await jsonBody(request);
+  if (!body) return null;
+  const { action, host } = body;
   if (typeof action !== "string" || !(DOMAIN_ACTIONS as readonly string[]).includes(action)) return null;
   if (typeof host !== "string" || !host.trim() || host.length > 500) return null;
   return { action: action as DomainAction, host };
@@ -136,6 +143,23 @@ async function domains(request: Request, env: MiniAppEnv): Promise<Response> {
     return json({ ok: true, result });
   } catch (error) {
     log("ERROR", "miniapp_domain_action_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "unavailable" }, 502);
+  }
+}
+
+async function commands(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  const action = (await jsonBody(request))?.action;
+  if (typeof action !== "string" || !(COMMAND_ACTIONS as readonly string[]).includes(action)) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  try {
+    const result = released(await env.INBOX.get(env.INBOX.idFromName("inbox")).commandAction(action as CommandAction));
+    log("INFO", "miniapp_command_action", { action, confirm: result.confirm !== null });
+    return json({ ok: true, result });
+  } catch (error) {
+    log("ERROR", "miniapp_command_action_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
     return json({ ok: false, error: "unavailable" }, 502);
   }
 }
@@ -157,6 +181,9 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
   if (url.pathname !== MINIAPP_PATH && !url.pathname.startsWith(`${MINIAPP_PATH}/`)) return null;
   if (url.pathname === `${MINIAPP_PATH}/api/domains`) {
     return request.method === "POST" ? domains(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
+  if (url.pathname === `${MINIAPP_PATH}/api/commands`) {
+    return request.method === "POST" ? commands(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
   }
   if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
   switch (url.pathname) {

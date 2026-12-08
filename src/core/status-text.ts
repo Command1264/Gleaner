@@ -241,6 +241,10 @@ const blockedText = (n: number, button = false): string => `有 ${n} 張卡片�
   `如果是妳刪的，${button ? `${EXPORT_CONFIRM_HINT}（或傳「/export confirm-delete」）` : "傳 /export 後按「確認刪除」（或傳「/export confirm-delete」）"}；`
   + "如果不是，請檢查 Notion Integration 是否還連著卡片資料庫。";
 
+/** 管理畫面（#52 第三版）匯出被大量刪除保護擋下時的確認問題：按「確定」等於「/export confirm-delete」。 */
+export const deleteConfirmQuestion = (n: number): string => `有 ${n} 張卡片從 Notion 卡片資料庫消失，為了安全先沒有從 Obsidian 刪除。`
+  + "如果是妳刪的，按確定就從 Obsidian 刪除；如果不是，按取消，並檢查 Notion Integration 是否還連著卡片資料庫。";
+
 /** /export 的回覆文字。只列設定名稱，不列值。 */
 export function exportText({ ready, missing = [], retriedImages = 0, deleteBlocked = 0, deleteConfirmed = 0 }: {
   ready: boolean; missing?: string[]; retriedImages?: number; deleteBlocked?: number; deleteConfirmed?: number;

@@ -84,7 +84,11 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .add-form button { flex: none; padding: 6px 12px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-text);
   font: inherit; font-size: 14px; cursor: pointer; }
 button:disabled { opacity: 0.5; cursor: default; }
+.command { flex: none; padding: 6px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-text);
+  font: inherit; cursor: pointer; }
 .action-message { min-height: 1.5em; margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.command-message { margin: 8px 0 0; white-space: pre-line; color: var(--text); }
+.command-message:empty { display: none; }
 .audit { border-top: 1px solid var(--track); padding: 6px 0; }
 .audit:first-of-type { border-top: 0; }
 .audit summary { cursor: pointer; }

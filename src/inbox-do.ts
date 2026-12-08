@@ -7,6 +7,7 @@ import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
 import { Alerts } from "./inbox/alerts.ts";
+import { appCommand } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Organize } from "./inbox/organize.ts";
@@ -40,7 +41,7 @@ import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
 import { UsageMeter } from "./usage-meter.ts";
 import { dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
-import type { DashboardData, DomainAction, DomainActionResult } from "./miniapp/types.ts";
+import type { CommandAction, CommandActionResult, DashboardData, DomainAction, DomainActionResult } from "./miniapp/types.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
@@ -473,6 +474,18 @@ export class InboxDO extends DurableObject<InboxEnv> {
       const result = this.domains.appAction(action, input, now);
       if (result.done) await this.schedule.scheduleAt(now);
       return { ...result, domains: dashboardDomains(this) };
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill；Worker 驗證過擁有者才呼叫。 */
+  async commandAction(action: CommandAction): Promise<CommandActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      return await appCommand(this, action);
     } finally {
       this.meter.request(Date.now() - started);
       this.meter.flush(this.clock());

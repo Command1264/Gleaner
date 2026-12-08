@@ -890,11 +890,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     剛建立、還沒算向量的卡片從 `organized` 表補上。2026-12-04 起取代全部卡片清單的快照（#26）。
   - InboxDO schema v12：`sources` 加整理狀態（意義同分類狀態；既有來源是 NULL，舊頁不自動整理），`organized` 表記每次整理（復原用）。
 
-### 管理畫面（Telegram Mini App，#52，2026-12-08 第一、二版範圍經使用者決定）
+### 管理畫面（Telegram Mini App，#52，2026-12-08～09 第一到三版範圍經使用者決定）
 
 第一版只能看：狀態（同 `/status`）、用量與費用圖表（同 `/usage` 的數字）、目前設定、網域黑白名單與 `/audit` 稽核紀錄。
-第二版加上網域名單的增刪（同 `/block` 的加入、移除、`allow`、`unallow` 與「確定封鎖」）。稽核套用、動作按鈕（`/retry`、
-`/export`、`/backfill`）與不用部署就能改的設定留到之後的版本。
+第二版加上網域名單的增刪（同 `/block` 的加入、移除、`allow`、`unallow` 與「確定封鎖」）。第三版在「狀態」分頁加上動作按鈕
+（`/retry`、`/export`、`/backfill`）。稽核套用與不用部署就能改的設定留到之後的版本。
 
 - 路由（`src/miniapp/routes.ts`）：`GET /app` 是畫面本身，不含任何資料，誰都能打開；`/app/app.js`、`/app/app.css` 是前端；
   `GET /app/api/dashboard` 回資料，標頭 `X-Telegram-Init-Data` 帶 `Telegram.WebApp.initData`。回應一律 `no-store`。
@@ -903,6 +903,12 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - 名單動作（InboxDO `domainAction()` → `Domains.appAction`）：和 `/block` 同一套規則，改到名單時也更新還顯示清單的 `/block` 訊息。
   移除類（移出讀不到的網站、移出白名單）由畫面先跳 Telegram 的確認視窗（使用者 2026-12-08 決定：只有刪除類要確認）；
   白名單上的網域要封鎖時，後端回 `confirm`，畫面確認後改送 `forceblock`，和 `/block` 的「確定封鎖」按鈕一樣。
+- 動作按鈕（第三版，`POST /app/api/commands` 收 JSON `{action}`：`retry`、`export`、`export-delete`、`backfill`；
+  InboxDO `commandAction()` → `src/inbox/app-commands.ts`）：和打字的指令呼叫同一段程式（`Intake.retryAll`、
+  `Backfill.startBackfill`、VaultDO `exportNow`），但結果文字回給畫面、不在聊天室回覆：聊天室的回覆一定要回覆使用者的某則訊息，
+  從畫面觸發時沒有那則訊息（使用者 2026-12-09 決定結果顯示在畫面）。所以補讀不綁進度訊息（`backfill_reply` 留空），
+  匯出也不追蹤進度回覆；兩者的進度看「狀態」分頁。補讀會花模型費用，畫面先確認才送出（和聊天室的「確認補讀」一致）；
+  匯出被大量刪除保護擋下時後端回 `confirm`，畫面確認後送 `export-delete`（等於 `/export confirm-delete`）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
