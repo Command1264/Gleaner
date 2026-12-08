@@ -1,5 +1,6 @@
 // 管理畫面（#52）可以重複使用的元件：卡片、進度條、長條圖、鍵值清單、分頁列。
 import type { ComponentChildren } from "preact";
+import { useState } from "preact/hooks";
 
 export function Card({ title, children }: { title: string; children: ComponentChildren }) {
   return (
@@ -33,11 +34,13 @@ export interface ChartBar { label: string; value: number; title: string }
 
 /**
  * 長條圖（SVG）：每根長條一個期間，max 是縱軸上限；limit 有給時畫一條參考線（例如 80%）。
- * 長條的 title 是滑過或長按時顯示的完整數字。
+ * 指到（滑鼠移入）或點到（手機）哪一欄，就立刻在上方顯示那根長條的完整數字（使用者 2026-12-08 要求：不要等瀏覽器的延遲提示）。
+ * 每一欄整欄都能指，不必剛好指在長條上；值很小的長條也指得到。
  */
 export function BarChart({ bars, max, limit, labelEvery = 1, ariaLabel }: {
   bars: ChartBar[]; max: number; limit?: number; labelEvery?: number; ariaLabel: string;
 }) {
+  const [active, setActive] = useState<number | null>(null);
   const width = 320;
   const height = 120;
   const bottom = 18;
@@ -46,22 +49,35 @@ export function BarChart({ bars, max, limit, labelEvery = 1, ariaLabel }: {
   const step = width / Math.max(bars.length, 1);
   const barWidth = Math.max(step * 0.7, 1);
   const y = (v: number) => top + span - (Math.min(v, max) / max) * span;
+  const shown = active !== null && active < bars.length ? bars[active] : undefined;
+  // 提示框以該欄中心為準；靠近兩端時改成貼齊左右邊，不超出卡片。
+  const center = active === null ? 0 : ((active + 0.5) / Math.max(bars.length, 1)) * 100;
+  const align = center < 20 ? "start" : center > 80 ? "end" : "middle";
   return (
-    <svg class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}>
-      {limit !== undefined && limit < max
-        ? <line class="chart-limit" x1={0} x2={width} y1={y(limit)} y2={y(limit)} /> : null}
-      <line class="chart-axis" x1={0} x2={width} y1={top + span} y2={top + span} />
-      {bars.map((b, i) => (
-        <g key={b.label}>
-          <rect class={`chart-bar${limit !== undefined && b.value >= limit ? " over" : ""}`}
-            x={i * step + (step - barWidth) / 2} y={y(b.value)} width={barWidth} height={top + span - y(b.value)}>
-            <title>{b.title}</title>
-          </rect>
-          {(bars.length - 1 - i) % labelEvery === 0
-            ? <text class="chart-label" x={i * step + step / 2} y={height - 4} text-anchor="middle">{b.label}</text> : null}
-        </g>
-      ))}
-    </svg>
+    <div class="chart-wrap">
+      <div class={`chart-tip align-${align}`} role="status" aria-live="polite"
+        style={{ ...(align === "start" ? { left: "0" } : align === "end" ? { right: "0" } : { left: `${center}%` }),
+          visibility: shown ? "visible" : "hidden" }}>
+        {shown?.title ?? ""}
+      </div>
+      <svg class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}
+        onPointerLeave={(e) => { if (e.pointerType === "mouse") setActive(null); }}>
+        {limit !== undefined && limit < max
+          ? <line class="chart-limit" x1={0} x2={width} y1={y(limit)} y2={y(limit)} /> : null}
+        <line class="chart-axis" x1={0} x2={width} y1={top + span} y2={top + span} />
+        {bars.map((b, i) => (
+          <g key={b.label}>
+            <rect class={`chart-bar${limit !== undefined && b.value >= limit ? " over" : ""}${i === active ? " active" : ""}`}
+              x={i * step + (step - barWidth) / 2} y={y(b.value)} width={barWidth} height={top + span - y(b.value)} />
+            {(bars.length - 1 - i) % labelEvery === 0
+              ? <text class="chart-label" x={i === bars.length - 1 ? width : i * step + step / 2} y={height - 4}
+                text-anchor={i === bars.length - 1 ? "end" : "middle"}>{b.label}</text> : null}
+            <rect class="chart-hit" x={i * step} y={0} width={step} height={height}
+              onPointerEnter={() => setActive(i)} onPointerDown={() => setActive(i)} />
+          </g>
+        ))}
+      </svg>
+    </div>
   );
 }
 

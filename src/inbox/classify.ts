@@ -160,7 +160,7 @@ export class Classify {
         : { items: [] as ReadingItem[], skipped: 0 };
       if (!source.media) {
         step = "meta";
-        // 網域的處理方式（#115）：黑名單 30 天內不讀，直接轉人工；有專門處理器的網域改用處理器。
+        // 網域的處理方式（#115）：黑名單 30 天內不直接讀，改向 Exa 拿內容（下面）；有專門處理器的網域改用處理器。
         const site = domainHost(sourceUrl);
         const rule = site ? host.domains.rule(site, now) : { kind: "fetch" as const };
         if (site && rule.kind === "blocked") {
