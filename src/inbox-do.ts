@@ -40,8 +40,8 @@ import { Notion } from "./notion.ts";
 import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
 import { UsageMeter } from "./usage-meter.ts";
-import { dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
-import type { CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult } from "./miniapp/types.ts";
+import { auditRuns, dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
+import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult } from "./miniapp/types.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
@@ -486,6 +486,23 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.meter.add("worker_requests", 1);
     try {
       return await appCommand(this, action);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /**
+   * 管理畫面第五版（#52）的稽核套用與不套用；Worker 驗證過擁有者才呼叫。成功時在背景套用到 Notion
+   * 並更新聊天室裡那批的訊息（同按下 /audit 的按鈕）。
+   */
+  async auditAction(action: AuditAction, batch: number, n: number | null): Promise<AuditActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      const result = this.audit.appAction(batch, action, n);
+      if (result.done) this.background(this.replies.replyAudit());
+      return { ...result, audits: auditRuns(this) };
     } finally {
       this.meter.request(Date.now() - started);
       this.meter.flush(this.clock());

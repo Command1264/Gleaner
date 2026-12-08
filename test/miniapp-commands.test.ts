@@ -92,7 +92,7 @@ describe("管理畫面第三版：動作按鈕", () => {
       },
     };
     const t = await setup(vault);
-    expect(await t.stub.progress()).toEqual({ export: null, backfill: null });
+    expect(await t.stub.progress()).toEqual({ export: null, backfill: null, audit: null });
     await t.stub.commandAction("export");
     const running = await t.stub.progress();
     expect(running.export).toMatchObject({ final: false });

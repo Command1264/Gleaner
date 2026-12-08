@@ -2,7 +2,7 @@
 // 狀態與用量沿用 /status、/usage 的計算（replies.ts），畫面和指令看到的數字一樣。
 import type { AuditChange, ApplyResult } from "../core/audit.ts";
 import { usageClaudeText, usageRows, usageSeries } from "../core/usage.ts";
-import type { DashboardAuditItem, DashboardAuditRun, DashboardData, DashboardDomains } from "../miniapp/types.ts";
+import type { DashboardAuditBatch, DashboardAuditItem, DashboardAuditRun, DashboardData, DashboardDomains } from "../miniapp/types.ts";
 import { formatLocal } from "../core/time.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
@@ -17,7 +17,7 @@ export const DASHBOARD_AUDIT_RUNS = 5;
 export const DASHBOARD_DAYS = 30;
 
 type RunRow = { id: number; cards: number; judged: number; total: number; at: number };
-type BatchRow = { state: string; changes: string | null; results: string };
+type BatchRow = { id: number; state: string; changes: string | null; results: string };
 
 const parse = <T>(text: string | null, fallback: T): T => {
   if (!text) return fallback;
@@ -67,20 +67,23 @@ export function dashboardDomains(host: InboxHost): DashboardDomains {
   };
 }
 
-function auditRuns(host: InboxHost): DashboardAuditRun[] {
+/** 最近幾次的稽核紀錄，每次分成批次（同 /audit 的每則訊息），標出每批還能不能套用。 */
+export function auditRuns(host: InboxHost): DashboardAuditRun[] {
   const runs = host.sql.exec<RunRow>(`SELECT id, cards, judged, total, at FROM audit_runs ORDER BY id DESC LIMIT ?`,
     DASHBOARD_AUDIT_RUNS).toArray();
   return runs.map((run) => {
-    const items: DashboardAuditItem[] = [];
-    for (const b of host.sql.exec<BatchRow>("SELECT state, changes, results FROM audit_batches WHERE run = ? ORDER BY seq",
+    const batches: DashboardAuditBatch[] = [];
+    for (const b of host.sql.exec<BatchRow>("SELECT id, state, changes, results FROM audit_batches WHERE run = ? ORDER BY seq",
       run.id).toArray()) {
       const results = new Map(parse<ApplyResult[]>(b.results, []).map((r) => [r.n, r.result]));
-      parse<AuditChange[]>(b.changes, []).forEach((c, i) => {
+      const items: DashboardAuditItem[] = parse<AuditChange[]>(b.changes, []).map((c, i) => {
         const done = results.get(i + 1);
         const result = done ?? (["skipped", "cancelled", "applied"].includes(b.state) ? "skipped" : "open");
-        items.push({ title: c.title, from: c.from, to: c.to, reason: c.reason, result });
+        return { n: i + 1, title: c.title, from: c.from, to: c.to, reason: c.reason, result };
       });
+      // 沒有建議的批次（全部合適，或 Claude 沒判斷）不列。
+      if (items.length) batches.push({ id: b.id, ...host.audit.appState(b.id), items });
     }
-    return { at: localMinute(run.at, host.timeZone), cards: run.cards, judged: run.judged, total: run.total, items };
+    return { at: localMinute(run.at, host.timeZone), cards: run.cards, judged: run.judged, total: run.total, batches };
   });
 }

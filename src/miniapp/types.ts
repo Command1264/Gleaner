@@ -3,6 +3,8 @@ import type { AuditChange, ApplyResult } from "../core/audit.ts";
 import type { ClassifyUsage, R2Usage, UsagePoint, UsageRow, VectorStats } from "../core/usage.ts";
 
 export interface DashboardAuditItem {
+  /** 這筆在那一批裡的編號（1 起算，同 /audit apply 的編號）。 */
+  n: number;
   title: string;
   from: AuditChange["from"];
   to: AuditChange["to"];
@@ -11,14 +13,32 @@ export interface DashboardAuditItem {
   result: ApplyResult["result"] | "open" | "skipped";
 }
 
+/**
+ * 一批稽核建議（同 /audit 的一則訊息）。canApply：還能套用或不套用（顯示中、7 天內、還有沒處理的）；
+ * applying：正在套用到 Notion。
+ */
+export interface DashboardAuditBatch { id: number; canApply: boolean; applying: boolean; items: DashboardAuditItem[] }
+
 export interface DashboardAuditRun {
   /** 開始時間（當地時間 YYYY-MM-DD HH:MM）。 */
   at: string;
   cards: number;
   judged: number;
   total: number;
-  items: DashboardAuditItem[];
+  batches: DashboardAuditBatch[];
 }
+
+/** 管理畫面第五版（#52）的稽核動作：套用（整批或其中一筆）、不套用（整批）。 */
+export const AUDIT_ACTIONS = ["apply", "cancel"] as const;
+export type AuditAction = typeof AUDIT_ACTIONS[number];
+
+/** 稽核動作的結果。done：有沒有開始套用或取消；message：給使用者看的一句話；audits：改完的稽核紀錄。 */
+export interface AuditActionResult { done: boolean; message: string; audits: DashboardAuditRun[] }
+
+/** POST /app/api/audit 的回應。 */
+export type AuditActionResponse =
+  | { ok: true; result: AuditActionResult }
+  | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
 
 export interface DashboardData {
   /** 產生時間（當地時間 YYYY-MM-DD HH:MM）。 */
@@ -47,9 +67,12 @@ export interface DashboardData {
 export interface ProgressItem { text: string; final: boolean }
 /**
  * 管理畫面的進度（GET /app/api/progress 與 dashboard 共用）。export：從管理畫面按「匯出」後 30 分鐘內的匯出進度；
- * backfill：正在進行的補讀（不論從哪裡開始），結束後為 null（結果看「自動分類」的補讀那幾行）。
+ * backfill：正在進行的補讀（不論從哪裡開始），結束後為 null（結果看「自動分類」的補讀那幾行）；
+ * audit：正在套用稽核建議（不論從哪裡按的），結束後為 null（結果看稽核紀錄）。
  */
-export interface DashboardProgress { export: ProgressItem | null; backfill: ProgressItem | null }
+export interface DashboardProgress { export: ProgressItem | null; backfill: ProgressItem | null; audit: ProgressItem | null }
+/** 顯示在「狀態」分頁卡片裡的進度。 */
+export type CardProgress = "export" | "backfill";
 
 /** GET /app/api/progress 的回應。 */
 export type ProgressResponse =
@@ -85,7 +108,7 @@ export type CommandAction = typeof COMMAND_ACTIONS[number];
  * 動作的結果。message：給使用者看的文字（可能多行）；confirm：要使用者確認的問題，確認後改用 export-delete 再送一次；
  * progress：開始了匯出或補讀時，進度顯示在「狀態」分頁的哪一張卡片（畫面引導過去並自動更新）。
  */
-export interface CommandActionResult { message: string; confirm: string | null; progress: keyof DashboardProgress | null }
+export interface CommandActionResult { message: string; confirm: string | null; progress: CardProgress | null }
 
 /** POST /app/api/commands 的回應。 */
 export type CommandActionResponse =

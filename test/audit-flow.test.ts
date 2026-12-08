@@ -641,3 +641,57 @@ describe("/audit", () => {
     expect(t.cards.writes).toEqual([]);
   });
 });
+
+describe("管理畫面第五版：稽核套用", () => {
+  it("畫面上列出每批、標出能不能套用；套用其中一筆時聊天室那批跟著更新，進度在套用中出現、完成後消失", async () => {
+    const t = await setup();
+    await t.share("/audit");
+    await t.drain();
+    const data = await t.stub.dashboard();
+    const batch = data.audits[0].batches[0];
+    expect(batch).toMatchObject({ canApply: true, applying: false });
+    expect(batch.items.map((i) => [i.n, i.title, i.result])).toEqual([[1, "卡片1", "open"], [2, "卡片3", "open"]]);
+    let during: string | null = null;
+    t.cards.before = () => { during ??= t.inbox().audit.applyingText(); };
+    const started = await t.stub.auditAction("apply", batch.id, 2);
+    expect(started).toMatchObject({ done: true });
+    expect(started.message).toContain("開始套用 1 筆");
+    expect(started.audits[0].batches[0]).toMatchObject({ canApply: false, applying: true });
+    await t.drain();
+    expect(during).toBe("正在套用稽核建議到 Notion：還有 1 筆");
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p3"]);
+    expect((await t.stub.progress()).audit).toBeNull();
+    const after = (await t.stub.dashboard()).audits[0].batches[0];
+    expect(after).toMatchObject({ canApply: true, applying: false });
+    expect(after.items.map((i) => i.result)).toEqual(["open", "applied"]);
+    expect(t.message(0)!.text).toContain("已處理第 2 筆");
+    // 已經套用的那筆再按不會重複寫入。
+    expect(await t.stub.auditAction("apply", batch.id, 2)).toMatchObject({ done: false });
+    expect(t.cards.writes).toHaveLength(1);
+  });
+
+  it("全部套用與不套用：和聊天室的按鈕共用認領，按過一次之後再按都不寫入", async () => {
+    const t = await setup();
+    await t.share("/audit");
+    await t.drain();
+    const id = (await t.stub.dashboard()).audits[0].batches[0].id;
+    const [first, second] = await Promise.all([t.stub.auditAction("apply", id, null), t.stub.auditAction("apply", id, null)]);
+    expect([first.done, second.done].sort()).toEqual([false, true]);
+    await t.drain();
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p1", "p3"]);
+    expect(t.message(0)!.text).toContain("已更新 2 張");
+    expect(await t.stub.auditAction("cancel", id, null)).toMatchObject({ done: false });
+
+    const u = await setup();
+    await u.share("/audit");
+    await u.drain();
+    const other = (await u.stub.dashboard()).audits[0].batches[0].id;
+    expect(await u.stub.auditAction("cancel", other, null)).toMatchObject({ done: true, message: "已取消這份稽核建議，不套用；Notion 沒有變更。" });
+    await u.drain();
+    expect(u.message(0)!.text).toContain("不套用");
+    expect(await u.stub.auditAction("apply", other, null)).toMatchObject({ done: false });
+    expect(await u.stub.auditAction("apply", 9999, null)).toMatchObject({ done: false });
+    await u.drain();
+    expect(u.cards.writes).toEqual([]);
+  });
+});

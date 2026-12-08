@@ -1,8 +1,9 @@
 // 管理畫面（Telegram Mini App，#52）的進入點。第二版起可以在「名單與稽核」增刪網域名單，第三版在「狀態」加上動作按鈕，第四版的匯出與補讀進度會自動更新。
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { CommandAction, CommandActionResponse, CommandActionResult, DashboardProgress, DashboardResponse, DomainAction,
-  DomainActionResponse, DomainActionResult, ProgressResponse } from "../types.ts";
+import type { AuditAction, AuditActionResponse, AuditActionResult, CardProgress, CommandAction, CommandActionResponse,
+  CommandActionResult, DashboardProgress, DashboardResponse, DomainAction, DomainActionResponse, DomainActionResult,
+  ProgressResponse } from "../types.ts";
 import { Tabs } from "./components.tsx";
 import { confirmBox, webApp } from "./webapp.ts";
 import { type Dashboard, ListsView, SettingsView, StatusView, UsageView } from "./views.tsx";
@@ -72,6 +73,20 @@ async function sendCommand(action: CommandAction): Promise<{ result: CommandActi
 
 const COMMAND_ERROR = "沒有執行成功，請稍後再試一次。";
 
+async function sendAudit(action: AuditAction, batch: number, n: number | null): Promise<{ result: AuditActionResult } | { error: string }> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return { error: ERROR_TEXT.outside };
+  try {
+    const response = await fetch("/app/api/audit", { method: "POST", cache: "no-store",
+      headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" }, body: JSON.stringify({ action, batch, n }) });
+    const body = await response.json() as AuditActionResponse;
+    if (body.ok) return { result: body.result };
+    return { error: ERROR_TEXT[body.error] ?? COMMAND_ERROR };
+  } catch {
+    return { error: COMMAND_ERROR };
+  }
+}
+
 /** 讀進度；失敗時回 null（下一輪再試）。 */
 async function loadProgress(): Promise<DashboardProgress | null> {
   const initData = webApp?.initData ?? "";
@@ -86,9 +101,10 @@ async function loadProgress(): Promise<DashboardProgress | null> {
 }
 
 /** 還有沒結束的匯出或補讀。 */
-const running = (p: DashboardProgress | null): boolean => Boolean(p && [p.export, p.backfill].some((item) => item && !item.final));
-/** 自動更新的間隔：匯出通常 1～2 分鐘就完成，讀得勤一點；只有補讀時放慢（每次都要數整張補讀表）。 */
-const pollDelay = (p: DashboardProgress): number => (p.export && !p.export.final ? 5000 : 10000);
+const running = (p: DashboardProgress | null): boolean =>
+  Boolean(p && [p.export, p.backfill, p.audit].some((item) => item && !item.final));
+/** 自動更新的間隔：匯出與稽核套用通常幾十秒到 1～2 分鐘就完成，讀得勤一點；只有補讀時放慢（每次都要數整張補讀表）。 */
+const pollDelay = (p: DashboardProgress): number => ((p.export && !p.export.final) || p.audit ? 5000 : 10000);
 /** 自動更新最多持續這麼久，之後請使用者按「重新整理」（畫面開著忘了關時不一直讀）。 */
 const POLL_LIMIT_MS = 30 * 60 * 1000;
 
@@ -103,7 +119,9 @@ function App() {
   const [commandMessage, setCommandMessage] = useState("");
   // 匯出與補讀的進度：和其他資料分開更新，進行中時定時只讀進度（不重抓整個畫面，也不檢查 Notion）。
   const [progress, setProgress] = useState<DashboardProgress | null>(null);
-  const [watch, setWatch] = useState<keyof DashboardProgress | null>(null);
+  const [watch, setWatch] = useState<CardProgress | null>(null);
+  const [auditing, setAuditing] = useState(false);
+  const [auditMessage, setAuditMessage] = useState("");
   const [pollStopped, setPollStopped] = useState(false);
   const [tick, setTick] = useState(0);
   const pollStart = useRef(0);
@@ -146,6 +164,25 @@ function App() {
       else setCommandMessage(`${result.message}
 沒有從 Obsidian 刪除卡片。`);
     }
+  };
+
+  // 稽核動作：成功時只換掉稽核紀錄，再讀一次進度（套用中就開始自動更新，套用完重新整理）。
+  const auditAct = async (action: AuditAction, batch: number, n: number | null): Promise<void> => {
+    setAuditing(true);
+    const res = await sendAudit(action, batch, n);
+    if ("error" in res) {
+      setAuditing(false);
+      setAuditMessage(res.error);
+      return;
+    }
+    const { result } = res;
+    setData((d) => (d ? { ...d, audits: result.audits } : d));
+    setAuditMessage(result.message);
+    if (result.done) {
+      const next = await loadProgress();
+      if (next) setProgress(next);
+    }
+    setAuditing(false);
   };
 
   // 手動重新整理：按鈕顯示「更新中…」；失敗時保留上一次的資料，只在保留的位置顯示錯誤。
@@ -208,7 +245,8 @@ function App() {
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
         {tab === "settings" ? <SettingsView data={data} /> : null}
-        {tab === "lists" ? <ListsView data={data} act={act} acting={acting} message={actionMessage} /> : null}
+        {tab === "lists" ? <ListsView data={data} act={act} acting={acting} message={actionMessage} auditAct={auditAct}
+          auditing={auditing} auditMessage={auditMessage} progress={progress} pollStopped={pollStopped} /> : null}
       </div>
     </main>
   );
