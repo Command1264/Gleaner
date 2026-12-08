@@ -724,6 +724,24 @@ describe("管理畫面：稽核的下一批", () => {
     expect((await t.stub.progress()).audit).toBeNull();
   });
 
+  it("每次稽核附聊天室訊息的統計（只一次），每批有編號與候選張數的標題", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(25);
+    t.vault.cards = 30;
+    t.vault.vectors = 28;
+    t.auditor.changes.set("卡片22", P3_TO);
+    await t.share("/audit");
+    await t.drain();
+    let [run] = (await t.stub.dashboard()).audits;
+    expect(run).toMatchObject({ cards: 30, vectors: 28, checked: 20, remaining: 5 });
+    expect(run.batches.map((b) => [b.seq, b.candidates])).toEqual([[1, 20]]);
+    await t.stub.auditAction("next", run.batches[0].id, null);
+    await t.drain();
+    [run] = (await t.stub.dashboard()).audits;
+    expect(run).toMatchObject({ checked: 25, remaining: 0 });
+    expect(run.batches.map((b) => [b.seq, b.candidates])).toEqual([[1, 20], [2, 5]]);
+  });
+
   it("全部標對的那批也列出來，才能按「下一批」", async () => {
     const t = await setup();
     t.vault.candidates = candidates(25);

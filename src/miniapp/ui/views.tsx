@@ -240,8 +240,14 @@ export function ListsView({ data, act, acting, message, auditAct, auditing, audi
           return (
             <details class="audit" key={run.at} open={r === 0 && pending}>
               <summary>{run.at}{run.auto ? "・自動" : ""}・建議 {count} 筆{pending ? "・待處理" : ""}{run.undone ? "・已全部復原" : ""}</summary>
+              <p class="audit-summary">
+                檢查了 {run.vectors} 張卡片的向量{run.cards > run.vectors ? `（還有 ${run.cards - run.vectors} 張還沒算好，這次沒檢查）` : ""}。
+                {"\n"}已檢查 {run.checked} 張（向量挑出、Claude 看過），
+                {run.remaining > 0 ? `還有 ${run.remaining} 張還沒檢查。` : "全部檢查完了（卡片內容、標籤或分類改了才會再檢查）。"}
+              </p>
               {run.batches.length ? run.batches.map((b) => (
                 <div class="audit-batch" key={b.id}>
+                  <p class="audit-batch-head">第 {b.seq} 批・候選 {b.candidates} 張・建議 {b.items.length} 筆</p>
                   {b.items.length ? b.items.map((item) => (
                     <AuditItemRow key={item.n} item={item} applying={b.applying}
                       onApply={b.canApply && item.result === "open" ? () => void auditAct("apply", b.id, item.n) : null} disabled={!auditReady} />

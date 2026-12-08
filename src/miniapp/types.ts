@@ -18,7 +18,10 @@ export interface DashboardAuditItem {
  * applying：正在套用到 Notion。
  */
 export interface DashboardAuditBatch {
-  id: number; canApply: boolean; applying: boolean;
+  id: number;
+  /** 第幾批（1 起算）與這批的候選張數（批次的標題列用）。 */
+  seq: number; candidates: number;
+  canApply: boolean; applying: boolean;
   /** 能按「下一批」（目前這次 /audit 最新顯示的那批）；remaining 是之後還有幾張候選。 */
   canNext: boolean; remaining: number;
   /** Claude 沒判斷時的說明（只有向量候選，不能套用）。 */
@@ -30,8 +33,12 @@ export interface DashboardAuditRun {
   /** 開始時間（當地時間 YYYY-MM-DD HH:MM）。 */
   at: string;
   cards: number;
+  /** 已算好向量的卡片數（這次檢查的範圍）。 */
+  vectors: number;
   judged: number;
   total: number;
+  /** 到目前為止檢查過的張數（之前看過的加上已顯示的批次）與還沒檢查的候選數，同聊天室 /audit 訊息的統計。 */
+  checked: number; remaining: number;
   /** 自動稽核（ADR 0007 補充）：不發聊天訊息、判斷好直接套用，這裡只看結果。 */
   auto: boolean;
   /** 自動稽核按過「全部復原」並做完。 */
