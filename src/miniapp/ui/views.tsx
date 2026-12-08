@@ -1,5 +1,5 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
-import type { DashboardAuditItem, DashboardData, DomainAction, SettingGroup } from "../types.ts";
+import type { CommandAction, DashboardAuditItem, DashboardData, DomainAction, SettingGroup } from "../types.ts";
 import { AddForm, BarChart, Card, KeyValues, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
@@ -13,11 +13,40 @@ const niceCeil = (n: number): number => {
   return ([1, 2, 5, 10].find((m) => m * unit >= n) ?? 10) * unit;
 };
 
-export function StatusView({ data }: { data: Dashboard | null }) {
+/** 動作按鈕（第三版）：和打字的 /retry、/export、/backfill 做同一件事。 */
+const COMMANDS: Array<{ action: CommandAction; title: string; detail: string; button: string; confirm?: string }> = [
+  { action: "retry", title: "重試", button: "重試",
+    detail: "把需要人工檢查、分類或補讀失敗的項目重新排入，沒送達的 Bot 回覆也重新送出（/retry）" },
+  { action: "export", title: "立即匯出", button: "匯出", detail: "現在就把卡片匯出到 Obsidian，不等定時匯出（/export）" },
+  { action: "backfill", title: "補讀舊頁", button: "補讀",
+    detail: "把收件匣所有「待整理」的頁面重新讀一次，重新判斷分類與摘要；會花模型費用（/backfill）",
+    confirm: "補讀會把收件匣所有「待整理」的頁面重新讀一次（網址影片轉逐字稿），重新判斷分類、建議、摘要與標籤。頁面多時會花不少模型費用，確定要開始嗎？" },
+];
+
+export function StatusView({ data, command, commanding, message }: {
+  data: Dashboard | null; command: (action: CommandAction) => Promise<void>; commanding: boolean; message: string;
+}) {
   // 第一段只有「Gleaner 狀態」標題，畫面已經有分頁名稱，不重複。只有一行的段落（例如用量摘要）整行當標題。
   const sections = data ? data.status.slice(1) : [["狀態", "--"]];
+  const ready = Boolean(data) && !commanding;
+  // 補讀會花模型費用，先確認（使用者 2026-12-09 決定，和聊天室的「確認補讀」一致）。
+  const run = async (c: typeof COMMANDS[number]) => {
+    if (c.confirm && !(await confirmBox(c.confirm))) return;
+    await command(c.action);
+  };
   return (
     <>
+      <Card title="動作">
+        <ul class="rows commands">
+          {COMMANDS.map((c) => (
+            <li key={c.action}>
+              <span><b>{c.title}</b><br /><span class="muted">{c.detail}</span></span>
+              <button type="button" class="command" disabled={!ready} onClick={() => void run(c)}>{c.button}</button>
+            </li>
+          ))}
+        </ul>
+        <p class="action-message command-message" role="status" aria-live="polite">{commanding ? "處理中…" : message}</p>
+      </Card>
       {sections.map((lines) => (
         <Card key={lines[0]} title={lines[0]}>
           {lines.length > 1

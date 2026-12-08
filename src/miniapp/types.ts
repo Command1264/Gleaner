@@ -59,6 +59,21 @@ export type DomainActionResponse =
   | { ok: true; result: DomainActionResult }
   | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
 
+/**
+ * 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill。export-delete 是匯出被大量刪除保護擋下後，
+ * 使用者確認要從 Obsidian 刪除時再送一次（等於「/export confirm-delete」）。補讀會花模型費用，前端先確認才送出。
+ */
+export const COMMAND_ACTIONS = ["retry", "export", "export-delete", "backfill"] as const;
+export type CommandAction = typeof COMMAND_ACTIONS[number];
+
+/** 動作的結果。message：給使用者看的文字（可能多行）；confirm：要使用者確認的問題，確認後改用 export-delete 再送一次。 */
+export interface CommandActionResult { message: string; confirm: string | null }
+
+/** POST /app/api/commands 的回應。 */
+export type CommandActionResponse =
+  | { ok: true; result: CommandActionResult }
+  | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
+
 /** 設定區塊的一項：只放開關、數字與「有沒有設定」，絕不放金鑰或 token 的值。 */
 export interface SettingItem { label: string; value: string }
 export interface SettingGroup { title: string; items: SettingItem[] }
