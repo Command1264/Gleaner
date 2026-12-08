@@ -11,8 +11,10 @@ const NOTION_LINES: Record<string, (seconds: number) => string> = {
   unreachable: () => "Notion：沒有回應，會自動重試；分享都已保存。",
 };
 
-/** 讀不到的網站清單的標題（/status、/block、管理畫面共用）。黑名單上的網域不直接讀，改向 Exa 拿內容（#140）。 */
-export const BLOCK_LIST_HEAD = "讀不到的網站（分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」；30 天後自動再試）";
+/** 讀不到的網站清單的標題與清單後的註解（/status、/block 共用；管理畫面寫同樣的字）。黑名單上的網域不直接讀，改向 Exa 拿內容（#140）。
+ * 標題保持短（使用者 2026-12-08 要求），細節放在清單最後的「＊」註解。 */
+export const BLOCK_LIST_HEAD = "讀不到的網站（改用 Exa）";
+export const BLOCK_LIST_NOTE = "＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試";
 
 /** 秒數 → 「不到 1 分鐘」「n 分鐘」「n 小時 m 分鐘」「n 天 h 小時」。 */
 export function formatElapsed(seconds: number): string {
@@ -79,7 +81,7 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   if (classify) sections.push(classifySection(classify, backfill));
   if (vault) sections.push(vaultSection(vault, now));
   if (blockedDomains.length) {
-    sections.push([BLOCK_LIST_HEAD, ...blockedDomains, "管理清單：/block"]);
+    sections.push([BLOCK_LIST_HEAD, ...blockedDomains, BLOCK_LIST_NOTE, "管理清單：/block"]);
   }
   const keys = missingKeys ? keyLines(missingKeys) : [];
   if (keys.length) sections.push(["選用的金鑰", ...keys]);

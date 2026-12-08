@@ -30,53 +30,71 @@ export function Meter({ label, detail, pct, level = "ok" }: { label: string; det
   );
 }
 
-export interface ChartBar { label: string; value: number; title: string }
+/** 一根長條：label 是橫軸標籤；tipTitle、tipValue 是指到時浮動卡片的兩行（期間、數字）。 */
+export interface ChartBar { label: string; value: number; tipTitle: string; tipValue: string }
+
+/** 縱軸格線：value 是數值，label 是左側顯示的文字。 */
+export interface ChartTick { value: number; label: string }
 
 /**
- * 長條圖（SVG）：每根長條一個期間，max 是縱軸上限；limit 有給時畫一條參考線（例如 80%）。
- * 指到（滑鼠移入）或點到（手機）哪一欄，就立刻在上方顯示那根長條的完整數字（使用者 2026-12-08 要求：不要等瀏覽器的延遲提示）。
+ * 長條圖（SVG）：每根長條一個期間，max 是縱軸上限；limit 有給時畫一條參考線（例如 80%）；ticks 畫縱軸格線與數字。
+ * 指到（滑鼠移入）或點到（手機）哪一欄，那一欄立刻加上底色，旁邊浮出「期間／數字」的小卡片
+ * （使用者 2026-12-08 要求：不要等瀏覽器的延遲提示，樣式參考 Claude Console 的每日費用圖）。
  * 每一欄整欄都能指，不必剛好指在長條上；值很小的長條也指得到。
  */
-export function BarChart({ bars, max, limit, labelEvery = 1, ariaLabel }: {
-  bars: ChartBar[]; max: number; limit?: number; labelEvery?: number; ariaLabel: string;
+export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLabel }: {
+  bars: ChartBar[]; max: number; limit?: number; ticks?: ChartTick[]; labelEvery?: number; ariaLabel: string;
 }) {
   const [active, setActive] = useState<number | null>(null);
   const width = 320;
-  const height = 120;
+  const height = 132;
+  const gutter = ticks.length ? 34 : 0;
   const bottom = 18;
-  const top = 4;
+  const top = 8;
   const span = height - bottom - top;
-  const step = width / Math.max(bars.length, 1);
+  const plot = width - gutter;
+  const step = plot / Math.max(bars.length, 1);
   const barWidth = Math.max(step * 0.7, 1);
-  const y = (v: number) => top + span - (Math.min(v, max) / max) * span;
+  const y = (v: number) => top + span - (Math.min(Math.max(v, 0), max) / max) * span;
+  const x = (i: number) => gutter + i * step;
   const shown = active !== null && active < bars.length ? bars[active] : undefined;
-  // 提示框以該欄中心為準；靠近兩端時改成貼齊左右邊，不超出卡片。
-  const center = active === null ? 0 : ((active + 0.5) / Math.max(bars.length, 1)) * 100;
-  const align = center < 20 ? "start" : center > 80 ? "end" : "middle";
+  // 卡片放在該欄右邊；欄位在右半邊時改放左邊，不超出卡片。縱向對齊長條頂端。
+  const right = active !== null && x(active) + step / 2 > gutter + plot / 2;
+  const tipStyle = shown && active !== null ? {
+    left: `${((right ? x(active) : x(active) + step) / width) * 100}%`,
+    top: `${(Math.min(y(shown.value), top + span - 34) / height) * 100}%`,
+  } : {};
   return (
     <div class="chart-wrap">
-      <div class={`chart-tip align-${align}`} role="status" aria-live="polite"
-        style={{ ...(align === "start" ? { left: "0" } : align === "end" ? { right: "0" } : { left: `${center}%` }),
-          visibility: shown ? "visible" : "hidden" }}>
-        {shown?.title ?? ""}
-      </div>
       <svg class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}
         onPointerLeave={(e) => { if (e.pointerType === "mouse") setActive(null); }}>
+        {ticks.map((t) => (
+          <g key={t.value}>
+            <line class="chart-grid" x1={gutter} x2={width} y1={y(t.value)} y2={y(t.value)} />
+            <text class="chart-label" x={gutter - 4} y={y(t.value) + 3} text-anchor="end">{t.label}</text>
+          </g>
+        ))}
+        {shown && active !== null ? <rect class="chart-band" x={x(active)} y={top} width={step} height={span} /> : null}
         {limit !== undefined && limit < max
-          ? <line class="chart-limit" x1={0} x2={width} y1={y(limit)} y2={y(limit)} /> : null}
-        <line class="chart-axis" x1={0} x2={width} y1={top + span} y2={top + span} />
+          ? <line class="chart-limit" x1={gutter} x2={width} y1={y(limit)} y2={y(limit)} /> : null}
+        <line class="chart-axis" x1={gutter} x2={width} y1={top + span} y2={top + span} />
         {bars.map((b, i) => (
           <g key={b.label}>
-            <rect class={`chart-bar${limit !== undefined && b.value >= limit ? " over" : ""}${i === active ? " active" : ""}`}
-              x={i * step + (step - barWidth) / 2} y={y(b.value)} width={barWidth} height={top + span - y(b.value)} />
+            <rect class={`chart-bar${limit !== undefined && b.value >= limit ? " over" : ""}`}
+              x={x(i) + (step - barWidth) / 2} y={y(b.value)} width={barWidth} height={top + span - y(b.value)} rx={1} />
             {(bars.length - 1 - i) % labelEvery === 0
-              ? <text class="chart-label" x={i === bars.length - 1 ? width : i * step + step / 2} y={height - 4}
+              ? <text class="chart-label" x={i === bars.length - 1 ? width : x(i) + step / 2} y={height - 4}
                 text-anchor={i === bars.length - 1 ? "end" : "middle"}>{b.label}</text> : null}
-            <rect class="chart-hit" x={i * step} y={0} width={step} height={height}
+            <rect class="chart-hit" x={x(i)} y={0} width={step} height={height}
               onPointerEnter={() => setActive(i)} onPointerDown={() => setActive(i)} />
           </g>
         ))}
       </svg>
+      <div class={`chart-tip${right ? " left" : ""}`} role="status" aria-live="polite"
+        style={{ ...tipStyle, visibility: shown ? "visible" : "hidden" }}>
+        <div class="chart-tip-title">{shown?.tipTitle ?? ""}</div>
+        <div class="chart-tip-value">{shown?.tipValue ?? ""}</div>
+      </div>
     </div>
   );
 }

@@ -6,7 +6,7 @@
 // 「/block allow 網域」「/block unallow 網域」增減。「/block 網域」遇到白名單上的網域時先不封鎖，附「確定封鎖」按鈕。
 import type { InboxHost } from "./host.ts";
 import { BLOCK_SECONDS, REFUSAL_LIMIT, type ProblemKind, domainHost, isDomainName } from "../core/fetch-problem.ts";
-import { BLOCK_LIST_HEAD } from "../core/status-text.ts";
+import { BLOCK_LIST_HEAD, BLOCK_LIST_NOTE } from "../core/status-text.ts";
 import { formatLocal } from "../core/time.ts";
 import { type DomainRow, type DomainRule, domainRule } from "../platforms/domains.ts";
 import { log } from "../log.ts";
@@ -24,8 +24,9 @@ export type BlockedDomain = {
  * 附列入時間：SQLite 會重用刪掉的 rowid，舊按鈕不能刪到後來加入的別的網域（#136）。
  */
 export const UNBLOCK_PREFIX = "unblock:";
-/** 1.2.3 以前的清單標題：已送出的舊 /block 清單仍以它開頭，按鈕更新清單時也要認得（2026-12-08 改寫標題）。 */
-const LEGACY_LIST_HEAD = "讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）";
+/** 以前的清單標題：已送出的舊 /block 清單仍以它們開頭，按鈕更新清單時也要認得（2026-12-08 兩度改寫標題）。 */
+const LEGACY_LIST_HEADS = ["讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）",
+  "讀不到的網站（分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」；30 天後自動再試）"];
 const ADD_HINT = "要手動加入：/block 網域";
 const EMPTY_LIST = `讀不到的網站清單是空的。${ADD_HINT}`;
 /** 「/block remove 網域」的 remove 與別名。 */
@@ -113,7 +114,7 @@ export class Domains {
   /** /block 沒有參數時的回覆：黑名單與白名單（按鈕見 buttons）。 */
   listText(): string {
     const lines = this.lines();
-    const blocked = lines.length ? [BLOCK_LIST_HEAD, ...lines, `按下面的按鈕移除。${ADD_HINT}`].join("\n") : EMPTY_LIST;
+    const blocked = lines.length ? [BLOCK_LIST_HEAD, ...lines, BLOCK_LIST_NOTE, `按下面的按鈕移除。${ADD_HINT}`].join("\n") : EMPTY_LIST;
     const allow = this.allowList();
     return [blocked, "",
       `白名單（不論被拒絕幾次都不會列入讀不到的網站）：${allow.length ? ` ${allow.join(" 、 ")}` : "（空的）"}`,
@@ -167,7 +168,7 @@ export class Domains {
     // 白名單上的網域：先不封鎖，附「確定封鎖」按鈕（#143，使用者 2026-12-03 決定要二次確認）。
     if (this.allowed(domain)) return allowedPrompt(domain);
     this.blockNow(domain, now);
-    return `已把 ${domain} 加入讀不到的網站：之後分享不直接讀，改用 Exa 讀（沒設定 Exa 或 Exa 也讀不到才標「待人工補充」），30 天後自動再試。`;
+    return `已把 ${domain} 加入讀不到的網站：之後分享改用 Exa 讀（Exa 也讀不到才標「待人工補充」），30 天後自動再試。`;
   }
 
   /** 手動加入黑名單。 */
@@ -221,11 +222,12 @@ export class Domains {
   /** 把還顯示清單（黑名單或空清單開頭）的 /block 回覆改成目前的清單（排入編輯）。 */
   private refreshLists(): void {
     const text = this.listText();
+    const heads = [BLOCK_LIST_HEAD, ...LEGACY_LIST_HEADS, EMPTY_LIST];
     this.host.sql.exec(`UPDATE replies SET text = ?, state = 'pending', next_at = 0, attempts = 0
       WHERE telegram_id IS NOT NULL AND state IN ('sent', 'done') AND text != ?
-        AND (substr(text, 1, length(?)) = ? OR substr(text, 1, length(?)) = ? OR substr(text, 1, length(?)) = ?)
+        AND (${heads.map(() => "substr(text, 1, length(?)) = ?").join(" OR ")})
         AND message_id IN (SELECT id FROM messages WHERE kind = 'block')`,
-    text, text, BLOCK_LIST_HEAD, BLOCK_LIST_HEAD, LEGACY_LIST_HEAD, LEGACY_LIST_HEAD, EMPTY_LIST, EMPTY_LIST);
+    text, text, ...heads.flatMap((h) => [h, h]));
   }
 
   /** 手動移出黑名單，回傳有沒有這個網域。 */
