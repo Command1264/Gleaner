@@ -116,3 +116,17 @@ button:disabled { opacity: 0.5; cursor: default; }
 .result { font-size: 13px; color: var(--muted); }
 .result-applied { color: var(--accent); }
 .result-failed { color: var(--break); }
+.setting { padding: 8px 0; border-bottom: 1px solid var(--track); }
+.setting:last-child { border-bottom: 0; }
+.setting-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.setting-head label { min-width: 0; }
+.setting-form { display: flex; gap: 6px; flex: none; }
+.setting-form input { width: 5.5em; padding: 4px 8px; border: 1px solid var(--track); border-radius: 6px; background: var(--bg);
+  color: var(--text); font: inherit; font-size: 14px; text-align: right; }
+.setting-form button { padding: 4px 10px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-text);
+  font: inherit; font-size: 13px; cursor: pointer; }
+.switch { flex: none; min-width: 3.5em; padding: 4px 10px; border: 1px solid var(--track); border-radius: 999px; background: none;
+  color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.switch.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
+.setting-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 2px; font-size: 12px; }
+.setting-source .link { margin-top: 0; font-size: 12px; }

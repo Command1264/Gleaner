@@ -1,9 +1,10 @@
-// 管理畫面（Telegram Mini App，#52）的進入點。第二版起可以在「名單與稽核」增刪網域名單，第三版在「狀態」加上動作按鈕，第四版的匯出與補讀進度會自動更新。
+// 管理畫面（Telegram Mini App，#52）的進入點。第二版起可以在「名單與稽核」增刪網域名單，第三版在「狀態」加上動作按鈕，第四版的匯出與補讀進度會自動更新，
+// 第六版在「設定」可以直接改不用部署的設定。
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AuditAction, AuditActionResponse, AuditActionResult, CardProgress, CommandAction, CommandActionResponse,
   CommandActionResult, DashboardProgress, DashboardResponse, DomainAction, DomainActionResponse, DomainActionResult,
-  ProgressResponse } from "../types.ts";
+  ProgressResponse, SettingActionResponse, SettingActionResult } from "../types.ts";
 import { Tabs } from "./components.tsx";
 import { confirmBox, webApp } from "./webapp.ts";
 import { type Dashboard, ListsView, SettingsView, StatusView, UsageView } from "./views.tsx";
@@ -87,6 +88,20 @@ async function sendAudit(action: AuditAction, batch: number, n: number | null): 
   }
 }
 
+async function sendSetting(key: string, value: string | null): Promise<{ result: SettingActionResult } | { error: string }> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return { error: ERROR_TEXT.outside };
+  try {
+    const response = await fetch("/app/api/settings", { method: "POST", cache: "no-store",
+      headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" }, body: JSON.stringify({ key, value }) });
+    const body = await response.json() as SettingActionResponse;
+    if (body.ok) return { result: body.result };
+    return { error: ERROR_TEXT[body.error] ?? ACTION_ERROR };
+  } catch {
+    return { error: ACTION_ERROR };
+  }
+}
+
 /** 讀進度；失敗時回 null（下一輪再試）。 */
 async function loadProgress(): Promise<DashboardProgress | null> {
   const initData = webApp?.initData ?? "";
@@ -123,6 +138,8 @@ function App() {
   const [auditing, setAuditing] = useState(false);
   const [auditMessage, setAuditMessage] = useState("");
   const [pollStopped, setPollStopped] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const [settingMessage, setSettingMessage] = useState("");
   const [tick, setTick] = useState(0);
   const pollStart = useRef(0);
 
@@ -185,6 +202,20 @@ function App() {
     setAuditing(false);
   };
 
+  // 改設定（第六版）：立刻生效，不用確認（只有刪除類的動作才確認，2026-12-08 使用者決定）；成功時只換掉可改的設定。
+  const changeSetting = async (key: string, value: string | null): Promise<void> => {
+    setChanging(true);
+    const res = await sendSetting(key, value);
+    setChanging(false);
+    if ("error" in res) {
+      setSettingMessage(res.error);
+      return;
+    }
+    const { result } = res;
+    setData((d) => (d ? { ...d, editable: result.editable } : d));
+    setSettingMessage(result.message);
+  };
+
   // 手動重新整理：按鈕顯示「更新中…」；失敗時保留上一次的資料，只在保留的位置顯示錯誤。
   const refresh = async () => {
     setBusy(true);
@@ -244,7 +275,7 @@ function App() {
         {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} message={commandMessage}
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
-        {tab === "settings" ? <SettingsView data={data} /> : null}
+        {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} message={settingMessage} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} message={actionMessage} auditAct={auditAct}
           auditing={auditing} auditMessage={auditMessage} progress={progress} pollStopped={pollStopped} /> : null}
       </div>

@@ -1,6 +1,8 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
 import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
+import { Settings, parseSetting, settingText } from "./inbox/settings.ts";
+import { type AppSetting, type SettingActionResult, type SettingKey, settingDef } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
@@ -78,8 +80,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
   telegram: TelegramClient;
   owner: number | null;
   classifier: Classifier | null;
-  budgetUsd: number;
-  budgetResetDay: number;
+  budgetUsd!: number;
+  budgetResetDay!: number;
   /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
   immediateWrite = true;
   reader: Reader | null;
@@ -88,17 +90,22 @@ export class InboxDO extends DurableObject<InboxEnv> {
   downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
   files: FileSource;
   vault: VaultClient | null;
-  cardWriter: CardWriterClient | null;
-  cards: CardsClient | null;
+  cardWriter!: CardWriterClient | null;
+  cards!: CardsClient | null;
   /** /audit（#14）：判斷標籤的模型與改卡片標籤的 Notion client；沒有設定時為 null。 */
   auditor: CardWriterClient | null;
-  auditCards: AuditCardsClient | null;
+  auditCards!: AuditCardsClient | null;
   /** 自動稽核（ADR 0007 補充）：每幾天一次；關閉時為 null。 */
-  autoAudit: number | null;
+  autoAudit!: number | null;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
-  laneClients: LaneClient[] | null;
-  missingKeys: MissingKeys;
+  laneClients!: LaneClient[] | null;
+  missingKeys!: MissingKeys;
+  /** 檢查新版本（GLEANER_UPDATE_CHECK，管理畫面可以改）。 */
+  updateCheck!: boolean;
   readonly inboxId: string;
+  /** 部署設定（env）；生效的設定是它加上管理畫面改的（settings，#52）。 */
+  private readonly baseEnv: InboxEnv;
+  readonly settings: Settings;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
   /** 背景跑的 /audit 工作（測試用來等它做完）。 */
@@ -137,6 +144,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.meter = new UsageMeter(ctx.storage.sql);
     this.sql = this.meter.sql;
     this.clock = () => Date.now() / 1000;
+    migrate(ctx.storage);
+    this.baseEnv = env;
+    this.settings = new Settings(this.sql, () => this.clock());
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
@@ -145,8 +155,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.owner = ownerId(env);
     // 自動分類（階段 (b)）：GLEANER_CLASSIFY=1 且 GLEANER_CLASSIFY_MODELS 裡有可用的模型才開啟；沒開時完全不排分類。
     this.classifier = classifierFromEnv(env);
-    this.budgetUsd = budgetFromEnv(env);
-    this.budgetResetDay = budgetResetDayFromEnv(env);
     // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
     this.reader = readerFromEnv(env);
     // YouTube 有 API key 時讀 Data API（階段 (c) 第 5 步），沒有時用 oEmbed。
@@ -161,24 +169,91 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 卡片匯出到 R2（ADR 0004）：/export 與 /status 用。
     // 每個呼叫都有逾時（#53）：VaultDO 卡住時不讓這裡的 alarm 一直等。
     this.vault = env.VAULT ? vaultClient(env.VAULT.get(env.VAULT.idFromName("vault"))) : null;
+    // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
+    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
+    this.inboxId = ctx.id.toString();
+    this.applySettings();
+    this.recoverInterrupted();
+  }
+
+  /**
+   * 依部署設定加上管理畫面改的設定（#52），重設跟著這些設定的欄位：預算、換月日、自動整理、自動稽核、通道數、檢查新版本。
+   * 建構時與每次改設定後呼叫，立刻生效。
+   */
+  applySettings(): void {
+    const env = { ...this.baseEnv, ...this.settings.overrides(this.baseEnv) } as InboxEnv;
+    this.budgetUsd = budgetFromEnv(env);
+    this.budgetResetDay = budgetResetDayFromEnv(env);
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
     this.cards = this.cardWriter
       ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
-    // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
-    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.missingKeys = missingKeysFromEnv(env);
     // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
     this.autoAudit = autoAuditDays(env);
     this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
-    this.inboxId = ctx.id.toString();
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
       ? Array.from({ length: laneCount }, (_, i) => env.LANE.get(env.LANE.idFromName(`lane-${i}`))) : null;
-    migrate(ctx.storage);
-    this.recoverInterrupted();
+    this.updateCheck = env.GLEANER_UPDATE_CHECK !== "0";
+  }
+
+  /** 管理畫面的可改設定（目前的值與來源）。 */
+  editableSettings(): AppSetting[] {
+    return this.settings.list(this.baseEnv);
+  }
+
+  /** 改了這項設定之後還不能運作的原因（缺的部署設定）；可以時為 null。 */
+  private settingProblem(key: SettingKey, value: string): string | null {
+    const env = { ...this.baseEnv, ...this.settings.overrides(this.baseEnv), [key]: value } as InboxEnv;
+    if (key === "GLEANER_AUTO_ORGANIZE" && value === "1" && !cardWriterFromEnv(env, ORGANIZE_SCHEMA)) {
+      return "自動整理需要自動分類、Anthropic API key 與卡片資料庫，這些要在部署設定開好；目前缺少，所以沒有開啟。";
+    }
+    if (key === "GLEANER_AUTO_AUDIT" && value === "1" && (!this.vault || !this.auditor || !this.classifier)) {
+      return "自動稽核需要 Obsidian 同步（卡片向量）、自動分類與 Anthropic API key，這些要在部署設定開好；目前缺少，所以沒有開啟。";
+    }
+    if (key === "GLEANER_LANES" && value !== "0" && !this.baseEnv.LANE) return "這個部署沒有處理通道，同時處理數只能是 0。";
+    return null;
+  }
+
+  /**
+   * 管理畫面改設定（#52）：value 是 null 時改回部署設定。檢查值與需要的部署設定，存起來後立刻生效，不用重新部署。
+   * 只有擁有者能呼叫（Worker 驗證過 initData）。
+   */
+  async settingAction(key: string, value: string | null): Promise<SettingActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      const def = settingDef(key);
+      if (!def) return { done: false, message: "沒有這項設定。", editable: this.editableSettings() };
+      let message: string;
+      if (value === null) {
+        this.settings.reset(def.key);
+        this.applySettings();
+        const now = this.editableSettings().find((s) => s.key === def.key)!;
+        message = `已把「${def.label}」改回部署設定：${settingText(def.key, now.value)}。`;
+      } else {
+        const parsed = parseSetting(def.key, value);
+        if (!parsed) {
+          return { done: false, editable: this.editableSettings(), message: def.kind === "bool" ? `「${def.label}」只能是開或關。`
+            : `「${def.label}」要是 ${def.min}～${def.max} 的${def.kind === "int" ? "整數" : "數字（最多兩位小數）"}。` };
+        }
+        const problem = this.settingProblem(parsed.key, parsed.value);
+        if (problem) return { done: false, message: problem, editable: this.editableSettings() };
+        this.settings.set(parsed.key, parsed.value, this.baseEnv);
+        this.applySettings();
+        message = `已把「${def.label}」改成 ${settingText(parsed.key, parsed.value)}，立刻生效，不用重新部署。`;
+      }
+      log("INFO", "setting_changed", { key: def.key, reset: value === null });
+      // 自動稽核、通道等跟著設定排的 alarm 重新計算。
+      await this.schedule.scheduleAt(this.clock());
+      return { done: true, message, editable: this.editableSettings() };
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
   }
 
   /**
@@ -453,8 +528,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
   }
 
   /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
-  async checkUpdate(enabled: boolean): Promise<UpdateResult> {
-    return this.releases.checkUpdate(CHANGELOG, { enabled });
+  async checkUpdate(_enabled: boolean): Promise<UpdateResult> {
+    // 開關以 InboxDO 生效的設定為準（管理畫面可以改，#52）；Worker 傳來的是部署設定的值，只為了相容保留參數。
+    return this.releases.checkUpdate(CHANGELOG, { enabled: this.updateCheck });
   }
 
   /** 管理畫面（Telegram Mini App，#52）的資料；Worker 驗證過擁有者才呼叫。 */

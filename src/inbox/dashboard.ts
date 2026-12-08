@@ -56,6 +56,7 @@ export async function dashboardData(host: InboxHost, replies: Replies): Promise<
     domains: dashboardDomains(host),
     audits: auditRuns(host),
     progress: await appProgress(host),
+    editable: host.editableSettings(),
   };
 }
 
