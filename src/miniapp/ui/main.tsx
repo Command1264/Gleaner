@@ -203,7 +203,8 @@ function App() {
   };
 
   // 改設定（第六版）：立刻生效，不用確認（只有刪除類的動作才確認，2026-12-08 使用者決定）；成功時只換掉可改的設定。
-  // 測試模型（test）只回報結果、不改設定。結果顯示在卡片上方，按的是下面的設定時捲回去讓結果看得到。
+  // 改成功時畫面上的值就是結果，不另外顯示文字；沒改成（或連不上）與測試模型（test，只回報結果、不改設定）的結果用對話框顯示
+  // （2026-12-09 使用者驗收回饋：卡片上方不要放訊息）。
   const changeSetting = async (key: string, value: string | null, test = false): Promise<void> => {
     setChanging(true);
     const res = await sendSetting(key, value, test);
@@ -212,9 +213,8 @@ function App() {
     else {
       const { result } = res;
       setData((d) => (d ? { ...d, editable: result.editable } : d));
-      setSettingMessage(result.message);
+      if (test || !result.done) setSettingMessage(result.message);
     }
-    document.getElementById("setting-message")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
 
   // 手動重新整理：按鈕顯示「更新中…」；失敗時保留上一次的資料，只在保留的位置顯示錯誤。
@@ -276,7 +276,7 @@ function App() {
         {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} message={commandMessage}
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
-        {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} message={settingMessage} /> : null}
+        {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} message={settingMessage} closeMessage={() => setSettingMessage("")} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} message={actionMessage} auditAct={auditAct}
           auditing={auditing} auditMessage={auditMessage} progress={progress} pollStopped={pollStopped} /> : null}
       </div>

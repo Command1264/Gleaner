@@ -1,5 +1,5 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
   SettingGroup } from "../types.ts";
 import { settingDef, settingTestable } from "../types.ts";
@@ -161,6 +161,49 @@ const settingValueText = (s: AppSetting, value: string): string =>
 const MAX_MODELS = 5;
 
 /**
+ * 可以自己輸入、也可以從選單挑的輸入框。按右邊的箭頭列出全部建議（不依輸入框的內容篩選，2026-12-09 使用者驗收回饋），
+ * 選一個就填進去。不用瀏覽器的 datalist：Telegram 裡會變成彈出視窗，而且只列出和輸入框相符的項目。
+ */
+function ComboInput({ id, label, value, setValue, options, disabled }: {
+  id: string; label: string; value: string; setValue: (value: string) => void; options: string[]; disabled: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const listId = `${id}-list`;
+  return (
+    <div class="combo" ref={box}>
+      <input id={id} type="text" role="combobox" aria-label={label} aria-expanded={open} aria-controls={listId} aria-autocomplete="none"
+        value={value} autoCapitalize="off" autoCorrect="off" spellcheck={false} disabled={disabled}
+        onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
+      <button type="button" class="combo-toggle" aria-label="列出建議的模型" aria-expanded={open} disabled={disabled || options.length === 0}
+        onClick={() => setOpen(!open)}>
+        <svg viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor"
+          stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+      </button>
+      {open ? (
+        <ul id={listId} class="combo-list" role="listbox" aria-label={label}>
+          {options.map((o) => (
+            <li key={o} role="option" aria-selected={o === value} class={o === value ? "selected" : undefined}
+              onClick={() => { setValue(o); setOpen(false); }}>{o}</li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * 分類模型清單：一行一個模型，照順序呼叫（前一個失敗才用下一個）。每行可以從建議選單挑或自己輸入，
  * 可以上下移動、拿掉，或在最後加一行。存的時候用逗號接起來（和部署設定的格式相同）。
  */
@@ -175,12 +218,11 @@ function ModelRows({ id, rows, setRows, options, disabled }: {
   };
   return (
     <div class="model-rows">
-      <datalist id={`${id}-options`}>{options.map((o) => <option key={o} value={o} />)}</datalist>
       {rows.map((row, i) => (
         <div class="model-row" key={i}>
           <span class="model-n muted">{i + 1}.</span>
-          <input id={i === 0 ? id : undefined} type="text" list={`${id}-options`} value={row} autoCapitalize="off" autoCorrect="off"
-            spellcheck={false} aria-label={`第 ${i + 1} 個模型`} onInput={(e) => put(i, (e.target as HTMLInputElement).value)} />
+          <ComboInput id={i === 0 ? id : `${id}-${i}`} label={`第 ${i + 1} 個模型`} value={row} setValue={(v) => put(i, v)}
+            options={options} disabled={disabled} />
           <button type="button" class="icon" aria-label="往上移" disabled={disabled || i === 0} onClick={() => move(i, i - 1)}>↑</button>
           <button type="button" class="icon" aria-label="往下移" disabled={disabled || i === rows.length - 1}
             onClick={() => move(i, i + 1)}>↓</button>
@@ -197,7 +239,7 @@ function ModelRows({ id, rows, setRows, options, disabled }: {
 
 /**
  * 一項可改的設定：開關按一下就切換；數字改完按「儲存」；模型可以從下拉選單挑，也可以自己輸入，按「測試」實際呼叫一次再「儲存」。
- * 下面一行是來源，管理畫面改過的可以改回部署設定。
+ * 管理畫面改過的，標題列右邊有「↺」可以改回部署設定；沒改過時這個按鈕隱藏但保留位置。不另外寫來源小標（2026-12-09 使用者驗收回饋）。
  */
 function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabled: boolean; change: ChangeSetting }) {
   const def = settingDef(setting.key)!;
@@ -216,10 +258,15 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
     if (await confirmBox(TEST_CONFIRM)) await change(setting.key, text || setting.value, true);
   };
   const testable = settingTestable(def.kind);
+  const resetLabel = `改回部署設定（${settingValueText(setting, setting.deployValue)}）`;
   return (
     <div class="setting">
       <div class="setting-head">
         <label for={`setting-${setting.key}`}>{def.label}</label>
+        <div class="setting-controls">
+        <button type="button" class={`icon reset${fromApp ? "" : " idle"}`} aria-label={resetLabel} title={resetLabel}
+          aria-hidden={!fromApp} tabIndex={fromApp ? 0 : -1} disabled={disabled || !fromApp}
+          onClick={() => void change(setting.key, null)}>↺</button>
         {testable ? null : def.kind === "bool" ? (
           <button id={`setting-${setting.key}`} type="button" role="switch" aria-checked={setting.value === "1"}
             class={`switch${setting.value === "1" ? " on" : ""}`} disabled={disabled}
@@ -233,6 +280,7 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
             <button type="submit" disabled={disabled || !text || text === setting.value}>儲存</button>
           </form>
         )}
+        </div>
       </div>
       {testable ? (
         <form class="setting-form model-form" onSubmit={save}>
@@ -240,34 +288,41 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
             <ModelRows id={`setting-${setting.key}`} rows={rows} setRows={(next) => setDraft(next.join(","))}
               options={setting.options ?? []} disabled={disabled} />
           ) : (
-            <>
-              <input id={`setting-${setting.key}`} type="text" list={`options-${setting.key}`} value={draft} autoCapitalize="off"
-                autoCorrect="off" spellcheck={false} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} />
-              <datalist id={`options-${setting.key}`}>
-                {(setting.options ?? []).map((o) => <option key={o} value={o} />)}
-              </datalist>
-            </>
+            <ComboInput id={`setting-${setting.key}`} label={def.label} value={draft} setValue={setDraft}
+              options={setting.options ?? []} disabled={disabled} />
           )}
           <button type="button" class="secondary" disabled={disabled || !text} onClick={() => void test()}>測試</button>
           <button type="submit" disabled={disabled || !text || text === setting.value}>儲存</button>
         </form>
       ) : null}
-      <div class="setting-source muted">
-        {fromApp ? `管理畫面改的（部署設定是 ${settingValueText(setting, setting.deployValue)}）` : "部署設定"}
-        {fromApp ? <button type="button" class="link" disabled={disabled} onClick={() => void change(setting.key, null)}>改回部署設定</button> : null}
-      </div>
     </div>
   );
 }
 
-export function SettingsView({ data, change, changing, message }: {
-  data: Dashboard | null; change: ChangeSetting; changing: boolean; message: string;
+/** 改設定沒成功或測試的結果：疊在畫面上的對話框，按「好」關掉（文字可能超過 Telegram 原生提示框的 256 字上限）。 */
+function NoticeDialog({ message, close }: { message: string; close: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (message && dialog && !dialog.open) dialog.showModal();
+    if (!message && dialog?.open) dialog.close();
+  }, [message]);
+  return (
+    <dialog ref={ref} class="notice" aria-label="結果" onClose={close}>
+      <p class="notice-text">{message}</p>
+      <form method="dialog"><button type="submit" class="command">好</button></form>
+    </dialog>
+  );
+}
+
+export function SettingsView({ data, change, changing, message, closeMessage }: {
+  data: Dashboard | null; change: ChangeSetting; changing: boolean; message: string; closeMessage: () => void;
 }) {
   const groups = data?.settings ?? [{ title: "設定", items: [{ label: "--", value: "--" }] }];
   return (
     <>
+      <NoticeDialog message={message} close={closeMessage} />
       <Card title="可以直接改的設定">
-        <p id="setting-message" class="action-message setting-message" role="status" aria-live="polite">{message}</p>
         {data ? data.editable.map((s) => <SettingRow key={s.key} setting={s} disabled={changing} change={change} />)
           : <KeyValues items={[{ label: "--", value: "--" }]} />}
       </Card>

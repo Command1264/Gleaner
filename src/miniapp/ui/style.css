@@ -128,16 +128,30 @@ button:disabled { opacity: 0.5; cursor: default; }
 .switch { flex: none; min-width: 3.5em; padding: 4px 10px; border: 1px solid var(--track); border-radius: 999px; background: none;
   color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
 .switch.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
-.setting-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 2px; font-size: 12px; }
-.setting-source .link { margin-top: 0; font-size: 12px; }
-.setting-message { white-space: pre-line; }
+.setting-controls { display: flex; align-items: center; gap: 6px; flex: none; }
+button.icon.reset { flex: none; width: 28px; padding: 4px 0; border: 1px solid var(--track); border-radius: 6px; background: none;
+  color: var(--accent); font: inherit; font-size: 14px; line-height: 1.2; cursor: pointer; }
+button.icon.reset.idle { visibility: hidden; }
+.combo { position: relative; flex: 1 1 100%; min-width: 0; }
+.combo input { width: 100%; padding: 4px 30px 4px 8px; border: 1px solid var(--track); border-radius: 6px; background: var(--bg);
+  color: var(--text); font: inherit; font-size: 13px; text-align: left; }
+.setting-form .combo-toggle { position: absolute; top: 1px; right: 1px; bottom: 1px; display: flex; align-items: center;
+  justify-content: center; width: 28px; padding: 0; border: 0; border-radius: 0 5px 5px 0; background: none; color: var(--muted); }
+.combo-list { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; right: 0; margin: 0; padding: 4px 0; list-style: none;
+  border: 1px solid var(--track); border-radius: 8px; background: var(--bg); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
+.combo-list li { padding: 6px 10px; font-size: 13px; overflow-wrap: anywhere; cursor: pointer; }
+.combo-list li:hover { background: var(--card); }
+.combo-list li.selected { color: var(--accent); font-weight: 600; }
+.notice { max-width: min(92vw, 480px); padding: 16px; border: 1px solid var(--track); border-radius: 12px; background: var(--card);
+  color: var(--text); }
+.notice::backdrop { background: rgba(0, 0, 0, 0.5); }
+.notice-text { margin: 0 0 12px; white-space: pre-line; overflow-wrap: anywhere; font-size: 14px; }
+.notice form { display: flex; justify-content: flex-end; }
 .model-form { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
-.model-form input { flex: 1 1 100%; min-width: 0; width: auto; text-align: left; font-size: 13px; }
 .setting-form button.secondary { border: 1px solid var(--accent); background: none; color: var(--accent); }
 .model-rows { flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; }
 .model-row { display: flex; align-items: center; gap: 4px; }
-.model-row input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--track); border-radius: 6px; background: var(--bg);
-  color: var(--text); font: inherit; font-size: 13px; }
+.model-row .combo { flex: 1; }
 .model-n { flex: none; width: 1.4em; font-size: 12px; text-align: right; }
 .model-row button.icon { flex: none; width: 28px; padding: 4px 0; border: 1px solid var(--track); border-radius: 6px; background: none;
   color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
