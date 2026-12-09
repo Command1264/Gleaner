@@ -306,3 +306,5 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
       `GLEANER_AUTO_AUDIT_DAYS` 設間隔（預設 7 天、最短 1 天）；判斷全部候選並直接套用，有改卡片時靜音通知附「全部復原」。
 4. Notion 替代品（2026-12-06 使用者提出，未排程）：逐步找雲端託管、有 MCP 與 API 的替代品，候選與驗證順序見
    [Notion 替代品候選](research/storage-alternatives.md)。
+5. 分類與標籤可以編輯（#133，2026-12-09 使用者提出，等使用者決定範圍）：使用者與本機 Agent 都能新增、改名、合併分類與標籤，
+   並重整佔 32% 的「生活與其他」。各平台的限制見 [編輯分類與標籤的限制](research/taxonomy-editing-limits.md)。
