@@ -12,6 +12,7 @@ export const OTHER_TAG = "其他";
 /**
  * 卡片標籤，依主題分組。2026-11-30 使用者決定只用通用標籤；2026-12-02 精簡成 32 個：
  * 產品名按公司合併（Claude Code → Claude、Codex／ChatGPT → OpenAI），相近的做法合併，並加入「其他」。
+ * 2026-12-10 使用者要求加入喜歡的 VTuber「瑪格麗特·諾爾絲」（#133）。
  */
 export const CARD_TAG_GROUPS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["工具與平台", ["Claude", "OpenAI", "Gemini", "Grok"]],
@@ -22,6 +23,7 @@ export const CARD_TAG_GROUPS: ReadonlyArray<readonly [string, readonly string[]]
   ["知識、學習與內容", ["知識管理", "工具清單", "課程與教學", "產業趨勢", "職涯與個人品牌"]],
   ["安全與基礎設施", ["資安與隱私", "網路與部署"]],
   ["生活", ["心理與健康", "娛樂", "小工具", "投資"]],
+  ["VTuber", ["瑪格麗特·諾爾絲"]],
   ["無法分類", [OTHER_TAG]],
 ];
 
@@ -58,6 +60,7 @@ export const CARD_TAG_GUIDE: Readonly<Record<string, string>> = {
   "娛樂": "玩遊戲、聽音樂、看演出與活動本身；做遊戲的開發工具、遊戲周邊的設定工具不算。",
   "小工具": "桌面寵物、下載工具、趣味小程式這類單一用途的小工具。",
   "投資": "投資、交易、理財。",
+  "瑪格麗特·諾爾絲": "箱箱The Box 所屬的台灣 VTuber 瑪格麗特·諾爾絲（Margaret North）的直播、精華與短片。",
   [OTHER_TAG]: "以上標籤都不合適時才用，是最後一道門檻；只能單獨使用，不能和其他標籤並列。",
 };
 
