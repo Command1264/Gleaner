@@ -83,8 +83,11 @@ export interface DashboardData {
   editable: AppSetting[];
 }
 
-/** 一項進度：text 是進度文字（可能多行），final 是已經結束、不用再更新。 */
-export interface ProgressItem { text: string; final: boolean }
+/**
+ * 一項進度：text 是進度文字（可能多行），final 是已經結束、不用再更新；ratio 是完成的比例（0～1），
+ * 不知道總數時是 null（畫面畫無限進度條）。
+ */
+export interface ProgressItem { text: string; final: boolean; ratio: number | null }
 /**
  * 管理畫面的進度（GET /app/api/progress 與 dashboard 共用）。export：從管理畫面按「匯出」後 30 分鐘內的匯出進度；
  * backfill：正在進行的補讀（不論從哪裡開始），結束後為 null（結果看「自動分類」的補讀那幾行）；

@@ -2,7 +2,7 @@
 // 和打字的指令做同一件事，但結果直接回給管理畫面，不在聊天室回覆（聊天室的回覆一定要回覆某則使用者的訊息，
 // 從管理畫面觸發時沒有那則訊息；2026-12-09 使用者決定結果顯示在管理畫面）。
 // 匯出與補讀的進度顯示在「狀態」分頁對應的卡片裡，畫面定時讀 appProgress 自動更新（2026-12-09 使用者要求）。
-import { backfillProgressText, deleteConfirmQuestion, exportExtra, exportText } from "../core/status-text.ts";
+import { backfillProgressText, deleteConfirmQuestion, exportExtra, exportText, progressRatio } from "../core/status-text.ts";
 import { resetText } from "../core/usage.ts";
 import { log } from "../log.ts";
 import type { CommandAction, CommandActionResult, DashboardProgress, ProgressItem } from "../miniapp/types.ts";
@@ -61,11 +61,16 @@ async function appExport(host: InboxHost, confirmDelete: boolean): Promise<Comma
 /** 管理畫面的進度：從畫面按「匯出」後 30 分鐘內的匯出、正在進行的補讀，以及正在套用的稽核建議。 */
 export async function appProgress(host: InboxHost): Promise<DashboardProgress> {
   const audit = host.audit.progressText();
-  return { export: await appProgressExport(host), backfill: appProgressBackfill(host),
-    audit: audit === null ? null : { text: audit, final: false } };
+  return { export: withRatio(await appProgressExport(host)), backfill: withRatio(appProgressBackfill(host)),
+    audit: withRatio(audit === null ? null : { text: audit, final: false }) };
 }
 
-async function appProgressExport(host: InboxHost): Promise<ProgressItem | null> {
+/** 文字裡的進度條改由畫面畫成圖形進度條（使用者 2026-12-09 要求：等待時顯示有限或無限的進度條）。 */
+function withRatio(item: Omit<ProgressItem, "ratio"> | null): ProgressItem | null {
+  return item === null ? null : { ...progressRatio(item.text), final: item.final };
+}
+
+async function appProgressExport(host: InboxHost): Promise<Omit<ProgressItem, "ratio"> | null> {
   const started = host.store.meta(APP_EXPORT_STARTED);
   const now = host.clock();
   // 超過 30 分鐘（exportProgressFor 也在這時收尾）就不再顯示。
@@ -75,7 +80,7 @@ async function appProgressExport(host: InboxHost): Promise<ProgressItem | null> 
   return p ?? { text: "正在讀取匯出進度…", final: false };
 }
 
-function appProgressBackfill(host: InboxHost): ProgressItem | null {
+function appProgressBackfill(host: InboxHost): Omit<ProgressItem, "ratio"> | null {
   const p = host.backfill.backfillStatus();
   if (!p || (!p.listing && p.remaining === 0)) return null;
   return { text: backfillProgressText(p).split("\n").filter((line) => line !== BACKFILL_CHAT_LINE).join("\n"), final: false };

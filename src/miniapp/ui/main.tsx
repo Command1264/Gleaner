@@ -7,7 +7,7 @@ import type { AuditAction, AuditActionResponse, AuditActionResult, CardProgress,
   ProgressResponse, SettingActionResponse, SettingActionResult } from "../types.ts";
 import { Tabs } from "./components.tsx";
 import { confirmBox, webApp } from "./webapp.ts";
-import { type Dashboard, ListsView, SettingsView, StatusView, UsageView } from "./views.tsx";
+import { type Dashboard, ListsView, type Notice, NoticeDialog, SettingsView, StatusView, UsageView } from "./views.tsx";
 
 type TabId = "status" | "usage" | "settings" | "lists";
 const TABS: Array<{ id: TabId; label: string }> = [
@@ -126,48 +126,51 @@ const POLL_LIMIT_MS = 30 * 60 * 1000;
 function App() {
   const [tab, setTab] = useState<TabId>("status");
   const [data, setData] = useState<Dashboard | null>(null);
-  const [error, setError] = useState<string>("");
+  // 等待中的按鈕（按鈕裡轉圈）與對話框（沒做成的原因、讀不到資料、測試結果）；卡片上方不預留訊息的位置（2026-12-09 使用者要求）。
+  const [pending, setPending] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(true);
   const [acting, setActing] = useState(false);
-  const [actionMessage, setActionMessage] = useState("");
   const [commanding, setCommanding] = useState(false);
   const [commandMessage, setCommandMessage] = useState("");
   // 匯出與補讀的進度：和其他資料分開更新，進行中時定時只讀進度（不重抓整個畫面，也不檢查 Notion）。
   const [progress, setProgress] = useState<DashboardProgress | null>(null);
   const [watch, setWatch] = useState<CardProgress | null>(null);
   const [auditing, setAuditing] = useState(false);
-  const [auditMessage, setAuditMessage] = useState("");
   const [pollStopped, setPollStopped] = useState(false);
   const [changing, setChanging] = useState(false);
-  const [settingMessage, setSettingMessage] = useState("");
   const [tick, setTick] = useState(0);
   const pollStart = useRef(0);
 
-  // 名單動作：成功時只換掉名單（其他資料不重抓）；白名單上的網域要封鎖時先確認，再用 forceblock 送一次。
+  // 名單動作：成功時只換掉名單（其他資料不重抓），名單本身就是結果；沒做成時用對話框說明原因。
+  // 白名單上的網域要封鎖時先確認，再用 forceblock 送一次。
   const act = async (action: DomainAction, host: string): Promise<boolean> => {
     setActing(true);
+    setPending(`domain:${action}:${host}`);
     const res = await sendAction(action, host);
     setActing(false);
+    setPending(null);
     if ("error" in res) {
-      setActionMessage(res.error);
+      setNotice({ text: res.error });
       return false;
     }
     const { result } = res;
     setData((d) => (d ? { ...d, domains: result.domains } : d));
     if (result.confirm && result.host) {
       if (await confirmBox(result.message)) return act("forceblock", result.host);
-      setActionMessage(`沒有封鎖 ${result.host}。`);
       return false;
     }
-    setActionMessage(result.message);
+    if (!result.done) setNotice({ text: result.message });
     return result.done;
   };
 
   // 動作按鈕：結果顯示在按鈕上方，完成後重新整理一次（狀態的數字會變）。匯出被大量刪除保護擋下時先確認，再用 export-delete 送一次。
   const command = async (action: CommandAction): Promise<void> => {
     setCommanding(true);
+    setPending(`command:${action}`);
     const res = await sendCommand(action);
     setCommanding(false);
+    setPending(null);
     if ("error" in res) {
       setCommandMessage(res.error);
       return;
@@ -183,56 +186,64 @@ function App() {
     }
   };
 
-  // 稽核動作：成功時只換掉稽核紀錄，再讀一次進度（套用中就開始自動更新，套用完重新整理）。
+  // 稽核動作：成功時只換掉稽核紀錄（每筆的結果就在紀錄上），再讀一次進度（套用中就開始自動更新，套用完重新整理）；
+  // 沒做成時用對話框說明原因。
   const auditAct = async (action: AuditAction, batch: number, n: number | null): Promise<void> => {
     setAuditing(true);
+    setPending(`audit:${action}:${batch}:${n ?? "all"}`);
     const res = await sendAudit(action, batch, n);
     if ("error" in res) {
       setAuditing(false);
-      setAuditMessage(res.error);
+      setPending(null);
+      setNotice({ text: res.error });
       return;
     }
     const { result } = res;
     setData((d) => (d ? { ...d, audits: result.audits } : d));
-    setAuditMessage(result.message);
     if (result.done) {
       const next = await loadProgress();
       if (next) setProgress(next);
-    }
+    } else setNotice({ text: result.message });
     setAuditing(false);
+    setPending(null);
   };
 
   // 改設定（第六版）：立刻生效，不用確認（只有刪除類的動作才確認，2026-12-08 使用者決定）；成功時只換掉可改的設定。
-  // 測試模型（test）只回報結果、不改設定。結果顯示在卡片上方，按的是下面的設定時捲回去讓結果看得到。
+  // 改成功時畫面上的值就是結果，不另外顯示文字；沒改成（或連不上）與測試模型（test，只回報結果、不改設定）的結果用對話框顯示
+  // （2026-12-09 使用者驗收回饋：卡片上方不要放訊息）。
+  // 測試要等每個模型回應，先開對話框畫無限進度條，結果出來再換成結果。
   const changeSetting = async (key: string, value: string | null, test = false): Promise<void> => {
     setChanging(true);
+    setPending(`setting:${key}:${test ? "test" : value === null ? "reset" : "save"}`);
+    if (test) setNotice({ text: "正在測試，每個模型呼叫一次…", pending: true });
     const res = await sendSetting(key, value, test);
     setChanging(false);
-    if ("error" in res) setSettingMessage(res.error);
+    setPending(null);
+    if ("error" in res) setNotice({ text: res.error });
     else {
       const { result } = res;
       setData((d) => (d ? { ...d, editable: result.editable } : d));
-      setSettingMessage(result.message);
+      if (test || !result.done) setNotice({ text: result.message });
+      else setNotice(null);
     }
-    document.getElementById("setting-message")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
 
-  // 手動重新整理：按鈕顯示「更新中…」；失敗時保留上一次的資料，只在保留的位置顯示錯誤。
-  const refresh = async () => {
-    setBusy(true);
+  // 重新整理：手動（按按鈕、打開畫面）時按鈕裡轉圈，失敗時保留上一次的資料、用對話框說明；
+  // 動作做完或進度結束時的自動重新整理保持安靜（不轉圈、失敗也不跳對話框，下次再讀）。
+  const refresh = async (manual = false) => {
+    if (manual) setBusy(true);
     const result = await load();
     if ("data" in result) {
       setData(result.data);
       setProgress(result.data.progress);
-      setError("");
-    } else {
-      setError(result.error);
+    } else if (manual) {
+      setNotice({ text: result.error });
     }
-    setBusy(false);
+    if (manual) setBusy(false);
   };
 
   useEffect(() => {
-    void refresh();
+    void refresh(true);
   }, []);
 
   // 有進行中的項目就定時讀進度；全部結束時重新整理一次，讓卡片上的數字跟著更新。畫面在背景時先不讀。
@@ -266,19 +277,19 @@ function App() {
           <h1>Gleaner</h1>
           <p class="muted">{data ? `更新於 ${data.at}` : "--"}</p>
         </div>
-        <button type="button" class="refresh" onClick={() => void refresh()} disabled={busy}>
-          {busy ? "更新中…" : "重新整理"}
+        <button type="button" class={busy ? "refresh busy" : "refresh"} aria-busy={busy} onClick={() => void refresh(true)} disabled={busy}>
+          重新整理
         </button>
       </header>
-      <p class="error" role="alert">{error}</p>
+      <NoticeDialog notice={notice} close={() => setNotice(null)} />
       <Tabs tabs={TABS} current={tab} onSelect={setTab} />
       <div class="content" role="tabpanel">
-        {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} message={commandMessage}
+        {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} pending={pending} message={commandMessage}
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
-        {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} message={settingMessage} /> : null}
-        {tab === "lists" ? <ListsView data={data} act={act} acting={acting} message={actionMessage} auditAct={auditAct}
-          auditing={auditing} auditMessage={auditMessage} progress={progress} pollStopped={pollStopped} /> : null}
+        {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending} /> : null}
+        {tab === "lists" ? <ListsView data={data} act={act} acting={acting} pending={pending} auditAct={auditAct}
+          auditing={auditing} progress={progress} pollStopped={pollStopped} /> : null}
       </div>
     </main>
   );
