@@ -1,9 +1,9 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
-  SettingGroup } from "../types.ts";
+  ProgressItem, SettingGroup } from "../types.ts";
 import { settingDef, settingTestable } from "../types.ts";
-import { AddForm, BarChart, Card, KeyValues, Meter } from "./components.tsx";
+import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
 export type Dashboard = DashboardData & { settings: SettingGroup[] };
@@ -16,13 +16,14 @@ const niceCeil = (n: number): number => {
   return ([1, 2, 5, 10].find((m) => m * unit >= n) ?? 10) * unit;
 };
 
-/** 動作按鈕（第三版）：和打字的 /retry、/export、/backfill 做同一件事。 */
-const COMMANDS: Array<{ action: CommandAction; title: string; detail: string; button: string; confirm?: string }> = [
-  { action: "retry", title: "重試", button: "重試",
-    detail: "把需要人工檢查、分類或補讀失敗的項目重新排入，沒送達的 Bot 回覆也重新送出（/retry）" },
-  { action: "export", title: "立即匯出", button: "匯出", detail: "現在就把卡片匯出到 Obsidian，不等定時匯出（/export）" },
-  { action: "backfill", title: "補讀舊頁", button: "補讀",
-    detail: "把收件匣所有「待整理」的頁面重新讀一次，重新判斷分類與摘要；會花模型費用（/backfill）",
+/**
+ * 動作按鈕（第三版）：和打字的 /retry、/export、/backfill 做同一件事。每列只有一句標題，不另外寫說明（2026-12-09 使用者要求）；
+ * 會花錢的補讀在確認視窗裡說明。
+ */
+const COMMANDS: Array<{ action: CommandAction; title: string; button: string; confirm?: string }> = [
+  { action: "retry", title: "重試失敗的項目", button: "重試" },
+  { action: "export", title: "匯出到 Obsidian", button: "匯出" },
+  { action: "backfill", title: "補讀待整理的頁面", button: "補讀",
     confirm: "補讀會把收件匣所有「待整理」的頁面重新讀一次（網址影片轉逐字稿），重新判斷分類、建議、摘要與標籤。頁面多時會花不少模型費用，確定要開始嗎？" },
 ];
 
@@ -32,18 +33,23 @@ const progressId = (key: CardProgress): string => `progress-${key}`;
 /** /status 自動分類段落裡的補讀那幾行；有即時進度時改顯示進度區塊，不重複。 */
 const isBackfillLine = (line: string): boolean => line.startsWith("補讀：") || line.startsWith("　已補");
 
-function ProgressBox({ id, item, stopped }: { id: string; item: { text: string; final: boolean }; stopped: boolean }) {
-  const note = item.final ? "" : stopped ? "已超過 30 分鐘，之後請按「重新整理」查看" : "自動更新中";
+/**
+ * 匯出、補讀與稽核套用的進度：知道總數時畫有限進度條，不知道時畫無限進度條；結束後不畫。
+ * 自動更新不另外寫「自動更新中」（背景更新保持安靜，2026-12-09 使用者要求），只在停止自動更新時提示要手動重新整理。
+ */
+function ProgressBox({ id, item, stopped }: { id: string; item: ProgressItem; stopped: boolean }) {
+  const note = !item.final && stopped ? "已超過 30 分鐘，之後請按「重新整理」查看" : "";
   return (
     <div class="progress-box" id={id}>
+      {item.final ? null : <LinearProgress ratio={item.ratio} label="進度" />}
       <p class="progress-text">{item.text}</p>
       {note ? <p class="note">{note}</p> : null}
     </div>
   );
 }
 
-export function StatusView({ data, command, commanding, message, progress, watch, pollStopped }: {
-  data: Dashboard | null; command: (action: CommandAction) => Promise<void>; commanding: boolean; message: string;
+export function StatusView({ data, command, commanding, pending, message, progress, watch, pollStopped }: {
+  data: Dashboard | null; command: (action: CommandAction) => Promise<void>; commanding: boolean; pending: string | null; message: string;
   progress: DashboardProgress | null; watch: CardProgress | null; pollStopped: boolean;
 }) {
   // 第一段只有「Gleaner 狀態」標題，畫面已經有分頁名稱，不重複。只有一行的段落（例如用量摘要）整行當標題。
@@ -60,12 +66,13 @@ export function StatusView({ data, command, commanding, message, progress, watch
         <ul class="rows commands">
           {COMMANDS.map((c) => (
             <li key={c.action}>
-              <span><b>{c.title}</b><br /><span class="muted">{c.detail}</span></span>
-              <button type="button" class="command" disabled={!ready} onClick={() => void run(c)}>{c.button}</button>
+              <b>{c.title}</b>
+              <button type="button" class={busyClass(pending === `command:${c.action}`, "command")} aria-busy={pending === `command:${c.action}`}
+                disabled={!ready} onClick={() => void run(c)}>{c.button}</button>
             </li>
           ))}
         </ul>
-        <p class="action-message command-message" role="status" aria-live="polite">{commanding ? "處理中…" : message}</p>
+        <p class="action-message command-message" role="status" aria-live="polite">{commanding ? "" : message}</p>
         {!commanding && message && watch && progress?.[watch] ? (
           <button type="button" class="link" onClick={() => document.getElementById(progressId(watch))
             ?.scrollIntoView({ behavior: "smooth", block: "center" })}>
@@ -130,7 +137,7 @@ export function UsageView({ data }: { data: Dashboard | null }) {
         ) : null}
         {usage?.vaultMissing ? <p class="note">這次沒取到匯出服務的用量，數字可能偏少。</p> : null}
       </Card>
-      <Card title="最近 30 天（占每日額度最高的一項）">
+      <Card title="最近 30 天">
         <BarChart ariaLabel="最近 30 天每天占每日額度最高的百分比" max={100} limit={80} labelEvery={7}
           ticks={[0, 50, 100].map((v) => ({ value: v, label: `${v}%` }))}
           bars={days.map((p) => ({ label: p.period.slice(5).replace("-", "/"), value: p.top?.pct ?? 0,
@@ -146,7 +153,7 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   );
 }
 
-/** 改設定：value 是 null 時改回部署設定；test 時只測試呼叫模型、不改設定。 */
+/** 改設定：value 是 null 時改回部署設定；test 時只測試呼叫模型、不改設定。等待中的按鈕是 `setting:<key>:<save|test|reset>`。 */
 export type ChangeSetting = (key: AppSetting["key"], value: string | null, test?: boolean) => Promise<void>;
 
 /** 測試前的提醒（使用者要求：測試會花一點額度）。 */
@@ -241,7 +248,10 @@ function ModelRows({ id, rows, setRows, options, disabled }: {
  * 一項可改的設定：開關按一下就切換；數字改完按「儲存」；模型可以從下拉選單挑，也可以自己輸入，按「測試」實際呼叫一次再「儲存」。
  * 管理畫面改過的，標題列右邊有「↺」可以改回部署設定；沒改過時這個按鈕隱藏但保留位置。不另外寫來源小標（2026-12-09 使用者驗收回饋）。
  */
-function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabled: boolean; change: ChangeSetting }) {
+function SettingRow({ setting, disabled, pending, change }: {
+  setting: AppSetting; disabled: boolean; pending: string | null; change: ChangeSetting;
+}) {
+  const busy = (what: "save" | "test" | "reset") => pending === `setting:${setting.key}:${what}`;
   const def = settingDef(setting.key)!;
   const [draft, setDraft] = useState(setting.value);
   useEffect(() => setDraft(setting.value), [setting.value]);
@@ -264,12 +274,13 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
       <div class="setting-head">
         <label for={`setting-${setting.key}`}>{def.label}</label>
         <div class="setting-controls">
-        <button type="button" class={`icon reset${fromApp ? "" : " idle"}`} aria-label={resetLabel} title={resetLabel}
+        <button type="button" class={busyClass(busy("reset"), `icon reset${fromApp ? "" : " idle"}`)} aria-busy={busy("reset")}
+          aria-label={resetLabel} title={resetLabel}
           aria-hidden={!fromApp} tabIndex={fromApp ? 0 : -1} disabled={disabled || !fromApp}
           onClick={() => void change(setting.key, null)}>↺</button>
         {testable ? null : def.kind === "bool" ? (
           <button id={`setting-${setting.key}`} type="button" role="switch" aria-checked={setting.value === "1"}
-            class={`switch${setting.value === "1" ? " on" : ""}`} disabled={disabled}
+            class={busyClass(busy("save"), `switch${setting.value === "1" ? " on" : ""}`)} aria-busy={busy("save")} disabled={disabled}
             onClick={() => void change(setting.key, setting.value === "1" ? "0" : "1")}>
             {setting.value === "1" ? "開" : "關"}
           </button>
@@ -277,7 +288,8 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
           <form class="setting-form" onSubmit={save}>
             <input id={`setting-${setting.key}`} type="text" inputMode={def.kind === "int" ? "numeric" : "decimal"} value={draft}
               onInput={(e) => setDraft((e.target as HTMLInputElement).value)} />
-            <button type="submit" disabled={disabled || !text || text === setting.value}>儲存</button>
+            <button type="submit" class={busyClass(busy("save"))} aria-busy={busy("save")}
+              disabled={disabled || !text || text === setting.value}>儲存</button>
           </form>
         )}
         </div>
@@ -291,39 +303,48 @@ function SettingRow({ setting, disabled, change }: { setting: AppSetting; disabl
             <ComboInput id={`setting-${setting.key}`} label={def.label} value={draft} setValue={setDraft}
               options={setting.options ?? []} disabled={disabled} />
           )}
-          <button type="button" class="secondary" disabled={disabled || !text} onClick={() => void test()}>測試</button>
-          <button type="submit" disabled={disabled || !text || text === setting.value}>儲存</button>
+          <button type="button" class={busyClass(busy("test"), "secondary")} aria-busy={busy("test")} disabled={disabled || !text}
+            onClick={() => void test()}>測試</button>
+          <button type="submit" class={busyClass(busy("save"))} aria-busy={busy("save")}
+            disabled={disabled || !text || text === setting.value}>儲存</button>
         </form>
       ) : null}
     </div>
   );
 }
 
-/** 改設定沒成功或測試的結果：疊在畫面上的對話框，按「好」關掉（文字可能超過 Telegram 原生提示框的 256 字上限）。 */
-function NoticeDialog({ message, close }: { message: string; close: () => void }) {
+/** 對話框的內容：pending 時是等待中（畫無限的直線進度條，「好」先停用）。 */
+export interface Notice { text: string; pending?: boolean }
+
+/**
+ * 沒做成的原因、讀不到資料與測試結果：疊在畫面上的對話框，按「好」關掉（文字可能超過 Telegram 原生提示框的 256 字上限）。
+ * 卡片上方不另外預留訊息的位置（2026-12-09 使用者驗收回饋）。
+ */
+export function NoticeDialog({ notice, close }: { notice: Notice | null; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
-    if (message && dialog && !dialog.open) dialog.showModal();
-    if (!message && dialog?.open) dialog.close();
-  }, [message]);
+    if (notice && dialog && !dialog.open) dialog.showModal();
+    if (!notice && dialog?.open) dialog.close();
+  }, [notice]);
   return (
-    <dialog ref={ref} class="notice" aria-label="結果" onClose={close}>
-      <p class="notice-text">{message}</p>
-      <form method="dialog"><button type="submit" class="command">好</button></form>
+    <dialog ref={ref} class="notice" aria-label="結果" aria-busy={Boolean(notice?.pending)} onClose={close}
+      onCancel={(e) => { if (notice?.pending) e.preventDefault(); }}>
+      <p class="notice-text">{notice?.text}</p>
+      {notice?.pending ? <LinearProgress ratio={null} label="等待中" /> : null}
+      <form method="dialog"><button type="submit" class="command" disabled={Boolean(notice?.pending)}>好</button></form>
     </dialog>
   );
 }
 
-export function SettingsView({ data, change, changing, message, closeMessage }: {
-  data: Dashboard | null; change: ChangeSetting; changing: boolean; message: string; closeMessage: () => void;
+export function SettingsView({ data, change, changing, pending }: {
+  data: Dashboard | null; change: ChangeSetting; changing: boolean; pending: string | null;
 }) {
   const groups = data?.settings ?? [{ title: "設定", items: [{ label: "--", value: "--" }] }];
   return (
     <>
-      <NoticeDialog message={message} close={closeMessage} />
       <Card title="可以直接改的設定">
-        {data ? data.editable.map((s) => <SettingRow key={s.key} setting={s} disabled={changing} change={change} />)
+        {data ? data.editable.map((s) => <SettingRow key={s.key} setting={s} disabled={changing} pending={pending} change={change} />)
           : <KeyValues items={[{ label: "--", value: "--" }]} />}
       </Card>
       {groups.map((g) => <Card key={g.title} title={g.title}><KeyValues items={g.items} /></Card>)}
@@ -336,8 +357,8 @@ const RESULT_TEXT: Record<DashboardAuditItem["result"], string> = {
 };
 
 /** 一筆稽核建議：標題與「套用」在同一列，下面只列有變的分類與標籤（刪掉的劃線、加上的標色），最後是理由與結果。 */
-function AuditItemRow({ item, applying, onApply, disabled }: {
-  item: DashboardAuditItem; applying: boolean; onApply: (() => void) | null; disabled: boolean;
+function AuditItemRow({ item, applying, onApply, disabled, busy }: {
+  item: DashboardAuditItem; applying: boolean; onApply: (() => void) | null; disabled: boolean; busy: boolean;
 }) {
   const removed = item.from.tags.filter((t) => !item.to.tags.includes(t));
   const added = item.to.tags.filter((t) => !item.from.tags.includes(t));
@@ -346,7 +367,8 @@ function AuditItemRow({ item, applying, onApply, disabled }: {
     <div class="audit-item">
       <div class="audit-head">
         <b><span class="muted">{item.n}.</span> {item.title}</b>
-        {onApply ? <button type="button" class="row-action apply" disabled={disabled} onClick={onApply}>套用</button>
+        {onApply ? <button type="button" class={busyClass(busy, "row-action apply")} aria-busy={busy} disabled={disabled}
+          onClick={onApply}>套用</button>
           : <span class={`result result-${item.result}`}>{status}</span>}
       </div>
       {item.from.category !== item.to.category ? (
@@ -367,10 +389,16 @@ export type DomainActor = (action: DomainAction, host: string) => Promise<boolea
 /** 稽核動作（第五版）：套用（整批或其中一筆 n）、不套用（整批）。 */
 export type AuditActor = (action: AuditAction, batch: number, n: number | null) => Promise<void>;
 
-export function ListsView({ data, act, acting, message, auditAct, auditing, auditMessage, progress, pollStopped }: {
-  data: Dashboard | null; act: DomainActor; acting: boolean; message: string;
-  auditAct: AuditActor; auditing: boolean; auditMessage: string; progress: DashboardProgress | null; pollStopped: boolean;
+/**
+ * 名單與稽核。做成時名單、稽核紀錄本身就是結果，不另外顯示訊息；沒做成的原因由呼叫端用對話框顯示。
+ * 等待中的按鈕：名單是 `domain:<動作>:<網域>`（加入的表單看動作），稽核是 `audit:<動作>:<批次>:<第幾筆或 all>`。
+ */
+export function ListsView({ data, act, acting, pending, auditAct, auditing, progress, pollStopped }: {
+  data: Dashboard | null; act: DomainActor; acting: boolean; pending: string | null;
+  auditAct: AuditActor; auditing: boolean; progress: DashboardProgress | null; pollStopped: boolean;
 }) {
+  const busy = (key: string) => pending === key;
+  const adding = (...actions: DomainAction[]) => actions.some((a) => pending?.startsWith(`domain:${a}:`) ?? false);
   const blocked = data?.domains.blocked ?? [];
   const allowed = data?.domains.allowed ?? [];
   const audits = data?.audits ?? [];
@@ -385,33 +413,35 @@ export function ListsView({ data, act, acting, message, auditAct, auditing, audi
   };
   return (
     <>
-      <p class="action-message" role="status" aria-live="polite">{acting ? "處理中…" : message}</p>
       <Card title="讀不到的網站（改用 Exa）">
         {blocked.length ? (
           <ul class="rows">
             {blocked.map((d) => (
               <li key={d.host}>
                 <span><b>{d.host}</b> <span class="muted">{d.status === null ? "手動加入" : `HTTP ${d.status}`}・{d.since} 起</span></span>
-                <button type="button" class="row-action" disabled={!ready} onClick={() => void unblock(d.host)}>移除</button>
+                <button type="button" class={busyClass(busy(`domain:unblock:${d.host}`), "row-action")}
+                  aria-busy={busy(`domain:unblock:${d.host}`)} disabled={!ready} onClick={() => void unblock(d.host)}>移除</button>
               </li>
             ))}
           </ul>
         ) : <p class="muted">{data ? "沒有" : "--"}</p>}
-        <AddForm placeholder="網域或網址，例如 hkepc.com" button="加入" disabled={!ready} onAdd={(v) => act("block", v)} />
+        <AddForm placeholder="網域或網址，例如 hkepc.com" button="加入" disabled={!ready} busy={adding("block", "forceblock")}
+          onAdd={(v) => act("block", v)} />
         <p class="note">＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試</p>
       </Card>
       <Card title="白名單">
         <p class="chips">{allowed.length ? allowed.map((h) => (
           <span class="chip" key={h}>{h}
-            <button type="button" class="chip-remove" aria-label={`移出白名單 ${h}`} disabled={!ready}
+            <button type="button" class={busyClass(busy(`domain:unallow:${h}`), "chip-remove")} aria-busy={busy(`domain:unallow:${h}`)}
+              aria-label={`移出白名單 ${h}`} disabled={!ready}
               onClick={() => void unallow(h)}>×</button>
           </span>
         )) : <span class="muted">--</span>}</p>
-        <AddForm placeholder="網域或網址，例如 example.com" button="加入白名單" disabled={!ready} onAdd={(v) => act("allow", v)} />
+        <AddForm placeholder="網域或網址，例如 example.com" button="加入白名單" disabled={!ready} busy={adding("allow")}
+          onAdd={(v) => act("allow", v)} />
         <p class="note">＊被拒絕幾次都不會列入讀不到的網站</p>
       </Card>
       <Card title="稽核紀錄">
-        <p class="action-message" role="status" aria-live="polite">{auditing ? "處理中…" : auditMessage}</p>
         {progress?.audit ? <ProgressBox id="progress-audit" item={progress.audit} stopped={pollStopped} /> : null}
         {audits.length ? audits.map((run, r) => {
           const count = run.batches.reduce((sum, b) => sum + b.items.length, 0);
@@ -429,15 +459,19 @@ export function ListsView({ data, act, acting, message, auditAct, auditing, audi
                   <p class="audit-batch-head">第 {b.seq} 批・候選 {b.candidates} 張・建議 {b.items.length} 筆</p>
                   {b.items.length ? b.items.map((item) => (
                     <AuditItemRow key={item.n} item={item} applying={b.applying}
-                      onApply={b.canApply && item.result === "open" ? () => void auditAct("apply", b.id, item.n) : null} disabled={!auditReady} />
+                      onApply={b.canApply && item.result === "open" ? () => void auditAct("apply", b.id, item.n) : null} disabled={!auditReady}
+                      busy={busy(`audit:apply:${b.id}:${item.n}`)} />
                   )) : <p class="muted">{b.note ?? "這批的卡片都標對了，沒有要修改的。"}</p>}
                   {b.canApply || b.canNext ? (
                     <div class="audit-actions">
-                      {b.canApply ? <button type="button" class="command" disabled={!auditReady}
+                      {b.canApply ? <button type="button" class={busyClass(busy(`audit:apply:${b.id}:all`), "command")}
+                        aria-busy={busy(`audit:apply:${b.id}:all`)} disabled={!auditReady}
                         onClick={() => void auditAct("apply", b.id, null)}>全部套用</button> : null}
-                      {b.canApply ? <button type="button" class="row-action" disabled={!auditReady}
+                      {b.canApply ? <button type="button" class={busyClass(busy(`audit:cancel:${b.id}:all`), "row-action")}
+                        aria-busy={busy(`audit:cancel:${b.id}:all`)} disabled={!auditReady}
                         onClick={() => void auditAct("cancel", b.id, null)}>不套用</button> : null}
-                      {b.canNext ? <button type="button" class="row-action next" disabled={!auditReady}
+                      {b.canNext ? <button type="button" class={busyClass(busy(`audit:next:${b.id}:all`), "row-action next")}
+                        aria-busy={busy(`audit:next:${b.id}:all`)} disabled={!auditReady}
                         onClick={() => void auditAct("next", b.id, null)}>下一批（還有 {b.remaining} 張）</button> : null}
                     </div>
                   ) : null}

@@ -97,6 +97,10 @@ describe("管理畫面第三版：動作按鈕", () => {
     const running = await t.stub.progress();
     expect(running.export).toMatchObject({ final: false });
     expect(running.export?.text).toContain("匯出到 Obsidian 中");
+    // 文字進度條換成畫面的圖形進度條：只留數字，比例另外給（1／3）。
+    expect(running.export?.ratio).toBeCloseTo(1 / 3);
+    expect(running.export?.text).toContain("1/3（33%）");
+    expect(running.export?.text).not.toContain("░");
     expect(since).toEqual([START - 5]);
     Object.assign(state, { pendingCards: 0, done: 3 });
     expect((await t.stub.progress()).export).toMatchObject({ final: true });
@@ -113,6 +117,8 @@ describe("管理畫面第三版：動作按鈕", () => {
     expect(p.backfill).toMatchObject({ final: false });
     expect(p.backfill?.text).toContain("補讀：正在找收件匣裡待整理的頁面");
     expect(p.backfill?.text).not.toContain("這則訊息");
+    // 還在找頁面、不知道總數：沒有比例（畫面畫無限進度條）。
+    expect(p.backfill?.ratio).toBeNull();
     await runInDurableObject(t.stub, (instance) => {
       instance.store.setMeta("backfill_listing", 0);
     });

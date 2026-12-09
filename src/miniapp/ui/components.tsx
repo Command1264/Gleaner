@@ -101,8 +101,8 @@ export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLab
 }
 
 /** 一行輸入框加按鈕（加入網域）。onAdd 回傳 true 時清空輸入框。 */
-export function AddForm({ placeholder, button, disabled, onAdd }: {
-  placeholder: string; button: string; disabled: boolean; onAdd: (value: string) => Promise<boolean>;
+export function AddForm({ placeholder, button, disabled, busy, onAdd }: {
+  placeholder: string; button: string; disabled: boolean; busy: boolean; onAdd: (value: string) => Promise<boolean>;
 }) {
   const [value, setValue] = useState("");
   const submit = async (e: Event) => {
@@ -114,8 +114,22 @@ export function AddForm({ placeholder, button, disabled, onAdd }: {
     <form class="add-form" onSubmit={(e) => void submit(e)}>
       <input type="text" inputMode="url" autoCapitalize="off" autoCorrect="off" spellcheck={false} placeholder={placeholder}
         aria-label={placeholder} value={value} onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
-      <button type="submit" disabled={disabled || !value.trim()}>{button}</button>
+      <button type="submit" class={busyClass(busy)} aria-busy={busy} disabled={disabled || !value.trim()}>{button}</button>
     </form>
+  );
+}
+
+/** 按鈕等待中：按鈕裡畫圓形的無限進度（文字隱藏但保留寬度，按鈕不跳動；使用者 2026-12-09 要求）。 */
+export const busyClass = (busy: boolean, base = ""): string => [base, busy ? "busy" : ""].filter(Boolean).join(" ");
+
+/** 直線進度條：ratio 是完成的比例（0～1）；null 時畫來回移動的無限進度條。 */
+export function LinearProgress({ ratio, label }: { ratio: number | null; label: string }) {
+  const pct = ratio === null ? undefined : Math.round(ratio * 100);
+  return (
+    <div class={`linear${ratio === null ? " indeterminate" : ""}`} role="progressbar" aria-label={label} aria-valuemin={0}
+      aria-valuemax={100} aria-valuenow={pct}>
+      <div class="linear-fill" style={ratio === null ? undefined : { width: `${pct}%` }} />
+    </div>
   );
 }
 

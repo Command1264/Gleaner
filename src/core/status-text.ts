@@ -154,6 +154,17 @@ export function progressBar(done: number, total: number, width = 10): string {
   return `${barCells(ratio, width)} ${done}/${total}（${Math.floor(ratio * 100)}%）`;
 }
 
+/**
+ * 管理畫面用（#52）：找出進度文字裡 progressBar() 那一行，換成只有數字（「3/10（30%）」），比例另外回傳給畫面畫圖形進度條；
+ * 沒有進度條時 ratio 是 null（畫面畫無限進度條）。
+ */
+export function progressRatio(text: string): { text: string; ratio: number | null } {
+  const m = /^[█░]+ ((\d+)\/(\d+)（\d+%）)$/mu.exec(text);
+  if (!m) return { text, ratio: null };
+  const total = Number(m[3]);
+  return { text: text.replace(m[0], m[1]), ratio: total > 0 ? Math.min(1, Number(m[2]) / total) : 1 };
+}
+
 /** 進度條的格子（ratio 介於 0 到 1）：fill 為已完成的格子，round 決定不整除時進位或捨去。 */
 export function barCells(ratio: number, width: number,
   { fill = "█", round = Math.round }: { fill?: string; round?: (value: number) => number } = {}): string {
