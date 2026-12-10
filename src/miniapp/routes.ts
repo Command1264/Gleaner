@@ -9,7 +9,8 @@
 //   POST /app/api/settings  第六版：不用部署就能改的設定（JSON {key, value, test?}；value 是 null 時改回部署設定，
 //                           test 時只測試呼叫模型、不改設定），同樣驗證擁有者。
 //   GET /app/api/taxonomy   分類樹（#133 第 2b 步）：目前的分類與標籤、版本與 Notion 選項用量，同樣驗證擁有者。
-//   POST /app/api/taxonomy  改分類樹（JSON {kind, name, hint|guide, group?, before?}：新增分類或標籤、改說明），同樣驗證擁有者。
+//   POST /app/api/taxonomy  改分類樹（JSON {kind, name, hint|guide, group?, before?}：新增分類或標籤、改說明；
+//                           {kind, name, to|into}：改名、合併、刪除，背景逐頁改 Notion（2c）；{kind: "undo", job}：全部復原），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
@@ -221,8 +222,19 @@ async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
   if (refused) return refused;
   const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
   try {
-    if (request.method === "GET") return json({ ok: true, view: released(await inbox.taxonomyView()) });
-    const edit = parseTaxonomyEdit(await jsonBody(request));
+    if (request.method === "GET") {
+      return json({ ok: true, view: released(await inbox.taxonomyView()), jobs: released(await inbox.taxonomyJobList()) });
+    }
+    const body = await jsonBody(request);
+    // 全部復原（#133 第 2c 步）：job 是改名、合併、刪除的編號。
+    const undo = body as { kind?: unknown; job?: unknown } | null;
+    if (undo?.kind === "undo") {
+      if (!Number.isSafeInteger(undo.job) || (undo.job as number) < 1) return json({ ok: false, error: "bad_request" }, 400);
+      const result = released(await inbox.taxonomyUndo(undo.job as number));
+      log("INFO", "miniapp_taxonomy_undo", { done: result.done });
+      return json({ ok: true, result });
+    }
+    const edit = parseTaxonomyEdit(body);
     if (!edit) return json({ ok: false, error: "bad_request" }, 400);
     const result = released(await inbox.taxonomyAction(edit, "admin"));
     log("INFO", "miniapp_taxonomy_action", { kind: edit.kind, done: result.done });

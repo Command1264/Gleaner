@@ -224,6 +224,37 @@ export const MIGRATIONS: readonly string[] = [
      data TEXT NOT NULL,
      source TEXT NOT NULL,
      at REAL NOT NULL);`,
+  // v22（#133 第 2c 步，2026-12-10 使用者同意）：分類樹的改名、合併、刪除在背景逐頁改 Notion（src/inbox/taxonomy-jobs.ts）。
+  // taxonomy_jobs 一次修改一列：edit、relabel、undo 是 JSON；added 是這次在 Notion 新增的選項（復原時移除）；phase 是階段；
+  // cursor 是找頁面查到哪裡；rounds 是改了幾輪；notice 是通知的狀態，notice_id 是通知的訊息；undo_saved 是復原時分類樹改回去了沒；
+  // message 是不能復原的原因。taxonomy_job_pages 是要改的頁面：before、after 是改之前與之後的分類與標籤（JSON），
+  // state 是改的結果，undo_state 是復原的結果。時間（at、finished_at）是秒。
+  `CREATE TABLE taxonomy_jobs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     edit TEXT NOT NULL,
+     relabel TEXT NOT NULL,
+     undo TEXT NOT NULL,
+     added TEXT NOT NULL DEFAULT '[]',
+     phase TEXT NOT NULL,
+     cursor TEXT,
+     rounds INTEGER NOT NULL DEFAULT 0,
+     source TEXT NOT NULL,
+     at REAL NOT NULL,
+     finished_at REAL,
+     notice TEXT,
+     notice_id INTEGER,
+     undo_saved INTEGER NOT NULL DEFAULT 0,
+     message TEXT);
+   CREATE INDEX taxonomy_jobs_phase ON taxonomy_jobs(phase);
+   CREATE TABLE taxonomy_job_pages (
+     job INTEGER NOT NULL,
+     db TEXT NOT NULL,
+     page_id TEXT NOT NULL,
+     before TEXT,
+     after TEXT,
+     state TEXT NOT NULL,
+     undo_state TEXT,
+     PRIMARY KEY (job, page_id));`,
 ];
 
 /**

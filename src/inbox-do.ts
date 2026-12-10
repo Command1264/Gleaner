@@ -3,7 +3,8 @@
 import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
-import { type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
+import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
+import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
 import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
 import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
@@ -111,6 +112,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly settings: Settings;
   /** 分類樹（#133 第 2 步）：分類、整理、稽核與卡片檢查都從這裡讀。 */
   readonly taxonomy: TaxonomyStore;
+  readonly taxonomyJobs: TaxonomyJobs;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
   /** 背景跑的 /audit 工作（測試用來等它做完）。 */
@@ -153,6 +155,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.baseEnv = env;
     this.settings = new Settings(this.sql, () => this.clock());
     this.taxonomy = new TaxonomyStore(this.sql, () => this.clock());
+    // 每次用的時候才讀 notion、auditCards（建構子後面才設定，測試也會換掉）。
+    this.taxonomyJobs = new TaxonomyJobs(this, this.taxonomy, () => ({ inbox: this.notion, cards: this.auditCards }));
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
@@ -262,7 +266,23 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 只有擁有者能從管理畫面呼叫（Worker 驗證過 initData）；Agent 的修改要先經使用者同意（第 4 步）。
    */
   async taxonomyAction(edit: TaxonomyEdit, source: string): Promise<TaxonomyActionResult> {
-    return editTaxonomy(this.taxonomy, { inbox: this.notion, cards: this.auditCards }, edit, source);
+    if (!RELABEL_KINDS.has(edit.kind)) return editTaxonomy(this.taxonomy, { inbox: this.notion, cards: this.auditCards }, edit, source);
+    // 改名、合併、刪除（#133 第 2c 步）：分類樹馬上換成新的，頁面在背景逐頁改，排 alarm 開始做。
+    const result = await this.taxonomyJobs.start(edit, source);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { done: result.done, message: result.message, view: this.taxonomyView() };
+  }
+
+  /** 改名、合併、刪除的進度與最近的紀錄（#133 第 2c 步，管理畫面用）。 */
+  taxonomyJobList(): { progress: string | null; recent: ReturnType<TaxonomyJobs["recent"]> } {
+    return { progress: this.taxonomyJobs.progressText(), recent: this.taxonomyJobs.recent() };
+  }
+
+  /** 復原一次改名、合併或刪除（#133 第 2c 步，管理 API；Telegram 通知的「全部復原」按鈕走同一個認領）。 */
+  async taxonomyUndo(job: number): Promise<TaxonomyActionResult> {
+    const result = this.taxonomyJobs.claimUndo(job);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { ...result, view: this.taxonomyView() };
   }
 
   /**
@@ -448,6 +468,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
       if (!this.governor.paused("core")) await this.replies.refreshProgressReplies();
       if (replyBudget > 0) replyBudget -= await this.replies.flushReplies({ limit: replyBudget });
       await this.organize.retryNotices();
+      // 分類樹的改名、合併、刪除（#133 第 2c 步）：這次 alarm 沒寫事件時才改一小批頁面（subrequest 上限，同補讀）。
+      if (!slots) await this.taxonomyJobs.step();
       await this.alerts.alert();
     } catch (error) {
       // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。

@@ -4,13 +4,13 @@
 // 重算回覆並編輯同一則訊息（Telegram 限 64 bytes，所以只放短代號與數字）。
 
 /** 有按鈕的指令（/block 的「移除」用自己的 unblock: 格式，#115）。 */
-export type ButtonCommand = "usage" | "export" | "backfill" | "audit";
+export type ButtonCommand = "usage" | "export" | "backfill" | "audit" | "taxonomy";
 /** 回覆下方的一個按鈕；sameRow 接在前一個按鈕的同一列（與 telegram.ts 的 ReplyButton 相同）。 */
 export interface CommandButton { text: string; data: string; sameRow?: boolean }
 /** 按下的指令按鈕。messageNumber 是使用者那則指令訊息的 Telegram message_id。 */
 export interface CommandPress { kind: ButtonCommand; action: string; messageNumber: number }
 
-const DATA = /^(usage|export|backfill|audit):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
+const DATA = /^(usage|export|backfill|audit|taxonomy):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
 
 export const commandData = (kind: ButtonCommand, action: string, messageNumber: number): string =>
   `${kind}:${action}:${messageNumber}`;
@@ -63,6 +63,9 @@ export const auditBusyButton = (batch: number): CommandButton =>
 /** 自動稽核通知的「全部復原」（ADR 0007 補充）：最後一段是那次自動稽核的編號（audit_runs.id）。 */
 export const autoAuditUndoButton = (run: number): CommandButton =>
   ({ text: "全部復原", data: commandData("audit", "auto-undo", run) });
+/** 分類樹改名、合併、刪除完成通知的「全部復原」（#133 第 2c 步）：最後一段是那次修改的編號（taxonomy_jobs.id）。 */
+export const taxonomyUndoButton = (job: number): CommandButton =>
+  ({ text: "全部復原", data: commandData("taxonomy", "undo", job) });
 /** /audit 的「下一批」（#30）：另發一則新訊息顯示下一批（2026-12-04 使用者同意）。 */
 export const auditNextButton = (batch: number): CommandButton =>
   ({ text: "下一批", data: commandData("audit", "b-next", batch) });

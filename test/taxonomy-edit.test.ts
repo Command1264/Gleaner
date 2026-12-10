@@ -133,4 +133,14 @@ describe("管理畫面：分類樹的路由", () => {
     expect(after.view.taxonomy.tagGroups[0].tags[0].guide).toBe("路由測試");
     expect(after.view.version).not.toBeNull();
   });
+
+  it("全部復原（2c）：job 要是正整數；找不到時回原因；GET 附上改名、合併、刪除的紀錄", async () => {
+    for (const bad of [{ kind: "undo" }, { kind: "undo", job: 0 }, { kind: "undo", job: "1" }]) {
+      expect((await call("POST", bad)).status).toBe(400);
+    }
+    const undo = await (await call("POST", { kind: "undo", job: 999 })).json() as { result: TaxonomyActionResult };
+    expect(undo.result).toMatchObject({ done: false, message: "找不到這個修改" });
+    const got = await (await call("GET")).json() as { jobs: { progress: string | null; recent: unknown[] } };
+    expect(got.jobs).toEqual({ progress: null, recent: [] });
+  });
 });
