@@ -1054,6 +1054,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   使用本機專用的假擁有者 ID 與假 webhook secret；`--snapshot` 讀 `/__dev/config` 與 `/__dev/inbox` 的狀態。
   在 Git Bash 送 `/status` 這類以 `/` 開頭的文字時要設 `MSYS_NO_PATHCONV=1`，否則會被轉成 Windows 路徑。
 - 部署的 Worker 沒有 `GLEANER_DEV_ROUTES` 與 `GLEANER_ACCEPTANCE`，所以不會進入這個模式。
+- 分類樹的改名、合併、刪除（#133 第 2c 步 Q23）：加 `--acceptance-cards-data-source <測試卡片>`（不加 `--auto-organize`
+  時只接測試卡片資料庫，不自動整理、不花 Claude 額度），用 `/__dev/taxonomy` 操作：`GET` 讀分類樹與工作紀錄，`POST` 收和管理 API
+  相同的 JSON（`{kind, name, to|into}`、`{kind: "undo", job}`）。這個入口只在驗收模式開放（管理 API 要 Telegram 簽章，驗收模式關掉了
+  Telegram）；驗收模式不發 Telegram 通知，結果看 `GET` 的 `jobs`。
 
 部署時設定 Cloudflare secret：`wrangler deploy --secrets-file <外部檔案路徑>` 或 `wrangler secret bulk`，
 兩者接受 `.env` 格式；部署需要使用者授權。
