@@ -85,6 +85,7 @@ describe("指令按鈕的資料格式", () => {
     expect(new TextEncoder().encode(longest).length).toBeLessThanOrEqual(64);
     expect(parseCommandPress("usage:history:12")).toEqual({ kind: "usage", action: "history", messageNumber: 12 });
     expect(parseCommandPress("export:confirm-delete:3")).toEqual({ kind: "export", action: "confirm-delete", messageNumber: 3 });
+    expect(parseCommandPress("taxonomy:undo:5")).toEqual({ kind: "taxonomy", action: "undo", messageNumber: 5 });
     for (const bad of ["usage:history", "status:now:1", "usage:x:0", "usage:HISTORY:1", "undo:1", "unblock:2"]) {
       expect(parseCommandPress(bad)).toBeNull();
     }

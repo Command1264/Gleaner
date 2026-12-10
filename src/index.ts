@@ -9,6 +9,7 @@ import { buildPrompt, noteText, parseResult, readingScope } from "./core/classif
 import { released } from "./rpc.ts";
 import { handleHome } from "./home.ts";
 import { handleMiniApp } from "./miniapp/routes.ts";
+import { parseTaxonomyEdit } from "./core/taxonomy.ts";
 
 export { InboxDO } from "./inbox-do.ts";
 export { VaultDO } from "./vault-do.ts";
@@ -81,6 +82,24 @@ export default {
 
     if (request.method === "POST" && url.pathname === DEPLOYED_PATH) {
       return announceDeployed(request, env);
+    }
+
+    // 本機驗收模式專用（#133 第 2c 步 Q23）：分類樹的改名、合併、刪除與全部復原。管理 API 要 Telegram 的簽章，
+    // 驗收模式關掉了 Telegram，所以另開這個入口；寫入目標是驗收模式固定的測試資料庫（runtimeEnv）。
+    if (env.GLEANER_DEV_ROUTES === "1" && env.GLEANER_ACCEPTANCE === "1" && url.pathname === "/__dev/taxonomy") {
+      const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
+      if (request.method === "GET") {
+        return json({ view: released(await inbox.taxonomyView()), jobs: released(await inbox.taxonomyJobList()) });
+      }
+      if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+      const body = await request.json().catch(() => null) as { kind?: unknown; job?: unknown } | null;
+      if (body?.kind === "undo") {
+        if (!Number.isSafeInteger(body.job)) return json({ ok: false, error: "bad_request" }, 400);
+        return json({ ok: true, result: released(await inbox.taxonomyUndo(body.job as number)) });
+      }
+      const edit = parseTaxonomyEdit(body);
+      if (!edit) return json({ ok: false, error: "bad_request" }, 400);
+      return json({ ok: true, result: released(await inbox.taxonomyAction(edit, "acceptance")) });
     }
 
     // 只在本機啟動腳本加上 --var GLEANER_DEV_ROUTES:1 時開放；部署的 Worker 沒有這個變數。

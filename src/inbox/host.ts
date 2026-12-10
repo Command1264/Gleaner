@@ -14,6 +14,7 @@ import type { Labels } from "../core/audit.ts";
 import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
 import type { Audit } from "./audit.ts";
 import type { TaxonomyStore } from "./taxonomy.ts";
+import type { TaxonomyDb, TaxonomyJobs } from "./taxonomy-jobs.ts";
 import type { AppSetting } from "../miniapp/types.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
@@ -48,7 +49,7 @@ export interface Meter {
   history(from: string, to: string, nowSeconds: number): UsageHistoryRow[];
 }
 
-export interface NotionClient {
+export interface NotionClient extends TaxonomyDb {
   token: string;
   source: string;
   classificationSchema(): Promise<{ tags: string[]; missing: string[] }>;
@@ -87,7 +88,7 @@ export interface CardsClient {
 }
 
 /** /audit 改卡片標籤與分類（src/notion-cards.ts 的 NotionCards，#14）。labels：卡片不存在或在垃圾桶時為 null。 */
-export interface AuditCardsClient {
+export interface AuditCardsClient extends TaxonomyDb {
   labels(id: string): Promise<Labels | null>;
   setLabels(id: string, labels: Labels): Promise<void>;
   /** 在單選或多選欄位加選項（分類樹新增分類或標籤時，#133）。 */
@@ -316,6 +317,8 @@ export interface InboxHost {
   readonly audit: Audit;
   /** 分類樹（#133 第 2 步）：目前使用的分類與標籤。 */
   readonly taxonomy: Pick<TaxonomyStore, "current">;
+  /** 分類樹的改名、合併、刪除（#133 第 2c 步）：背景逐頁改 Notion 與「全部復原」。 */
+  readonly taxonomyJobs: TaxonomyJobs;
   /** 管理畫面的可改設定（目前的值與來源，#52）。 */
   editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */

@@ -197,19 +197,42 @@ export function parseTaxonomy(json: string): Taxonomy | null {
 }
 
 /**
- * 對分類樹的一次修改（#133 第 2b 步）：新增分類或標籤、修改說明。改名、合併、刪除在 2c。
+ * 對分類樹的一次修改（#133 第 2 步）：
  * - addCategory：before 是要插在哪個分類前面（例如「生活與其他」）；沒給或找不到時加在最後。
  * - addTag：group 是標籤分組；沒有這個分組時新增一組（放在「其他」所在的分組前面）。
+ * - editCategory、editTag：改說明。
+ * - renameCategory、renameTag：改名（2c）；說明、分組與位置不變。
+ * - mergeCategory、mergeTag：把 name 併進 into（2c）；刪除分類就是合併到指定的分類（Q18）。
+ * - deleteTag：拿掉標籤（2c）；只剩這個標籤的卡片改成「其他」（Q18）。
+ * 「其他」是固定的最後一道門檻，不能改名、合併或刪除（可以把別的標籤併進「其他」）。
  */
 export type TaxonomyEdit =
   | { kind: "addCategory"; name: string; hint: string; before?: string }
   | { kind: "addTag"; name: string; guide: string; group: string }
   | { kind: "editCategory"; name: string; hint: string }
-  | { kind: "editTag"; name: string; guide: string };
+  | { kind: "editTag"; name: string; guide: string }
+  | { kind: "renameCategory" | "renameTag"; name: string; to: string }
+  | { kind: "mergeCategory" | "mergeTag"; name: string; into: string }
+  | { kind: "deleteTag"; name: string };
 
-/** 修改的結果：新的分類樹，以及要在 Notion 加上的選項（分類要加在收件匣與卡片資料庫，標籤只在卡片資料庫）。 */
+/** 改名、合併、刪除時每一頁要怎麼改：field 是哪一欄（分類或標籤），from 換成 to（null＝拿掉，只有刪除標籤）。 */
+export interface Relabel { field: "category" | "tag"; from: string; to: string | null }
+
+/**
+ * 復原一次改名、合併或刪除時，分類樹要怎麼改回去（2c，Q22）：
+ * 改名就改回原本的名稱；合併或刪除就把拿掉的分類或標籤（含說明）放回原本的位置。
+ */
+export type TaxonomyUndo =
+  | { kind: "renameCategory" | "renameTag"; name: string; to: string }
+  | { kind: "restoreCategory"; category: TaxonomyCategory; index: number }
+  | { kind: "restoreTag"; tag: TaxonomyTag; group: string; index: number };
+
+/**
+ * 修改的結果：新的分類樹；要在 Notion 加上的選項（分類要加在收件匣與卡片資料庫，標籤只在卡片資料庫）；
+ * 改名、合併、刪除還有每頁要怎麼改（relabel）與怎麼復原（undo）。
+ */
 export type TaxonomyEditResult =
-  | { ok: true; taxonomy: Taxonomy; addedCategory?: string; addedTag?: string }
+  | { ok: true; taxonomy: Taxonomy; addedCategory?: string; addedTag?: string; relabel?: Relabel; undo?: TaxonomyUndo }
   | { ok: false; errors: string[] };
 
 /** 說明（給模型看的一行）最多幾個字元：太長會讓每次分類的提示變貴，也超過 Notion 選項說明的長度。 */
@@ -217,27 +240,38 @@ export const MAX_HINT = 200;
 
 const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
+/** 改名、合併、刪除會改到卡片，這幾種修改要在背景逐頁改 Notion（2c）。 */
+export const RELABEL_KINDS: ReadonlySet<TaxonomyEdit["kind"]> =
+  new Set(["renameCategory", "renameTag", "mergeCategory", "mergeTag", "deleteTag"]);
+
+const copyOf = (t: Taxonomy): Taxonomy => ({
+  categories: t.categories.map((c) => ({ ...c })),
+  tagGroups: t.tagGroups.map((g) => ({ ...g, tags: g.tags.map((tag) => ({ ...tag })) })),
+});
+
 /** 套用一次修改（不改傳入的分類樹）；名稱與說明前後的空白會去掉，結果要通過 checkTaxonomy。 */
 export function applyTaxonomyEdit(t: Taxonomy, edit: TaxonomyEdit): TaxonomyEditResult {
   const name = edit.name.trim();
-  const note = (edit.kind === "addCategory" || edit.kind === "editCategory" ? edit.hint : edit.guide).trim();
+  const note = (edit.kind === "addCategory" || edit.kind === "editCategory" ? edit.hint
+    : edit.kind === "addTag" || edit.kind === "editTag" ? edit.guide : "").trim();
   if (note.length > MAX_HINT) return { ok: false, errors: [`說明最多 ${MAX_HINT} 個字，現在是 ${note.length} 個字`] };
-  const categories = t.categories.map((c) => ({ ...c }));
-  const tagGroups = t.tagGroups.map((g) => ({ ...g, tags: g.tags.map((tag) => ({ ...tag })) }));
+  const { categories, tagGroups } = copyOf(t);
   const allTags = tagGroups.flatMap((g) => g.tags);
+  const fail = (error: string): TaxonomyEditResult => ({ ok: false, errors: [error] });
+  const fixedTag = `「${OTHER_TAG}」是固定的標籤，不能改名、合併或刪除`;
   let result: TaxonomyEditResult;
   switch (edit.kind) {
     case "addCategory": {
-      if (categories.some((c) => sameName(c.name, name))) return { ok: false, errors: [`已經有分類「${name}」`] };
+      if (categories.some((c) => sameName(c.name, name))) return fail(`已經有分類「${name}」`);
       const at = edit.before ? categories.findIndex((c) => c.name === edit.before) : -1;
       categories.splice(at < 0 ? categories.length : at, 0, { name, hint: note });
       result = { ok: true, taxonomy: { categories, tagGroups }, addedCategory: name };
       break;
     }
     case "addTag": {
-      if (allTags.some((tag) => sameName(tag.name, name))) return { ok: false, errors: [`已經有標籤「${name}」`] };
+      if (allTags.some((tag) => sameName(tag.name, name))) return fail(`已經有標籤「${name}」`);
       const groupName = edit.group.trim();
-      if (!groupName) return { ok: false, errors: ["標籤分組不能空白"] };
+      if (!groupName) return fail("標籤分組不能空白");
       let group = tagGroups.find((g) => g.name === groupName);
       if (!group) {
         group = { name: groupName, tags: [] };
@@ -250,21 +284,110 @@ export function applyTaxonomyEdit(t: Taxonomy, edit: TaxonomyEdit): TaxonomyEdit
     }
     case "editCategory": {
       const target = categories.find((c) => c.name === name);
-      if (!target) return { ok: false, errors: [`沒有分類「${name}」`] };
+      if (!target) return fail(`沒有分類「${name}」`);
       target.hint = note;
       result = { ok: true, taxonomy: { categories, tagGroups } };
       break;
     }
     case "editTag": {
       const target = allTags.find((tag) => tag.name === name);
-      if (!target) return { ok: false, errors: [`沒有標籤「${name}」`] };
+      if (!target) return fail(`沒有標籤「${name}」`);
       target.guide = note;
       result = { ok: true, taxonomy: { categories, tagGroups } };
+      break;
+    }
+    case "renameCategory":
+    case "renameTag": {
+      const isCategory = edit.kind === "renameCategory";
+      const kind = isCategory ? "分類" : "標籤";
+      const to = edit.to.trim();
+      const list: Array<{ name: string }> = isCategory ? categories : allTags;
+      const target = list.find((x) => x.name === name);
+      if (!target) return fail(`沒有${kind}「${name}」`);
+      if (!isCategory && name === OTHER_TAG) return fail(fixedTag);
+      if (!to) return fail(`新的${kind}名稱不能空白`);
+      // Notion 的選項名稱不分大小寫：只改大小寫時新增不了新選項，請在 Notion 畫面改（2d 會跟上）。
+      if (sameName(name, to)) return fail(`只改大小寫或空白不能在這裡改，請在 Notion 畫面直接改選項名稱`);
+      if (list.some((x) => sameName(x.name, to)) || (!isCategory && sameName(to, OTHER_TAG))) {
+        return fail(`已經有${kind}「${to}」；要把兩個合在一起請用合併`);
+      }
+      target.name = to;
+      result = { ok: true, taxonomy: { categories, tagGroups }, ...(isCategory ? { addedCategory: to } : { addedTag: to }),
+        relabel: { field: isCategory ? "category" : "tag", from: name, to }, undo: { kind: edit.kind, name: to, to: name } };
+      break;
+    }
+    case "mergeCategory": {
+      const into = edit.into.trim();
+      const index = categories.findIndex((c) => c.name === name);
+      if (index < 0) return fail(`沒有分類「${name}」`);
+      if (!categories.some((c) => c.name === into)) return fail(`沒有分類「${into}」`);
+      if (into === name) return fail("不能合併到自己");
+      const [removed] = categories.splice(index, 1);
+      result = { ok: true, taxonomy: { categories, tagGroups }, relabel: { field: "category", from: name, to: into },
+        undo: { kind: "restoreCategory", category: removed, index } };
+      break;
+    }
+    case "mergeTag":
+    case "deleteTag": {
+      const into = edit.kind === "mergeTag" ? edit.into.trim() : null;
+      if (name === OTHER_TAG) return fail(fixedTag);
+      const group = tagGroups.find((g) => g.tags.some((tag) => tag.name === name));
+      if (!group) return fail(`沒有標籤「${name}」`);
+      if (into !== null && !allTags.some((tag) => tag.name === into)) return fail(`沒有標籤「${into}」`);
+      if (into === name) return fail("不能合併到自己");
+      const index = group.tags.findIndex((tag) => tag.name === name);
+      const [removed] = group.tags.splice(index, 1);
+      // 分組空了就拿掉（分組只是排列，復原時會重新建立）。
+      const kept = tagGroups.filter((g) => g.tags.length);
+      result = { ok: true, taxonomy: { categories, tagGroups: kept }, relabel: { field: "tag", from: name, to: into },
+        undo: { kind: "restoreTag", tag: removed, group: group.name, index } };
       break;
     }
   }
   const errors = checkTaxonomy(result.taxonomy);
   return errors.length ? { ok: false, errors } : result;
+}
+
+/** 復原時把分類樹改回去（2c，Q22）；同名的分類或標籤已經存在（之後又改過）時不能復原，回傳原因。 */
+export function applyTaxonomyUndo(t: Taxonomy, undo: TaxonomyUndo): TaxonomyEditResult {
+  if (undo.kind !== "restoreCategory" && undo.kind !== "restoreTag") {
+    const back = applyTaxonomyEdit(t, { kind: undo.kind, name: undo.name, to: undo.to });
+    return back.ok ? { ok: true, taxonomy: back.taxonomy, ...(back.addedCategory ? { addedCategory: back.addedCategory } : {}),
+      ...(back.addedTag ? { addedTag: back.addedTag } : {}) } : back;
+  }
+  const { categories, tagGroups } = copyOf(t);
+  if (undo.kind === "restoreCategory") {
+    const { name } = undo.category;
+    if (categories.some((c) => sameName(c.name, name))) return { ok: false, errors: [`已經有分類「${name}」，不能復原`] };
+    categories.splice(Math.min(undo.index, categories.length), 0, { ...undo.category });
+    const errors = checkTaxonomy({ categories, tagGroups });
+    return errors.length ? { ok: false, errors } : { ok: true, taxonomy: { categories, tagGroups }, addedCategory: name };
+  }
+  const { name } = undo.tag;
+  if (tagGroups.some((g) => g.tags.some((tag) => sameName(tag.name, name)))) {
+    return { ok: false, errors: [`已經有標籤「${name}」，不能復原`] };
+  }
+  let group = tagGroups.find((g) => g.name === undo.group);
+  if (!group) {
+    group = { name: undo.group, tags: [] };
+    const other = tagGroups.findIndex((g) => g.tags.some((tag) => tag.name === OTHER_TAG));
+    tagGroups.splice(other < 0 ? tagGroups.length : other, 0, group);
+  }
+  group.tags.splice(Math.min(undo.index, group.tags.length), 0, { ...undo.tag });
+  const errors = checkTaxonomy({ categories, tagGroups });
+  return errors.length ? { ok: false, errors } : { ok: true, taxonomy: { categories, tagGroups }, addedTag: name };
+}
+
+/**
+ * 一頁的分類與標籤照 relabel 改完的樣子（2c）。沒有用到 from 的頁面不變。標籤去掉重複；
+ * 「其他」只能單獨使用，所以和別的標籤並列時拿掉「其他」，一個都不剩時補上「其他」（Q18）。
+ */
+export function relabelValues(labels: { category: string; tags: string[] }, r: Relabel): { category: string; tags: string[] } {
+  if (r.field === "category") return { category: labels.category === r.from && r.to ? r.to : labels.category, tags: [...labels.tags] };
+  if (!labels.tags.includes(r.from)) return { category: labels.category, tags: [...labels.tags] };
+  let tags = [...new Set(labels.tags.flatMap((tag) => tag === r.from ? (r.to ? [r.to] : []) : [tag]))];
+  if (tags.length > 1) tags = tags.filter((tag) => tag !== OTHER_TAG);
+  return { category: labels.category, tags: tags.length ? tags : [OTHER_TAG] };
 }
 
 /** 名稱最多幾個字元（Notion 沒寫上限；太長的名稱在 Telegram 與 Obsidian 都不好用）。 */
@@ -288,6 +411,14 @@ export function parseTaxonomyEdit(body: unknown): TaxonomyEdit | null {
       return note(b.hint) ? { kind: "editCategory", name: b.name, hint: b.hint } : null;
     case "editTag":
       return note(b.guide) ? { kind: "editTag", name: b.name, guide: b.guide } : null;
+    case "renameCategory":
+    case "renameTag":
+      return text(b.to, MAX_NAME) ? { kind: b.kind, name: b.name, to: b.to } : null;
+    case "mergeCategory":
+    case "mergeTag":
+      return text(b.into, MAX_NAME) ? { kind: b.kind, name: b.name, into: b.into } : null;
+    case "deleteTag":
+      return { kind: "deleteTag", name: b.name };
     default:
       return null;
   }

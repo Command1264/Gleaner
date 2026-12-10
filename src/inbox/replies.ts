@@ -310,6 +310,8 @@ export class Replies {
     const { host } = this;
     // /audit 的按鈕帶的是批次編號（#30 之後），由 Audit 處理。
     if (press.kind === "audit") return host.audit.press(press);
+    // 分類樹改名、合併、刪除的「全部復原」（#133 第 2c 步）帶的是那次修改的編號。
+    if (press.kind === "taxonomy") return host.taxonomyJobs.press(press);
     const id = `${host.owner ?? 0}:${press.messageNumber}`;
     const row = host.sql.exec<{ kind: string; text: string; state: string; telegram_id: number | null }>(`SELECT m.kind,
         r.text, r.state, r.telegram_id FROM messages m JOIN replies r ON r.message_id = m.id WHERE m.id = ?`, id).toArray()[0];

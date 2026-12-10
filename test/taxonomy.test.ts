@@ -3,7 +3,7 @@ import { Notion } from "../src/notion.ts";
 import { CARD_TAG_GROUPS, CARD_TAG_GUIDE, CARD_TAGS, OTHER_TAG } from "../src/core/card-rules.ts";
 import { CATEGORIES, UNKNOWN_CATEGORY } from "../src/core/classify.ts";
 import {
-  DEFAULT_TAXONOMY, MAX_HINT, MAX_NOTION_OPTIONS, type Taxonomy, applyTaxonomyEdit, cardCategoryNames, taxonomyFromOptions, cardTagNames, checkTaxonomy, classifyCategories, parseTaxonomy,
+  DEFAULT_TAXONOMY, MAX_HINT, MAX_NOTION_OPTIONS, type Taxonomy, applyTaxonomyEdit, applyTaxonomyUndo, parseTaxonomyEdit, relabelValues, cardCategoryNames, taxonomyFromOptions, cardTagNames, checkTaxonomy, classifyCategories, parseTaxonomy,
 } from "../src/core/taxonomy.ts";
 
 const copy = (t: Taxonomy): Taxonomy => JSON.parse(JSON.stringify(t));
@@ -128,6 +128,104 @@ describe("applyTaxonomyEdit：新增與修改說明（#133 第 2b 步）", () =>
   });
 });
 
+describe("applyTaxonomyEdit：改名、合併、刪除（#133 第 2c 步）", () => {
+  const ok = (r: ReturnType<typeof applyTaxonomyEdit>) => {
+    if (!r.ok) throw new Error(r.errors.join("；"));
+    return r;
+  };
+
+  it("改名：位置與說明不變；要在 Notion 加新名稱的選項；每頁把舊名稱換成新名稱；復原是改回原本的名稱", () => {
+    const r = ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "renameCategory", name: "VTuber", to: " 虛擬主播 " }));
+    const i = DEFAULT_TAXONOMY.categories.findIndex((c) => c.name === "VTuber");
+    expect(r.taxonomy.categories[i]).toEqual({ name: "虛擬主播", hint: DEFAULT_TAXONOMY.categories[i].hint });
+    expect(r).toMatchObject({ addedCategory: "虛擬主播", relabel: { field: "category", from: "VTuber", to: "虛擬主播" },
+      undo: { kind: "renameCategory", name: "虛擬主播", to: "VTuber" } });
+    const tag = ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "renameTag", name: "投資", to: "理財" }));
+    expect(tag).toMatchObject({ addedTag: "理財", relabel: { field: "tag", from: "投資", to: "理財" } });
+    const back = ok(applyTaxonomyUndo(r.taxonomy, r.undo!));
+    expect(back.taxonomy).toEqual(DEFAULT_TAXONOMY);
+    expect(back.addedCategory).toBe("VTuber");
+  });
+
+  it("改名的錯誤：沒有這個名稱、新名稱空白、和別的重複（要用合併）、只改大小寫、「其他」不能改", () => {
+    const err = (edit: Parameters<typeof applyTaxonomyEdit>[1]) => {
+      const r = applyTaxonomyEdit(DEFAULT_TAXONOMY, edit);
+      return r.ok ? null : r.errors[0];
+    };
+    expect(err({ kind: "renameCategory", name: "不存在", to: "新" })).toBe("沒有分類「不存在」");
+    expect(err({ kind: "renameCategory", name: "VTuber", to: " " })).toBe("新的分類名稱不能空白");
+    expect(err({ kind: "renameCategory", name: "VTuber", to: "前端與設計" })).toBe("已經有分類「前端與設計」；要把兩個合在一起請用合併");
+    expect(err({ kind: "renameCategory", name: "VTuber", to: "vtuber" })).toContain("只改大小寫");
+    expect(err({ kind: "renameCategory", name: "VTuber", to: UNKNOWN_CATEGORY })).not.toBeNull();
+    expect(err({ kind: "renameTag", name: OTHER_TAG, to: "雜項" })).toContain("固定的標籤");
+    expect(err({ kind: "renameTag", name: "投資", to: "其他" })).toContain("已經有標籤「其他」");
+  });
+
+  it("合併分類（也是刪除分類）：拿掉分類，每頁改成目標；復原時放回原本的位置與說明", () => {
+    const r = ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "mergeCategory", name: "VTuber", into: "娛樂與休閒" }));
+    expect(r.taxonomy.categories.map((c) => c.name)).not.toContain("VTuber");
+    expect(r.addedCategory).toBeUndefined();
+    expect(r.relabel).toEqual({ field: "category", from: "VTuber", to: "娛樂與休閒" });
+    expect(ok(applyTaxonomyUndo(r.taxonomy, r.undo!)).taxonomy).toEqual(DEFAULT_TAXONOMY);
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "mergeCategory", name: "VTuber", into: "VTuber" }))
+      .toEqual({ ok: false, errors: ["不能合併到自己"] });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "mergeCategory", name: "VTuber", into: "不存在" }))
+      .toEqual({ ok: false, errors: ["沒有分類「不存在」"] });
+  });
+
+  it("合併、刪除標籤：分組空了就拿掉，復原時重新建立分組；「其他」不能合併或刪除，但可以把別的併進「其他」", () => {
+    const merged = ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "mergeTag", name: "瑪格麗特·諾爾絲", into: "娛樂" }));
+    expect(merged.taxonomy.tagGroups.map((g) => g.name)).not.toContain("VTuber");
+    expect(merged.relabel).toEqual({ field: "tag", from: "瑪格麗特·諾爾絲", to: "娛樂" });
+    expect(ok(applyTaxonomyUndo(merged.taxonomy, merged.undo!)).taxonomy).toEqual(DEFAULT_TAXONOMY);
+    const deleted = ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "deleteTag", name: "Grok" }));
+    expect(deleted.relabel).toEqual({ field: "tag", from: "Grok", to: null });
+    expect(ok(applyTaxonomyUndo(deleted.taxonomy, deleted.undo!)).taxonomy).toEqual(DEFAULT_TAXONOMY);
+    expect(ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "mergeTag", name: "Grok", into: OTHER_TAG })).relabel)
+      .toEqual({ field: "tag", from: "Grok", to: OTHER_TAG });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "deleteTag", name: OTHER_TAG }).ok).toBe(false);
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "mergeTag", name: OTHER_TAG, into: "Grok" }).ok).toBe(false);
+  });
+
+  it("復原：之後又有同名的分類或標籤時不能復原", () => {
+    const r = ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "mergeCategory", name: "VTuber", into: "娛樂與休閒" }));
+    const again = ok(applyTaxonomyEdit(r.taxonomy, { kind: "addCategory", name: "vtuber", hint: "" }));
+    expect(applyTaxonomyUndo(again.taxonomy, r.undo!)).toEqual({ ok: false, errors: ["已經有分類「VTuber」，不能復原"] });
+    const renamed = ok(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "renameTag", name: "Grok", to: "xAI" }));
+    const merged = ok(applyTaxonomyEdit(renamed.taxonomy, { kind: "mergeTag", name: "xAI", into: "AI 模型" }));
+    expect(applyTaxonomyUndo(merged.taxonomy, renamed.undo!)).toEqual({ ok: false, errors: ["沒有標籤「xAI」"] });
+  });
+});
+
+describe("relabelValues：每頁的分類與標籤怎麼改（#133 第 2c 步）", () => {
+  it("分類：只改用到舊名稱的頁面；標籤不動", () => {
+    expect(relabelValues({ category: "A", tags: ["x"] }, { field: "category", from: "A", to: "B" })).toEqual({ category: "B", tags: ["x"] });
+    expect(relabelValues({ category: "C", tags: [] }, { field: "category", from: "A", to: "B" })).toEqual({ category: "C", tags: [] });
+  });
+
+  it("標籤：換名稱並去掉重複；刪除後一個都不剩補「其他」；併進「其他」但還有別的標籤時拿掉「其他」", () => {
+    const tag = (tags: string[], to: string | null) => relabelValues({ category: "A", tags }, { field: "tag", from: "x", to }).tags;
+    expect(tag(["x", "y"], "z")).toEqual(["z", "y"]);
+    expect(tag(["x", "y"], "y")).toEqual(["y"]);
+    expect(tag(["x"], null)).toEqual([OTHER_TAG]);
+    expect(tag(["x", "y"], null)).toEqual(["y"]);
+    expect(tag(["x", "y"], OTHER_TAG)).toEqual(["y"]);
+    expect(tag(["x"], OTHER_TAG)).toEqual([OTHER_TAG]);
+    expect(tag(["y"], "z")).toEqual(["y"]);
+  });
+});
+
+describe("parseTaxonomyEdit：改名、合併、刪除的格式", () => {
+  it("接受 to、into；格式不對回 null", () => {
+    expect(parseTaxonomyEdit({ kind: "renameTag", name: "A", to: "B" })).toEqual({ kind: "renameTag", name: "A", to: "B" });
+    expect(parseTaxonomyEdit({ kind: "mergeCategory", name: "A", into: "B" })).toEqual({ kind: "mergeCategory", name: "A", into: "B" });
+    expect(parseTaxonomyEdit({ kind: "deleteTag", name: "A" })).toEqual({ kind: "deleteTag", name: "A" });
+    expect(parseTaxonomyEdit({ kind: "renameTag", name: "A" })).toBeNull();
+    expect(parseTaxonomyEdit({ kind: "mergeTag", name: "A", into: 1 })).toBeNull();
+    expect(parseTaxonomyEdit({ kind: "deleteCategory", name: "A" })).toBeNull();
+  });
+});
+
 describe("Notion.addOptions：新增選項時保留所有既有選項", () => {
   /** 假的 Notion：記住欄位的選項，PATCH 時照 Notion 的規則（沒列到的移除、沒有 ID 的新增）。 */
   function fakeNotion(type: "select" | "multi_select", names: string[], { dropOnPatch = false } = {}) {
@@ -164,6 +262,63 @@ describe("Notion.addOptions：新增選項時保留所有既有選項", () => {
   it("讀回時少了選項（不該發生）就丟錯，讓呼叫端不存分類樹", async () => {
     const n = fakeNotion("select", ["A", "B"], { dropOnPatch: true });
     await expect(n.client.addOptions("分類", ["C"])).rejects.toThrow("notion_options_unverified");
+  });
+});
+
+describe("Notion：改名、合併、刪除用到的操作（#133 第 2c 步）", () => {
+  /** 假的 Notion：記下每個請求，回傳設定好的回應。 */
+  function recorder(respond: (path: string, method: string, body: unknown) => unknown) {
+    const calls: Array<{ path: string; method: string; body: unknown }> = [];
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).replace("https://api.notion.com/v1/", "");
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ path, method, body });
+      const out = respond(path, method, body);
+      return out instanceof Response ? out : new Response(JSON.stringify(out), { status: 200 });
+    }) as typeof fetch;
+    return { client: new Notion("t", "src", { fetcher, wait: async () => {} }), calls };
+  }
+
+  it("removeOption：其他選項用 ID 列回去、讀回確認；沒有這個選項時不改 Notion", async () => {
+    let options = [{ id: "a", name: "A" }, { id: "b", name: "B" }];
+    const n = recorder((_p, method, body) => {
+      if (method === "PATCH") options = (body as { properties: { 分類: { select: { options: typeof options } } } }).properties.分類.select.options;
+      return { properties: { 分類: { type: "select", select: { options } } } };
+    });
+    expect(await n.client.removeOption("分類", "A")).toBe(true);
+    expect(n.calls[1].body).toEqual({ properties: { 分類: { select: { options: [{ id: "b", name: "B" }] } } } });
+    expect(await n.client.removeOption("分類", "A")).toBe(false);
+    expect(n.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("removeOption：讀回時還在（不該發生）就丟錯", async () => {
+    const n = recorder(() => ({ properties: { 分類: { type: "select", select: { options: [{ id: "a", name: "A" }] } } } }));
+    await expect(n.client.removeOption("分類", "A")).rejects.toThrow("notion_options_unverified");
+  });
+
+  it("pagesWithOption：分類用 equals、標籤用 contains；回傳 cursor", async () => {
+    const n = recorder(() => ({ results: [{ id: "p1" }, { id: "p2" }], has_more: true, next_cursor: "c2" }));
+    expect(await n.client.pagesWithOption("分類", "select", "A", null)).toEqual({ ids: ["p1", "p2"], next: "c2" });
+    await n.client.pagesWithOption("標籤", "multi_select", "B", "c2");
+    expect(n.calls.map((c) => c.body)).toEqual([
+      { filter: { property: "分類", select: { equals: "A" } }, page_size: 100 },
+      { filter: { property: "標籤", multi_select: { contains: "B" } }, page_size: 100, start_cursor: "c2" },
+    ]);
+  });
+
+  it("pageLabels：讀分類與標籤；在垃圾桶或 404 時是 null。setPageLabels：收件匣只改分類", async () => {
+    const page = { properties: { 分類: { type: "select", select: { name: "A" } }, 標籤: { type: "multi_select", multi_select: [{ name: "x" }] } } };
+    const n = recorder((path) => path === "pages/gone" ? new Response("{}", { status: 404 }) : path === "pages/trash" ? { ...page, in_trash: true } : page);
+    expect(await n.client.pageLabels("p")).toEqual({ category: "A", tags: ["x"] });
+    expect(await n.client.pageLabels("trash")).toBeNull();
+    expect(await n.client.pageLabels("gone")).toBeNull();
+    await n.client.setPageLabels("p", { category: "B", tags: ["y"] }, { withTags: false });
+    await n.client.setPageLabels("p", { category: "B", tags: ["y"] }, { withTags: true });
+    expect(n.calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toEqual([
+      { properties: { 分類: { select: { name: "B" } } } },
+      { properties: { 分類: { select: { name: "B" } }, 標籤: { multi_select: [{ name: "y" }] } } },
+    ]);
   });
 });
 

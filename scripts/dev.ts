@@ -19,7 +19,8 @@
 //   --use-claude              搭配 --classify：呼叫 Claude（花 Claude API 額度）。只在必要時使用。
 //   --auto-organize           驗收模式專用：分類後自動整理成卡片（Claude Opus，花 API 額度），
 //                            卡片只寫進 --acceptance-cards-data-source。要搭配 --acceptance 與 --classify。
-//   --acceptance-cards-data-source <ID>   --auto-organize 寫入的測試卡片資料庫 data source ID（必填）。
+//   --acceptance-cards-data-source <ID>   測試卡片資料庫 data source ID：--auto-organize 必填；不自動整理時也可以給，
+//                            讓分類樹的改名、合併、刪除（/__dev/taxonomy）改測試卡片。
 //
 // Workers AI 需要 Cloudflare 登入：與部署腳本共用 <專案資料夾>/secrets/wrangler-config（npm run deploy -- --login 登入過的資料）；
 // 沒有登入資料時退回專案內的 .wrangler/xdg-config。
@@ -85,6 +86,12 @@ async function main(): Promise<number> {
     }
     modeArgs.push("--var", "GLEANER_AUTO_ORGANIZE:1", "--var", `GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID:${args.acceptanceCardsDataSource}`);
     console.log(`自動整理：開啟（會呼叫 Claude Opus 寫卡片，花 Claude API 額度）；卡片只寫入 ${args.acceptanceCardsDataSource}`);
+  } else if (args.acceptanceCardsDataSource) {
+    // 不自動整理、只接測試卡片資料庫（#133 第 2c 步 Q23：分類樹的改名、合併、刪除要改卡片，不花 Claude 額度）。
+    if (!args.acceptance) throw new Error("--acceptance-cards-data-source 只能搭配 --acceptance 使用（不寫正式卡片資料庫）。");
+    if (!DATA_SOURCE_ID.test(args.acceptanceCardsDataSource)) throw new Error("--acceptance-cards-data-source 要是 data source ID。");
+    modeArgs.push("--var", `GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID:${args.acceptanceCardsDataSource}`);
+    console.log(`卡片資料庫：只寫入 ${args.acceptanceCardsDataSource}（不自動整理；分類樹的改名、合併、刪除與稽核用）`);
   }
 
   // Wrangler 全域設定（含登入）：優先用部署腳本 --login 登入過的共用資料夾（repo 外），Workers AI 需要登入。

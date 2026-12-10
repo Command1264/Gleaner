@@ -537,6 +537,9 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   誰改的（`source`）與時間（`at`）；最新一筆就是目前使用的分類樹，沒有任何一筆時用程式裡的預設值（`src/core/taxonomy.ts`）。
   自動分類、自動整理、稽核與卡片檢查都從 `src/inbox/taxonomy.ts` 讀；模型的結構化輸出 schema 也每次依分類樹產生。
   回退到沒有分類樹的版本時，程式改回寫死的清單：分類樹改過的分類與標籤，在回退期間會被分類與稽核當成不認得。
+- schema v22（#133 第 2c 步，2026-12-10 使用者同意）：`taxonomy_jobs`（每次改名、合併、刪除一列：修改內容、每頁怎麼改、怎麼復原、
+  階段、找頁面的 cursor、輪數、通知與復原的狀態）與 `taxonomy_job_pages`（要改的頁面與改之前、之後的值、結果、復原的結果）。
+  回退到沒有這兩個表的版本時，正在跑的改名、合併、刪除會停下來（舊選項還在，Notion 上一部分頁面已經是新名稱）。
 - **回滾與 schema**：2026-11-30 夜間重構之前的程式（含目前回退點 7266e3f4 之前的版本）看到比自己新的 schema 版本會停止（`unsupported_schema_version`），
   整個收件匣會無法使用，所以不能回到比資料庫 schema 舊的那些版本。之後的版本遇到較新的 schema 只記警告、照常運作（migration 必須只增不改），
   可以用 [回退](runbooks/rollback.zh-TW.md) 回到上一版。
@@ -969,7 +972,23 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   `kind` 是 `addCategory`、`addTag`、`editCategory`、`editTag`（InboxDO `taxonomyAction()` → `src/inbox/taxonomy.ts` 的 `editTaxonomy`）。
   新增時先在 Notion 加選項（`Notion.addOptions`：既有選項全部用 ID 列回去，讀回確認既有的都還在、新的有加上），成功才存成
   分類樹的新版本；Notion 失敗時分類樹不變。分類加在收件匣與卡片資料庫的「分類」欄，標籤只加在卡片資料庫的「標籤」欄；
-  改說明不動 Notion。畫面（「分類」分頁）在第 3 步；改名、合併、刪除在 2c。
+  改說明不動 Notion。畫面（「分類」分頁）在第 3 步。
+- 分類樹的改名、合併、刪除（#133 第 2c 步，2026-12-10 使用者同意 Q17～Q23）：同一個 `POST /app/api/taxonomy` 收
+  `{kind, name, to}`（`renameCategory`、`renameTag`）、`{kind, name, into}`（`mergeCategory`、`mergeTag`；刪除分類就是合併到指定的分類）、
+  `{kind: "deleteTag", name}`，以及 `{kind: "undo", job}`（全部復原）；`GET` 另外回 `jobs`（進度與最近的紀錄）。
+  InboxDO `taxonomyAction()` 交給 `src/inbox/taxonomy-jobs.ts` 的 `TaxonomyJobs`：
+  - 送出時（同步）：同時只能有一個在跑，正在跑時回進度、不接受新的改名、合併、刪除（新增與改說明照常）。先在 Notion 加新名稱的選項
+    （讀回確認），成功才把分類樹存成新版本，之後新進來的分享就用新名稱分類；再記一筆 `taxonomy_jobs`（schema v22）。
+  - 背景（alarm 沒寫事件時呼叫 `step()` 一次，每次最多改 `PAGES_PER_STEP`（5）頁，維持在 Workers Free 50 個 subrequest 以內，約每秒 1 頁）：
+    `collect` 用 `Notion.pagesWithOption` 找用到舊名稱的頁面 → `apply` 逐頁讀、照 `relabelValues` 改、讀回確認，記下改之前與之後的值
+    （`taxonomy_job_pages`）→ 再 `collect` 一次（改到一半新進來的、改失敗的都會再找到）→ 一個都找不到才 `remove` 用
+    `Notion.removeOption` 移除舊選項（移除只會把值藏起來，見 [限制](research/taxonomy-editing-limits.md)）。重來 `MAX_ROUNDS` 輪
+    還有就停在 `incomplete`，舊選項留著。一步失敗（Notion 暫時失敗）時停在同一步，`RETRY_SECONDS`（60 秒）後再做（每一步都可以重做）。卡片資料庫改「分類」「標籤」，收件匣只改「分類」（收件匣的「標籤」是模型自由填的，不屬於分類樹）。
+    標籤刪除後一個都不剩的卡片改成「其他」，「其他」和別的標籤並列時拿掉「其他」。
+  - 做完發一則靜音通知（改了幾頁、舊選項有沒有移除），附「全部復原」（`taxonomy:undo:<編號>`，管理 API 的 `undo` 走同一個認領）。
+    復原：加回舊名稱的選項、把分類樹改回去（`applyTaxonomyUndo`：改名改回原名，合併或刪除把拿掉的分類或標籤放回原位）、
+    Notion 上還是這次改的值的頁面改回原本的值（之後又改過的不動）、改名新增的選項沒有頁面在用時移除，再把通知改成復原的結果。
+    7 天內才能復原；之後又有修改動到同一個名稱、或同名的分類或標籤已經存在時不能復原，回傳原因。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
@@ -1035,6 +1054,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   使用本機專用的假擁有者 ID 與假 webhook secret；`--snapshot` 讀 `/__dev/config` 與 `/__dev/inbox` 的狀態。
   在 Git Bash 送 `/status` 這類以 `/` 開頭的文字時要設 `MSYS_NO_PATHCONV=1`，否則會被轉成 Windows 路徑。
 - 部署的 Worker 沒有 `GLEANER_DEV_ROUTES` 與 `GLEANER_ACCEPTANCE`，所以不會進入這個模式。
+- 分類樹的改名、合併、刪除（#133 第 2c 步 Q23）：加 `--acceptance-cards-data-source <測試卡片>`（不加 `--auto-organize`
+  時只接測試卡片資料庫，不自動整理、不花 Claude 額度），用 `/__dev/taxonomy` 操作：`GET` 讀分類樹與工作紀錄，`POST` 收和管理 API
+  相同的 JSON（`{kind, name, to|into}`、`{kind: "undo", job}`）。這個入口只在驗收模式開放（管理 API 要 Telegram 簽章，驗收模式關掉了
+  Telegram）；驗收模式不發 Telegram 通知，結果看 `GET` 的 `jobs`。
 
 部署時設定 Cloudflare secret：`wrangler deploy --secrets-file <外部檔案路徑>` 或 `wrangler secret bulk`，
 兩者接受 `.env` 格式；部署需要使用者授權。

@@ -1,7 +1,8 @@
 // 分類樹的儲存（#133 第 2 步，2026-12-10 使用者決定）：InboxDO 的 taxonomy_versions 表，每改一次存一份完整的分類樹，
 // 最新的一份就是目前使用的分類樹；還沒存過時用程式裡的預設值（core/taxonomy.ts）。存過之後以存的為準，
 // 之後部署改了程式裡的預設值也不會蓋掉。分類、整理、稽核與卡片檢查都從這裡讀。
-import { DEFAULT_TAXONOMY, type Taxonomy, type TaxonomyEdit, type TaxonomyView, applyTaxonomyEdit, checkTaxonomy, parseTaxonomy, taxonomyView }
+import { DEFAULT_TAXONOMY, RELABEL_KINDS, type Taxonomy, type TaxonomyEdit, type TaxonomyView, applyTaxonomyEdit, checkTaxonomy, parseTaxonomy,
+  taxonomyView }
   from "../core/taxonomy.ts";
 import { log } from "../log.ts";
 import type { SqlExec } from "./host.ts";
@@ -88,6 +89,8 @@ export interface TaxonomyActionResult { done: boolean; message: string; view: Ta
 export async function editTaxonomy(store: TaxonomyStore, notion: TaxonomyNotion, edit: TaxonomyEdit, source: string): Promise<TaxonomyActionResult> {
   const view = () => taxonomyView(store.current(), store.currentVersion());
   const fail = (errors: string[]) => ({ done: false, message: errors.join("；"), view: view() });
+  // 改名、合併、刪除要在背景逐頁改 Notion，由 TaxonomyJobs 處理（#133 第 2c 步）。
+  if (RELABEL_KINDS.has(edit.kind)) return fail(["改名、合併、刪除要用背景工作處理"]);
   const first = applyTaxonomyEdit(store.current(), edit);
   if (!first.ok) return fail(first.errors);
   try {
@@ -106,6 +109,7 @@ export async function editTaxonomy(store: TaxonomyStore, notion: TaxonomyNotion,
   const saved = store.save(again.taxonomy, source);
   if (!saved.ok) return fail(saved.errors);
   log("INFO", "taxonomy_saved", { version: saved.id, kind: edit.kind });
-  const what = { addCategory: "新增了分類", addTag: "新增了標籤", editCategory: "改了分類的說明", editTag: "改了標籤的說明" }[edit.kind];
+  const what = ({ addCategory: "新增了分類", addTag: "新增了標籤", editCategory: "改了分類的說明", editTag: "改了標籤的說明" } as
+    Partial<Record<TaxonomyEdit["kind"], string>>)[edit.kind] ?? "改了";
   return { done: true, message: `${what}「${edit.name.trim()}」。`, view: view() };
 }
