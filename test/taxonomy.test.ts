@@ -292,6 +292,17 @@ describe("Notion：改名、合併、刪除用到的操作（#133 第 2c 步）"
     expect(n.calls.filter((c) => c.method === "PATCH")).toHaveLength(1);
   });
 
+  it("optionList（第 2d 步）：一次讀 data source，回傳單選、多選欄位的選項 ID 與名稱；沒有的欄位不放", async () => {
+    const n = recorder(() => ({ properties: {
+      分類: { type: "select", select: { options: [{ id: "a", name: "A" }, null, { id: 3, name: "壞的" }] } },
+      標籤: { type: "multi_select", multi_select: { options: [{ id: "t", name: "T" }] } },
+      Name: { type: "title" },
+    } }));
+    expect(await n.client.optionList(["分類", "標籤", "Name", "不存在"]))
+      .toEqual({ 分類: [{ id: "a", name: "A" }], 標籤: [{ id: "t", name: "T" }] });
+    expect(n.calls).toEqual([{ path: "data_sources/src", method: "GET", body: undefined }]);
+  });
+
   it("removeOption：讀回時還在（不該發生）就丟錯", async () => {
     const n = recorder(() => ({ properties: { 分類: { type: "select", select: { options: [{ id: "a", name: "A" }] } } } }));
     await expect(n.client.removeOption("分類", "A")).rejects.toThrow("notion_options_unverified");

@@ -540,6 +540,9 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
 - schema v22（#133 第 2c 步，2026-12-10 使用者同意）：`taxonomy_jobs`（每次改名、合併、刪除一列：修改內容、每頁怎麼改、怎麼復原、
   階段、找頁面的 cursor、輪數、通知與復原的狀態）與 `taxonomy_job_pages`（要改的頁面與改之前、之後的值、結果、復原的結果）。
   回退到沒有這兩個表的版本時，正在跑的改名、合併、刪除會停下來（舊選項還在，Notion 上一部分頁面已經是新名稱）。
+- schema v23（#133 第 2d 步，2026-12-10 使用者同意）：`taxonomy_options`（上次檢查時收件匣「分類」、卡片資料庫「分類」「標籤」
+  每個選項的 ID 與名稱）與 `taxonomy_jobs.scope`（跟上 Notion 改名的工作只改哪一個資料庫）。回退到沒有它們的版本時不再跟上
+  Notion 畫面裡的改名；再升級時用記住的 ID 補上這段期間的改名。
 - **回滾與 schema**：2026-11-30 夜間重構之前的程式（含目前回退點 7266e3f4 之前的版本）看到比自己新的 schema 版本會停止（`unsupported_schema_version`），
   整個收件匣會無法使用，所以不能回到比資料庫 schema 舊的那些版本。之後的版本遇到較新的 schema 只記警告、照常運作（migration 必須只增不改），
   可以用 [回退](runbooks/rollback.zh-TW.md) 回到上一版。
@@ -989,6 +992,16 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     復原：加回舊名稱的選項、把分類樹改回去（`applyTaxonomyUndo`：改名改回原名，合併或刪除把拿掉的分類或標籤放回原位）、
     Notion 上還是這次改的值的頁面改回原本的值（之後又改過的不動）、改名新增的選項沒有頁面在用時移除，再把通知改成復原的結果。
     7 天內才能復原；之後又有修改動到同一個名稱、或同名的分類或標籤已經存在時不能復原，回傳原因。
+- 跟上使用者在 Notion 畫面裡改的選項名稱（#133 第 2d 步，2026-12-10 使用者同意 Q24～Q30）：Notion 畫面改名時選項 ID 不變，
+  頁面用 ID 指向選項，所以那個資料庫的頁面自動顯示新名稱；但「分類」在收件匣與卡片資料庫各有一份選項（ID 不同），而 Gleaner 寫入時用名稱，
+  分類樹沒跟上的話 Notion 會自動建一個舊名稱的新選項。Worker 的排程每 15 分鐘呼叫 InboxDO `syncTaxonomy()`
+  （`src/inbox/taxonomy-sync.ts`）：用 `Notion.optionList` 讀選項（每個資料庫 1 個請求），`planOptionSync`（`src/core/taxonomy-sync.ts`）
+  用記住的 ID（`taxonomy_options`）對出改過名稱的選項 → 分類樹跟著改名、說明不變（存成新版本，source `notion`）→ 另一個資料庫還是
+  舊名稱的排 `TaxonomyJobs.queueSync` 工作（只改那個資料庫，步驟同上：逐頁改、再找一次、最後移除舊選項；做完不通知，沒改完才通知；
+  不能從這裡復原，要改回去就在 Notion 再改一次名稱）→ 發一則靜音通知。兩邊改成不同名稱時以卡片資料庫為準。
+  不跟著改、只通知的情況：改成分類樹已經有的名稱、改了固定的「其他」或「待補資料」、只差大小寫（Notion 加不了），
+  記得的選項在 Notion 不見了（刪掉了，Q26）、Notion 有分類樹沒有的選項（Q27）。同樣的待處理事項只通知一次（meta `taxonomy_sync_notes`）。
+  有改名、合併、刪除的工作在跑時不檢查（Q29）；第一次檢查時用名稱對上選項、記下 ID（Q30）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
@@ -1057,7 +1070,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - 分類樹的改名、合併、刪除（#133 第 2c 步 Q23）：加 `--acceptance-cards-data-source <測試卡片>`（不加 `--auto-organize`
   時只接測試卡片資料庫，不自動整理、不花 Claude 額度），用 `/__dev/taxonomy` 操作：`GET` 讀分類樹與工作紀錄，`POST` 收和管理 API
   相同的 JSON（`{kind, name, to|into}`、`{kind: "undo", job}`）。這個入口只在驗收模式開放（管理 API 要 Telegram 簽章，驗收模式關掉了
-  Telegram）；驗收模式不發 Telegram 通知，結果看 `GET` 的 `jobs`。
+  Telegram）；驗收模式不發 Telegram 通知，結果看 `GET` 的 `jobs`。`POST {"kind": "sync"}` 馬上跑一次第 2d 步的檢查（平常由排程每 15 分鐘做），
+  回傳改名數、排的工作與待處理事項。
 
 部署時設定 Cloudflare secret：`wrangler deploy --secrets-file <外部檔案路徑>` 或 `wrangler secret bulk`，
 兩者接受 `.env` 格式；部署需要使用者授權。

@@ -178,6 +178,24 @@ export class Notion {
   }
 
   /**
+   * 幾個單選或多選欄位目前的選項（ID 與名稱，#133 第 2d 步）：一次讀 data source，跟上使用者在 Notion 畫面裡改的名稱。
+   * 沒有這個欄位（或不是單選、多選）時那個欄位不放進結果。
+   */
+  async optionList(properties: readonly string[]): Promise<Record<string, Array<{ id: string; name: string }>>> {
+    const data = await this.call<{ properties?: Record<string, OptionProperty | undefined> }>(`data_sources/${this.source}`);
+    if (!data?.properties || typeof data.properties !== "object") throw new ApiError("invalid_response");
+    const out: Record<string, Array<{ id: string; name: string }>> = {};
+    for (const property of properties) {
+      const prop = data.properties[property];
+      const type = prop?.type;
+      if (type !== "select" && type !== "multi_select") continue;
+      out[property] = (prop?.[type]?.options ?? []).filter((o): o is { id: string; name: string } =>
+        typeof o?.id === "string" && typeof o?.name === "string").map(({ id, name }) => ({ id, name }));
+    }
+    return out;
+  }
+
+  /**
    * 用到某個選項的頁面（#133 第 2c 步），一次最多 100 頁；不含垃圾桶。type 是欄位種類（分類是 select、標籤是 multi_select）。
    * @returns next 是下一頁的 cursor，沒有下一頁時為 null
    */

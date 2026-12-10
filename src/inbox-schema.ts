@@ -255,6 +255,16 @@ export const MIGRATIONS: readonly string[] = [
      state TEXT NOT NULL,
      undo_state TEXT,
      PRIMARY KEY (job, page_id));`,
+  // v23（#133 第 2d 步，2026-12-10 使用者同意 Q24～Q30）：跟上使用者在 Notion 畫面裡改的選項名稱（src/inbox/taxonomy-sync.ts）。
+  // taxonomy_options 是上次檢查時各欄位的選項（db 是 inbox 或 cards，property 是「分類」或「標籤」）：改名時選項 ID 不變，
+  // 用 ID 對出新名稱。taxonomy_jobs.scope 是跟上改名的工作只改哪一個資料庫（使用者自己的修改是 NULL＝兩個都改）。
+  `CREATE TABLE taxonomy_options (
+     db TEXT NOT NULL,
+     property TEXT NOT NULL,
+     option_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     PRIMARY KEY (db, property, option_id));
+   ALTER TABLE taxonomy_jobs ADD COLUMN scope TEXT;`,
 ];
 
 /**

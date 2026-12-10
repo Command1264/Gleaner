@@ -4,6 +4,7 @@ import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
+import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
 import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
 import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
@@ -113,6 +114,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** 分類樹（#133 第 2 步）：分類、整理、稽核與卡片檢查都從這裡讀。 */
   readonly taxonomy: TaxonomyStore;
   readonly taxonomyJobs: TaxonomyJobs;
+  readonly taxonomySync: TaxonomySync;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
   /** 背景跑的 /audit 工作（測試用來等它做完）。 */
@@ -157,6 +159,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.taxonomy = new TaxonomyStore(this.sql, () => this.clock());
     // 每次用的時候才讀 notion、auditCards（建構子後面才設定，測試也會換掉）。
     this.taxonomyJobs = new TaxonomyJobs(this, this.taxonomy, () => ({ inbox: this.notion, cards: this.auditCards }));
+    this.taxonomySync = new TaxonomySync(this, this.taxonomy, this.taxonomyJobs, () => ({ inbox: this.notion, cards: this.auditCards }));
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
@@ -622,6 +625,13 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async announceVersion(version: VersionInfo, fromDeploy = false): Promise<AnnounceResult> {
     return this.releases.announce(version, CHANGELOG, { fromDeploy });
+  }
+
+  /** 排程（每 15 分鐘）呼叫：跟上使用者在 Notion 畫面裡改的分類、標籤名稱（#133 第 2d 步）；排了背景工作時排 alarm。 */
+  async syncTaxonomy(): Promise<SyncResult> {
+    const result = await this.taxonomySync.check();
+    if (result.jobs.length) await this.schedule.scheduleAt(this.clock());
+    return result;
   }
 
   /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
