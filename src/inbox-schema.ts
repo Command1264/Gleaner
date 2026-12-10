@@ -217,6 +217,13 @@ export const MIGRATIONS: readonly string[] = [
   // v20（#52，2026-12-09 使用者決定）：管理畫面改的設定（不用部署）。key 是部署設定的變數名稱，value 是在畫面上改的值，
   // env 是改的時候部署設定的值：部署設定之後改了（和 env 不同）就用部署設定（最後改的生效）。
   "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, env TEXT NOT NULL, at REAL NOT NULL);",
+  // v21（#133 第 2 步，2026-12-10 使用者決定）：分類樹的版本。每改一次存一份完整的分類樹（data 是 JSON），最新的就是目前使用的；
+  // 沒有任何一筆時用程式裡的預設值。source 是誰改的（admin、agent 等），at 是時間（毫秒）。
+  `CREATE TABLE taxonomy_versions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     data TEXT NOT NULL,
+     source TEXT NOT NULL,
+     at REAL NOT NULL);`,
 ];
 
 /**

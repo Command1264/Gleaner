@@ -2,8 +2,9 @@
 // 設計見 docs/ARCHITECTURE.md 3.5；格式由這裡固定產生，模型只負責內容（標題、摘要、重點、同主題判斷）。
 // 不用 Node 專屬 API：Worker 的匯出（vault-export）與本機 CLI（tools/organize/cli.ts）共用。
 
-import { CARD_TAGS, MAX_CARD_TAGS, OTHER_TAG, TITLE_MAX } from "./card-rules.ts";
-import { ADOPTIONS, CATEGORIES, UNKNOWN_CATEGORY } from "./classify.ts";
+import { MAX_CARD_TAGS, OTHER_TAG, TITLE_MAX } from "./card-rules.ts";
+import { ADOPTIONS, UNKNOWN_CATEGORY } from "./classify.ts";
+import { DEFAULT_TAXONOMY, type Taxonomy, cardCategoryNames, cardTagNames } from "./taxonomy.ts";
 
 /** 同一個來源的一次分享（重新分享併入時每次一筆）。 */
 export interface CardShare { note?: string | null; sharedAt?: string | null }
@@ -96,7 +97,6 @@ const MAX_NAME = 80;
 // 收件匣的人工補充欄位（Notion 欄位名稱）。
 const SUPPLEMENT = "人工補充（工具／Skill）";
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-const CARD_CATEGORIES = new Set(CATEGORIES.map(([name]) => name).filter((name) => name !== UNKNOWN_CATEGORY));
 const ADOPTION_NAMES = new Set(ADOPTIONS.map(([name]) => name));
 
 /** 卡片標題轉成檔名：替換 Windows／Obsidian 不允許的字元，限制長度，避開 Windows 保留名稱。 */
@@ -132,8 +132,8 @@ const hasTime = (value: string): boolean => value.includes("T");
 /** 日期時間字串本身的本地時間「YYYY-MM-DD HH:mm:ss」（localIso 已是設定時區的時間）；只有日期的照舊。 */
 const shareTime = (value: string): string => (hasTime(value) ? value.slice(0, 19).replace("T", " ") : value);
 
-/** 卡片資料不完整時回傳出問題的欄位名稱；空陣列代表可以寫入。 */
-export function validateCard(card: RawCard | null | undefined): string[] {
+/** 卡片資料不完整時回傳出問題的欄位名稱；空陣列代表可以寫入。分類與標籤要在分類樹裡（Worker 傳 InboxDO 存的分類樹）。 */
+export function validateCard(card: RawCard | null | undefined, taxonomy: Taxonomy = DEFAULT_TAXONOMY): string[] {
   const bad: string[] = [];
   const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
   const isDate = (v: unknown): boolean => typeof v === "string" && DATE.test(v);
@@ -141,7 +141,7 @@ export function validateCard(card: RawCard | null | undefined): string[] {
   const c: RawCard = card ?? {};
   // 標題上限與標籤清單是共用規則（card-rules.ts，ADR 0005）。
   if (!text(c.title) || [...c.title].length > TITLE_MAX) bad.push("title");
-  if (!inSet(CARD_CATEGORIES, c.category)) bad.push("category");
+  if (!inSet(cardCategoryNames(taxonomy), c.category)) bad.push("category");
   if (!inSet(ADOPTION_NAMES, c.adoption)) bad.push("adoption");
   if (!text(c.summary)) bad.push("summary");
   if (!Array.isArray(c.points) || c.points.length === 0 || !c.points.every(text)) bad.push("points");
@@ -155,7 +155,7 @@ export function validateCard(card: RawCard | null | undefined): string[] {
   }
   const tags = c.tags ?? [];
   if (!Array.isArray(tags) || tags.length === 0 || tags.length > MAX_CARD_TAGS
-    || !tags.every((t) => typeof t === "string" && CARD_TAGS.has(t))
+    || !tags.every((t) => typeof t === "string" && cardTagNames(taxonomy).has(t))
     || (tags.length > 1 && tags.includes(OTHER_TAG))) bad.push("tags");
   if (!((c.images ?? []) as Array<RawImage | null | undefined>).every((i) => typeof i?.file === "string"
     && i.file.startsWith(`${ATTACHMENT_DIR}/`) && !i.file.includes(".."))) bad.push("images");

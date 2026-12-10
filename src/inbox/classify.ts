@@ -313,8 +313,9 @@ export class Classify {
     const classifier = this.classifier();
     const now = host.clock();
     const { cached } = splitTags(schema.tags, this.tagSnapshot(now));
+    const taxonomy = host.taxonomy.current();
     const { raw, costUsd, name, cache, failedCaches } = await classifier.classify(
-      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items) }),
+      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items), taxonomy }),
       { allowPaid: host.governor.paidAllowed() });
     // Claude 有收到請求（有快取用量）才算寫入或刷新了快取；只有 Workers AI 回答時不更新快照的時間。
     if (cache || failedCaches?.length) host.store.setMeta(TAG_SNAPSHOT_KEY, JSON.stringify({ at: now, tags: cached }));
@@ -326,7 +327,7 @@ export class Classify {
       items.some((i) => i.visual) ? host.reader?.visionName : null].filter(Boolean).join("＋");
     // 有沒有讀到內容（分享備註、人工補充、網頁或貼文、逐字稿與畫面）：決定低信心是「資料不足」還是「不確定歸類」（#107）。
     const hasContent = Boolean(notes.trim() || meta?.title || meta?.description || meta?.body || readingParts(items));
-    return { result: parseResult(raw, schema.tags, { hasContent }), model };
+    return { result: parseResult(raw, schema.tags, { hasContent, taxonomy }), model };
   }
 
   /** 把分類結果寫回 Notion 頁面；網址轉址到別處時一併寫「實際網址」。status：同時改 Status（沒給時不動）。 */

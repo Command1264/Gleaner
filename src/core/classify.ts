@@ -1,10 +1,15 @@
-// 階段 (b) 自動分類的純函式：分類清單、提示詞、模型輸出驗證。分類規則見 docs/TAXONOMY.md。
-// 選項名稱必須與 Notion 收件匣「分類」「建議」欄的選項完全一致（Notion 的寫法沒有空格，例如「AI開發／規則與Prompt」）。
+// 階段 (b) 自動分類的純函式：提示詞、模型輸出驗證。分類清單來自分類樹（core/taxonomy.ts，#133 第 2 步），
+// 呼叫端傳入 InboxDO 存的分類樹；沒傳時用預設值（本機工具與 /__dev 試分類）。分類規則見 docs/TAXONOMY.md。
+// 「建議」欄的選項名稱必須與 Notion 收件匣的選項完全一致。
 
 import type { ProblemKind } from "./fetch-problem.ts";
+import { DEFAULT_TAXONOMY, type Taxonomy, classifyCategories } from "./taxonomy.ts";
 import { paragraphs, rich } from "./notion-text.ts";
 import type { NotionBlock } from "./notion-text.ts";
 import { formatDuration } from "./understand.ts";
+
+export { CATEGORIES, UNKNOWN_CATEGORY } from "./taxonomy.ts";
+import { UNKNOWN_CATEGORY } from "./taxonomy.ts";
 
 /** 網址讀到的內容（metadata.ts 的 fetchMeta 結果的一部分）。 */
 export interface LinkMeta {
@@ -54,7 +59,6 @@ interface ModelOutput {
 // 讀到的 description 是貼文本身（不是網頁簡介）的來源。
 const POST_KINDS = new Set(["oembed", "x_post", "threads", "instagram", "bluesky"]);
 
-export const UNKNOWN_CATEGORY = "待補資料";
 export const MIN_CONFIDENCE = 0.6;
 /**
  * 低於這個信心才算「資料不足」（提示詞要求沒內容時信心不超過 0.3）。讀到內容、信心在這個值到 MIN_CONFIDENCE 之間的，
@@ -66,29 +70,6 @@ export const MAX_NEW_TAGS = 1;
 // 摘要上限（2026-11-30 使用者決定由 80 放寬：80 字常截在句子中間，列表上也看不出重點）。
 const MAX_SUMMARY = 300;
 const MAX_TAG_LENGTH = 30;
-
-export const CATEGORIES: Array<[name: string, hint: string]> = [
-  ["AI開發／規則與Prompt", "Agent 規則檔、提示詞寫法"],
-  ["AI開發／Skills與外掛", "Skill、plugin、擴充套件"],
-  ["AI開發／驗證與品質", "測試、審查、lint、品質關卡"],
-  ["AI開發／上下文與記憶", "context 管理、記憶、知識庫"],
-  ["AI開發／多Agent與Harness", "多 Agent 協作、執行框架"],
-  ["前端與設計", "UI、視覺設計、前端工具"],
-  ["模型與推論", "模型發布、評比、推論服務"],
-  ["自動化與MCP", "MCP server、自動化流程"],
-  ["安全與隱私", "資安、隱私、權限"],
-  ["學習資源", "教學、課程、學習路線"],
-  ["內容創作", "寫作、影音製作、修圖剪輯與設計等創作軟體"],
-  // 2026-12-10 使用者同意由「生活與其他」拆出（#133 第 1 步）。
-  ["身心與人際", "心理學、人際與感情、自我成長、身心健康；AI 的偏誤或附和問題不算"],
-  ["科技產業動態", "AI 與科技公司的新聞、日報週報、硬體與晶片消息、產業評論；模型發布與評比歸模型與推論"],
-  ["職涯與理財", "求職、職場、創業、個人品牌、賺錢方式、投資與理財"],
-  ["實用軟體", "桌面小工具、模擬器、下載工具、輸入法等日常軟體；給 AI 開發用的工具不算"],
-  ["娛樂與休閒", "短影音、音樂、遊戲、動漫、演出活動與迷因；VTuber 的內容歸 VTuber"],
-  ["VTuber", "VTuber 的直播、精華剪輯、短片與相關消息"],
-  ["生活與其他", "不屬於上述分類的內容"],
-  [UNKNOWN_CATEGORY, "資料不足、無法判斷分類"],
-];
 
 export const ADOPTIONS: Array<[name: string, hint: string]> = [
   ["現在採用", "值得立刻用在目前的工作流"],
@@ -115,21 +96,23 @@ export function isGenericTag(tag: unknown): boolean {
   return GENERIC_TAGS.has(normalizeTag(tag));
 }
 
-const CATEGORY_NAMES = new Set(CATEGORIES.map(([name]) => name));
 const ADOPTION_NAMES = new Set(ADOPTIONS.map(([name]) => name));
 
-/** 模型要回傳的 JSON 結構（Workers AI 的 json_schema 模式也用這份）。 */
-export const RESULT_SCHEMA = {
+/** 模型要回傳的 JSON 結構（Workers AI 的 json_schema 模式也用這份）；分類只能從分類樹選。 */
+export const resultSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
   type: "object",
   properties: {
-    category: { type: "string", enum: CATEGORIES.map(([name]) => name) },
+    category: { type: "string", enum: classifyCategories(taxonomy).map(([name]) => name) },
     adoption: { type: "string", enum: ADOPTIONS.map(([name]) => name) },
     summary: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
     confidence: { type: "number" },
   },
   required: ["category", "adoption", "summary", "tags", "confidence"],
-};
+});
+
+/** 預設分類樹的 schema（還沒傳分類樹的呼叫端用）。 */
+export const RESULT_SCHEMA = resultSchema();
 
 /** 分享原文去掉網址後剩下的備註；沒有備註時是空字串。 */
 export function noteText(raw: unknown): string {
@@ -185,21 +168,23 @@ export function splitTags(current: readonly string[], snapshot: readonly string[
 /**
  * @param input.media 附件讀到的內容（core/understand.ts 的 promptLines）
  * @param input.cachedTags 既有標籤的快照（splitTags 的 cached）；沒給時就是 tags。
+ * @param input.taxonomy 分類樹（InboxDO 存的）；回傳的 schema 只允許其中的分類。
  */
-export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [] }: {
+export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [], taxonomy = DEFAULT_TAXONOMY }: {
   url: string;
   notes: string;
   meta: LinkMeta | null;
   tags: string[];
   cachedTags?: readonly string[];
   media?: string[];
-}): { system: string; user: string; userParts: { shared: string; added?: string; page: string } } {
+  taxonomy?: Taxonomy;
+}): { system: string; user: string; userParts: { shared: string; added?: string; page: string }; schema: Record<string, unknown> } {
   const system = [
     "你幫使用者整理「第二大腦」收件匣。每筆素材是使用者從網路轉傳的公開內容。",
     "使用者的開發環境：Windows＋Docker Sandbox，主要用 Claude Code 與 Codex 做 AI 輔助開發。",
     "",
     "分類（只能選一個，名稱照抄）：",
-    ...CATEGORIES.map(([name, hint]) => `- ${name}：${hint}`),
+    ...classifyCategories(taxonomy).map(([name, hint]) => `- ${name}：${hint}`),
     "",
     "採用建議（以使用者的開發環境判斷，名稱照抄）：",
     ...ADOPTIONS.map(([name, hint]) => `- ${name}：${hint}`),
@@ -230,7 +215,8 @@ export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [] }: 
   // user：完整文字（Workers AI 用，順序不變）。userParts：Claude 用的分段，既有標籤的快照放在前面標成快取，
   // 快照之後新增的標籤接在後面（不快取）；這筆素材的內容每次不同，放最後（階段 e 第 3 步，ADR 0005）。
   return { system, user: [...lines, `既有標籤：${label(usableOf(tags))}`].join("\n"),
-    userParts: { shared, ...(more.length ? { added: `既有標籤（續）：${more.join("、")}` } : {}), page: lines.join("\n") } };
+    userParts: { shared, ...(more.length ? { added: `既有標籤（續）：${more.join("、")}` } : {}), page: lines.join("\n") },
+    schema: resultSchema(taxonomy) };
 }
 
 /** 網址讀到的內容，一行一項；給分類模型，也寫進收件匣頁面。 */
@@ -289,11 +275,13 @@ const cleanTag = (tag: unknown): string => String(tag).replace(/[,，]/gu, " ").
  * 驗證並整理模型輸出。分類或建議不在清單裡就丟錯（重試）；信心低於門檻改成「待補資料」；
  * 標籤去掉籠統詞、去重、限制數量，新標籤最多一個。
  */
-export function parseResult(raw: unknown, existingTags: Iterable<string>, { hasContent = false }: { hasContent?: boolean } = {}): ClassifyResult {
+export function parseResult(raw: unknown, existingTags: Iterable<string>,
+  { hasContent = false, taxonomy = DEFAULT_TAXONOMY }: { hasContent?: boolean; taxonomy?: Taxonomy } = {}): ClassifyResult {
   const data = extractJson(raw);
   const category = data?.category;
   const adoption = data?.adoption;
-  if (typeof category !== "string" || !CATEGORY_NAMES.has(category)) throw new Error("model_output_bad_category");
+  const categories = new Set(classifyCategories(taxonomy).map(([name]) => name));
+  if (typeof category !== "string" || !categories.has(category)) throw new Error("model_output_bad_category");
   if (typeof adoption !== "string" || !ADOPTION_NAMES.has(adoption)) throw new Error("model_output_bad_adoption");
   const confidence = Number(data.confidence);
   if (!Number.isFinite(confidence)) throw new Error("model_output_bad_confidence");

@@ -12,6 +12,7 @@ import { statusText } from "../src/core/status-text.ts";
 import { resetAt } from "../src/core/usage.ts";
 import { ApiError } from "../src/http.ts";
 import type { ClassifyResult } from "../src/core/classify.ts";
+import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
 import { ALERT_INTERVAL_SECONDS, CLASSIFY_MAX_ATTEMPTS, MONTHLY_BUDGET_USD, budgetFromEnv } from "../src/inbox-do.ts";
@@ -1163,5 +1164,36 @@ describe("/retry 也重試分類", () => {
     await t.share("https://example.com/x");
     await t.drain();
     expect((await t.sources())[0]).toMatchObject({ state: "pending", reason: "notion_write:remote_error" });
+  });
+});
+
+describe("分類樹（#133 第 2 步）：分類模型用 InboxDO 存的分類樹", () => {
+  it("存了新的分類後，提示詞、schema 與輸出檢查都用新的清單；預設清單沒有的分類也能寫回", async () => {
+    const t = await setup();
+    const saved = await runInDurableObject(t.stub, (instance) => instance.taxonomy.save({
+      ...DEFAULT_TAXONOMY, categories: [...DEFAULT_TAXONOMY.categories, { name: "測試新分類", hint: "只在測試裡用的分類" }],
+    }, "test"));
+    expect(saved.ok).toBe(true);
+    t.model.replies.push(good({ category: "測試新分類" }));
+    await t.share("https://example.com/tool");
+    await t.drain();
+    const prompt = t.model.calls[0];
+    expect(prompt.system).toContain("- 測試新分類：只在測試裡用的分類");
+    expect((prompt.schema as { properties: { category: { enum: string[] } } }).properties.category.enum.at(-2)).toBe("測試新分類");
+    expect(t.notion.writes[0].result.category).toBe("測試新分類");
+  });
+
+  it("沒存過分類樹時用預設值：預設清單沒有的分類當成模型輸出錯誤", async () => {
+    const t = await setup();
+    expect(await runInDurableObject(t.stub, (instance) => instance.taxonomy.currentVersion())).toBeNull();
+    t.model.replies.push(good({ category: "測試新分類" }), good());
+    await t.share("https://example.com/tool");
+    await t.drain();
+    // 第一次的分類不在清單裡：不寫回，等下次重試。
+    expect(t.notion.writes).toHaveLength(0);
+    expect((await t.sources())[0]).toMatchObject({ state: "pending", attempts: 1 });
+    t.advance(86_400);
+    await t.drain();
+    expect(t.notion.writes[0].result.category).toBe("自動化與MCP");
   });
 });

@@ -26,7 +26,7 @@ const MAX_TOKENS = 400;
 const CLAUDE_MAX_TOKENS = 4000;
 const CLAUDE_TIMEOUT_MS = 60_000;
 // 結構化輸出要求每個物件都寫 additionalProperties: false。
-const CLAUDE_SCHEMA = { ...RESULT_SCHEMA, additionalProperties: false };
+const claudeSchema = (schema: Record<string, unknown>) => ({ ...schema, additionalProperties: false });
 
 /** Workers AI binding（env.AI）：只用到 run。 */
 export interface AiBinding {
@@ -37,7 +37,11 @@ export interface AiBinding {
  * 給分類模型的提示詞。user 是完整文字；userParts 是 Claude 用的分段：shared（既有標籤的快照，可快取）在前，
  * added（快照之後新增的標籤，不快取）接著，page（這筆素材）在最後。
  */
-export interface ClassifyPrompt { system: string; user: string; userParts?: { shared: string; added?: string; page: string } }
+export interface ClassifyPrompt {
+  system: string; user: string; userParts?: { shared: string; added?: string; page: string };
+  /** 回傳的 JSON 結構（分類只能從分類樹選，core/classify.ts 的 buildPrompt 產生）；沒給時用預設分類樹的 RESULT_SCHEMA。 */
+  schema?: Record<string, unknown>;
+}
 
 /**
  * Claude 呼叫的快取用量（tokens）：read 是命中讀取，write 是這次寫入。Workers AI 沒有。
@@ -86,13 +90,13 @@ export class WorkersAiModel implements ClassifierModel {
     return `workers-ai:${this.model.replace(/^@cf\//u, "")}`;
   }
 
-  async classify({ system, user }: ClassifyPrompt): Promise<ClassifyOutput> {
+  async classify({ system, user, schema = RESULT_SCHEMA }: ClassifyPrompt): Promise<ClassifyOutput> {
     let result: AiTextResult | null | undefined;
     try {
       // 一直不回應時逾時（#42），和其他錯誤一樣當成暫時性錯誤。
       result = await withTimeout(this.binding.run(this.model, {
         messages: [{ role: "system", content: system }, { role: "user", content: user }],
-        response_format: { type: "json_schema", json_schema: RESULT_SCHEMA },
+        response_format: { type: "json_schema", json_schema: schema },
         max_tokens: MAX_TOKENS,
         temperature: 0.2,
       }), this.timeoutMs) as AiTextResult | null | undefined;
@@ -126,7 +130,7 @@ export class ClaudeModel implements ClassifierModel {
     return `anthropic:${this.model}`;
   }
 
-  async classify({ system, user, userParts }: ClassifyPrompt): Promise<ClassifyOutput> {
+  async classify({ system, user, userParts, schema = RESULT_SCHEMA }: ClassifyPrompt): Promise<ClassifyOutput> {
     const response = await callClaude(this.client, {
         model: this.model,
         max_tokens: CLAUDE_MAX_TOKENS,
@@ -139,7 +143,7 @@ export class ClaudeModel implements ClassifierModel {
             { type: "text", text: userParts.page }]
           : user }],
         // 分類是短任務：effort 用 low 省 token；JSON 以結構化輸出保證符合 schema。
-        output_config: { effort: "low", format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
+        output_config: { effort: "low", format: { type: "json_schema", schema: claudeSchema(schema) } },
     });
     return { ...claudeResult(response, this.model), name: this.name };
   }
@@ -218,13 +222,13 @@ export class CardWriter {
   /**
    * 寫一張卡片。system（卡片寫法）標 1 小時快取；page（這筆收件與相似卡片，#26）每次不同，不快取。
    */
-  async write({ system, page }: { system: string; page: string }): Promise<DraftOutput> {
+  async write({ system, page, schema = this.schema }: { system: string; page: string; schema?: Record<string, unknown> }): Promise<DraftOutput> {
     return claudeResult(await callClaude(this.client, {
       model: this.model,
       max_tokens: ORGANIZE_MAX_TOKENS,
       system: [{ type: "text", text: system, cache_control: EPHEMERAL }],
       messages: [{ role: "user", content: page }],
-      output_config: { effort: "low", format: { type: "json_schema", schema: this.schema } },
+      output_config: { effort: "low", format: { type: "json_schema", schema } },
     }), this.model);
   }
 

@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { parseUpdate } from "../src/core/message.ts";
 import type { Card } from "../src/core/cards.ts";
+import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
 import { ApiError } from "../src/http.ts";
 import { ORGANIZE_MAX_ATTEMPTS } from "../src/inbox/organize.ts";
@@ -1722,5 +1723,30 @@ describe("X 長文與文章只讀到開頭（2026-12-06 使用者決定）", () 
     expect(t.telegram.sent.map((s) => s.text)).toEqual(["已存入 Notion 收件匣。"]);
     expect(t.telegram.edits).toEqual([]);
     expect(t.notion.pages.get("page-1")!.status).toBe("待整理");
+  });
+});
+
+describe("分類樹（#133 第 2 步）：整理卡片用 InboxDO 存的分類樹", () => {
+  it("存了新的標籤後，卡片寫法、schema 與卡片檢查都用新的清單", async () => {
+    const t = await setup();
+    const taxonomy = { ...DEFAULT_TAXONOMY, tagGroups: [...DEFAULT_TAXONOMY.tagGroups, { name: "測試", tags: [{ name: "測試新標籤", guide: "只在測試裡用" }] }] };
+    expect((await t.run((i) => i.taxonomy.save(taxonomy, "test"))).ok).toBe(true);
+    t.writer.drafts.push(draft({ tags: ["測試新標籤"] }));
+    await t.share("推薦這個 https://example.com/tool");
+    await t.drain();
+    const call = t.writer.calls[0] as { system: string; schema?: { properties: { tags: { items: { enum: string[] } } } } };
+    expect(call.system).toContain("- 測試新標籤：只在測試裡用");
+    expect(call.schema?.properties.tags.items.enum).toContain("測試新標籤");
+    const [[, { card }]] = [...t.cards.cards.entries()];
+    expect(card.tags).toEqual(["測試新標籤"]);
+  });
+
+  it("沒存過分類樹時，預設清單沒有的標籤不能寫進卡片", async () => {
+    const t = await setup();
+    t.writer.drafts.push(draft({ tags: ["測試新標籤"] }));
+    await t.share("推薦這個 https://example.com/tool");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(0);
+    expect(await organizeState(t)).toMatchObject([{ reason: expect.stringContaining("draft_invalid") }]);
   });
 });

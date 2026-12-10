@@ -533,6 +533,10 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   找同一批的查詢不寫 `last_at > 0`：SQLite 會拿它當索引範圍，變成掃過所有回覆（issue #38）。
 - VaultDO 的資料表用 `CREATE INDEX IF NOT EXISTS` 補上 `vault_images(page_id)`、`vault_images(state)`、`vault_cards(state, next_at)`；
   已存大小最多每 10 分鐘加總一次、中間的寫入直接累加；新卡片決定路徑時只查同一個檔名開頭的路徑（issue #37）。
+- schema v21（#133 第 2 步，2026-12-10 使用者決定）：`taxonomy_versions` 表，每改一次分類樹存一份完整的 JSON（`data`）、
+  誰改的（`source`）與時間（`at`）；最新一筆就是目前使用的分類樹，沒有任何一筆時用程式裡的預設值（`src/core/taxonomy.ts`）。
+  自動分類、自動整理、稽核與卡片檢查都從 `src/inbox/taxonomy.ts` 讀；模型的結構化輸出 schema 也每次依分類樹產生。
+  回退到沒有分類樹的版本時，程式改回寫死的清單：分類樹改過的分類與標籤，在回退期間會被分類與稽核當成不認得。
 - **回滾與 schema**：2026-11-30 夜間重構之前的程式（含目前回退點 7266e3f4 之前的版本）看到比自己新的 schema 版本會停止（`unsupported_schema_version`），
   整個收件匣會無法使用，所以不能回到比資料庫 schema 舊的那些版本。之後的版本遇到較新的 schema 只記警告、照常運作（migration 必須只增不改），
   可以用 [回退](runbooks/rollback.zh-TW.md) 回到上一版。
