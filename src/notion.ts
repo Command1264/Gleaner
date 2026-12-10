@@ -23,6 +23,13 @@ interface PageProperty {
   multi_select?: { options?: Array<{ name?: unknown }> };
 }
 
+/** data source 的單選或多選欄位定義（只用到選項的 ID 與名稱）。 */
+interface OptionProperty {
+  type?: string;
+  select?: { options?: Array<{ id?: unknown; name?: unknown } | null> };
+  multi_select?: { options?: Array<{ id?: unknown; name?: unknown } | null> };
+}
+
 /** 頁面物件（pages/{id} 的回應）。 */
 interface PageData {
   properties?: Record<string, PageProperty | undefined>;
@@ -113,6 +120,35 @@ export class Notion {
     const missing = Object.entries(CLASSIFY_FIELDS).filter(([name, type]) => props[name]?.type !== type).map(([name]) => name);
     const tags = (props[TAGS]?.multi_select?.options ?? []).map((o) => o.name).filter((n): n is string => typeof n === "string");
     return { tags, missing };
+  }
+
+  /**
+   * 在單選或多選欄位加上選項（分類樹新增分類或標籤時，#133 第 2b 步）；已有的（不分大小寫）不重複加。
+   * Notion 更新欄位時 options 是「要保留的完整清單」，沒列到的選項會被移除，所以既有選項全部用 ID 列回去
+   * （docs/research/taxonomy-editing-limits.md）。改完讀回確認每個名稱都在；回傳這次真的加上的名稱。
+   */
+  async addOptions(property: string, names: readonly string[]): Promise<string[]> {
+    const read = async () => {
+      const data = await this.call<{ properties?: Record<string, OptionProperty | undefined> }>(`data_sources/${this.source}`);
+      const prop = data?.properties?.[property];
+      const type = prop?.type;
+      if (type !== "select" && type !== "multi_select") throw new ApiError("notion_option_property_missing");
+      const options = (prop?.[type]?.options ?? []).filter((o): o is { id: string; name: string } =>
+        typeof o?.id === "string" && typeof o?.name === "string");
+      return { type, options };
+    };
+    const has = (options: Array<{ name: string }>, name: string) => options.some((o) => o.name.toLowerCase() === name.toLowerCase());
+    const { type, options } = await read();
+    const missing = [...new Set(names)].filter((name) => !has(options, name));
+    if (!missing.length) return [];
+    await this.call(`data_sources/${this.source}`, "PATCH", { properties: { [property]: { [type]: {
+      options: [...options.map(({ id, name }) => ({ id, name })), ...missing.map((name) => ({ name }))] } } } });
+    const after = await read();
+    const kept = new Set(after.options.map((o) => o.id));
+    if (!missing.every((name) => has(after.options, name)) || !options.every((o) => kept.has(o.id))) {
+      throw new ApiError("notion_options_unverified");
+    }
+    return missing;
   }
 
   /**

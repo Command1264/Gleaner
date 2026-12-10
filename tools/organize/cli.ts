@@ -5,8 +5,11 @@
 //
 //   node tools/organize/cli.ts check-links  <url> [<url> ...]
 //   node tools/organize/cli.ts proposal     --file proposal.json
-//   node tools/organize/cli.ts notion-card  --card card.json
-//   node tools/organize/cli.ts rules        （卡片寫法：標題、標籤、摘要、重點、來源；和 Worker 自動整理共用）
+//   node tools/organize/cli.ts notion-card  --card card.json [--taxonomy options.json]
+//   node tools/organize/cli.ts rules        [--taxonomy options.json]（卡片寫法：標題、標籤、摘要、重點、來源；和 Worker 自動整理共用）
+//
+// --taxonomy：卡片資料庫「分類」「標籤」欄目前的選項名稱 {"categories": [...], "tags": [...]}（Skill 用 Notion 連接器讀到後存成檔案）。
+// 分類樹可以在管理畫面修改（#133），沒給時用程式裡的預設值，可能和 Notion 不一致。
 //
 // 成功時在 stdout 印一行 JSON（proposal 印提案文字）；失敗時在 stderr 印原因並以非 0 結束。
 
@@ -17,6 +20,7 @@ import { USER_AGENT } from "../../src/http.ts";
 import { cleanCard, linkStatus, notionContent, notionProperties, renderProposal, validateCard } from "../../src/core/cards.ts";
 import type { Card, Proposal } from "../../src/core/cards.ts";
 import { cardRulesText } from "../../src/core/card-rules.ts";
+import { DEFAULT_TAXONOMY, type Taxonomy, taxonomyFromOptions } from "../../src/core/taxonomy.ts";
 
 export { USER_AGENT };
 const LINK_TIMEOUT_MS = 15_000;
@@ -81,6 +85,19 @@ async function readJson(path: string): Promise<unknown> {
   try { return JSON.parse(await readFile(path, "utf8")); } catch (e) { throw new CliError(`cannot read JSON ${path}: ${errorMessage(e)}`); }
 }
 
+/** --taxonomy 檔案（Notion 選項名稱）組出的分類樹；沒給時用預設值。 */
+async function taxonomyOption(opts: Options): Promise<Taxonomy> {
+  const path = opts.taxonomy;
+  if (path === undefined) return DEFAULT_TAXONOMY;
+  if (typeof path !== "string") throw new CliError("bad --taxonomy");
+  const data = await readJson(path) as { categories?: unknown; tags?: unknown } | null;
+  const list = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+  if (!list(data?.categories) || !list(data?.tags)) throw new CliError(`invalid taxonomy ${path}: need {"categories": [...], "tags": [...]}`);
+  const t = taxonomyFromOptions({ categories: data.categories, tags: data.tags });
+  if ("errors" in t) throw new CliError(`invalid taxonomy ${path}: ${t.errors.join("; ")}`);
+  return t;
+}
+
 export async function run(argv: string[]): Promise<{ results: LinkResult[] } | { text: string } | { properties: ReturnType<typeof notionProperties>; content: string }> {
   const [command, ...rest] = argv;
   const opts = parseArgs(rest);
@@ -90,12 +107,12 @@ export async function run(argv: string[]): Promise<{ results: LinkResult[] } | {
       return { results: await checkLinks(opts._) };
     case "proposal": return { text: renderProposal(await readJson(need(opts, "file")) as Proposal) };
     // 卡片寫法只寫一份（src/core/card-rules.ts，ADR 0005），起草卡片的 Agent 讀這份。
-    case "rules": return { text: cardRulesText() };
+    case "rules": return { text: cardRulesText(await taxonomyOption(opts)) };
     case "notion-card": {
       // Notion 卡片頁的 properties 與 content；card.notionImages 是 notion-create-attachment 回傳的 suggested_markdown（<image source="file-upload://…" />）。
       // 網址裡看起來是憑證的查詢參數（例如 mcp_token）先去掉，卡片才不會帶著它匯出到電腦與手機。
       const card = cleanCard(await readJson(need(opts, "card")) as CardFile) as CardFile;
-      const bad = validateCard(card);
+      const bad = validateCard(card, await taxonomyOption(opts));
       if (bad.length) throw new CliError(`invalid card: ${bad.join(", ")}`);
       return { properties: notionProperties(card), content: notionContent(card, card.notionImages ?? []) };
     }

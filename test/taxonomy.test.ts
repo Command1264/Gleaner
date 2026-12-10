@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { Notion } from "../src/notion.ts";
 import { CARD_TAG_GROUPS, CARD_TAG_GUIDE, CARD_TAGS, OTHER_TAG } from "../src/core/card-rules.ts";
 import { CATEGORIES, UNKNOWN_CATEGORY } from "../src/core/classify.ts";
 import {
-  DEFAULT_TAXONOMY, MAX_NOTION_OPTIONS, type Taxonomy, cardCategoryNames, cardTagNames, checkTaxonomy, classifyCategories, parseTaxonomy,
+  DEFAULT_TAXONOMY, MAX_HINT, MAX_NOTION_OPTIONS, type Taxonomy, applyTaxonomyEdit, cardCategoryNames, taxonomyFromOptions, cardTagNames, checkTaxonomy, classifyCategories, parseTaxonomy,
 } from "../src/core/taxonomy.ts";
 
 const copy = (t: Taxonomy): Taxonomy => JSON.parse(JSON.stringify(t));
@@ -74,5 +75,114 @@ describe("parseTaxonomy：讀存起來的 JSON", () => {
     expect(parseTaxonomy(JSON.stringify({ categories: "x", tagGroups: [] }))).toBeNull();
     expect(parseTaxonomy(JSON.stringify({ categories: [{ name: 1 }], tagGroups: [] }))).toBeNull();
     expect(parseTaxonomy(JSON.stringify({ categories: [{ name: "A", hint: "" }], tagGroups: [] }))).toBeNull(); // 沒有「其他」
+  });
+});
+
+describe("applyTaxonomyEdit：新增與修改說明（#133 第 2b 步）", () => {
+  it("新增分類：預設加在最後，可以指定插在哪個分類前面；回報要在 Notion 加的選項", () => {
+    const end = applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addCategory", name: " 新分類 ", hint: " 說明 " });
+    expect(end).toMatchObject({ ok: true, addedCategory: "新分類" });
+    if (!end.ok) throw new Error();
+    expect(end.taxonomy.categories.at(-1)).toEqual({ name: "新分類", hint: "說明" });
+    const before = applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addCategory", name: "新分類", hint: "", before: "生活與其他" });
+    if (!before.ok) throw new Error();
+    expect(before.taxonomy.categories.slice(-2).map((c) => c.name)).toEqual(["新分類", "生活與其他"]);
+    expect(DEFAULT_TAXONOMY.categories.at(-1)!.name).toBe("生活與其他"); // 不改傳入的分類樹
+  });
+
+  it("新增標籤：加進既有分組；沒有這個分組時新增一組，放在「其他」的分組前面", () => {
+    const inGroup = applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addTag", name: "Cursor", guide: "談 Cursor", group: "工具與平台" });
+    if (!inGroup.ok) throw new Error();
+    expect(inGroup.addedTag).toBe("Cursor");
+    expect(inGroup.taxonomy.tagGroups[0].tags.at(-1)).toEqual({ name: "Cursor", guide: "談 Cursor" });
+    const newGroup = applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addTag", name: "寵物", guide: "", group: "動物" });
+    if (!newGroup.ok) throw new Error();
+    expect(newGroup.taxonomy.tagGroups.slice(-2).map((g) => g.name)).toEqual(["動物", "無法分類"]);
+  });
+
+  it("名稱重複（不分大小寫）、逗號、空白分組或說明太長時不改，回傳錯誤", () => {
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addCategory", name: "vtuber", hint: "" }))
+      .toEqual({ ok: false, errors: ["已經有分類「vtuber」"] });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addTag", name: "claude", guide: "", group: "工具與平台" }))
+      .toEqual({ ok: false, errors: ["已經有標籤「claude」"] });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addTag", name: "A,B", guide: "", group: "工具與平台" }))
+      .toEqual({ ok: false, errors: ["標籤「A,B」的名稱不能有逗號"] });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addTag", name: "新", guide: "", group: " " }))
+      .toEqual({ ok: false, errors: ["標籤分組不能空白"] });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addCategory", name: "新", hint: "字".repeat(MAX_HINT + 1) }))
+      .toEqual({ ok: false, errors: [`說明最多 ${MAX_HINT} 個字，現在是 ${MAX_HINT + 1} 個字`] });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "addCategory", name: UNKNOWN_CATEGORY, hint: "" }).ok).toBe(false);
+  });
+
+  it("修改說明：分類的適用內容與標籤的選用說明；沒有這個名稱時回傳錯誤；不需要改 Notion", () => {
+    const cat = applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "editCategory", name: "VTuber", hint: "新的說明" });
+    expect(cat).toMatchObject({ ok: true });
+    if (!cat.ok) throw new Error();
+    expect(cat.addedCategory).toBeUndefined();
+    expect(cat.taxonomy.categories.find((c) => c.name === "VTuber")!.hint).toBe("新的說明");
+    const tag = applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "editTag", name: "Claude", guide: "" });
+    if (!tag.ok) throw new Error();
+    expect(tag.taxonomy.tagGroups[0].tags[0]).toEqual({ name: "Claude", guide: "" });
+    expect(applyTaxonomyEdit(DEFAULT_TAXONOMY, { kind: "editTag", name: "不存在", guide: "" }))
+      .toEqual({ ok: false, errors: ["沒有標籤「不存在」"] });
+  });
+});
+
+describe("Notion.addOptions：新增選項時保留所有既有選項", () => {
+  /** 假的 Notion：記住欄位的選項，PATCH 時照 Notion 的規則（沒列到的移除、沒有 ID 的新增）。 */
+  function fakeNotion(type: "select" | "multi_select", names: string[], { dropOnPatch = false } = {}) {
+    let options = names.map((name, i) => ({ id: `id-${i}`, name, color: "blue" }));
+    const patches: unknown[] = [];
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        patches.push(body);
+        const sent = body.properties.分類?.[type]?.options ?? body.properties.標籤?.[type]?.options;
+        options = sent.map((o: { id?: string; name: string }, i: number) =>
+          o.id ? options.find((x) => x.id === o.id)! : { id: `new-${i}`, name: o.name, color: "default" });
+        if (dropOnPatch) options = options.slice(1);
+      }
+      const prop = { type, [type]: { options } };
+      return new Response(JSON.stringify({ properties: { 分類: prop, 標籤: prop } }), { status: 200 });
+    }) as typeof fetch;
+    return { client: new Notion("t", "source-id", { fetcher, wait: async () => {} }), patches, options: () => options };
+  }
+
+  it("既有選項用 ID 列回去、只加缺的（不分大小寫）；讀回確認後回傳加上的名稱", async () => {
+    const n = fakeNotion("select", ["A", "B"]);
+    expect(await n.client.addOptions("分類", ["C", "a"])).toEqual(["C"]);
+    expect(n.patches).toEqual([{ properties: { 分類: { select: { options: [{ id: "id-0", name: "A" }, { id: "id-1", name: "B" }, { name: "C" }] } } } }]);
+    expect(n.options().map((o) => [o.name, o.color])).toEqual([["A", "blue"], ["B", "blue"], ["C", "default"]]);
+  });
+
+  it("都已經有了就不改 Notion", async () => {
+    const n = fakeNotion("multi_select", ["Claude"]);
+    expect(await n.client.addOptions("標籤", ["Claude"])).toEqual([]);
+    expect(n.patches).toEqual([]);
+  });
+
+  it("讀回時少了選項（不該發生）就丟錯，讓呼叫端不存分類樹", async () => {
+    const n = fakeNotion("select", ["A", "B"], { dropOnPatch: true });
+    await expect(n.client.addOptions("分類", ["C"])).rejects.toThrow("notion_options_unverified");
+  });
+});
+
+describe("taxonomyFromOptions：本機用 Notion 的選項組出分類樹（Q15）", () => {
+  const names = (t: Taxonomy) => ({ categories: t.categories.map((c) => c.name), tags: [...cardTagNames(t)] });
+
+  it("選項和預設值一樣時，就是預設的分類樹", () => {
+    const t = taxonomyFromOptions({ categories: [...DEFAULT_TAXONOMY.categories.map((c) => c.name), UNKNOWN_CATEGORY], tags: [...CARD_TAGS] });
+    expect(t).toEqual(DEFAULT_TAXONOMY);
+  });
+
+  it("新的分類沒有說明；新的標籤放在「新增的標籤」分組；Notion 已經沒有的不列", () => {
+    const t = taxonomyFromOptions({ categories: ["VTuber", "寵物"], tags: ["Claude", "寵物", OTHER_TAG] }) as Taxonomy;
+    expect(t.categories).toEqual([{ name: "VTuber", hint: DEFAULT_TAXONOMY.categories.find((c) => c.name === "VTuber")!.hint }, { name: "寵物", hint: "" }]);
+    expect(t.tagGroups.map((g) => g.name)).toEqual(["工具與平台", "新增的標籤", "無法分類"]);
+    expect(names(t).tags).toEqual(["Claude", "寵物", OTHER_TAG]);
+  });
+
+  it("沒有「其他」標籤時回傳錯誤", () => {
+    expect(taxonomyFromOptions({ categories: ["VTuber"], tags: ["Claude"] })).toEqual({ errors: [`標籤清單一定要有「${OTHER_TAG}」`] });
   });
 });

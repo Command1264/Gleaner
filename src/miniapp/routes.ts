@@ -8,10 +8,13 @@
 //   POST /app/api/audit     第五版：稽核建議的套用與不套用（JSON {action, batch, n?}），同樣驗證擁有者。
 //   POST /app/api/settings  第六版：不用部署就能改的設定（JSON {key, value, test?}；value 是 null 時改回部署設定，
 //                           test 時只測試呼叫模型、不改設定），同樣驗證擁有者。
+//   GET /app/api/taxonomy   分類樹（#133 第 2b 步）：目前的分類與標籤、版本與 Notion 選項用量，同樣驗證擁有者。
+//   POST /app/api/taxonomy  改分類樹（JSON {kind, name, hint|guide, group?, before?}：新增分類或標籤、改說明），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
+import { parseTaxonomyEdit } from "../core/taxonomy.ts";
 import { log } from "../log.ts";
 import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
@@ -212,6 +215,24 @@ async function settings(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
+/** 分類樹（#133 第 2b 步）：GET 讀目前的分類樹；POST 改一項（管理畫面的「分類」分頁在第 3 步）。 */
+async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
+  try {
+    if (request.method === "GET") return json({ ok: true, view: released(await inbox.taxonomyView()) });
+    const edit = parseTaxonomyEdit(await jsonBody(request));
+    if (!edit) return json({ ok: false, error: "bad_request" }, 400);
+    const result = released(await inbox.taxonomyAction(edit, "admin"));
+    log("INFO", "miniapp_taxonomy_action", { kind: edit.kind, done: result.done });
+    return json({ ok: true, result });
+  } catch (error) {
+    log("ERROR", "miniapp_taxonomy_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "unavailable" }, 502);
+  }
+}
+
 async function progress(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
@@ -246,6 +267,9 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
   }
   if (url.pathname === `${MINIAPP_PATH}/api/settings`) {
     return request.method === "POST" ? settings(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
+  if (url.pathname === `${MINIAPP_PATH}/api/taxonomy`) {
+    return request.method === "GET" || request.method === "POST" ? taxonomy(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
   }
   if (url.pathname === `${MINIAPP_PATH}/api/commands`) {
     return request.method === "POST" ? commands(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);

@@ -964,6 +964,12 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   也可以從建議選單挑的輸入框（自製下拉選單，按箭頭列出全部建議；不用 `<datalist>`，它在 Telegram 裡是彈出視窗，又只列出和輸入框相符的項目）；分類模型清單一行一個模型（使用者要求），可以上下移動、拿掉、加一行，存的時候用逗號接起來，另有「測試」：`{key, value, test: true}` 照輸入的值實際呼叫每個模型一次
   （`src/inbox/model-test.ts`，分類用很短的提示，整理請它縮短一個標題），只回報結果、不改設定；Claude 的花費記進本月預算，
   預算用完時不測付費模型。測試前畫面先提醒會花一點額度（使用者要求）。畫面不寫來源小標，也不在卡片上方放訊息（使用者驗收回饋）：管理畫面改過的設定在標題列右邊有「↺」改回部署設定，改成功時畫面上的值就是結果，沒改成與測試結果用對話框顯示。
+- 分類樹（#133 第 2b 步，2026-12-10）：`GET /app/api/taxonomy` 回目前的分類樹、版本與 Notion 選項用量（分類欄多算一個
+  「待補資料」，上限是 Notion 每欄 100 個）；`POST /app/api/taxonomy` 收 JSON `{kind, name, hint|guide, group?, before?}`，
+  `kind` 是 `addCategory`、`addTag`、`editCategory`、`editTag`（InboxDO `taxonomyAction()` → `src/inbox/taxonomy.ts` 的 `editTaxonomy`）。
+  新增時先在 Notion 加選項（`Notion.addOptions`：既有選項全部用 ID 列回去，讀回確認既有的都還在、新的有加上），成功才存成
+  分類樹的新版本；Notion 失敗時分類樹不變。分類加在收件匣與卡片資料庫的「分類」欄，標籤只加在卡片資料庫的「標籤」欄；
+  改說明不動 Notion。畫面（「分類」分頁）在第 3 步；改名、合併、刪除在 2c。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。

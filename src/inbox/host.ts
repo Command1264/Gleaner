@@ -69,6 +69,8 @@ export interface NotionClient {
   restorePage(page: string): Promise<void>;
   markNeedsInfo(page: string): Promise<void>;
   markOptOut(page: string): Promise<void>;
+  /** 在單選或多選欄位加選項（分類樹新增分類時，#133）；回傳真的加上的名稱。 */
+  addOptions(property: string, names: readonly string[]): Promise<string[]>;
 }
 
 /** 卡片資料庫（src/notion-cards.ts 的 NotionCards，自動整理用到的部分）。 */
@@ -88,6 +90,8 @@ export interface CardsClient {
 export interface AuditCardsClient {
   labels(id: string): Promise<Labels | null>;
   setLabels(id: string, labels: Labels): Promise<void>;
+  /** 在單選或多選欄位加選項（分類樹新增分類或標籤時，#133）。 */
+  addOptions(property: string, names: readonly string[]): Promise<string[]>;
 }
 
 /** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
