@@ -6,6 +6,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import type { Labels } from "../src/core/audit.ts";
+import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { AuditCandidate } from "../src/core/vectors.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { BOT_COMMANDS, HELP_TEXT } from "../src/telegram.ts";
@@ -901,5 +902,32 @@ describe("自動稽核（ADR 0007 補充）", () => {
     await t.drain();
     expect(t.cards.labelsOf.get("p1")).toEqual(ORIGINAL);
     expect(t.telegram.edits.filter((e) => e.messageId === 800).at(-1)!.text).toContain("已復原 2 張");
+  });
+});
+
+describe("分類樹（#133 第 2 步）：稽核用 InboxDO 存的分類樹", () => {
+  const toNew: Labels = { category: "測試新分類", tags: ["多 Agent"] };
+
+  it("存了新的分類後，稽核可以建議改成新分類，提示裡也列出它", async () => {
+    const t = await setup();
+    await runInDurableObject(t.stub, (instance) => instance.taxonomy.save({
+      ...DEFAULT_TAXONOMY, categories: [...DEFAULT_TAXONOMY.categories, { name: "測試新分類", hint: "只在測試裡用的分類" }],
+    }, "test"));
+    let system = "";
+    const write = t.auditor.write.bind(t.auditor);
+    t.auditor.write = async (prompt: { page: string; system?: string }) => { system = prompt.system ?? ""; return write(prompt); };
+    t.auditor.changes = new Map([["卡片1", toNew]]);
+    const id = await t.share("/audit");
+    await t.drain();
+    expect(system).toContain("- 測試新分類：只在測試裡用的分類");
+    expect(t.replyTo(id)!.text).toContain("測試新分類");
+  });
+
+  it("沒存過分類樹時，預設清單沒有的分類不列成建議", async () => {
+    const t = await setup();
+    t.auditor.changes = new Map([["卡片1", toNew]]);
+    const id = await t.share("/audit");
+    await t.drain();
+    expect(t.replyTo(id)!.text).not.toContain("測試新分類");
   });
 });

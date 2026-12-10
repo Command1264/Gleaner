@@ -388,8 +388,9 @@ export class Organize {
     at("cards");
     const list = await this.similar(input);
     at("model");
-    const prompt = buildOrganizePrompt({ input, ...(list ?? {}) });
-    const out = await writer.write({ system: prompt.system, page: prompt.page });
+    const taxonomy = host.taxonomy.current();
+    const prompt = buildOrganizePrompt({ input, ...(list ?? {}), taxonomy });
+    const out = await writer.write({ system: prompt.system, page: prompt.page, schema: prompt.schema });
     host.governor.claudeOk();
     this.spend(out.costUsd, out.cache);
     const parsed = parseDraft(out.raw);
@@ -398,7 +399,7 @@ export class Organize {
     const related = relatedIds(parsed.draft.related, prompt.refs);
     if (related.length) card.related = related;
     if (typeof input.confidence === "number" && host.store.meta("organize_confidence_column")) card.confidence = input.confidence;
-    let bad = validateCard(card);
+    let bad = validateCard(card, taxonomy);
     if (bad.length === 1 && bad[0] === "title") {
       // 標題太長：請模型縮短一次（ADR 0005）；還是太長就失敗，留給重試或 Claude Code。
       at("shorten");
@@ -406,7 +407,7 @@ export class Organize {
       this.spend(short.costUsd, short.cache);
       const title = (() => { try { return String((JSON.parse(short.raw) as { title?: unknown }).title ?? "").trim(); } catch { return ""; } })();
       card.title = title;
-      bad = validateCard(card);
+      bad = validateCard(card, taxonomy);
     }
     if (bad.length) {
       log("WARN", "organize_draft_invalid", { state: bad.join(",") });

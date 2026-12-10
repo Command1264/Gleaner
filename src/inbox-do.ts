@@ -2,6 +2,7 @@
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
 import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
+import { TaxonomyStore } from "./inbox/taxonomy.ts";
 import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
 import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
@@ -107,6 +108,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** 部署設定（env）；生效的設定是它加上管理畫面改的（settings，#52）。 */
   private readonly baseEnv: InboxEnv;
   readonly settings: Settings;
+  /** 分類樹（#133 第 2 步）：分類、整理、稽核與卡片檢查都從這裡讀。 */
+  readonly taxonomy: TaxonomyStore;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
   /** 背景跑的 /audit 工作（測試用來等它做完）。 */
@@ -148,6 +151,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     migrate(ctx.storage);
     this.baseEnv = env;
     this.settings = new Settings(this.sql, () => this.clock());
+    this.taxonomy = new TaxonomyStore(this.sql, () => this.clock());
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });

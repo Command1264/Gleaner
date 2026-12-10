@@ -1,7 +1,8 @@
 // 自動整理的提示與卡片草稿（階段 (e) 第 4 步，ADR 0005）。不用 Node 專屬 API。
 // 分工：模型只寫內容（標題、標籤、摘要、重點、原作者與轉載者）；分類與建議沿用分類結果，
 // 來源、備註、分享時間與逐字稿由程式從收件資料填入，不讓模型抄寫（階段 (d) 子代理抄寫出錯的教訓）。
-import { CARD_TAGS, cardRulesText } from "./card-rules.ts";
+import { cardRulesText } from "./card-rules.ts";
+import { DEFAULT_TAXONOMY, type Taxonomy, cardTagNames } from "./taxonomy.ts";
 import { cleanCard } from "./cards.ts";
 import type { Card, CardShare, CardTranscript } from "./cards.ts";
 import { EMBED_TEXT_MAX } from "./vectors.ts";
@@ -46,12 +47,12 @@ export interface OrganizeDraft { title: string; tags: string[]; summary: string;
 /** 每張卡片最多關聯幾張「可能同主題」。 */
 export const MAX_RELATED = 3;
 
-/** 結構化輸出的 schema：標籤只能從清單選。 */
-export const ORGANIZE_SCHEMA = {
+/** 結構化輸出的 schema：標籤只能從分類樹的清單選。 */
+export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
   type: "object",
   properties: {
     title: { type: "string" },
-    tags: { type: "array", items: { type: "string", enum: [...CARD_TAGS] } },
+    tags: { type: "array", items: { type: "string", enum: [...cardTagNames(taxonomy)] } },
     summary: { type: "string" },
     points: { type: "array", items: { type: "string" } },
     author: { type: "string" },
@@ -60,7 +61,10 @@ export const ORGANIZE_SCHEMA = {
   },
   required: ["title", "tags", "summary", "points", "author", "reposter", "related"],
   additionalProperties: false,
-} as const;
+} as const);
+
+/** 預設分類樹的 schema（建立寫卡片模型、測試模型時用；實際整理時用 buildOrganizePrompt 回傳的 schema）。 */
+export const ORGANIZE_SCHEMA = organizeSchema();
 
 const SYSTEM_HEAD = [
   "你是 Gleaner 的卡片整理員：把使用者分享的一筆收件寫成一張知識卡片。",
@@ -87,10 +91,12 @@ export function similarText(input: OrganizeInput): string {
  * 兩者都附分類與標籤，給「可能同主題」與標籤一致用（#26、#29）。similar 沒給時不放卡片清單（欄位還沒建立，或向量找不到）。
  * refs：提示裡的卡片編號 → 卡片 ID（模型的 related 用編號回答，程式換回 ID）。
  */
-export function buildOrganizePrompt({ similar, recent = [], input }: { similar?: CardSummary[]; recent?: CardSummary[]; input: OrganizeInput }): {
-  system: string; page: string; refs: Record<string, string>;
+export function buildOrganizePrompt({ similar, recent = [], input, taxonomy = DEFAULT_TAXONOMY }: {
+  similar?: CardSummary[]; recent?: CardSummary[]; input: OrganizeInput; taxonomy?: Taxonomy;
+}): {
+  system: string; page: string; refs: Record<string, string>; schema: Record<string, unknown>;
 } {
-  const system = `${SYSTEM_HEAD}\n\n${cardRulesText()}`;
+  const system = `${SYSTEM_HEAD}\n\n${cardRulesText(taxonomy)}`;
   const refs: Record<string, string> = {};
   const line = (ref: string, c: CardSummary): string => {
     refs[ref] = c.id;
@@ -118,7 +124,7 @@ export function buildOrganizePrompt({ similar, recent = [], input }: { similar?:
     if (recent.length) lines.push("最近新增、可能還沒算向量的卡片：", ...recent.map((c, i) => line(`R${i + 1}`, c)));
     if (!similar.length && !recent.length) lines.push("（沒有找到相似的卡片）");
   }
-  return { system, page: lines.join("\n"), refs };
+  return { system, page: lines.join("\n"), refs, schema: organizeSchema(taxonomy) };
 }
 
 const isText = (v: unknown): v is string => typeof v === "string";

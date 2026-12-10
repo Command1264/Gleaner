@@ -536,11 +536,12 @@ export class Audit {
       if (reason) return this.finishJudge(b, { candidates: page, note: reason });
       let judged: AuditChange[];
       try {
-        const out = await host.auditor!.write(auditPrompt(todo));
+        const taxonomy = host.taxonomy.current();
+        const out = await host.auditor!.write(auditPrompt(todo, taxonomy));
         host.governor.claudeOk();
         host.governor.addSpend(out.costUsd, "audit");
         host.governor.addCache(out.cache, "audit");
-        judged = parseAudit(out.raw, todo, Infinity);
+        judged = parseAudit(out.raw, todo, Infinity, taxonomy);
       } catch (error) {
         log("WARN", "audit_model_failed", { status: statusOf(error) });
         return this.finishJudge(b, { candidates: page, note: "Claude 這次判斷失敗" });

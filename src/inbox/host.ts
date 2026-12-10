@@ -13,6 +13,7 @@ import type { Card } from "../core/cards.ts";
 import type { Labels } from "../core/audit.ts";
 import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
 import type { Audit } from "./audit.ts";
+import type { TaxonomyStore } from "./taxonomy.ts";
 import type { AppSetting } from "../miniapp/types.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
@@ -92,7 +93,8 @@ export interface AuditCardsClient {
 /** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
 export interface CardWriterClient {
   name: string;
-  write(prompt: { system: string; page: string }): Promise<DraftOutput>;
+  /** schema：這次要的 JSON 結構（分類樹變了，標籤清單也跟著變）；沒給時用建立時的 schema。 */
+  write(prompt: { system: string; page: string; schema?: Record<string, unknown> }): Promise<DraftOutput>;
   shorten(title: string, max: number): Promise<DraftOutput>;
 }
 
@@ -308,6 +310,8 @@ export interface InboxHost {
   readonly domains: Domains;
   readonly services: Services;
   readonly audit: Audit;
+  /** 分類樹（#133 第 2 步）：目前使用的分類與標籤。 */
+  readonly taxonomy: Pick<TaxonomyStore, "current">;
   /** 管理畫面的可改設定（目前的值與來源，#52）。 */
   editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
