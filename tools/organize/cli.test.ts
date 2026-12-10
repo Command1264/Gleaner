@@ -59,3 +59,22 @@ test("拿掉的本機 vault 指令與未知指令都報錯", async () => {
   }
   await assert.rejects(run(["proposal", "--file"]), /missing value/u);
 });
+
+test("--taxonomy：用 Notion 的選項名稱檢查卡片與列出標籤（#133 Q15）", async (t) => {
+  const dir = await tmp(t);
+  const options = join(dir, "options.json");
+  await writeFile(options, JSON.stringify({ categories: ["學習資源", "寵物"], tags: ["課程與教學", "寵物", "其他"] }));
+  const cardFile = join(dir, "c.json");
+  await writeFile(cardFile, JSON.stringify(card({ category: "寵物", tags: ["寵物"] })));
+  // 預設清單沒有「寵物」：不給 --taxonomy 時擋下，給了就通過。
+  await assert.rejects(run(["notion-card", "--card", cardFile]), /invalid card: category, tags/u);
+  const payload = await run(["notion-card", "--card", cardFile, "--taxonomy", options]) as { properties: Record<string, unknown> };
+  assert.equal(payload.properties.Name, "測試卡片");
+  const rules = (await run(["rules", "--taxonomy", options]) as { text: string }).text;
+  assert.match(rules, /## 卡片標籤（共 3 個）/u);
+  assert.match(rules, /- 新增的標籤：寵物/u);
+  await writeFile(options, JSON.stringify({ categories: ["學習資源"], tags: ["課程與教學"] }));
+  await assert.rejects(run(["rules", "--taxonomy", options]), /invalid taxonomy .*「其他」/u);
+  await writeFile(options, JSON.stringify({ categories: "學習資源" }));
+  await assert.rejects(run(["rules", "--taxonomy", options]), /need \{"categories"/u);
+});

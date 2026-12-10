@@ -2,7 +2,8 @@
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
 import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
-import { TaxonomyStore } from "./inbox/taxonomy.ts";
+import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
+import { type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
 import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
 import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
@@ -249,6 +250,19 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** 自動分類這類 VaultDO 也讀的設定：把紀錄同步過去（#52）。沒有 VaultDO 時不用同步。 */
   private async syncVaultSettings(): Promise<void> {
     await this.vault?.applySettings?.(this.settings.stored(VAULT_SETTING_KEYS));
+  }
+
+  /** 管理畫面的分類樹（#133 第 2b 步）：目前的版本、清單與 Notion 選項用量。 */
+  taxonomyView(): TaxonomyView {
+    return taxonomyView(this.taxonomy.current(), this.taxonomy.currentVersion());
+  }
+
+  /**
+   * 改分類樹（#133 第 2b 步）：新增分類或標籤（同步在 Notion 加選項）、修改說明。source 是誰改的（admin、agent）。
+   * 只有擁有者能從管理畫面呼叫（Worker 驗證過 initData）；Agent 的修改要先經使用者同意（第 4 步）。
+   */
+  async taxonomyAction(edit: TaxonomyEdit, source: string): Promise<TaxonomyActionResult> {
+    return editTaxonomy(this.taxonomy, { inbox: this.notion, cards: this.auditCards }, edit, source);
   }
 
   /**

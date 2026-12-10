@@ -67,6 +67,9 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 3. 對要整理的頁面 `notion-fetch`：讀摘要、閱讀範圍、事件區塊（原始分享文字＝備註、分享時間）、
    `inbox-reading` 收合區塊（逐字稿、畫面描述、圖片描述）與 `<image source="notion-file-block://...">`。
 4. 讀卡片資料庫全部列（`Name`、`分類`、`來源Key`、`url`）。
+5. 分類樹（#133）可以在管理畫面修改，程式裡的清單只是預設值：`notion-fetch` 卡片 data source，把「分類」「標籤」欄目前的
+   選項名稱存成 `W\taxonomy-options.json`（`{"categories": [...], "tags": [...]}`）。之後每次執行 `org rules` 與
+   `org notion-card` 都加 `--taxonomy W\taxonomy-options.json`。
 ## 第 2 步：產生提案
 
 每一頁決定一個動作：
@@ -81,9 +84,9 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 每張卡片的內容（JSON，欄位見 `validateCard`）：
 
 - **卡片寫法**（標題、標籤、摘要、重點、作者與逐字稿的規則，以及卡片標籤清單）只寫一份，和 Worker 自動整理共用（ADR 0005）：
-  執行 `org rules` 讀全文，並把全文附在給起草子代理的指示裡。`validateCard` 會檢查標題最多 50 字元、標籤 1～5 個且都在清單裡。
-  清單真的沒有合適的標籤，才在提案裡提議新增一個通用標籤，寫在該筆的 `changes`；使用者同意後同時改
-  `src/core/card-rules.ts` 與 [分類樹](../../../docs/TAXONOMY.md)（測試會檢查兩邊一致）。
+  執行 `org rules --taxonomy W\taxonomy-options.json` 讀全文，並把全文附在給起草子代理的指示裡。
+  `validateCard` 會檢查標題最多 50 字元、標籤 1～5 個且都在清單裡。
+  清單真的沒有合適的標籤，才在提案裡提議新增一個通用標籤，寫在該筆的 `changes`；新增的方式見第 4 步第 1 點。
 - `category`／`adoption`：沿用收件匣的 `分類`、`建議`；不得是「待補資料」。
 - `related`：「可能同主題」的既有卡片頁面網址（最多 3 個），依卡片寫法的從嚴規則判斷：只有談同一個工具或同一篇內容才算。
   卡片資料庫有「可能同主題」欄位時才填（`notion-fetch` 卡片 data source 看得到）；`org notion-card` 會把它寫成關聯欄位。
@@ -112,14 +115,16 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 
 每一筆依序做；任何一步失敗就執行「復原」並停止整份提案。
 
-1. 標籤：只有使用者在提案裡同意的新通用標籤才加，同時更新分類樹與 `src/core/card-rules.ts` 的清單。用 `notion-update-data-source` 的
+1. 標籤：只有使用者在提案裡同意的新通用標籤才加。請使用者在管理畫面新增（同時會加上 Notion 的選項，Worker 也立刻認得）；
+   管理畫面還沒有「分類」分頁時（#133 第 3 步之前），改 `src/core/taxonomy.ts` 的預設值與 [分類樹](../../../docs/TAXONOMY.md)，
+   但分類樹已經在管理畫面改過時預設值不會生效，要請使用者先等第 3 步。Notion 的選項用 `notion-update-data-source` 的
    `ALTER COLUMN "標籤" SET MULTI_SELECT(...)`，必須列出**全部**既有選項再加新的（漏列的選項會被刪掉）；
    連接器不會自動新增選項，一次最多列 100 個，所以選項總數不得超過 100。
 2. 圖片：`notion-get-file-download-urls` 取得收件匣圖片的下載網址 → `notion-create-attachment`
    （`source_url` = 下載網址，`filename` = 原檔名）取得 `suggested_markdown`（`<image source="file-upload://…" />`），放進 `card.notionImages`。只放純 `markdown_source` 網址會變成一般文字行，不是圖片。
    下載網址幾分鐘就過期，過期就重新取得。不要改用 `notion-create-file-upload`（上傳標頭可能含憑證）；
    `create-attachment` 失敗就停下來告訴使用者。
-3. Notion 卡片頁：把 `card` 存成 `W\card-<序號>.json`，`org notion-card --card <檔案>` 產生 `properties` 與 `content`，
+3. Notion 卡片頁：把 `card` 存成 `W\card-<序號>.json`，`org notion-card --card <檔案> --taxonomy W\taxonomy-options.json` 產生 `properties` 與 `content`，
    原樣使用，不自己改寫（`notion-card` 會去掉網址裡看起來是憑證的查詢參數，例如 `mcp_token`；
    也會把檔名與網域包成行內程式碼、裸網址寫成明確連結，避免 Notion 自動轉成錯誤的連結）。新卡片用 `notion-create-pages`（`parent` = 卡片 data source，`allow_async: false`）。
    `content` 要逐字複製進工具參數，不要憑記憶重打（2026-12-01 第 3 輪有 3 張卡片因此各錯一個字）。

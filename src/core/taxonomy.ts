@@ -195,3 +195,134 @@ export function parseTaxonomy(json: string): Taxonomy | null {
   const t = { categories, tagGroups };
   return checkTaxonomy(t).length ? null : t;
 }
+
+/**
+ * 對分類樹的一次修改（#133 第 2b 步）：新增分類或標籤、修改說明。改名、合併、刪除在 2c。
+ * - addCategory：before 是要插在哪個分類前面（例如「生活與其他」）；沒給或找不到時加在最後。
+ * - addTag：group 是標籤分組；沒有這個分組時新增一組（放在「其他」所在的分組前面）。
+ */
+export type TaxonomyEdit =
+  | { kind: "addCategory"; name: string; hint: string; before?: string }
+  | { kind: "addTag"; name: string; guide: string; group: string }
+  | { kind: "editCategory"; name: string; hint: string }
+  | { kind: "editTag"; name: string; guide: string };
+
+/** 修改的結果：新的分類樹，以及要在 Notion 加上的選項（分類要加在收件匣與卡片資料庫，標籤只在卡片資料庫）。 */
+export type TaxonomyEditResult =
+  | { ok: true; taxonomy: Taxonomy; addedCategory?: string; addedTag?: string }
+  | { ok: false; errors: string[] };
+
+/** 說明（給模型看的一行）最多幾個字元：太長會讓每次分類的提示變貴，也超過 Notion 選項說明的長度。 */
+export const MAX_HINT = 200;
+
+const sameName = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** 套用一次修改（不改傳入的分類樹）；名稱與說明前後的空白會去掉，結果要通過 checkTaxonomy。 */
+export function applyTaxonomyEdit(t: Taxonomy, edit: TaxonomyEdit): TaxonomyEditResult {
+  const name = edit.name.trim();
+  const note = (edit.kind === "addCategory" || edit.kind === "editCategory" ? edit.hint : edit.guide).trim();
+  if (note.length > MAX_HINT) return { ok: false, errors: [`說明最多 ${MAX_HINT} 個字，現在是 ${note.length} 個字`] };
+  const categories = t.categories.map((c) => ({ ...c }));
+  const tagGroups = t.tagGroups.map((g) => ({ ...g, tags: g.tags.map((tag) => ({ ...tag })) }));
+  const allTags = tagGroups.flatMap((g) => g.tags);
+  let result: TaxonomyEditResult;
+  switch (edit.kind) {
+    case "addCategory": {
+      if (categories.some((c) => sameName(c.name, name))) return { ok: false, errors: [`已經有分類「${name}」`] };
+      const at = edit.before ? categories.findIndex((c) => c.name === edit.before) : -1;
+      categories.splice(at < 0 ? categories.length : at, 0, { name, hint: note });
+      result = { ok: true, taxonomy: { categories, tagGroups }, addedCategory: name };
+      break;
+    }
+    case "addTag": {
+      if (allTags.some((tag) => sameName(tag.name, name))) return { ok: false, errors: [`已經有標籤「${name}」`] };
+      const groupName = edit.group.trim();
+      if (!groupName) return { ok: false, errors: ["標籤分組不能空白"] };
+      let group = tagGroups.find((g) => g.name === groupName);
+      if (!group) {
+        group = { name: groupName, tags: [] };
+        const other = tagGroups.findIndex((g) => g.tags.some((tag) => tag.name === OTHER_TAG));
+        tagGroups.splice(other < 0 ? tagGroups.length : other, 0, group);
+      }
+      group.tags.push({ name, guide: note });
+      result = { ok: true, taxonomy: { categories, tagGroups }, addedTag: name };
+      break;
+    }
+    case "editCategory": {
+      const target = categories.find((c) => c.name === name);
+      if (!target) return { ok: false, errors: [`沒有分類「${name}」`] };
+      target.hint = note;
+      result = { ok: true, taxonomy: { categories, tagGroups } };
+      break;
+    }
+    case "editTag": {
+      const target = allTags.find((tag) => tag.name === name);
+      if (!target) return { ok: false, errors: [`沒有標籤「${name}」`] };
+      target.guide = note;
+      result = { ok: true, taxonomy: { categories, tagGroups } };
+      break;
+    }
+  }
+  const errors = checkTaxonomy(result.taxonomy);
+  return errors.length ? { ok: false, errors } : result;
+}
+
+/** 名稱最多幾個字元（Notion 沒寫上限；太長的名稱在 Telegram 與 Obsidian 都不好用）。 */
+export const MAX_NAME = 40;
+
+/** 檢查外部送來的修改（管理畫面的 JSON）；格式不對時回 null，不猜。 */
+export function parseTaxonomyEdit(body: unknown): TaxonomyEdit | null {
+  const b = body as Record<string, unknown> | null;
+  if (!b || typeof b !== "object") return null;
+  const text = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+  if (!text(b.name, MAX_NAME) || !b.name.trim()) return null;
+  // 說明的長度上限由 applyTaxonomyEdit 給清楚的錯誤；這裡只擋離譜的大小。
+  const note = (v: unknown): v is string => text(v, MAX_HINT * 4);
+  switch (b.kind) {
+    case "addCategory":
+      if (!note(b.hint) || (b.before !== undefined && !text(b.before, MAX_NAME))) return null;
+      return { kind: "addCategory", name: b.name, hint: b.hint, ...(b.before !== undefined ? { before: b.before } : {}) };
+    case "addTag":
+      return note(b.guide) && text(b.group, MAX_NAME) ? { kind: "addTag", name: b.name, guide: b.guide, group: b.group } : null;
+    case "editCategory":
+      return note(b.hint) ? { kind: "editCategory", name: b.name, hint: b.hint } : null;
+    case "editTag":
+      return note(b.guide) ? { kind: "editTag", name: b.name, guide: b.guide } : null;
+    default:
+      return null;
+  }
+}
+
+/** 給管理畫面的分類樹：版本、清單，以及 Notion 選項的用量（分類欄還有「待補資料」，所以多算一個）。 */
+export interface TaxonomyView {
+  version: number | null;
+  taxonomy: Taxonomy;
+  usage: { categoryOptions: number; tagOptions: number; limit: number };
+}
+
+export function taxonomyView(t: Taxonomy, version: number | null): TaxonomyView {
+  return { version, taxonomy: t, usage: { categoryOptions: t.categories.length + 1, tagOptions: cardTagNames(t).size, limit: MAX_NOTION_OPTIONS } };
+}
+
+/**
+ * 用 Notion 卡片資料庫「分類」「標籤」欄的選項名稱組出分類樹（本機 /gleaner-organize 用，#133 Q15，2026-12-10 使用者同意）：
+ * 第 4 步的 MCP 做好之前，本機讀不到 InboxDO 存的分類樹，改讀 Notion 的選項。說明與分組沿用預設值；
+ * 預設值沒有的分類沒有說明，沒有的標籤放在「新增的標籤」分組、沒有選用說明。「待補資料」不算卡片的分類。
+ */
+export function taxonomyFromOptions(options: { categories: readonly string[]; tags: readonly string[] }): Taxonomy | { errors: string[] } {
+  const hints = new Map(DEFAULT_TAXONOMY.categories.map((c) => [c.name, c.hint]));
+  const categories = options.categories.filter((name) => name !== UNKNOWN_CATEGORY).map((name) => ({ name, hint: hints.get(name) ?? "" }));
+  const present = new Set(options.tags);
+  const known = cardTagNames(DEFAULT_TAXONOMY);
+  const tagGroups = DEFAULT_TAXONOMY.tagGroups
+    .map((g) => ({ name: g.name, tags: g.tags.filter((t) => present.has(t.name)).map((t) => ({ ...t })) }))
+    .filter((g) => g.tags.length);
+  const extra = options.tags.filter((name) => !known.has(name)).map((name) => ({ name, guide: "" }));
+  if (extra.length) {
+    const other = tagGroups.findIndex((g) => g.tags.some((t) => t.name === OTHER_TAG));
+    tagGroups.splice(other < 0 ? tagGroups.length : other, 0, { name: "新增的標籤", tags: extra });
+  }
+  const t = { categories, tagGroups };
+  const errors = checkTaxonomy(t);
+  return errors.length ? { errors } : t;
+}
