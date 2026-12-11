@@ -7,7 +7,9 @@ import type { VaultClient } from "./inbox/host.ts";
 export const VAULT_TIMEOUT_MS = 20_000;
 
 /** 把 VaultDO 的 stub 包成有逾時的 client。ms：測試可以縮短。 */
-export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): VaultClient {
+// 回傳 Required：VaultClient 裡可省略的方法（測試的假物件不必實作）在這裡一個都不能漏，漏了就是型別錯誤
+// （#133 第 4 步驗收：漏接 labelCards，list_cards 在正式環境一直回「匯出沒開」）。
+export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): Required<VaultClient> {
   const limit = <T>(call: Promise<T>): Promise<Awaited<T>> => withTimeout(call, ms, "vault_timeout");
   return {
     exchangeUsage: (totals) => limit(stub.exchangeUsage(totals)),
@@ -22,5 +24,6 @@ export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): VaultClie
     similarCards: (text, n, options) => limit(stub.similarCards(text, n, options)),
     applySettings: (rows) => limit(stub.applySettings!(rows)),
     labelCounts: () => limit(stub.labelCounts!()),
+    labelCards: (field, name, max, offset) => limit(stub.labelCards!(field, name, max, offset)),
   };
 }

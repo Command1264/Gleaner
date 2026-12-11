@@ -27,6 +27,18 @@ describe("vaultClient", () => {
     expect(calls[1]).toEqual(["usageHistory", "2026-12-01", "2026-12-02"]);
   });
 
+  it("分類分頁與 MCP 用的計數、卡片清單也經過 client（list_cards 曾因漏接而回「匯出沒開」，#133 第 4 步驗收）", async () => {
+    const calls: unknown[][] = [];
+    const stub = {
+      labelCounts: async () => { calls.push(["labelCounts"]); return { cards: 1, categories: {}, tags: {}, at: 1 }; },
+      labelCards: async (...args: unknown[]) => { calls.push(["labelCards", ...args]); return { total: 0, cards: [], at: 1 }; },
+    } as unknown as VaultClient; // 測試只用到這兩個方法
+    const client = vaultClient(stub);
+    expect(await client.labelCounts!()).toMatchObject({ cards: 1 });
+    expect(await client.labelCards!("category", "學習資源", 50, 0)).toEqual({ total: 0, cards: [], at: 1 });
+    expect(calls).toEqual([["labelCounts"], ["labelCards", "category", "學習資源", 50, 0]]);
+  });
+
   it("VaultDO 沒有回應：逾時後丟出暫時性錯誤（vault_timeout，503），呼叫端照既有的失敗處理走", async () => {
     const stuck = { stats: () => never, exportNow: () => never } as unknown as VaultClient; // 測試只用到這兩個方法
     const client = vaultClient(stuck, 20);
