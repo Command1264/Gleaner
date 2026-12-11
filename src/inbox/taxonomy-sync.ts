@@ -13,6 +13,8 @@ import { NOTION_SOURCE, type TaxonomyDb, type TaxonomyJobs } from "./taxonomy-jo
 
 /** 上次通知過的待處理事項（避免每 15 分鐘重複通知同一件事）。 */
 const NOTES_KEY = "taxonomy_sync_notes";
+/** 上次檢查時還沒解決的待處理事項（JSON 陣列，管理畫面的「分類」分頁顯示，#133 第 3 步 Q37）；不論通知有沒有送出都更新。 */
+const OPEN_KEY = "taxonomy_sync_open";
 
 export interface SyncResult {
   checked: boolean;
@@ -39,6 +41,17 @@ export class TaxonomySync {
     this.store = store;
     this.jobs = jobs;
     this.dbs = dbs;
+  }
+
+  /** 上次檢查時還沒解決的待處理事項（給人看的句子）；沒有或還沒檢查過時是空陣列。 */
+  openNotes(): string[] {
+    try {
+      const notes: unknown = JSON.parse(this.host.store.metaText(OPEN_KEY) || "[]");
+      return Array.isArray(notes) ? notes.filter((n): n is string => typeof n === "string") : [];
+    } catch {
+      log("WARN", "taxonomy_sync_open_unreadable");
+      return [];
+    }
   }
 
   private remembered(): RememberedOption[] {
@@ -101,6 +114,7 @@ export class TaxonomySync {
 
     // 通知：有改名時一定發；待處理事項和上次通知過的不同時才發（同一件事不每 15 分鐘重複）。
     const notes = plan.notes.map(noteText);
+    this.host.store.setMeta(OPEN_KEY, JSON.stringify(notes.map((n) => n.replace(/^・/u, ""))));
     const signature = JSON.stringify([...notes].sort());
     const newNotes = notes.length > 0 && signature !== this.host.store.metaText(NOTES_KEY);
     if (!notes.length) this.host.store.setMeta(NOTES_KEY, "");

@@ -400,6 +400,15 @@ describe("跟上 Notion 畫面裡的改名（第 2d 步）", () => {
       expect(telegram.sent).toHaveLength(1);
       expect(telegram.sent[0].text).toContain("卡片資料庫的「分類」沒有「VTuber」了");
       expect(telegram.sent[0].text).toContain("卡片資料庫的「標籤」有「寵物」，分類樹沒有");
+      // 管理畫面的「分類」分頁也列出還沒解決的事項（第 3 步 Q37）；解決後就不列。
+      expect((await i.taxonomyPage()).notes).toEqual([
+        expect.stringContaining("卡片資料庫的「分類」沒有「VTuber」了"),
+        expect.stringContaining("卡片資料庫的「標籤」有「寵物」"),
+      ]);
+      cards.options.分類.push("VTuber");
+      cards.options.標籤 = cards.options.標籤.filter((t) => t !== "寵物");
+      await i.syncTaxonomy();
+      expect((await i.taxonomyPage()).notes).toEqual([]);
     });
   });
 
@@ -432,6 +441,46 @@ describe("跟上 Notion 畫面裡的改名（第 2d 步）", () => {
         throw new Error("notion_down");
       };
       expect((await i.syncTaxonomy()).checked).toBe(false);
+    });
+  });
+});
+
+describe("管理畫面「分類」分頁的資料（第 3 步）", () => {
+  it("進度有完成比例；最近的修改附時間與能不能復原；跟著 Notion 改名的工作標成 notion", async () => {
+    const inbox = new FakeDb({ i1: cat("VTuber") }, { 分類: ["VTuber"] });
+    const cards = new FakeDb({ c1: cat("VTuber"), c2: cat("VTuber") }, { 分類: ["VTuber"] });
+    await withInbox(inbox, cards, async (i) => {
+      await i.taxonomyAction({ kind: "renameCategory", name: "VTuber", to: "虛擬主播" }, "admin");
+      const first = await i.taxonomyPage();
+      expect(first.progress).toEqual({ text: expect.stringContaining("正在找要改的頁面"), ratio: null, final: false });
+      // 找到要改的頁面之後，進度有完成比例（0～1）。
+      const ratios: number[] = [];
+      for (let n = 0; n < 20 && i.taxonomyJobs.active(); n++) {
+        await i.taxonomyJobs.step();
+        const ratio = (await i.taxonomyPage()).progress?.ratio;
+        if (typeof ratio === "number") ratios.push(ratio);
+      }
+      expect(ratios.length).toBeGreaterThan(0);
+      expect(ratios.every((r) => r >= 0 && r <= 1)).toBe(true);
+      await runAll(i);
+      const page = await i.taxonomyPage();
+      expect(page.progress).toBeNull();
+      expect(page.recent).toEqual([{ id: 1, what: expect.stringContaining("VTuber"), phase: "done",
+        when: expect.stringMatching(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/u), undo: null, notion: false }]);
+    });
+  });
+
+  it("卡片張數從匯出服務讀；還沒匯出過或讀不到時是 null，其他照常", async () => {
+    await withInbox(new FakeDb({}, { 分類: [] }), null, async (i) => {
+      const counts = { cards: 3, categories: { VTuber: 2 }, tags: { Claude: 3 }, at: 5 };
+      Object.assign(i, { vault: { labelCounts: async () => counts } });
+      expect((await i.taxonomyPage()).counts).toEqual({ categories: { VTuber: 2 }, tags: { Claude: 3 } });
+      Object.assign(i, { vault: { labelCounts: async () => ({ ...counts, at: null }) } });
+      expect((await i.taxonomyPage()).counts).toBeNull();
+      Object.assign(i, { vault: { labelCounts: async () => { throw new Error("vault_timeout"); } } });
+      const page = await i.taxonomyPage();
+      expect(page.counts).toBeNull();
+      expect(page.view.taxonomy.categories.length).toBeGreaterThan(0);
     });
   });
 });

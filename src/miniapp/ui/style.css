@@ -172,3 +172,29 @@ button.busy::after { content: ""; position: absolute; top: 50%; left: 50%; width
   button.busy::after { animation-duration: 2s; }
   .linear.indeterminate .linear-fill { animation-duration: 3s; }
 }
+/* 「分類」分頁（#133 第 3 步） */
+.label-group h3 { margin: 12px 0 2px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.label-group:first-child h3 { margin-top: 0; }
+.label-row { border-bottom: 1px solid var(--track); }
+.label-row summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; cursor: pointer;
+  list-style: none; }
+.label-row summary::-webkit-details-marker { display: none; }
+.label-name { min-width: 0; overflow-wrap: anywhere; }
+.label-count { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; }
+.label-note { margin: 0 0 6px; font-size: 13px; white-space: pre-line; }
+.label-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.row-action.plain { color: var(--text); }
+.row-action[aria-pressed="true"] { border-color: var(--accent); }
+.label-form { display: flex; gap: 6px; align-items: flex-start; margin-bottom: 10px; }
+.label-form input, .label-form textarea, .label-form select, .label-add input, .label-add textarea, .label-add select {
+  flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--track); border-radius: 6px; background: var(--bg);
+  color: var(--text); font: inherit; font-size: 14px; }
+.label-form textarea, .label-add textarea { resize: vertical; }
+.label-warn { flex: 1; margin: 4px 0 0; font-size: 13px; }
+.command.danger { background: var(--break); }
+.label-add { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.label-add-row { display: flex; gap: 6px; justify-content: flex-end; }
+.rows li.job-row { display: block; }
+.job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.job-row .note { margin-top: 2px; }
+.job-head .result { flex: none; white-space: nowrap; }

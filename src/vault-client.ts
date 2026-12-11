@@ -21,5 +21,6 @@ export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): VaultClie
     markAudited: (marks) => limit(stub.markAudited(marks)),
     similarCards: (text, n, options) => limit(stub.similarCards(text, n, options)),
     applySettings: (rows) => limit(stub.applySettings!(rows)),
+    labelCounts: () => limit(stub.labelCounts!()),
   };
 }

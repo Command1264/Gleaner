@@ -209,6 +209,18 @@ describe("VaultDO 匯出", () => {
     });
   });
 
+  it("每個分類與標籤用了幾張卡片（#133 第 3 步）：只算已匯出的卡片；還沒掃描過時 at 是 null", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      expect(vault.labelCounts()).toEqual({ cards: 0, categories: {}, tags: {}, at: null });
+      notion.add("p1", "甲", { over: { 標籤: { multi_select: [{ name: "Claude" }] } } });
+      notion.add("p2", "乙", { over: { 分類: { select: { name: "VTuber" } }, 標籤: { multi_select: [{ name: "Claude" }, { name: "Grok" }] } } });
+      await vault.scan();
+      await run();
+      expect(vault.labelCounts()).toMatchObject({ cards: 2, categories: { 生活與其他: 1, VTuber: 1 }, tags: { Claude: 2, Grok: 1 },
+        at: expect.any(Number) });
+    });
+  });
+
   it("改標題不改檔名；沒改過的卡片下次掃描不重寫", async () => {
     await setup(async ({ vault, notion, bucket, read, text, run }) => {
       notion.add("p1", "舊標題");

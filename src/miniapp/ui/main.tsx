@@ -1,20 +1,24 @@
 // 管理畫面（Telegram Mini App，#52）的進入點。第二版起可以在「名單與稽核」增刪網域名單，第三版在「狀態」加上動作按鈕，第四版的匯出與補讀進度會自動更新，
-// 第六版在「設定」可以直接改不用部署的設定。
+// 第六版在「設定」可以直接改不用部署的設定。#133 第 3 步加上「分類」分頁（切到這個分頁時才讀資料）。
 import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AuditAction, AuditActionResponse, AuditActionResult, CardProgress, CommandAction, CommandActionResponse,
   CommandActionResult, DashboardProgress, DashboardResponse, DomainAction, DomainActionResponse, DomainActionResult,
-  ProgressResponse, SettingActionResponse, SettingActionResult } from "../types.ts";
+  ProgressResponse, SettingActionResponse, SettingActionResult, TaxonomyActionResponse, TaxonomyPage, TaxonomyPageResponse }
+  from "../types.ts";
+import type { TaxonomyEdit } from "../../core/taxonomy.ts";
 import { Tabs } from "./components.tsx";
 import { confirmBox, webApp } from "./webapp.ts";
+import { TaxonomyTab } from "./taxonomy.tsx";
 import { type Dashboard, ListsView, type Notice, NoticeDialog, SettingsView, StatusView, UsageView } from "./views.tsx";
 
-type TabId = "status" | "usage" | "settings" | "lists";
+type TabId = "status" | "usage" | "settings" | "lists" | "taxonomy";
 const TABS: Array<{ id: TabId; label: string }> = [
   { id: "status", label: "狀態" },
   { id: "usage", label: "用量" },
   { id: "settings", label: "設定" },
   { id: "lists", label: "名單與稽核" },
+  { id: "taxonomy", label: "分類" },
 ];
 
 const ERROR_TEXT: Record<string, string> = {
@@ -102,6 +106,35 @@ async function sendSetting(key: string, value: string | null, test: boolean): Pr
   }
 }
 
+/** 讀「分類」分頁的資料（#133 第 3 步）。 */
+async function loadTaxonomy(): Promise<{ page: TaxonomyPage } | { error: string }> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return { error: ERROR_TEXT.outside };
+  try {
+    const response = await fetch("/app/api/taxonomy", { headers: { "X-Telegram-Init-Data": initData }, cache: "no-store" });
+    const body = await response.json() as TaxonomyPageResponse;
+    if (body.ok) return { page: body.page };
+    return { error: ERROR_TEXT[body.error] ?? fallbackError };
+  } catch {
+    return { error: fallbackError };
+  }
+}
+
+/** 改分類樹或全部復原（POST /app/api/taxonomy）。 */
+async function sendTaxonomy(body: TaxonomyEdit | { kind: "undo"; job: number }): Promise<{ done: boolean; message: string } | { error: string }> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return { error: ERROR_TEXT.outside };
+  try {
+    const response = await fetch("/app/api/taxonomy", { method: "POST", cache: "no-store",
+      headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const got = await response.json() as TaxonomyActionResponse;
+    if (got.ok) return got.result;
+    return { error: ERROR_TEXT[got.error] ?? ACTION_ERROR };
+  } catch {
+    return { error: ACTION_ERROR };
+  }
+}
+
 /** 讀進度；失敗時回 null（下一輪再試）。 */
 async function loadProgress(): Promise<DashboardProgress | null> {
   const initData = webApp?.initData ?? "";
@@ -141,6 +174,12 @@ function App() {
   const [changing, setChanging] = useState(false);
   const [tick, setTick] = useState(0);
   const pollStart = useRef(0);
+  // 「分類」分頁（#133 第 3 步）：第一次切過去時才讀；改名、合併、刪除在背景跑時定時重讀（安靜更新）。
+  const [taxonomy, setTaxonomy] = useState<TaxonomyPage | null>(null);
+  const [taxonomyActing, setTaxonomyActing] = useState(false);
+  const [taxonomyTick, setTaxonomyTick] = useState(0);
+  const [taxonomyStopped, setTaxonomyStopped] = useState(false);
+  const taxonomyStart = useRef(0);
 
   // 名單動作：成功時只換掉名單（其他資料不重抓），名單本身就是結果；沒做成時用對話框說明原因。
   // 白名單上的網域要封鎖時先確認，再用 forceblock 送一次。
@@ -228,6 +267,64 @@ function App() {
     }
   };
 
+  // 「分類」分頁：手動讀取（切到分頁、按重新整理）失敗時用對話框說明；背景重讀失敗保持安靜，保留上一次的資料。
+  const refreshTaxonomy = async (manual = false): Promise<void> => {
+    const result = await loadTaxonomy();
+    if ("page" in result) setTaxonomy(result.page);
+    else if (manual) setNotice({ text: result.error });
+  };
+
+  // 改分類樹：改成時重讀分頁（清單、用量、進度都會變），不另外顯示文字；沒改成時用對話框說明原因。
+  const taxonomyAct = async (edit: TaxonomyEdit): Promise<boolean> => {
+    setTaxonomyActing(true);
+    setPending(edit.kind === "addCategory" || edit.kind === "addTag" ? `taxonomy:${edit.kind}:` : `taxonomy:${edit.kind}:${edit.name}`);
+    const res = await sendTaxonomy(edit);
+    if ("error" in res) setNotice({ text: res.error });
+    else {
+      if (!res.done) setNotice({ text: res.message });
+      await refreshTaxonomy();
+    }
+    setTaxonomyActing(false);
+    setPending(null);
+    return !("error" in res) && res.done;
+  };
+
+  const taxonomyUndo = async (job: number): Promise<void> => {
+    setTaxonomyActing(true);
+    setPending(`taxonomy:undo:${job}`);
+    const res = await sendTaxonomy({ kind: "undo", job });
+    if ("error" in res) setNotice({ text: res.error });
+    else {
+      if (!res.done) setNotice({ text: res.message });
+      await refreshTaxonomy();
+    }
+    setTaxonomyActing(false);
+    setPending(null);
+  };
+
+  useEffect(() => {
+    if (tab === "taxonomy" && !taxonomy) void refreshTaxonomy(true);
+  }, [tab]);
+
+  // 有改名、合併、刪除在跑時每 5 秒重讀分頁；跑完再讀一次就停。最多 30 分鐘；畫面在背景時先不讀。
+  useEffect(() => {
+    if (tab !== "taxonomy" || !taxonomy?.progress) {
+      taxonomyStart.current = 0;
+      return undefined;
+    }
+    if (!taxonomyStart.current) taxonomyStart.current = Date.now();
+    if (Date.now() - taxonomyStart.current > POLL_LIMIT_MS) {
+      setTaxonomyStopped(true);
+      return undefined;
+    }
+    setTaxonomyStopped(false);
+    const timer = setTimeout(async () => {
+      if (document.hidden) setTaxonomyTick((n) => n + 1);
+      else await refreshTaxonomy();
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [tab, taxonomy, taxonomyTick]);
+
   // 重新整理：手動（按按鈕、打開畫面）時按鈕裡轉圈，失敗時保留上一次的資料、用對話框說明；
   // 動作做完或進度結束時的自動重新整理保持安靜（不轉圈、失敗也不跳對話框，下次再讀）。
   const refresh = async (manual = false) => {
@@ -239,6 +336,7 @@ function App() {
     } else if (manual) {
       setNotice({ text: result.error });
     }
+    if (manual && tab === "taxonomy") await refreshTaxonomy(true);
     if (manual) setBusy(false);
   };
 
@@ -290,6 +388,8 @@ function App() {
         {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} pending={pending} auditAct={auditAct}
           auditing={auditing} progress={progress} pollStopped={pollStopped} /> : null}
+        {tab === "taxonomy" ? <TaxonomyTab page={taxonomy} act={taxonomyAct} undo={taxonomyUndo} acting={taxonomyActing} pending={pending}
+          pollStopped={taxonomyStopped} /> : null}
       </div>
     </main>
   );

@@ -19,6 +19,7 @@ import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
 import { backoff, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
+import { type LabelCounts, countLabels } from "./core/taxonomy.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { type SettingRows, activeOverrides } from "./inbox/settings.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
@@ -421,6 +422,13 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /** /status 用的計數。 */
+  /** 每個分類與標籤用了幾張卡片（#133 第 3 步，管理畫面的「分類」分頁）：用已匯出的卡片算，不讀 Notion。 */
+  labelCounts(): LabelCounts {
+    const rows = this.sql.exec<{ card: string }>(
+      "SELECT card FROM vault_cards WHERE state IN ('done', 'incomplete') AND card IS NOT NULL").toArray();
+    return countLabels(rows.map((r) => JSON.parse(r.card) as ExportCard), Number(this.meta("last_scan_at") ?? 0) || null);
+  }
+
   stats() {
     const count = (sql: string, ...args: unknown[]): number => this.sql.exec<{ n: number }>(sql, ...args).one().n;
     return {

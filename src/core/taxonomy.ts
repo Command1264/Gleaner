@@ -431,6 +431,23 @@ export interface TaxonomyView {
   usage: { categoryOptions: number; tagOptions: number; limit: number };
 }
 
+/**
+ * 每個分類與標籤用了幾張卡片（#133 第 3 步，Q31）：用匯出到 Obsidian 時存下的卡片算（VaultDO，最多晚 15 分鐘），
+ * 不用向 Notion 讀。at 是匯出最後一次掃描 Notion 的時間（秒），還沒掃描過是 null。
+ */
+export interface LabelCounts { cards: number; categories: Record<string, number>; tags: Record<string, number>; at: number | null }
+
+/** 算每個分類與標籤的卡片張數（同一張卡片的重複標籤只算一次）。 */
+export function countLabels(cards: Iterable<{ category: string; tags: readonly string[] }>, at: number | null): LabelCounts {
+  const out: LabelCounts = { cards: 0, categories: {}, tags: {}, at };
+  for (const card of cards) {
+    out.cards += 1;
+    if (card.category) out.categories[card.category] = (out.categories[card.category] ?? 0) + 1;
+    for (const tag of new Set(card.tags)) out.tags[tag] = (out.tags[tag] ?? 0) + 1;
+  }
+  return out;
+}
+
 export function taxonomyView(t: Taxonomy, version: number | null): TaxonomyView {
   return { version, taxonomy: t, usage: { categoryOptions: t.categories.length + 1, tagOptions: cardTagNames(t).size, limit: MAX_NOTION_OPTIONS } };
 }

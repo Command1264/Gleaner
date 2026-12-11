@@ -32,7 +32,7 @@ import { type AnnounceResult, Releases, type UpdateResult, type VersionInfo } fr
 import { CHANGELOG } from "./release-notes.ts";
 import { REPLIES_PER_RUN, Replies } from "./inbox/replies.ts";
 import { Schedule } from "./inbox/schedule.ts";
-import { MetaStore } from "./inbox/store.ts";
+import { MetaStore, statusOf } from "./inbox/store.ts";
 import { EVENTS_PER_RUN, Writer } from "./inbox/writer.ts";
 import { migrate } from "./inbox-schema.ts";
 import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv, modelsFromSpec } from "./llm.ts";
@@ -48,8 +48,8 @@ import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
 import { UsageMeter } from "./usage-meter.ts";
 import { auditRuns, dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
-import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult } from "./miniapp/types.ts";
-import { timeZoneFromEnv } from "./core/time.ts";
+import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult, TaxonomyPage } from "./miniapp/types.ts";
+import { formatLocal, timeZoneFromEnv } from "./core/time.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
 // 測試與其他檔案從這裡 import 的常數與函式（拆分前都定義在這個檔案）。
@@ -274,6 +274,28 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const result = await this.taxonomyJobs.start(edit, source);
     if (result.done) await this.schedule.scheduleAt(this.clock());
     return { done: result.done, message: result.message, view: this.taxonomyView() };
+  }
+
+  /**
+   * 管理畫面「分類」分頁（#133 第 3 步）：分類樹、卡片張數、進度、最近的修改與 Notion 不一致的事項。
+   * 卡片張數問匯出服務（VaultDO）；讀不到時張數是 null，其他照常顯示。
+   */
+  async taxonomyPage(): Promise<TaxonomyPage> {
+    let counts: TaxonomyPage["counts"] = null;
+    try {
+      const got = await this.vault?.labelCounts?.();
+      if (got && got.at !== null) counts = { categories: got.categories, tags: got.tags };
+    } catch (error) {
+      log("WARN", "taxonomy_counts_failed", { status: statusOf(error) });
+    }
+    const progress = this.taxonomyJobs.progress();
+    return {
+      view: this.taxonomyView(),
+      counts,
+      progress: progress ? { ...progress, final: false } : null,
+      recent: this.taxonomyJobs.recent().map(({ at, ...job }) => ({ ...job, when: formatLocal(at, this.timeZone) })),
+      notes: this.taxonomySync.openNotes(),
+    };
   }
 
   /** 改名、合併、刪除的進度與最近的紀錄（#133 第 2c 步，管理畫面用）。 */
