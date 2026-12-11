@@ -9,7 +9,8 @@ import type { Card } from "./core/cards.ts";
 import type { Labels } from "./core/audit.ts";
 import { cardFromProperties } from "./core/vault-card.ts";
 import type { CardPageProperties } from "./core/vault-card.ts";
-import type { MarkdownBlock } from "./core/notion-markdown.ts";
+import { type MarkdownBlock, blocksToMarkdown } from "./core/notion-markdown.ts";
+import type { CardContent } from "./core/card-reread.ts";
 
 /** 卡片頁（只列匯出會讀的欄位）。 */
 export interface CardPage {
@@ -40,6 +41,9 @@ const plainText = (body: { rich_text?: RichPart[] } | undefined): string =>
 const MAX_DEPTH = 3;
 // 一張卡片最多讀幾次區塊（另外還有讀頁面 1 次、寫 R2 1～2 次，都在 50 個 subrequest 以內）。
 export const MAX_BLOCK_CALLS = 40;
+// reread_card 讀卡片時的上限（其餘 subrequest 留給重抓網址與 Exa）。
+const REREAD_BLOCK_CALLS = 15;
+const REREAD_TOGGLES = 4;
 export const RELATED = "可能同主題";
 /** 分類信心（數字欄位，#107）。 */
 export const CONFIDENCE = "分類信心";
@@ -239,6 +243,35 @@ export class NotionCards extends Notion {
   /** 更新卡片的「更新日期」（YYYY-MM-DD）。 */
   async touchCard(cardId: string, date: string): Promise<void> {
     await this.call(`pages/${cardId}`, "PATCH", { properties: { 更新日期: { date: { start: date } } } });
+  }
+
+  /**
+   * 遠端 MCP 的 reread_card（ADR 0009）：卡片的欄位、內文（Markdown）與收合區塊（逐字稿、畫面描述）的文字。
+   * 卡片不存在或在垃圾桶時為 null。重抓網址也要用 subrequest，所以內文最多讀 REREAD_BLOCK_CALLS 次、收合區塊最多 REREAD_TOGGLES 個。
+   */
+  async content(id: string): Promise<CardContent | null> {
+    const page = await this.page(id);
+    if (!page) return null;
+    const p = page.properties;
+    const text = (prop: { rich_text?: RichPart[]; title?: RichPart[] } | undefined): string =>
+      (prop?.rich_text ?? prop?.title ?? []).map((r) => r.plain_text ?? r.text?.content ?? "").join("");
+    const { blocks, truncated } = await this.blocks(id, REREAD_BLOCK_CALLS);
+    const toggles: CardContent["toggles"] = [];
+    for (const block of blocks.filter((b) => b.type === "toggle").slice(0, REREAD_TOGGLES)) {
+      const data = await this.call<ListData<SourceBlock & { paragraph?: { rich_text?: RichPart[] } }>>(
+        `blocks/${block.id}/children?page_size=100`);
+      if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
+      toggles.push({ label: plainText(block.toggle as { rich_text?: RichPart[] } | undefined),
+        text: data.results.map((b) => plainText(b.paragraph)).join("\n").trim() });
+    }
+    return {
+      title: text(p?.Name as never).trim(),
+      category: p?.分類?.select?.name ?? "",
+      tags: (p?.標籤?.multi_select ?? []).map((o) => o.name).filter((n): n is string => Boolean(n)),
+      urls: text(p?.來源網址 as never).split("\n").map((s) => s.trim()).filter(Boolean),
+      body: blocksToMarkdown(blocks) + (truncated ? "\n\n（內文很長，只讀了前面一段）" : ""),
+      toggles,
+    };
   }
 
   /** /audit（#14）：卡片目前的分類與標籤；卡片不存在或在垃圾桶時為 null。 */
