@@ -25,6 +25,24 @@ describe("要轉成向量的文字", () => {
     expect(embedText("卡片標題", body)).toBe("卡片標題\n這是摘要第一句。第二句。\n第一點\n第二點");
   });
 
+  it("ADR 0009 新版面（來源在最上面）：摘要在來源之後，細節也算進重點", () => {
+    const body = [
+      "## 來源",
+      "",
+      "- [作者：https://example.com](https://example.com)",
+      "  - 分享時間：2026-12-12 01:05",
+      "",
+      "這是摘要。",
+      "",
+      "## 重點",
+      "",
+      "- 第一點",
+      "- 細節",
+      "  - 花了 20 小時",
+    ].join("\n");
+    expect(embedText("卡片標題", body)).toBe("卡片標題\n這是摘要。\n第一點\n細節\n花了 20 小時");
+  });
+
   it("沒有重點段落時只用標題與摘要；太長時截斷", () => {
     expect(embedText("標題", "只有摘要。")).toBe("標題\n只有摘要。");
     expect(embedText("標題", "長".repeat(10_000)).length).toBe(4000);

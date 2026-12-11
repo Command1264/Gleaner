@@ -56,15 +56,18 @@ export interface CardImages { uploads: string[]; imageNote: string | null }
 const NO_IMAGES: CardImages = { uploads: [], imageNote: null };
 
 /**
- * 卡片頁的內文區塊：摘要、重點、來源、連結狀態、圖片（和 notionContent 的位置相同），逐字稿與畫面描述放收合區塊。
+ * 卡片頁的內文區塊：來源、摘要、重點與細節、連結狀態、圖片（和 notionContent 的位置相同），逐字稿與畫面描述放收合區塊。
  */
 export function cardBlocks(card: Card, images: CardImages = NO_IMAGES): NotionBlock[] {
+  const item = (text: string): NotionBlock => block("bulleted_list_item", noAutoLink(oneLine(text)));
+  // ADR 0009：來源在最上面，接著摘要、重點；細節是「細節」底下的子項目。
   const blocks: NotionBlock[] = [
-    block("paragraph", noAutoLink(oneLine(card.summary))),
-    block("heading_2", "重點"),
-    ...card.points.map((p) => block("bulleted_list_item", noAutoLink(oneLine(p)))),
     block("heading_2", "來源"),
     ...sourceBlocks(sourceLines(card.sources, noAutoLink)),
+    block("paragraph", noAutoLink(oneLine(card.summary))),
+    block("heading_2", "重點"),
+    ...card.points.map(item),
+    ...(card.details?.length ? [block("bulleted_list_item", "細節", card.details.map(item))] : []),
   ];
   const status = linkLine(card);
   if (status) blocks.push(block("paragraph", status));

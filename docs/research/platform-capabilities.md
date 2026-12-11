@@ -756,6 +756,10 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
 - Instagram：貼文公開頁的 og 標籤（caption、作者、縮圖）。
 - Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：
   只用 Gleaner 自己的 User-Agent，不冒用其他服務的身分；影片只從 Meta 的影片主機（`fbcdn.net`、`cdninstagram.com`）下載。實測見 G12。
+- Exa 價格（2026-12-12 查證，[官方價格](https://exa.ai/docs/reference/pricing)、[計費](https://exa.ai/docs/reference/billing)）：
+  Contents 每 1,000 頁 US$1（text、highlights 各算一次；摘要另加每 1,000 頁 US$1）。免費額度官方頁面說法不一致
+  （定價頁：每月 US$10 加一次 US$10 獎勵；計費文件：新帳號完成設定送 US$10），以使用者的 Exa 後台為準。
+  ADR 0009 重抓約 577 張卡片的原文，估計 US$0.6～1.2。
 - Exa 的 `/contents`（`https://api.exa.ai/contents`，2026-12-03 使用者同意，#140）：只在網站明確拒絕 Gleaner（401、403、451、
   Cloudflare 驗證頁）或網域在黑名單上時，改向 Exa 拿這一頁的標題與內文；2026-12-06 起，暫時性錯誤（5xx、429、逾時）重試 3 次都失敗時也問 Exa
   （2026-12-06 使用者同意）。Exa 是有自己索引的搜尋服務，先用自己的快取，沒有才由它自己的
