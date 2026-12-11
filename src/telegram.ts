@@ -52,12 +52,13 @@ const positive = (n: unknown): n is number => typeof n === "number" && Number.is
  * 回覆下方的按鈕（inline keyboard）：預設每個按鈕一列；sameRow 的按鈕接在前一個按鈕的同一列。
  * callback_data 最多 64 bytes。
  */
-export interface ReplyButton { text: string; data: string; sameRow?: boolean }
+/** 一個按鈕；url 有值時是打開 Mini App 的按鈕（web_app，只能在和 Bot 的私人對話裡用），不送 callback_data。 */
+export interface ReplyButton { text: string; data: string; sameRow?: boolean; url?: string }
 export const CALLBACK_DATA_MAX_BYTES = 64;
 function markup(buttons: ReplyButton[]): Record<string, unknown> {
-  const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+  const rows: Array<Array<{ text: string; callback_data?: string; web_app?: { url: string } }>> = [];
   for (const b of buttons) {
-    const button = { text: b.text, callback_data: b.data };
+    const button = b.url ? { text: b.text, web_app: { url: b.url } } : { text: b.text, callback_data: b.data };
     if (b.sameRow && rows.length) rows[rows.length - 1].push(button);
     else rows.push([button]);
   }

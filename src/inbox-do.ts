@@ -4,6 +4,8 @@ import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
+import { ORIGIN_KEY, TaxonomySuggest } from "./inbox/taxonomy-suggest.ts";
+import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
 import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
@@ -115,6 +117,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly taxonomy: TaxonomyStore;
   readonly taxonomyJobs: TaxonomyJobs;
   readonly taxonomySync: TaxonomySync;
+  /** 線上分類與整理時模型建議新增的分類或標籤（#133 第 5 步）。 */
+  readonly taxonomySuggest: TaxonomySuggest;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
   /** 背景跑的 /audit 工作（測試用來等它做完）。 */
@@ -160,6 +164,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 每次用的時候才讀 notion、auditCards（建構子後面才設定，測試也會換掉）。
     this.taxonomyJobs = new TaxonomyJobs(this, this.taxonomy, () => ({ inbox: this.notion, cards: this.auditCards }));
     this.taxonomySync = new TaxonomySync(this, this.taxonomy, this.taxonomyJobs, () => ({ inbox: this.notion, cards: this.auditCards }));
+    // 門檻（設定「自動建議的門檻」）每次用的時候才讀：管理畫面改了立刻生效。
+    this.taxonomySuggest = new TaxonomySuggest(this, this.taxonomy, this.taxonomyJobs,
+      () => suggestThreshold((this.effectiveEnv() as unknown as Record<string, string | undefined>).GLEANER_SUGGEST_THRESHOLD));
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
@@ -280,7 +287,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 管理畫面「分類」分頁（#133 第 3 步）：分類樹、卡片張數、進度、最近的修改與 Notion 不一致的事項。
    * 卡片張數問匯出服務（VaultDO）；讀不到時張數是 null，其他照常顯示。
    */
-  async taxonomyPage(): Promise<TaxonomyPage> {
+  async taxonomyPage(origin: string | null = null): Promise<TaxonomyPage> {
+    // 記下這個 Worker 的網址：建議通知的「打開分類分頁」按鈕用（部署時也會記）。
+    if (origin) this.rememberOrigin(origin);
     let counts: TaxonomyPage["counts"] = null;
     try {
       const got = await this.vault?.labelCounts?.();
@@ -295,7 +304,23 @@ export class InboxDO extends DurableObject<InboxEnv> {
       progress: progress ? { ...progress, final: false } : null,
       recent: this.taxonomyJobs.recent().map(({ at, ...job }) => ({ ...job, when: formatLocal(at, this.timeZone) })),
       notes: this.taxonomySync.openNotes(),
+      suggestions: await this.taxonomySuggest.list(),
     };
+  }
+
+  /** 記下這個 Worker 的網址（https 才記）。 */
+  rememberOrigin(origin: string): void {
+    if (/^https:\/\/[\w.-]+(:\d+)?$/u.test(origin) && this.store.metaText(ORIGIN_KEY) !== origin) this.store.setMeta(ORIGIN_KEY, origin);
+  }
+
+  /**
+   * 管理畫面處理自動建議（#133 第 5 步 Q43、Q44）：新增（可以改名稱與說明）、合併、取消。新增與合併在背景做，排 alarm。
+   */
+  async suggestionAction(id: number, action: "add" | "merge" | "cancel", edits: { name?: string; hint?: string } = {}):
+    Promise<TaxonomyActionResult> {
+    const result = this.taxonomySuggest.act(id, action, edits);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { ...result, view: this.taxonomyView() };
   }
 
   /** 改名、合併、刪除的進度與最近的紀錄（#133 第 2c 步，管理畫面用）。 */
@@ -495,6 +520,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
       await this.organize.retryNotices();
       // 分類樹的改名、合併、刪除（#133 第 2c 步）：這次 alarm 沒寫事件時才改一小批頁面（subrequest 上限，同補讀）。
       if (!slots) await this.taxonomyJobs.step();
+      // 自動建議新增分類或標籤（#133 第 5 步）：到門檻時挑合併候選並通知，處理按了新增或合併的（同樣避開寫事件的 alarm）。
+      if (!slots) await this.taxonomySuggest.step();
       await this.alerts.alert();
     } catch (error) {
       // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。
@@ -645,7 +672,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 部署腳本（/deployed，fromDeploy = true）或 Worker 的排程（每 15 分鐘）傳入目前的版本；
    * 新版本或回退時靜音通知擁有者（#124）。只有部署腳本判斷回退（#137）。回傳做了什麼。
    */
-  async announceVersion(version: VersionInfo, fromDeploy = false): Promise<AnnounceResult> {
+  async announceVersion(version: VersionInfo, fromDeploy = false, origin: string | null = null): Promise<AnnounceResult> {
+    if (origin) this.rememberOrigin(origin);
     return this.releases.announce(version, CHANGELOG, { fromDeploy });
   }
 

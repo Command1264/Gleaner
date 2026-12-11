@@ -4,7 +4,7 @@ import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AuditAction, AuditActionResponse, AuditActionResult, CardProgress, CommandAction, CommandActionResponse,
   CommandActionResult, DashboardProgress, DashboardResponse, DomainAction, DomainActionResponse, DomainActionResult,
-  ProgressResponse, SettingActionResponse, SettingActionResult, TaxonomyActionResponse, TaxonomyPage, TaxonomyPageResponse }
+  ProgressResponse, SettingActionResponse, SettingActionResult, SuggestionAction, TaxonomyActionResponse, TaxonomyPage, TaxonomyPageResponse }
   from "../types.ts";
 import type { TaxonomyEdit } from "../../core/taxonomy.ts";
 import { Tabs } from "./components.tsx";
@@ -121,7 +121,8 @@ async function loadTaxonomy(): Promise<{ page: TaxonomyPage } | { error: string 
 }
 
 /** 改分類樹或全部復原（POST /app/api/taxonomy）。 */
-async function sendTaxonomy(body: TaxonomyEdit | { kind: "undo"; job: number }): Promise<{ done: boolean; message: string } | { error: string }> {
+async function sendTaxonomy(body: TaxonomyEdit | { kind: "undo"; job: number }
+  | { kind: "suggestion"; id: number; action: SuggestionAction; name?: string; hint?: string }): Promise<{ done: boolean; message: string } | { error: string }> {
   const initData = webApp?.initData ?? "";
   if (!initData) return { error: ERROR_TEXT.outside };
   try {
@@ -157,7 +158,8 @@ const pollDelay = (p: DashboardProgress): number => ((p.export && !p.export.fina
 const POLL_LIMIT_MS = 30 * 60 * 1000;
 
 function App() {
-  const [tab, setTab] = useState<TabId>("status");
+  // 通知的「打開分類分頁」按鈕開的是 /app#taxonomy（#133 第 5 步）。
+  const [tab, setTab] = useState<TabId>(location.hash === "#taxonomy" ? "taxonomy" : "status");
   const [data, setData] = useState<Dashboard | null>(null);
   // 等待中的按鈕（按鈕裡轉圈）與對話框（沒做成的原因、讀不到資料、測試結果）；卡片上方不預留訊息的位置（2026-12-09 使用者要求）。
   const [pending, setPending] = useState<string | null>(null);
@@ -289,6 +291,20 @@ function App() {
     return !("error" in res) && res.done;
   };
 
+  // 自動建議（#133 第 5 步）：新增、合併、取消。新增與合併在背景做，分頁會自動重讀到做完。
+  const taxonomySuggest = async (id: number, action: SuggestionAction, edits?: { name: string; hint: string }): Promise<void> => {
+    setTaxonomyActing(true);
+    setPending(`suggestion:${action}:${id}`);
+    const res = await sendTaxonomy({ kind: "suggestion", id, action, ...(edits ?? {}) });
+    if ("error" in res) setNotice({ text: res.error });
+    else {
+      if (!res.done) setNotice({ text: res.message });
+      await refreshTaxonomy();
+    }
+    setTaxonomyActing(false);
+    setPending(null);
+  };
+
   const taxonomyUndo = async (job: number): Promise<void> => {
     setTaxonomyActing(true);
     setPending(`taxonomy:undo:${job}`);
@@ -308,7 +324,8 @@ function App() {
 
   // 有改名、合併、刪除在跑時每 5 秒重讀分頁；跑完再讀一次就停。最多 30 分鐘；畫面在背景時先不讀。
   useEffect(() => {
-    if (tab !== "taxonomy" || !taxonomy?.progress) {
+    const working = taxonomy?.suggestions.ready.some((s) => s.state === "adopting" || s.state === "merging");
+    if (tab !== "taxonomy" || (!taxonomy?.progress && !working)) {
       taxonomyStart.current = 0;
       return undefined;
     }
@@ -388,7 +405,7 @@ function App() {
         {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} pending={pending} auditAct={auditAct}
           auditing={auditing} progress={progress} pollStopped={pollStopped} /> : null}
-        {tab === "taxonomy" ? <TaxonomyTab page={taxonomy} act={taxonomyAct} undo={taxonomyUndo} acting={taxonomyActing} pending={pending}
+        {tab === "taxonomy" ? <TaxonomyTab page={taxonomy} act={taxonomyAct} undo={taxonomyUndo} suggest={taxonomySuggest} acting={taxonomyActing} pending={pending}
           pollStopped={taxonomyStopped} /> : null}
       </div>
     </main>

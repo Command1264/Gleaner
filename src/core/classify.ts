@@ -10,6 +10,7 @@ import { formatDuration } from "./understand.ts";
 
 export { CATEGORIES, UNKNOWN_CATEGORY } from "./taxonomy.ts";
 import { UNKNOWN_CATEGORY } from "./taxonomy.ts";
+import { SUGGEST_SCHEMA, type Suggestion, parseSuggestion, pendingLine, suggestRule } from "./suggest.ts";
 
 /** 網址讀到的內容（metadata.ts 的 fetchMeta 結果的一部分）。 */
 export interface LinkMeta {
@@ -45,6 +46,8 @@ export interface ClassifyResult {
   confidence: number;
   /** 讀到內容、但信心在 LOW_CONFIDENCE～MIN_CONFIDENCE 之間：保留分類，卡片標「分類待確認」（#107）。 */
   uncertain?: boolean;
+  /** 模型建議新增的分類（#133 第 5 步）：清單裡沒有合適的才有。 */
+  suggest?: Suggestion;
 }
 
 /** 模型原始輸出（每個欄位都還沒驗證）。 */
@@ -54,6 +57,7 @@ interface ModelOutput {
   summary?: unknown;
   tags?: unknown;
   confidence?: unknown;
+  suggest?: unknown;
 }
 
 // 讀到的 description 是貼文本身（不是網頁簡介）的來源。
@@ -107,8 +111,9 @@ export const resultSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
     summary: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
     confidence: { type: "number" },
+    suggest: SUGGEST_SCHEMA,
   },
-  required: ["category", "adoption", "summary", "tags", "confidence"],
+  required: ["category", "adoption", "summary", "tags", "confidence", "suggest"],
 });
 
 /** 預設分類樹的 schema（還沒傳分類樹的呼叫端用）。 */
@@ -170,7 +175,7 @@ export function splitTags(current: readonly string[], snapshot: readonly string[
  * @param input.cachedTags 既有標籤的快照（splitTags 的 cached）；沒給時就是 tags。
  * @param input.taxonomy 分類樹（InboxDO 存的）；回傳的 schema 只允許其中的分類。
  */
-export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [], taxonomy = DEFAULT_TAXONOMY }: {
+export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [], taxonomy = DEFAULT_TAXONOMY, pending = [] }: {
   url: string;
   notes: string;
   meta: LinkMeta | null;
@@ -178,6 +183,8 @@ export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [], ta
   cachedTags?: readonly string[];
   media?: string[];
   taxonomy?: Taxonomy;
+  /** 正在累積的建議分類名稱（#133 第 5 步 Q39：合適時請模型照抄）。 */
+  pending?: readonly string[];
 }): { system: string; user: string; userParts: { shared: string; added?: string; page: string }; schema: Record<string, unknown> } {
   const system = [
     "你幫使用者整理「第二大腦」收件匣。每筆素材是使用者從網路轉傳的公開內容。",
@@ -201,12 +208,15 @@ export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [], ta
     `  沒有合適的既有標籤時才新增，最多新增 ${MAX_NEW_TAGS} 個；資料不足時 tags 留空。`,
     "- 所有文字用繁體中文（台灣用語），不要用簡體字。",
     "- confidence：0～1，代表你對分類的把握。",
-    "- 只輸出 JSON：{\"category\":…, \"adoption\":…, \"summary\":…, \"tags\":[…], \"confidence\":…}",
+    suggestRule("category"),
+    "- 只輸出 JSON：{\"category\":…, \"adoption\":…, \"summary\":…, \"tags\":[…], \"confidence\":…, \"suggest\":{…}}",
   ].join("\n");
   const lines = [`網址：${url}`];
   if (meta?.finalUrl && meta.finalUrl !== url) lines.push(`實際網址：${readableUrl(meta.finalUrl)}`);
   if (notes) lines.push(`使用者備註：${notes}`);
   lines.push(...metaLines(meta), ...media);
+  const waiting = pendingLine("category", pending);
+  if (waiting) lines.push(waiting);
   const usableOf = (list: readonly string[]): string[] => list.filter((tag) => !isGenericTag(tag));
   const label = (list: string[]): string => (list.length ? list.join("、") : "（還沒有）");
   const { cached, added } = splitTags(tags, cachedTags ?? null);
@@ -297,15 +307,20 @@ export function parseResult(raw: unknown, existingTags: Iterable<string>,
     tags.push(tag);
   }
   const clamped = Math.min(1, Math.max(0, confidence));
+
   const summary = String(data.summary ?? "").replace(/\s+/gu, " ").trim();
   // 讀到內容、只是不確定歸哪一類：保留分類並標成待確認；沒讀到內容或信心很低才算資料不足（#107）。
   const uncertain = clamped < MIN_CONFIDENCE && hasContent && clamped >= LOW_CONFIDENCE && category !== UNKNOWN_CATEGORY;
+  const final = clamped < MIN_CONFIDENCE && !uncertain ? UNKNOWN_CATEGORY : category;
+  // 資料不足（待補資料）時不採用建議：只看得到網址時模型的建議沒有根據。
+  const suggest = final === UNKNOWN_CATEGORY ? null : parseSuggestion(data?.suggest, "category", taxonomy);
   return {
-    category: clamped < MIN_CONFIDENCE && !uncertain ? UNKNOWN_CATEGORY : category,
+    category: final,
     ...(uncertain ? { uncertain } : {}),
     adoption,
     summary: summary.length > MAX_SUMMARY ? `${summary.slice(0, MAX_SUMMARY - 1)}…` : summary,
     tags,
     confidence: Math.round(clamped * 100) / 100,
+    ...(suggest ? { suggest } : {}),
   };
 }

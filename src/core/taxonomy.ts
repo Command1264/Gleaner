@@ -225,7 +225,10 @@ export interface Relabel { field: "category" | "tag"; from: string; to: string |
 export type TaxonomyUndo =
   | { kind: "renameCategory" | "renameTag"; name: string; to: string }
   | { kind: "restoreCategory"; category: TaxonomyCategory; index: number }
-  | { kind: "restoreTag"; tag: TaxonomyTag; group: string; index: number };
+  | { kind: "restoreTag"; tag: TaxonomyTag; group: string; index: number }
+  /** 採用自動建議（#133 第 5 步）新增的分類或標籤：復原時拿掉。 */
+  | { kind: "dropCategory"; name: string }
+  | { kind: "dropTag"; name: string };
 
 /**
  * 修改的結果：新的分類樹；要在 Notion 加上的選項（分類要加在收件匣與卡片資料庫，標籤只在卡片資料庫）；
@@ -350,6 +353,19 @@ export function applyTaxonomyEdit(t: Taxonomy, edit: TaxonomyEdit): TaxonomyEdit
 
 /** 復原時把分類樹改回去（2c，Q22）；同名的分類或標籤已經存在（之後又改過）時不能復原，回傳原因。 */
 export function applyTaxonomyUndo(t: Taxonomy, undo: TaxonomyUndo): TaxonomyEditResult {
+  if (undo.kind === "dropCategory" || undo.kind === "dropTag") {
+    const { categories, tagGroups } = copyOf(t);
+    if (undo.kind === "dropCategory") {
+      const index = categories.findIndex((c) => c.name === undo.name);
+      if (index < 0) return { ok: false, errors: [`沒有分類「${undo.name}」，不能復原`] };
+      categories.splice(index, 1);
+      return { ok: true, taxonomy: { categories, tagGroups } };
+    }
+    const group = tagGroups.find((g) => g.tags.some((tag) => tag.name === undo.name));
+    if (!group) return { ok: false, errors: [`沒有標籤「${undo.name}」，不能復原`] };
+    group.tags = group.tags.filter((tag) => tag.name !== undo.name);
+    return { ok: true, taxonomy: { categories, tagGroups: tagGroups.filter((g) => g.tags.length) } };
+  }
   if (undo.kind !== "restoreCategory" && undo.kind !== "restoreTag") {
     const back = applyTaxonomyEdit(t, { kind: undo.kind, name: undo.name, to: undo.to });
     return back.ok ? { ok: true, taxonomy: back.taxonomy, ...(back.addedCategory ? { addedCategory: back.addedCategory } : {}),
@@ -473,4 +489,17 @@ export function taxonomyFromOptions(options: { categories: readonly string[]; ta
   const t = { categories, tagGroups };
   const errors = checkTaxonomy(t);
   return errors.length ? { errors } : t;
+}
+
+/**
+ * 採用自動建議（#133 第 5 步 Q43）時一頁要怎麼改：分類是「還是當初建議時的分類（expect）才改成新分類」
+ * （之後被改過的不動）；標籤是加上新標籤，原本只有「其他」時拿掉「其他」。
+ */
+export function adoptValues(labels: { category: string; tags: string[] }, field: "category" | "tag", to: string,
+  expect: string | null): { category: string; tags: string[] } {
+  if (field === "category") {
+    return { category: expect !== null && labels.category === expect ? to : labels.category, tags: [...labels.tags] };
+  }
+  if (labels.tags.includes(to)) return { category: labels.category, tags: [...labels.tags] };
+  return { category: labels.category, tags: [...labels.tags.filter((tag) => tag !== OTHER_TAG), to] };
 }

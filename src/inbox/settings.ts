@@ -3,6 +3,7 @@
 // 可改的設定列在 SETTING_DEFS。自動分類 VaultDO 也讀（算卡片向量）：InboxDO 改設定時把那幾項的紀錄同步給 VaultDO，
 // 兩邊用同一條規則（activeOverrides）算出生效的值。時區維持只能在部署設定改。
 import { autoAuditDays } from "../config.ts";
+import { suggestThreshold } from "../core/suggest.ts";
 import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL, DEFAULT_WORKERS_AI_MODEL } from "../llm.ts";
 import { type AppSetting, SETTING_DEFS, type SettingKey, settingDef, settingOn } from "../miniapp/types.ts";
 import { budgetFromEnv, budgetResetDayFromEnv } from "./governor.ts";
@@ -65,6 +66,7 @@ export function normalSetting(key: SettingKey, value: string): string {
     case "GLEANER_BUDGET_RESET_DAY": return String(budgetResetDayFromEnv({ GLEANER_BUDGET_RESET_DAY: value }));
     case "GLEANER_AUTO_AUDIT_DAYS": return String(autoAuditDays({ GLEANER_AUTO_AUDIT: "1", GLEANER_AUTO_AUDIT_DAYS: value }));
     case "GLEANER_LANES": return String(Math.min(Math.max(Math.floor(Number(value)) || 0, 0), 3));
+    case "GLEANER_SUGGEST_THRESHOLD": return String(suggestThreshold(value));
     default: return settingOn(key, value) ? "1" : "0";
   }
 }

@@ -51,7 +51,7 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
   if (wanted && wanted !== version.id) return json({ ok: false, error: "version_mismatch", version: version.id }, 409);
   try {
     const result = await env.INBOX.get(env.INBOX.idFromName("inbox"))
-      .announceVersion({ id: version.id, timestamp: version.timestamp }, true);
+      .announceVersion({ id: version.id, timestamp: version.timestamp }, true, new URL(request.url).origin);
     return json({ ok: true, version: version.id, result });
   } catch (error) {
     log("ERROR", "deployed_announce_failed", { state: String(errorField(error, "name") ?? "error").slice(0, 60) });

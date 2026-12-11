@@ -16,13 +16,13 @@
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
-import { parseTaxonomyEdit } from "../core/taxonomy.ts";
+import { MAX_HINT, MAX_NAME, parseTaxonomyEdit } from "../core/taxonomy.ts";
 import { log } from "../log.ts";
 import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
-import { AUDIT_ACTIONS, type AuditAction, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup, settingDef } from "./types.ts";
+import { AUDIT_ACTIONS, type AuditAction, SUGGESTION_ACTIONS, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup, settingDef } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
 export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
@@ -224,7 +224,7 @@ async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
   const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
   try {
     if (request.method === "GET") {
-      return json({ ok: true, page: released(await inbox.taxonomyPage()) });
+      return json({ ok: true, page: released(await inbox.taxonomyPage(new URL(request.url).origin)) });
     }
     const body = await jsonBody(request);
     // 全部復原（#133 第 2c 步）：job 是改名、合併、刪除的編號。
@@ -233,6 +233,19 @@ async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
       if (!Number.isSafeInteger(undo.job) || (undo.job as number) < 1) return json({ ok: false, error: "bad_request" }, 400);
       const result = released(await inbox.taxonomyUndo(undo.job as number));
       log("INFO", "miniapp_taxonomy_undo", { done: result.done });
+      return json({ ok: true, result });
+    }
+    // 自動建議（#133 第 5 步 Q43）：新增（可以改名稱與說明）、合併、取消。
+    const suggestion = body as { kind?: unknown; id?: unknown; action?: unknown; name?: unknown; hint?: unknown } | null;
+    if (suggestion?.kind === "suggestion") {
+      const action = SUGGESTION_ACTIONS.find((a) => a === suggestion.action);
+      const optional = (v: unknown, max: number): v is string | undefined => v === undefined || (typeof v === "string" && v.length <= max);
+      if (!action || !Number.isSafeInteger(suggestion.id) || (suggestion.id as number) < 1
+        || !optional(suggestion.name, MAX_NAME) || !optional(suggestion.hint, MAX_HINT)) return json({ ok: false, error: "bad_request" }, 400);
+      const edits = { ...(typeof suggestion.name === "string" ? { name: suggestion.name } : {}),
+        ...(typeof suggestion.hint === "string" ? { hint: suggestion.hint } : {}) };
+      const result = released(await inbox.suggestionAction(suggestion.id as number, action, edits));
+      log("INFO", "miniapp_suggestion_action", { done: result.done });
       return json({ ok: true, result });
     }
     const edit = parseTaxonomyEdit(body);

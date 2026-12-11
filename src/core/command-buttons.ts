@@ -4,13 +4,16 @@
 // 重算回覆並編輯同一則訊息（Telegram 限 64 bytes，所以只放短代號與數字）。
 
 /** 有按鈕的指令（/block 的「移除」用自己的 unblock: 格式，#115）。 */
-export type ButtonCommand = "usage" | "export" | "backfill" | "audit" | "taxonomy";
-/** 回覆下方的一個按鈕；sameRow 接在前一個按鈕的同一列（與 telegram.ts 的 ReplyButton 相同）。 */
-export interface CommandButton { text: string; data: string; sameRow?: boolean }
+export type ButtonCommand = "usage" | "export" | "backfill" | "audit" | "taxonomy" | "suggest";
+/**
+ * 回覆下方的一個按鈕；sameRow 接在前一個按鈕的同一列（與 telegram.ts 的 ReplyButton 相同）。
+ * url：打開管理畫面（Telegram Mini App）的按鈕，這時 data 不用。
+ */
+export interface CommandButton { text: string; data: string; sameRow?: boolean; url?: string }
 /** 按下的指令按鈕。messageNumber 是使用者那則指令訊息的 Telegram message_id。 */
 export interface CommandPress { kind: ButtonCommand; action: string; messageNumber: number }
 
-const DATA = /^(usage|export|backfill|audit|taxonomy):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
+const DATA = /^(usage|export|backfill|audit|taxonomy|suggest):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
 
 export const commandData = (kind: ButtonCommand, action: string, messageNumber: number): string =>
   `${kind}:${action}:${messageNumber}`;
@@ -69,3 +72,25 @@ export const taxonomyUndoButton = (job: number): CommandButton =>
 /** /audit 的「下一批」（#30）：另發一則新訊息顯示下一批（2026-12-04 使用者同意）。 */
 export const auditNextButton = (batch: number): CommandButton =>
   ({ text: "下一批", data: commandData("audit", "b-next", batch) });
+
+/**
+ * 自動建議新增分類或標籤的通知按鈕（#133 第 5 步 Q42）：最後一段是建議的編號（taxonomy_suggestions.id）。
+ * 第一列永遠是「建議新增、建議合併、取消」，建議按的那個前面加「👉」；用量到上限時「建議新增（已滿）」只說明原因；
+ * 沒有合併候選時「建議合併（沒有候選）」只說明原因。第二列是打開管理畫面的「分類」分頁（不知道網址時不放）。
+ * 合併確認畫面（confirm）是「確認合併」「返回」。
+ */
+export function suggestButtons(id: number, view: "main" | "confirm",
+  { focus, full, merge, appUrl }: { focus: "add" | "merge"; full: boolean; merge: boolean; appUrl: string | null }): CommandButton[] {
+  if (view === "confirm") {
+    return [{ text: "確認合併", data: commandData("suggest", "merge-ok", id) },
+      { text: "返回", data: commandData("suggest", "back", id), sameRow: true }];
+  }
+  const mark = (on: boolean, text: string): string => (on ? `👉 ${text}` : text);
+  const buttons: CommandButton[] = [
+    { text: full ? "建議新增（已滿）" : mark(focus === "add", "建議新增"), data: commandData("suggest", "add", id) },
+    { text: merge ? mark(focus === "merge", "建議合併") : "建議合併（沒有候選）", data: commandData("suggest", "merge", id), sameRow: true },
+    { text: "取消", data: commandData("suggest", "cancel", id), sameRow: true },
+  ];
+  if (appUrl) buttons.push({ text: "打開分類分頁", data: "", url: appUrl });
+  return buttons;
+}

@@ -271,6 +271,11 @@ export class Classify {
       host.sql.exec("UPDATE sources SET fetch_retries = 0, fetch_problem = ? WHERE key = ?",
         problem ? JSON.stringify(problem) : null, source.key);
       finish("done");
+      // 模型建議新增的分類（#133 第 5 步）：寫進 Notion 之後才記，累積到門檻時通知。
+      if (result.suggest) {
+        host.taxonomySuggest.record("category", result.suggest, { page: source.notion_page_id, sourceKey: source.key,
+          title: meta?.title || result.summary.slice(0, 60) || sourceUrl, from: result.category });
+      }
       host.organize.noteIncomplete(source.key, incomplete !== null);
       // 自動整理（ADR 0005，開關打開才排）：記下分類當下的素材，下一次 alarm 寫成卡片，不必重新抓網頁。
       host.organize.enqueue(source.key, {
@@ -315,7 +320,8 @@ export class Classify {
     const { cached } = splitTags(schema.tags, this.tagSnapshot(now));
     const taxonomy = host.taxonomy.current();
     const { raw, costUsd, name, cache, failedCaches } = await classifier.classify(
-      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items), taxonomy }),
+      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items), taxonomy,
+        pending: host.taxonomySuggest.pending("category") }),
       { allowPaid: host.governor.paidAllowed() });
     // Claude 有收到請求（有快取用量）才算寫入或刷新了快取；只有 Workers AI 回答時不更新快照的時間。
     if (cache || failedCaches?.length) host.store.setMeta(TAG_SNAPSHOT_KEY, JSON.stringify({ at: now, tags: cached }));

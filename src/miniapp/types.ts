@@ -154,6 +154,8 @@ export const SETTING_DEFS = [
   { key: "GLEANER_MONTHLY_BUDGET_USD", label: "每月 Claude 預算（美元）", kind: "number", min: 1, max: 1000 },
   { key: "GLEANER_BUDGET_RESET_DAY", label: "預算換月日（每月幾日）", kind: "int", min: 1, max: 28 },
   { key: "GLEANER_LANES", label: "同時處理數", kind: "int", min: 0, max: 3 },
+  // 自動建議新增分類或標籤（#133 第 5 步 Q40）：累積到幾筆分享（分類）或幾張卡片（標籤）才通知。
+  { key: "GLEANER_SUGGEST_THRESHOLD", label: "自動建議的門檻", kind: "int", min: 2, max: 100 },
   { key: "GLEANER_UPDATE_CHECK", label: "檢查新版本", kind: "bool" },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; kind: SettingKind; min?: number; max?: number }>;
 export type SettingKey = typeof SETTING_DEFS[number]["key"];
@@ -206,7 +208,26 @@ export interface TaxonomyPage {
   progress: ProgressItem | null;
   recent: TaxonomyJobItem[];
   notes: string[];
+  /** 自動建議新增的分類或標籤（#133 第 5 步 Q44）：ready 到門檻、等妳處理；accumulating 還在累積（只能看）。 */
+  suggestions: { ready: SuggestionItem[]; accumulating: SuggestionItem[] };
 }
+
+/**
+ * 一個自動建議（#133 第 5 步）：count 是累積幾筆分享（分類）或幾張卡片（標籤），items 是最近的標題與當時的分類，
+ * from 是「教學 5、工具 3」；merge 是合併候選（沒有時 null）；focus 是建議按哪一個，full 是用量到上限（不能新增）；
+ * state 是 adopting、merging 時正在處理；message 是上次處理的結果（例如新增失敗的原因）。
+ */
+export interface SuggestionItem {
+  id: number; field: "category" | "tag"; name: string; hint: string; reason: string;
+  state: "open" | "notified" | "adopting" | "merging" | "added" | "cancelled"; count: number;
+  items: Array<{ title: string; from: string }>; from: string;
+  merge: { name: string; into: string; count: number; intoCount: number } | null;
+  focus: "add" | "merge"; full: boolean; message: string | null;
+}
+
+/** 管理畫面對自動建議的動作（POST /app/api/taxonomy 的 kind: "suggestion"）。 */
+export const SUGGESTION_ACTIONS = ["add", "merge", "cancel"] as const;
+export type SuggestionAction = typeof SUGGESTION_ACTIONS[number];
 
 export type TaxonomyPageResponse =
   | { ok: true; page: TaxonomyPage }

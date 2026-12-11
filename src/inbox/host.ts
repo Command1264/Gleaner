@@ -16,6 +16,7 @@ import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
 import type { Audit } from "./audit.ts";
 import type { TaxonomyStore } from "./taxonomy.ts";
 import type { TaxonomyDb, TaxonomyJobs } from "./taxonomy-jobs.ts";
+import type { TaxonomySuggest } from "./taxonomy-suggest.ts";
 import type { AppSetting } from "../miniapp/types.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
@@ -322,6 +323,8 @@ export interface InboxHost {
   readonly taxonomy: Pick<TaxonomyStore, "current">;
   /** 分類樹的改名、合併、刪除（#133 第 2c 步）：背景逐頁改 Notion 與「全部復原」。 */
   readonly taxonomyJobs: TaxonomyJobs;
+  /** 線上分類與整理時模型建議新增的分類或標籤（#133 第 5 步）。 */
+  readonly taxonomySuggest: TaxonomySuggest;
   /** 管理畫面的可改設定（目前的值與來源，#52）。 */
   editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
