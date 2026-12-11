@@ -496,7 +496,7 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | watch 頁內嵌 `captionTracks`、timedtext、innertube | 字幕（含自動字幕） | 不需登入；常要 PO token | **違反**：ToS 禁止爬蟲，robots.txt 擋 `/api/`、`/youtubei/` | watch 頁有 `captionTracks`；取字幕回 404 或空白；innertube `UNPLAYABLE` |
 | yt-dlp、youtube-transcript-api | 字幕、影音、留言 | 要 Python 或執行檔，Worker 不能跑 | **違反** | — |
 | Supadata（第三方） | 逐字稿 | 免費 100 點／月；逐字稿 1 點，AI 生成 2 點／分鐘 | 第三方代抓 | — |
-| Gemini API 直接讀 YouTube 網址 | 模型看完整影片，產生摘要 | 預覽期免費，免費層每日最多 8 小時影片；免費層內容會用來改進產品 | 官方功能 | — |
+| Gemini API 直接讀 YouTube 網址 | 模型看完整影片，產生摘要 | 預覽期免費，免費層每日最多 8 小時影片；免費層內容會用來改進產品（2026-12-12 重新查證見 G14） | 官方功能 | — |
 
 - 影片本體與音軌：開發者政策 III.E.1.a 禁止下載或儲存影音內容，III.I.7 禁止分離音訊或影像。
 - Shorts 判斷：一般影片走 `/shorts/<id>` 會 303 轉到 `/watch`，真正的 Shorts 不會轉（非官方行為）。
@@ -775,6 +775,33 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
   網站自己的 WordPress REST、oEmbed、AMP 頁面（一樣被 Cloudflare 擋下）。
 - 不同意：冒用 `facebookexternalhit` 等其他服務的 User-Agent；YouTube 網頁內嵌字幕、timedtext、innertube；
   任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外（被擋的網站、YouTube 字幕、Threads 全文）。
+
+### G14. Gemini API 讀 YouTube 網址（2026-12-12 查證，ADR 0009 Q53）
+
+起因：ADR 0009 的新舊並排比較裡，4 支 YouTube 影片的 `reread_card` 都只讀到說明與章節，Exa 沒有回字幕（G13 的情況）。
+Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語音裡。以下由子代理讀官方頁面；頁面經小模型摘要，數字實作前要再核對一次。
+
+| 項目 | 結果 | 狀態 |
+|---|---|---|
+| 是否仍可用、費用 | 仍在預覽，文件寫「available at no charge」；價格與限制可能改變 | 已查證 |
+| 可讀的影片 | 只限公開影片，不支援私人與不公開影片 | 已查證 |
+| 免費層每日上限 | 每天最多 8 小時 YouTube 影片；付費層沒有依影片長度的上限 | 已查證 |
+| 每次請求 | 2.5 起最多 10 支影片；單支長度沒有 YouTube 專屬上限，一般影片在 1M context 下約 1 小時（預設解析度）或 3 小時（低解析度） | 已查證，解析度的說法有歧義 |
+| 模型 | 文件寫所有 Gemini 模型都能處理影片；YouTube 範例用的模型名稱子代理讀到 `gemini-4-hydrogen` | **未核對**（名稱陌生） |
+| token 數 | 低解析度每秒約 100 token（每格 66 token、1 FPS，加音訊每秒 32 token）；較高解析度每秒約 300 token | 已查證 |
+| 15 分鐘影片的成本（付費時） | 約 9 萬輸入 token：2.5 Flash-Lite 約 US$0.009、3.1 Flash-Lite 約 US$0.023、3.5 Flash-Lite 約 US$0.027；輸出另計約 US$0.003～0.005 | 依定價頁估算 |
+| 免費層 RPM／RPD | 定價與限制頁沒有列出 Flash／Flash-Lite 的免費層限制，要登入 AI Studio 才看得到 | **未查證** |
+| 免費層資料使用 | 輸入與輸出會用來改進 Google 產品，人工審查員可能讀取（先和帳號、key、專案脫鉤）；條款建議不要送敏感或個人資料。付費層（綁 Cloud 帳單）不用於改進產品，只為防濫用短期記錄 | 已查證 |
+| 台灣 | Gemini API 與 AI Studio 的可用地區包含台灣；頁面沒有分開寫免費層 | 已查證（免費層可用屬推論） |
+| 帶時間點的逐字稿 | 文件的 YouTube 範例只有「用 3 句摘要」；可以在提示詞要求 `MM:SS` 時間點。能否產生接近逐字的稿子文件沒寫，要實測 | **未查證** |
+| YouTube 條款 | Gemini 的影片文件與 API 條款沒有個人用途的限制；YouTube 自己的條款這次沒讀 | **未查證** |
+
+建議（Agent 推論，待使用者決定）：先用免費層，只送公開影片網址與固定提示詞，不送使用者的備註；只在讀不到字幕時使用；
+卡片標明「由 Gemini 看影片整理」。實作前要使用者在 AI Studio 申請 key（Agent 不建立、不經手憑證），並確認免費層 RPD 與模型名稱。
+
+- 來源：https://aistudio.google.com/docs/video-understanding 、https://aistudio.google.com/docs/pricing 、
+  https://aistudio.google.com/docs/rate-limits 、https://aistudio.google.com/docs/terms 、https://aistudio.google.com/docs/available-regions
+  （`ai.google.dev/gemini-api/docs/*` 已 301 轉址到這些網址）。
 
 ## H. GitHub REST API（新版本提醒，#54，2026-12-07 查證）
 
