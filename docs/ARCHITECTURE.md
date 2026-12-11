@@ -1054,6 +1054,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，最多晚 15 分鐘，沒有 Obsidian
   同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`。用法錯誤回 `isError` 的結果，
   讓模型看得到原因。
+- `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），
+  並照收件時的路重抓「來源網址」（網站或專門處理器；拒絕或在黑名單時改問 Exa；YouTube 字幕、Threads 全文向 Exa 補讀）。
+  收件時給模型的內容截在 3000 字，這裡要完整原文：向 Exa 要最多 3 萬字，網頁正文被截斷的長文章也向 Exa 要全文。
+  Exa 金鑰留在 Worker，每次一樣記進 `/usage` 的 `exa_pages`，金鑰失效或額度用完時照常暫停；不改卡片、不記網域的拒絕次數。
+  一次最多抓 4 個網址（Workers 的 subrequest 上限），其餘回 `nextFrom` 讓 Agent 再呼叫。
 - 登入（`src/mcp/routes.ts`、`src/inbox/agent-access.ts`，Q46、Q47、Q49）：OAuth 用 `@cloudflare/workers-oauth-provider` 1.4.0
   （2026-12-11 使用者同意新增依賴），資料（client、grant、token 的雜湊，props 加密）存在 KV `OAUTH_KV`（第一次部署時 Wrangler 自動建立；
   沒有綁定時這些路徑回 503）。程式自己註冊（DCR）、PKCE S256。`/authorize` 是 Gleaner 自己的頁面：顯示程式名稱（程式自己填的）、
@@ -1069,6 +1074,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   「待處理的建議」也列出（`POST /app/api/taxonomy` 的 `{kind: "proposal", id, action}`）。按「同意」同步認領，alarm 再用
   `InboxDO.taxonomyAction(edit, "agent:<編號>")` 套用（和使用者自己在管理畫面改的流程相同，改名、合併、刪除可以全部復原；
   前一個修改還在跑時等它做完）；套用時分類樹已經改了、套不上就記「套用失敗」與原因。結果寫回同一則通知。
+- Telegram 的「允許」「拒絕」「同意」（2026-12-12 使用者要求）：按下時同步認領（連按只有一次成功），通知的 `notice` 先記
+  `pressing`，立刻把同一則訊息的按鈕換成一顆「⏳ 允許中…」「⏳ 拒絕中…」「⏳ 套用中…」（其他按鈕收掉、文字不變），
+  再回應 Telegram，不顯示提示；改完（或改不了）才把 `notice` 改成 `pending` 排 alarm 送結果，所以結果不會被「處理中」蓋回去。
+  「處理中」按鈕（`<mcp|proposal>:busy:<編號>`）按下沒有作用；同意後套用期間通知也保留這顆按鈕。
 
 ## 5. 決定紀錄與待確認事項
 

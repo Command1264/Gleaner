@@ -47,6 +47,8 @@ import { NotionCards } from "./notion-cards.ts";
 import { vaultClient } from "./vault-client.ts";
 import { log } from "./log.ts";
 import { downloadLinkVideo, fetchMeta } from "./metadata.ts";
+import { rereadCard } from "./inbox/card-reread.ts";
+import type { CardReread } from "./core/card-reread.ts";
 import { Notion } from "./notion.ts";
 import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
@@ -95,7 +97,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   immediateWrite = true;
   reader!: Reader | null;
   fetchMeta: (url: string) => Promise<LinkMeta | null>;
-  exa: ((url: string) => Promise<ExaOutcome>) | null;
+  exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
   downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
   files: FileSource;
   vault: VaultClient | null;
@@ -183,7 +185,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.fetchMeta = (url) => fetchMeta(url, { youtubeKey: env.YOUTUBE_API_KEY || "" });
     // 讀不到的網站改向 Exa 拿內容（#140）：EXA_API_KEY 是選用的 secret，沒設定就照原本標「待人工補充」。
     const exaKey = String((env as { EXA_API_KEY?: unknown }).EXA_API_KEY ?? "");
-    this.exa = exaKey ? (url) => fetchExa(url, exaKey) : null;
+    this.exa = exaKey ? (url, max) => fetchExa(url, exaKey, undefined, max) : null;
     // 網址分享的影片（X 貼文、IG Reels）：只從平台自己的影片主機下載（platforms/video.ts 的 isVideoHost）。
     this.downloadVideo = (url, maxBytes) => downloadLinkVideo(url, maxBytes);
     // 附件來源：正式環境是 Telegram；本機驗收（Telegram 關掉）改用內建的測試檔。
@@ -370,6 +372,26 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   agentProposal(id: number): ProposalStatus | null {
     return this.agentAccess.proposal(id);
+  }
+
+  /**
+   * reread_card（ADR 0009）：讀卡片並重抓它的網址，給本機 Claude Code 重新整理舊卡片。只讀；Exa 照常計量與暫停。
+   * 卡片資料庫沒設定時回錯誤說明；卡片不存在時 card 是 null。
+   */
+  async agentReread(page: string, from: number): Promise<{ card: CardReread | null } | { error: string }> {
+    const cards = this.auditCards as NotionCards | null;
+    if (!cards) return { error: "The card database is not set up (GLEANER_CARDS_DATA_SOURCE_ID)." };
+    const card = await rereadCard({
+      card: (id) => cards.content(id),
+      fetchMeta: this.fetchMeta,
+      exa: this.exa,
+      rule: (domain, now) => this.domains.rule(domain, now),
+      exaPaused: (now) => this.services.paused("exa", now),
+      exaStatus: (status) => this.services.record("exa", status, { pause: status !== 0 }),
+      meter: (metric, n) => this.meter.add(metric, n),
+      clock: () => this.clock(),
+    }, page, from);
+    return { card };
   }
 
   /** 改名、合併、刪除的進度與最近的紀錄（#133 第 2c 步，管理畫面用）。 */
@@ -602,6 +624,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async pressButton(callbackId: string, data: string): Promise<void> {
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
     const command = parseCommandPress(data);
+    // 遠端 MCP 的登入「允許」「拒絕」與 Agent 提案「同意」「拒絕」（#133 第 4 步）：按下的按鈕先變成「⏳ …中」、
+    // 其他按鈕收掉，再回應 Telegram（不跳提示）；結果由 alarm 改進同一則訊息（2026-12-12 使用者要求）。
+    if (command?.kind === "mcp" || command?.kind === "proposal") {
+      const text = command.kind === "mcp" ? await this.agentAccess.pressLogin(command) : await this.agentAccess.pressProposal(command);
+      await this.answerButton(callbackId, text);
+      await this.schedule.scheduleAt(this.clock());
+      this.meter.flush(this.clock());
+      return;
+    }
     if (command) {
       await this.answerButton(callbackId, this.replies.pressCommand(command));
       // 背景執行，不拖住 webhook：Telegram 等這個回應才送下一個按鈕，/audit 套用要等 Notion 好幾秒，

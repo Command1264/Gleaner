@@ -1,10 +1,10 @@
-// 遠端 MCP（#133 第 4 步，Q45～Q50）：協定處理（2026-07-28 與舊版 initialize）、4 個工具的參數、
+// 遠端 MCP（#133 第 4 步，Q45～Q50）：協定處理（2026-07-28 與舊版 initialize）、5 個工具的參數、
 // OAuth 登入（Telegram「允許」）、提案的同意與套用、管理畫面的提案與「已連線的 Agent」。
 // 全部在本機 workerd 執行，Telegram 與 Notion 用假的，不連外部服務；OAuth 的資料存在本機模擬的 KV。
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { AGENT_TOOLS, type AgentBackend, agentServer, changeText, parseProposal } from "../src/core/agent-tools.ts";
+import { AGENT_TOOLS, type AgentBackend, agentServer, cardPageId, changeText, parseProposal } from "../src/core/agent-tools.ts";
 import { parseCommandPress } from "../src/core/command-buttons.ts";
 import { type McpHttpRequest, MODERN_VERSION, RPC, ToolError, handleMcp } from "../src/core/mcp.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
@@ -22,6 +22,7 @@ const backend = (over: Partial<AgentBackend> = {}): AgentBackend => ({
   propose: async (edit, reason) => ({ ok: true, proposal: { id: 7, change: changeText(edit), reason, state: "pending", message: null,
     at: "2026-12-11T00:00:00.000Z" } }),
   proposal: async () => null,
+  reread: async () => ({ card: null }),
   ...over,
 });
 const server = agentServer(backend(), "Claude Code", "1.0.0");
@@ -47,7 +48,7 @@ describe("協定（core/mcp.ts）", () => {
     expect((unknown.body as { result: { protocolVersion: string } }).result.protocolVersion).toBe("2025-11-25");
     expect((await handleMcp(req({ jsonrpc: "2.0", method: "notifications/initialized" }), server)).status).toBe(202);
     const list = await handleMcp(req({ jsonrpc: "2.0", id: 3, method: "tools/list" }, { "MCP-Protocol-Version": "2025-06-18" }), server);
-    expect((list.body as { result: { tools: unknown[]; resultType?: string } }).result.tools).toHaveLength(4);
+    expect((list.body as { result: { tools: unknown[]; resultType?: string } }).result.tools).toHaveLength(5);
     expect((list.body as { result: { resultType?: string } }).result.resultType).toBeUndefined();
   });
 
@@ -57,7 +58,7 @@ describe("協定（core/mcp.ts）", () => {
       capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "gleaner", version: "1.0.0" } } } });
     const list = await handleMcp(modern("tools/list"), server);
     expect((list.body as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name))
-      .toEqual(["get_taxonomy", "list_cards", "propose_change", "get_proposal"]);
+      .toEqual(["get_taxonomy", "list_cards", "propose_change", "get_proposal", "reread_card"]);
   });
 
   it("2026-07-28：標頭和本文不一致回 400（-32020）；不支援的版本回 -32022 並列出支援的版本；缺能力回 -32602", async () => {
@@ -116,6 +117,22 @@ describe("工具的參數（core/agent-tools.ts）", () => {
     expect(changeText({ kind: "addTag", name: "寵物", guide: "", group: "生活" })).toBe("新增標籤「寵物」到「生活」群組：（沒有說明）");
     for (const tool of AGENT_TOOLS) expect(tool.inputSchema.additionalProperties).toBe(false);
   });
+
+  it("reread_card（ADR 0009）：收 Notion 網址或 ID；卡片不存在、卡片資料庫沒設定時回清楚的錯誤", async () => {
+    const id = "4334041fc29b8129b0b9c304932e116f";
+    expect(cardPageId(`https://www.notion.so/Mia-${id}?pvs=4`)).toBe(id);
+    expect(cardPageId("4334041f-c29b-8129-b0b9-c304932e116f")).toBe(id);
+    expect(cardPageId("not a page")).toBeNull();
+    const asked: Array<[string, number]> = [];
+    const card = { title: "T", category: "C", tags: [], urls: [], body: "b", transcripts: [], sources: [], skipped: [] };
+    const ok = agentServer(backend({ reread: async (page, from) => { asked.push([page, from]); return { card }; } }), "c", "1");
+    expect((await ok.call("reread_card", { card: id, from: 4 })).data).toEqual(card);
+    expect(asked).toEqual([[id, 4]]);
+    await expect(ok.call("reread_card", { card: "x" })).rejects.toThrow(/Notion page URL or ID/u);
+    await expect(server.call("reread_card", { card: id })).rejects.toThrow(/No such card/u);
+    const off = agentServer(backend({ reread: async () => ({ error: "not set up" }) }), "c", "1");
+    await expect(off.call("reread_card", { card: id })).rejects.toThrow(/not set up/u);
+  });
 });
 
 // ── InboxDO：登入與提案 ─────────────────────────────────────────────
@@ -154,7 +171,12 @@ async function withInbox(fn: (i: InboxDO, t: FakeTelegram, now: { t: number }) =
   });
 }
 
-const press = (i: InboxDO, data: string) => i.replies.pressCommand(parseCommandPress(data)!);
+/** 按下 Telegram 按鈕（登入與提案的按鈕由 AgentAccess 處理，先改訊息再回應）。回傳按鈕上方的提示，空字串是不顯示。 */
+const press = async (i: InboxDO, data: string): Promise<string> => {
+  const c = parseCommandPress(data)!;
+  return c.kind === "mcp" ? i.agentAccess.pressLogin(c) : c.kind === "proposal" ? i.agentAccess.pressProposal(c) : i.replies.pressCommand(c);
+};
+const labels = (buttons: Button[]) => buttons.map((b) => b.text);
 
 describe("登入（Q46）", () => {
   it("Bot 傳訊息附「允許」「拒絕」；按了允許才能完成登入，只能完成一次；訊息改成結果", async () => {
@@ -166,8 +188,15 @@ describe("登入（Q46）", () => {
       expect(t.sent[0].buttons.map((b) => b.text)).toEqual(["允許", "拒絕"]);
       expect(i.mcpLoginStatus(started.secret)).toBe("pending");
       expect(i.mcpFinishLogin(started.secret)).toBeNull();
-      expect(press(i, t.sent[0].buttons[0].data)).toContain("已允許");
-      expect(press(i, t.sent[0].buttons[0].data)).toBe("已經允許了");
+      // 按「允許」：不跳提示，按下的按鈕立刻變成「⏳ 允許中…」、「拒絕」收掉，文字不變；「處理中」按鈕再按沒有作用。
+      expect(await press(i, t.sent[0].buttons[0].data)).toBe("");
+      expect(t.edits).toHaveLength(1);
+      expect(t.edits[0]).toMatchObject({ id: 101, text: t.sent[0].text });
+      expect(labels(t.edits[0].buttons)).toEqual(["⏳ 允許中…"]);
+      expect(await press(i, t.edits[0].buttons[0].data)).toBe("");
+      expect(await press(i, t.sent[0].buttons[1].data)).toBe("已經允許了");
+      expect(t.edits).toHaveLength(1);
+      expect(i.sql.exec("SELECT notice FROM mcp_logins").one().notice).toBe("pending");
       expect(i.mcpLoginStatus(started.secret)).toBe("allowed");
       expect(i.mcpFinishLogin(started.secret)).toBe("Claude Code");
       expect(i.mcpFinishLogin(started.secret)).toBeNull();
@@ -184,10 +213,11 @@ describe("登入（Q46）", () => {
       const c = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
       expect(await i.mcpStartLogin({ client: "x", host: "h", loopback: false })).toMatchObject({ ok: false });
       if (!a.ok || !b.ok || !c.ok) throw new Error("start");
-      press(i, t.sent[0].buttons[1].data);
+      expect(await press(i, t.sent[0].buttons[1].data)).toBe("");
+      expect(labels(t.edits.at(-1)!.buttons)).toEqual(["⏳ 拒絕中…"]);
       expect(i.mcpLoginStatus(a.secret)).toBe("denied");
       now.t += LOGIN_SECONDS + 1;
-      expect(press(i, t.sent[1].buttons[0].data)).toContain("過期");
+      expect(await press(i, t.sent[1].buttons[0].data)).toContain("過期");
       expect(i.mcpLoginStatus(b.secret)).toBe("expired");
       expect(i.mcpLoginStatus("nope")).toBe("expired");
       expect(i.mcpFinishLogin(b.secret)).toBeNull();
@@ -199,6 +229,43 @@ describe("登入（Q46）", () => {
         i.sql.exec("UPDATE mcp_logins SET state = 'denied' WHERE secret = ?", s.secret);
       }
       expect(await i.mcpStartLogin({ client: "x", host: "h", loopback: false })).toMatchObject({ ok: false, error: expect.stringContaining("明天") });
+    });
+  });
+});
+
+describe("Telegram 按鈕按下後（2026-12-12 使用者要求）", () => {
+  it("回應 Telegram 時不跳提示；改「處理中」失敗也照樣排送結果，結果不會被「處理中」蓋回去", async () => {
+    await withInbox(async (i, t) => {
+      const answers: string[] = [];
+      Object.assign(t, { answer: async (_id: string, text: string) => { answers.push(text); } });
+      const started = await i.mcpStartLogin({ client: "Claude Code", host: "localhost", loopback: true });
+      if (!started.ok) throw new Error(started.error);
+      // 改「處理中」時 Telegram 出錯：不影響允許，通知改回 pending 讓 alarm 送結果。
+      const edit = t.edit.bind(t);
+      t.edit = async () => { throw new Error("edit failed"); };
+      await i.pressButton("cb1", t.sent[0].buttons[0].data);
+      expect(answers).toEqual([""]);
+      expect(i.mcpLoginStatus(started.secret)).toBe("allowed");
+      expect(i.sql.exec("SELECT notice FROM mcp_logins").one().notice).toBe("pending");
+      t.edit = edit;
+      await i.agentAccess.step();
+      expect(t.edits.at(-1)).toMatchObject({ id: 101, buttons: [] });
+      expect(t.edits.at(-1)!.text).toContain("✅ 已允許");
+      // 認領後、改「處理中」之前，alarm 不送結果（notice 是 pressing）。
+      const b = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
+      if (!b.ok) throw new Error(b.error);
+      const before = t.edits.length;
+      t.edit = async (...args: Parameters<FakeTelegram["edit"]>) => {
+        expect(i.sql.exec("SELECT notice FROM mcp_logins WHERE secret = ?", b.secret).one().notice).toBe("pressing");
+        await i.agentAccess.step();
+        return edit(...args);
+      };
+      await i.pressButton("cb2", t.sent[1].buttons[1].data);
+      t.edit = edit;
+      expect(t.edits.slice(before).map((e) => labels(e.buttons))).toEqual([["⏳ 拒絕中…"]]);
+      await i.agentAccess.step();
+      expect(t.edits.at(-1)!.text).toContain("已拒絕這次連線");
+      expect(answers).toEqual(["", ""]);
     });
   });
 });
@@ -220,8 +287,13 @@ describe("提案（Q48）", () => {
       expect(i.agentProposal(got.proposal.id)?.state).toBe("pending");
       expect(i.taxonomy.current().categories.some((c) => c.name === "寵物")).toBe(false);
 
-      expect(press(i, notice.buttons[0].data)).toBe("正在套用…");
-      expect(press(i, notice.buttons[1].data)).toContain("正在套用");
+      // 按「同意」：不跳提示，按鈕只剩「⏳ 套用中…」（「拒絕」「打開分類分頁」收掉），再按任何一顆都不會重複套用。
+      expect(await press(i, notice.buttons[0].data)).toBe("");
+      expect(labels(t.edits.at(-1)!.buttons)).toEqual(["⏳ 套用中…"]);
+      const busy = t.edits.at(-1)!.buttons[0].data;
+      expect(await press(i, busy)).toBe("");
+      expect(await press(i, notice.buttons[0].data)).toContain("正在套用");
+      expect(await press(i, notice.buttons[1].data)).toContain("正在套用");
       await i.agentAccess.step();
       expect(i.agentProposal(got.proposal.id)).toMatchObject({ state: "applied", message: "新增了分類「寵物」。" });
       expect(i.taxonomy.current().categories.some((c) => c.name === "寵物")).toBe(true);
@@ -309,7 +381,7 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
       body: JSON.stringify({ login: secret }) })).json() as { state: string }).state;
     expect(await status()).toBe("pending");
     await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
-      press(i, telegram.sent[0].buttons[0].data);
+      await press(i, telegram.sent[0].buttons[0].data);
     });
     expect(await status()).toBe("allowed");
     const done = await submit();
@@ -333,7 +405,7 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: meta } }) });
       return { status: res.status, body: await res.json() as { result?: Record<string, unknown>; error?: unknown } };
     };
-    expect((await rpc("tools/list")).body.result?.tools).toHaveLength(4);
+    expect((await rpc("tools/list")).body.result?.tools).toHaveLength(5);
     const proposed = await rpc("tools/call", { name: "propose_change",
       arguments: { kind: "addCategory", name: "寵物", hint: "貓狗", reason: "清單裡沒有寵物" } });
     expect(proposed.body.result).toMatchObject({ isError: false, structuredContent: { state: "pending" } });
@@ -385,7 +457,7 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
     const html = await login.text();
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
     await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
-      press(i, telegram.sent[0].buttons[1].data);
+      await press(i, telegram.sent[0].buttons[1].data);
     });
     const res = await fetchW("/authorize", { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ handle: /name="handle" value="([^"]+)"/u.exec(html)![1], login: /name="login" value="([^"]+)"/u.exec(html)![1] }) });

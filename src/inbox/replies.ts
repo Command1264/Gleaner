@@ -313,9 +313,8 @@ export class Replies {
     // 分類樹改名、合併、刪除的「全部復原」（#133 第 2c 步）帶的是那次修改的編號。
     if (press.kind === "taxonomy") return host.taxonomyJobs.press(press);
     if (press.kind === "suggest") return host.taxonomySuggest.press(press);
-    // 遠端 MCP（#133 第 4 步）：登入的「允許」「拒絕」與 Agent 提案的「同意」「拒絕」，帶的是登入或提案的編號。
-    if (press.kind === "mcp") return host.agentAccess.pressLogin(press);
-    if (press.kind === "proposal") return host.agentAccess.pressProposal(press);
+    // 遠端 MCP（#133 第 4 步）的登入與 Agent 提案按鈕要先改訊息再回應，由 InboxDO.pressButton 直接交給 AgentAccess。
+    if (press.kind === "mcp" || press.kind === "proposal") return "";
     const id = `${host.owner ?? 0}:${press.messageNumber}`;
     const row = host.sql.exec<{ kind: string; text: string; state: string; telegram_id: number | null }>(`SELECT m.kind,
         r.text, r.state, r.telegram_id FROM messages m JOIN replies r ON r.message_id = m.id WHERE m.id = ?`, id).toArray()[0];

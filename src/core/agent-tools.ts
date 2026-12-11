@@ -1,6 +1,7 @@
 // 遠端 MCP 給本機 Agent 的 4 個工具（#133 第 4 步 Q45）：讀分類樹、列出某分類或標籤的卡片、提出修改、查提案狀態。
 // Agent 的修改一律先給使用者同意（#133 已決定 3）：propose_change 只建立「待同意」的提案，使用者在 Telegram 或
 // 管理畫面按「同意」才套用，套用時再檢查一次。
+import { type CardReread, MAX_REREAD_URLS } from "./card-reread.ts";
 import { type McpServer, type McpTool, type ToolOutput, ToolError } from "./mcp.ts";
 import { MAX_HINT, MAX_NAME, type TaxonomyEdit, parseTaxonomyEdit } from "./taxonomy.ts";
 
@@ -43,6 +44,8 @@ export interface AgentBackend {
   /** 建立待同意的提案；修改套不上目前的分類樹時回錯誤訊息。 */
   propose(edit: TaxonomyEdit, reason: string, client: string): Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }>;
   proposal(id: number): Promise<ProposalStatus | null>;
+  /** reread_card：卡片內容與重抓的原文；卡片不存在時 card 是 null，卡片資料庫沒設定時回錯誤說明。 */
+  reread(page: string, from: number): Promise<{ card: CardReread | null } | { error: string }>;
 }
 
 /** 提案狀態給人（與模型）看的說明。 */
@@ -141,7 +144,34 @@ export const AGENT_TOOLS: readonly McpTool[] = [
     },
     annotations: READ_ONLY,
   },
+  {
+    name: "reread_card",
+    title: "重抓卡片原文",
+    description: "Read one card and fetch its source links again, the same way Gleaner reads a new share (the site, then Exa "
+      + "when the site refuses; YouTube captions and full Threads posts through Exa). Returns the card's title, category, "
+      + "tags, body (Markdown), the transcripts stored on the card, and the text read from each link. Use it before "
+      + "rewriting an old card: the card is a lossy summary, the source is not. Changes nothing, but Exa reads cost money "
+      + `(about US$0.001 a page), so call it once per card. At most ${MAX_REREAD_URLS} links per call; when nextFrom is `
+      + "returned, call again with from = nextFrom for the rest.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        card: { type: "string", maxLength: 300, description: "The card's Notion URL (as list_cards returns it) or page ID." },
+        from: { type: "integer", minimum: 0, default: 0, description: "Index of the first source link to fetch." },
+      },
+      required: ["card"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
 ];
+
+/** Notion 頁面網址或 ID（有沒有連字號都可以）→ 32 位小寫十六進位 ID；認不出來時 null。 */
+export function cardPageId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const hex = value.trim().split(/[?#]/u)[0].replace(/-/gu, "").match(/([0-9a-f]{32})$/iu);
+  return hex ? hex[1].toLowerCase() : null;
+}
 
 export const AGENT_INSTRUCTIONS = "Gleaner files the links the user shares on Telegram into Notion cards. These tools read "
   + "Gleaner's taxonomy (card categories and tags) and let you propose changes. Every change needs the user's approval: "
@@ -205,6 +235,14 @@ export function agentServer(backend: AgentBackend, client: string, version: stri
           const got = await backend.proposal(id);
           if (!got) throw new ToolError(`No proposal ${id}`);
           return json({ ...got });
+        }
+        case "reread_card": {
+          const page = cardPageId(args.card);
+          if (!page) throw new ToolError("card must be a Notion page URL or ID, as list_cards returns it");
+          const got = await backend.reread(page, intArg(args.from, 0, 1000, 0));
+          if ("error" in got) throw new ToolError(got.error);
+          if (!got.card) throw new ToolError("No such card: it was deleted or moved to the trash.");
+          return json({ ...got.card });
         }
         default:
           throw new ToolError(`Unknown tool ${name}`);
