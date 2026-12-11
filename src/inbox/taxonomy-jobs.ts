@@ -27,6 +27,8 @@ export interface TaxonomyDb {
     Promise<{ ids: string[]; next: string | null }>;
   pageLabels(page: string): Promise<PageLabels | null>;
   setPageLabels(page: string, labels: PageLabels, options: { withTags: boolean }): Promise<void>;
+  /** 欄位目前的選項（ID 與名稱）：跟上使用者在 Notion 畫面裡改的名稱（第 2d 步，taxonomy-sync.ts）。 */
+  optionList(properties: readonly string[]): Promise<Record<string, Array<{ id: string; name: string }>>>;
 }
 
 type DbName = "inbox" | "cards";
@@ -52,7 +54,7 @@ const ACTIVE: readonly Phase[] = ["collect", "apply", "remove", "undo", "undo-ap
 type JobRow = {
   id: number; edit: string; relabel: string; undo: string; added: string; phase: Phase; cursor: string | null; rounds: number;
   source: string; at: number; finished_at: number | null; notice: string | null; notice_id: number | null; undo_saved: number;
-  message: string | null;
+  message: string | null; scope: DbName | null;
 };
 type PageRow = { db: DbName; page_id: string; before: string | null; after: string | null; state: string; undo_state: string | null };
 
@@ -80,9 +82,15 @@ export function describeEdit(edit: TaxonomyEdit): string {
 }
 
 /** 某個欄位在哪些資料庫：分類在收件匣與卡片資料庫，標籤只在卡片資料庫。 */
-const fieldOf = (r: Relabel) => r.field === "category"
-  ? { property: "分類", type: "select" as const, dbs: ["inbox", "cards"] as DbName[] }
-  : { property: "標籤", type: "multi_select" as const, dbs: ["cards"] as DbName[] };
+const fieldOf = (r: Relabel, scope: DbName | null = null) => {
+  const f = r.field === "category"
+    ? { property: "分類", type: "select" as const, dbs: ["inbox", "cards"] as DbName[] }
+    : { property: "標籤", type: "multi_select" as const, dbs: ["cards"] as DbName[] };
+  // 跟上 Notion 改名（第 2d 步）的工作只改另一個資料庫（scope）。
+  return scope ? { ...f, dbs: f.dbs.filter((d) => d === scope) } : f;
+};
+/** 跟上 Notion 畫面裡的改名而排的工作（第 2d 步）：分類樹已經改了，不能從這裡復原（Q28：在 Notion 再改一次名稱就好）。 */
+export const NOTION_SOURCE = "notion";
 
 export type StartResult = { done: true; message: string; job: number } | { done: false; message: string };
 
@@ -175,6 +183,24 @@ export class TaxonomyJobs {
       message: `已經${describeEdit(edit)}；正在背景逐頁修改 Notion，完成時會在 Telegram 通知妳。` };
   }
 
+  /**
+   * 跟上 Notion 畫面裡的改名（第 2d 步，Q25）：分類樹已經改了，另一個資料庫還是舊名稱的頁面排背景工作逐頁改成新名稱，
+   * 改完才移除舊選項。每一筆一個工作、依序做（同時只跑一個）；新名稱的選項 Notion 寫入時會自動建立，這裡不先加。
+   */
+  queueSync(relabels: ReadonlyArray<{ db: DbName; field: "category" | "tag"; from: string; to: string }>): number[] {
+    const ids: number[] = [];
+    for (const r of relabels) {
+      const edit: TaxonomyEdit = r.field === "category" ? { kind: "renameCategory", name: r.from, to: r.to }
+        : { kind: "renameTag", name: r.from, to: r.to };
+      const relabel: Relabel = { field: r.field, from: r.from, to: r.to };
+      ids.push(this.host.sql.exec<{ id: number }>(`INSERT INTO taxonomy_jobs (edit, relabel, undo, phase, source, at, scope)
+        VALUES (?, ?, '{}', 'collect', ?, ?, ?) RETURNING id`, JSON.stringify(edit), JSON.stringify(relabel), NOTION_SOURCE,
+        this.host.clock(), r.db).one().id);
+      log("INFO", "taxonomy_sync_job_queued", { job: ids.at(-1), db: r.db });
+    }
+    return ids;
+  }
+
   /** 什麼時候要醒來：有工作在跑、要送通知（Telegram 限流時等限流結束）。 */
   wakeAt(now: number): number[] {
     const out: number[] = [];
@@ -228,7 +254,7 @@ export class TaxonomyJobs {
    * 找到但已經重來 MAX_ROUNDS 輪就停下來（舊選項留著），否則開始改。
    */
   private async collect(job: JobRow, relabel: Relabel): Promise<void> {
-    const { property, type, dbs } = fieldOf(relabel);
+    const { property, type, dbs } = fieldOf(relabel, job.scope);
     let cursor = parse<{ db: DbName; next: string | null; found: number } | null>(job.cursor, null)
       ?? { db: dbs[0], next: null, found: 0 };
     const db = this.db(cursor.db);
@@ -294,7 +320,7 @@ export class TaxonomyJobs {
 
   /** 確認沒有頁面還用舊名稱之後，移除舊選項。 */
   private async remove(job: JobRow, relabel: Relabel): Promise<void> {
-    const { property, dbs } = fieldOf(relabel);
+    const { property, dbs } = fieldOf(relabel, job.scope);
     for (const name of dbs) await this.db(name)?.removeOption(property, relabel.from);
     this.finish(job.id, "done");
   }
@@ -302,7 +328,9 @@ export class TaxonomyJobs {
   private finish(id: number, phase: Phase): void {
     const failed = this.host.sql.exec<{ n: number }>(
       "SELECT count(*) AS n FROM taxonomy_job_pages WHERE job = ? AND state IN ('failed', 'todo')", id).one().n;
-    this.set(id, { phase, cursor: null, finished_at: this.host.clock(), notice: "pending" });
+    // 跟上 Notion 改名的工作：改名時已經通知過，做完不再通知；沒改完才通知（請使用者檢查）。
+    const quiet = phase === "done" && this.job(id)?.source === NOTION_SOURCE;
+    this.set(id, { phase, cursor: null, finished_at: this.host.clock(), notice: quiet ? null : "pending" });
     log("INFO", "taxonomy_job_finished", { job: id, phase, failed });
   }
 
@@ -327,6 +355,11 @@ export class TaxonomyJobs {
         ...(failed ? [`${failed} 頁沒有改回成功，可以再按一次「全部復原」。`] : [])].join("\n");
     }
     const failed = rows.filter((r) => r.state === "failed" || r.state === "todo").length;
+    if (job.source === NOTION_SOURCE) {
+      const place = job.scope === "inbox" ? "收件匣" : "卡片資料庫";
+      return `跟上 Notion 的改名（「${relabel.from}」→「${relabel.to}」）時，${place}還有 ${failed} 頁沒有改成功（試了 ${MAX_ROUNDS} 輪），`
+        + `舊選項「${relabel.from}」先留著；請到 Notion 檢查用到它的頁面。`;
+    }
     const lines = [`分類樹已經${describeEdit(edit)}。`, `Notion 改了 ${done.length} 頁${where}。`];
     if (job.phase === "done") lines.push(`已移除舊選項「${relabel.from}」。`);
     else lines.push(`${failed} 頁沒有改成功（試了 ${MAX_ROUNDS} 輪），舊選項「${relabel.from}」先留著；請到 Notion 檢查用到它的頁面。`);
@@ -377,6 +410,7 @@ export class TaxonomyJobs {
 
   /** 不能復原的原因；可以復原時是 null。 */
   private canUndo(job: JobRow): string | null {
+    if (job.source === NOTION_SOURCE) return "這是跟著 Notion 改的名稱；要改回去請直接在 Notion 再改一次名稱";
     if (job.phase !== "done" && job.phase !== "incomplete" && job.phase !== "undo-incomplete") {
       return job.phase === "undone" ? "已經復原過了" : "這個修改還沒做完，完成後再復原";
     }
@@ -475,7 +509,7 @@ export class TaxonomyJobs {
   /** 移除這次新增的選項（改名的新名稱）；還有頁面在用（之後又用了新名稱）時留著。 */
   private async undoRemove(job: JobRow): Promise<void> {
     const relabel = parse<Relabel>(job.relabel, { field: "tag", from: "", to: null });
-    const { type } = fieldOf(relabel);
+    const { type } = fieldOf(relabel, job.scope);
     for (const { db: name, property, name: option } of parse<Array<{ db: DbName; property: string; name: string }>>(job.added, [])) {
       const db = this.db(name);
       if (!db) continue;

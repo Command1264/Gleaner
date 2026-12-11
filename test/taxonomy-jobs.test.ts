@@ -1,9 +1,10 @@
 // 分類樹的改名、合併、刪除（#133 第 2c 步）：背景逐頁改 Notion、再找一次、最後才移除舊選項、完成通知與全部復原。
+// 也測跟上使用者在 Notion 畫面裡改的名稱（第 2d 步，src/inbox/taxonomy-sync.ts）。
 // 全部在本機 workerd 執行，Notion 與 Telegram 用假的，不連外部服務。
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { OTHER_TAG } from "../src/core/taxonomy.ts";
+import { DEFAULT_TAXONOMY, OTHER_TAG, UNKNOWN_CATEGORY } from "../src/core/taxonomy.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { MAX_ROUNDS, type PageLabels, RETRY_SECONDS, type TaxonomyDb, UNDO_DAYS } from "../src/inbox/taxonomy-jobs.ts";
 
@@ -19,6 +20,9 @@ class FakeDb implements TaxonomyDb {
   stuck = new Set<string>();
   /** 改完某一頁之後要做的事（模擬改到一半時有新頁面進來）。 */
   afterWrite: ((id: string) => void) | null = null;
+  /** 選項的 ID（欄位＋名稱 → ID）：第一次讀到時給一個，改名時不變（同 Notion）。 */
+  private ids = new Map<string, string>();
+  private nextId = 1;
 
   constructor(pages: Record<string, PageLabels>, options: Partial<Record<string, string[]>> = {}) {
     for (const [id, labels] of Object.entries(pages)) this.pages.set(id, structuredClone(labels));
@@ -37,6 +41,7 @@ class FakeDb implements TaxonomyDb {
     if (used) this.removedWhileUsed.push(name);
     const before = this.options[property].length;
     this.options[property] = this.options[property].filter((o) => o !== name);
+    this.ids.delete(`${property}:${name}`);
     return this.options[property].length < before;
   }
 
@@ -59,6 +64,39 @@ class FakeDb implements TaxonomyDb {
     p.category = labels.category;
     if (withTags) p.tags = [...labels.tags];
     this.afterWrite?.(id);
+  }
+
+  async optionList(properties: readonly string[]) {
+    const out: Record<string, Array<{ id: string; name: string }>> = {};
+    for (const property of properties) {
+      if (!this.options[property]) continue;
+      out[property] = this.options[property].map((name) => ({ id: this.idOf(property, name), name }));
+    }
+    return out;
+  }
+
+  private idOf(property: string, name: string): string {
+    const k = `${property}:${name}`;
+    if (!this.ids.has(k)) this.ids.set(k, `opt${this.nextId++}`);
+    return this.ids.get(k)!;
+  }
+
+  /** 使用者在 Notion 畫面裡改選項名稱：ID 不變，用到它的頁面自動顯示新名稱。 */
+  renameInUi(property: string, from: string, to: string): void {
+    const id = this.idOf(property, from);
+    this.ids.delete(`${property}:${from}`);
+    this.ids.set(`${property}:${to}`, id);
+    this.options[property] = this.options[property].map((o) => o === from ? to : o);
+    for (const p of this.pages.values()) {
+      if (property === "分類" && p.category === from) p.category = to;
+      if (property === "標籤") p.tags = p.tags.map((t) => t === from ? to : t);
+    }
+  }
+
+  /** 使用者在 Notion 畫面裡刪掉選項（頁面上的值藏起來，這裡直接拿掉）。 */
+  deleteInUi(property: string, name: string): void {
+    this.options[property] = this.options[property].filter((o) => o !== name);
+    this.ids.delete(`${property}:${name}`);
   }
 }
 
@@ -258,6 +296,142 @@ describe("全部復原", () => {
       expect(i.taxonomyJobs.claimUndo(1)).toEqual({ done: false, message: "之後又把標籤「xAI」併入「AI 模型」，不能復原" });
       now.at += UNDO_DAYS * 86_400 + 1;
       expect(i.taxonomyJobs.claimUndo(2)).toEqual({ done: false, message: `已經超過 ${UNDO_DAYS} 天，不能復原` });
+    });
+  });
+});
+
+/** 和分類樹一致的資料庫：收件匣的「分類」是全部分類加「待補資料」，卡片資料庫的「分類」「標籤」是全部分類與標籤。 */
+const categoryNames = DEFAULT_TAXONOMY.categories.map((c) => c.name);
+const tagNames = DEFAULT_TAXONOMY.tagGroups.flatMap((g) => g.tags.map((t) => t.name));
+const syncedInbox = (pages: Record<string, PageLabels> = {}) => new FakeDb(pages, { 分類: [...categoryNames, UNKNOWN_CATEGORY] });
+const syncedCards = (pages: Record<string, PageLabels> = {}) => new FakeDb(pages, { 分類: [...categoryNames], 標籤: [...tagNames] });
+
+describe("跟上 Notion 畫面裡的改名（第 2d 步）", () => {
+  it("第一次檢查：用名稱對上選項、記下 ID，不改分類樹、不通知（Q30）", async () => {
+    await withInbox(syncedInbox(), syncedCards(), async (i, telegram) => {
+      const before = structuredClone(i.taxonomy.current());
+      expect(await i.syncTaxonomy()).toMatchObject({ checked: true, renames: 0, jobs: [], notes: [] });
+      expect(i.taxonomy.current()).toEqual(before);
+      expect(telegram.sent).toEqual([]);
+    });
+  });
+
+  it("只在卡片資料庫改了分類名稱：分類樹跟著改（說明不變），收件匣在背景改成新名稱、移除舊選項；只發一則改名通知，沒有復原按鈕", async () => {
+    const inbox = syncedInbox({ i1: cat("VTuber"), i2: cat("前端與設計") });
+    const cards = syncedCards({ c1: cat("VTuber") });
+    await withInbox(inbox, cards, async (i, telegram) => {
+      await i.syncTaxonomy();
+      const hint = i.taxonomy.current().categories.find((c) => c.name === "VTuber")!.hint;
+      cards.renameInUi("分類", "VTuber", "虛擬主播");
+      const result = await i.syncTaxonomy();
+      expect(result).toMatchObject({ checked: true, renames: 1, jobs: [1], notified: true });
+      expect(i.taxonomy.current().categories.find((c) => c.name === "虛擬主播")?.hint).toBe(hint);
+      expect(telegram.sent).toHaveLength(1);
+      expect(telegram.sent[0].text).toContain("偵測到妳在 Notion 把分類「VTuber」改名為「虛擬主播」，分類樹已經跟著改。");
+      expect(telegram.sent[0].buttons).toEqual([]);
+
+      await runAll(i);
+      expect(inbox.pages.get("i1")!.category).toBe("虛擬主播");
+      expect(inbox.pages.get("i2")!.category).toBe("前端與設計");
+      expect(inbox.options.分類).not.toContain("VTuber");
+      expect(cards.pages.get("c1")!.category).toBe("虛擬主播");
+      expect(telegram.sent).toHaveLength(1); // 背景工作做完不再通知
+      expect(i.taxonomyJobs.claimUndo(1).message).toContain("要改回去請直接在 Notion 再改一次名稱");
+
+      // 下一次檢查：兩邊都是新名稱，沒有要做的事。
+      expect(await i.syncTaxonomy()).toMatchObject({ renames: 0, jobs: [], notes: [], notified: false });
+    });
+  });
+
+  it("兩個資料庫改成不同的名稱：以卡片資料庫為準，收件匣改成卡片資料庫的名稱", async () => {
+    const inbox = syncedInbox({ i1: cat("VTuber") });
+    const cards = syncedCards();
+    await withInbox(inbox, cards, async (i) => {
+      await i.syncTaxonomy();
+      cards.renameInUi("分類", "VTuber", "虛擬主播");
+      inbox.renameInUi("分類", "VTuber", "Vtuber 直播");
+      await i.syncTaxonomy();
+      expect(i.taxonomy.current().categories.some((c) => c.name === "虛擬主播")).toBe(true);
+      await runAll(i);
+      expect(inbox.pages.get("i1")!.category).toBe("虛擬主播");
+      expect(inbox.options.分類).not.toContain("Vtuber 直播");
+    });
+  });
+
+  it("改了標籤名稱：分類樹的標籤跟著改（說明不變），不用排背景工作", async () => {
+    const cards = syncedCards({ c1: cat("前端與設計", ["Grok"]) });
+    await withInbox(syncedInbox(), cards, async (i) => {
+      await i.syncTaxonomy();
+      cards.renameInUi("標籤", "Grok", "xAI");
+      expect(await i.syncTaxonomy()).toMatchObject({ renames: 1, jobs: [] });
+      const tags = i.taxonomy.current().tagGroups.flatMap((g) => g.tags.map((t) => t.name));
+      expect(tags).toContain("xAI");
+      expect(tags).not.toContain("Grok");
+    });
+  });
+
+  it("改成分類樹已經有的名稱、或改了固定的「其他」：不跟著改，通知請妳在 Notion 處理；同樣的事不重複通知", async () => {
+    const cards = syncedCards({ c1: cat("VTuber") });
+    await withInbox(syncedInbox(), cards, async (i, telegram) => {
+      await i.syncTaxonomy();
+      const before = structuredClone(i.taxonomy.current());
+      cards.renameInUi("分類", "VTuber", "前端與設計 ");
+      cards.renameInUi("標籤", OTHER_TAG, "雜項");
+      const result = await i.syncTaxonomy();
+      expect(result).toMatchObject({ renames: 0, jobs: [], notified: true });
+      expect(i.taxonomy.current()).toEqual(before);
+      expect(cards.pages.get("c1")!.category).toBe("前端與設計 ");
+      expect(telegram.sent[0].text).toContain("已經有同名的分類");
+      expect(telegram.sent[0].text).toContain("「其他」是固定的標籤");
+      expect((await i.syncTaxonomy()).notified).toBe(false);
+      expect(telegram.sent).toHaveLength(1);
+    });
+  });
+
+  it("Notion 刪掉了分類樹裡的選項、或多了分類樹沒有的選項：只通知，不自動改分類樹（Q26、Q27）", async () => {
+    const cards = syncedCards();
+    await withInbox(syncedInbox(), cards, async (i, telegram) => {
+      await i.syncTaxonomy();
+      const before = structuredClone(i.taxonomy.current());
+      cards.deleteInUi("分類", "VTuber");
+      cards.options.標籤.push("寵物");
+      await i.syncTaxonomy();
+      expect(i.taxonomy.current()).toEqual(before);
+      expect(telegram.sent).toHaveLength(1);
+      expect(telegram.sent[0].text).toContain("卡片資料庫的「分類」沒有「VTuber」了");
+      expect(telegram.sent[0].text).toContain("卡片資料庫的「標籤」有「寵物」，分類樹沒有");
+    });
+  });
+
+  it("收件匣從來沒有某個分類的選項：不算被刪掉，不通知", async () => {
+    const inbox = new FakeDb({}, { 分類: categoryNames.filter((n) => n !== "VTuber") });
+    await withInbox(inbox, syncedCards(), async (i, telegram) => {
+      await i.syncTaxonomy();
+      await i.syncTaxonomy();
+      expect(telegram.sent).toEqual([]);
+    });
+  });
+
+  it("改名、合併、刪除的工作在跑時不檢查（Q29），跑完再檢查時把工作加的新選項當成分類樹的選項", async () => {
+    const cards = syncedCards({ c1: cat("VTuber") });
+    const inbox = syncedInbox();
+    await withInbox(inbox, cards, async (i, telegram) => {
+      await i.syncTaxonomy();
+      await i.taxonomyAction({ kind: "renameCategory", name: "VTuber", to: "虛擬主播" }, "admin");
+      expect((await i.syncTaxonomy()).checked).toBe(false);
+      await runAll(i);
+      telegram.sent.length = 0;
+      expect(await i.syncTaxonomy()).toMatchObject({ checked: true, renames: 0, notes: [], notified: false });
+    });
+  });
+
+  it("Notion 讀不到時什麼都不改，下次再試", async () => {
+    const cards = syncedCards();
+    await withInbox(syncedInbox(), cards, async (i) => {
+      cards.optionList = async () => {
+        throw new Error("notion_down");
+      };
+      expect((await i.syncTaxonomy()).checked).toBe(false);
     });
   });
 });

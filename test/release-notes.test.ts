@@ -433,9 +433,10 @@ describe("Telegram 靜音送出", () => {
 });
 
 describe("Worker 排程", () => {
-  it("把目前的版本交給 InboxDO（排程，不判斷回退）；沒有版本 ID 時不呼叫", async () => {
+  it("把目前的版本交給 InboxDO（排程，不判斷回退）；沒有版本 ID 時不呼叫；每次都跟上 Notion 的改名", async () => {
     const calls: unknown[] = [];
     const checks: boolean[] = [];
+    let syncs = 0;
     const waits: Promise<unknown>[] = [];
     const inbox = { idFromName: (name: string) => name, get: () => ({
       announceVersion: async (v: unknown, fromDeploy?: boolean) => {
@@ -443,6 +444,7 @@ describe("Worker 排程", () => {
         return "same";
       },
       checkUpdate: async (enabled: boolean) => { checks.push(enabled); return "waiting"; },
+      syncTaxonomy: async () => { syncs++; return {}; },
     }) };
     const ctx = { waitUntil: (p: Promise<unknown>) => { waits.push(p); } };
     const run = (version: unknown, updateCheck?: string) => worker.scheduled({} as ScheduledController,
@@ -454,6 +456,8 @@ describe("Worker 排程", () => {
     expect(calls).toEqual([{ id: "v-1", timestamp: "2026-12-03T00:00:00.000Z", fromDeploy: false }]);
     // 新版本提醒（#54）：每次排程都交給 InboxDO（它自己一天只查一次）；GLEANER_UPDATE_CHECK=0 時傳 false。
     expect(checks).toEqual([true, false]);
+    // 跟上使用者在 Notion 畫面裡改的分類、標籤名稱（#133 第 2d 步，Q24）。
+    expect(syncs).toBe(2);
   });
 });
 
