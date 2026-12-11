@@ -154,7 +154,12 @@ async function withInbox(fn: (i: InboxDO, t: FakeTelegram, now: { t: number }) =
   });
 }
 
-const press = (i: InboxDO, data: string) => i.replies.pressCommand(parseCommandPress(data)!);
+/** 按下 Telegram 按鈕（登入與提案的按鈕由 AgentAccess 處理，先改訊息再回應）。回傳按鈕上方的提示，空字串是不顯示。 */
+const press = async (i: InboxDO, data: string): Promise<string> => {
+  const c = parseCommandPress(data)!;
+  return c.kind === "mcp" ? i.agentAccess.pressLogin(c) : c.kind === "proposal" ? i.agentAccess.pressProposal(c) : i.replies.pressCommand(c);
+};
+const labels = (buttons: Button[]) => buttons.map((b) => b.text);
 
 describe("登入（Q46）", () => {
   it("Bot 傳訊息附「允許」「拒絕」；按了允許才能完成登入，只能完成一次；訊息改成結果", async () => {
@@ -166,8 +171,15 @@ describe("登入（Q46）", () => {
       expect(t.sent[0].buttons.map((b) => b.text)).toEqual(["允許", "拒絕"]);
       expect(i.mcpLoginStatus(started.secret)).toBe("pending");
       expect(i.mcpFinishLogin(started.secret)).toBeNull();
-      expect(press(i, t.sent[0].buttons[0].data)).toContain("已允許");
-      expect(press(i, t.sent[0].buttons[0].data)).toBe("已經允許了");
+      // 按「允許」：不跳提示，按下的按鈕立刻變成「⏳ 允許中…」、「拒絕」收掉，文字不變；「處理中」按鈕再按沒有作用。
+      expect(await press(i, t.sent[0].buttons[0].data)).toBe("");
+      expect(t.edits).toHaveLength(1);
+      expect(t.edits[0]).toMatchObject({ id: 101, text: t.sent[0].text });
+      expect(labels(t.edits[0].buttons)).toEqual(["⏳ 允許中…"]);
+      expect(await press(i, t.edits[0].buttons[0].data)).toBe("");
+      expect(await press(i, t.sent[0].buttons[1].data)).toBe("已經允許了");
+      expect(t.edits).toHaveLength(1);
+      expect(i.sql.exec("SELECT notice FROM mcp_logins").one().notice).toBe("pending");
       expect(i.mcpLoginStatus(started.secret)).toBe("allowed");
       expect(i.mcpFinishLogin(started.secret)).toBe("Claude Code");
       expect(i.mcpFinishLogin(started.secret)).toBeNull();
@@ -184,10 +196,11 @@ describe("登入（Q46）", () => {
       const c = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
       expect(await i.mcpStartLogin({ client: "x", host: "h", loopback: false })).toMatchObject({ ok: false });
       if (!a.ok || !b.ok || !c.ok) throw new Error("start");
-      press(i, t.sent[0].buttons[1].data);
+      expect(await press(i, t.sent[0].buttons[1].data)).toBe("");
+      expect(labels(t.edits.at(-1)!.buttons)).toEqual(["⏳ 拒絕中…"]);
       expect(i.mcpLoginStatus(a.secret)).toBe("denied");
       now.t += LOGIN_SECONDS + 1;
-      expect(press(i, t.sent[1].buttons[0].data)).toContain("過期");
+      expect(await press(i, t.sent[1].buttons[0].data)).toContain("過期");
       expect(i.mcpLoginStatus(b.secret)).toBe("expired");
       expect(i.mcpLoginStatus("nope")).toBe("expired");
       expect(i.mcpFinishLogin(b.secret)).toBeNull();
@@ -199,6 +212,43 @@ describe("登入（Q46）", () => {
         i.sql.exec("UPDATE mcp_logins SET state = 'denied' WHERE secret = ?", s.secret);
       }
       expect(await i.mcpStartLogin({ client: "x", host: "h", loopback: false })).toMatchObject({ ok: false, error: expect.stringContaining("明天") });
+    });
+  });
+});
+
+describe("Telegram 按鈕按下後（2026-12-12 使用者要求）", () => {
+  it("回應 Telegram 時不跳提示；改「處理中」失敗也照樣排送結果，結果不會被「處理中」蓋回去", async () => {
+    await withInbox(async (i, t) => {
+      const answers: string[] = [];
+      Object.assign(t, { answer: async (_id: string, text: string) => { answers.push(text); } });
+      const started = await i.mcpStartLogin({ client: "Claude Code", host: "localhost", loopback: true });
+      if (!started.ok) throw new Error(started.error);
+      // 改「處理中」時 Telegram 出錯：不影響允許，通知改回 pending 讓 alarm 送結果。
+      const edit = t.edit.bind(t);
+      t.edit = async () => { throw new Error("edit failed"); };
+      await i.pressButton("cb1", t.sent[0].buttons[0].data);
+      expect(answers).toEqual([""]);
+      expect(i.mcpLoginStatus(started.secret)).toBe("allowed");
+      expect(i.sql.exec("SELECT notice FROM mcp_logins").one().notice).toBe("pending");
+      t.edit = edit;
+      await i.agentAccess.step();
+      expect(t.edits.at(-1)).toMatchObject({ id: 101, buttons: [] });
+      expect(t.edits.at(-1)!.text).toContain("✅ 已允許");
+      // 認領後、改「處理中」之前，alarm 不送結果（notice 是 pressing）。
+      const b = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
+      if (!b.ok) throw new Error(b.error);
+      const before = t.edits.length;
+      t.edit = async (...args: Parameters<FakeTelegram["edit"]>) => {
+        expect(i.sql.exec("SELECT notice FROM mcp_logins WHERE secret = ?", b.secret).one().notice).toBe("pressing");
+        await i.agentAccess.step();
+        return edit(...args);
+      };
+      await i.pressButton("cb2", t.sent[1].buttons[1].data);
+      t.edit = edit;
+      expect(t.edits.slice(before).map((e) => labels(e.buttons))).toEqual([["⏳ 拒絕中…"]]);
+      await i.agentAccess.step();
+      expect(t.edits.at(-1)!.text).toContain("已拒絕這次連線");
+      expect(answers).toEqual(["", ""]);
     });
   });
 });
@@ -220,8 +270,13 @@ describe("提案（Q48）", () => {
       expect(i.agentProposal(got.proposal.id)?.state).toBe("pending");
       expect(i.taxonomy.current().categories.some((c) => c.name === "寵物")).toBe(false);
 
-      expect(press(i, notice.buttons[0].data)).toBe("正在套用…");
-      expect(press(i, notice.buttons[1].data)).toContain("正在套用");
+      // 按「同意」：不跳提示，按鈕只剩「⏳ 套用中…」（「拒絕」「打開分類分頁」收掉），再按任何一顆都不會重複套用。
+      expect(await press(i, notice.buttons[0].data)).toBe("");
+      expect(labels(t.edits.at(-1)!.buttons)).toEqual(["⏳ 套用中…"]);
+      const busy = t.edits.at(-1)!.buttons[0].data;
+      expect(await press(i, busy)).toBe("");
+      expect(await press(i, notice.buttons[0].data)).toContain("正在套用");
+      expect(await press(i, notice.buttons[1].data)).toContain("正在套用");
       await i.agentAccess.step();
       expect(i.agentProposal(got.proposal.id)).toMatchObject({ state: "applied", message: "新增了分類「寵物」。" });
       expect(i.taxonomy.current().categories.some((c) => c.name === "寵物")).toBe(true);
@@ -309,7 +364,7 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
       body: JSON.stringify({ login: secret }) })).json() as { state: string }).state;
     expect(await status()).toBe("pending");
     await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
-      press(i, telegram.sent[0].buttons[0].data);
+      await press(i, telegram.sent[0].buttons[0].data);
     });
     expect(await status()).toBe("allowed");
     const done = await submit();
@@ -385,7 +440,7 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
     const html = await login.text();
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
     await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
-      press(i, telegram.sent[0].buttons[1].data);
+      await press(i, telegram.sent[0].buttons[1].data);
     });
     const res = await fetchW("/authorize", { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ handle: /name="handle" value="([^"]+)"/u.exec(html)![1], login: /name="login" value="([^"]+)"/u.exec(html)![1] }) });

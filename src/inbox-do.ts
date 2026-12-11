@@ -602,6 +602,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async pressButton(callbackId: string, data: string): Promise<void> {
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
     const command = parseCommandPress(data);
+    // 遠端 MCP 的登入「允許」「拒絕」與 Agent 提案「同意」「拒絕」（#133 第 4 步）：按下的按鈕先變成「⏳ …中」、
+    // 其他按鈕收掉，再回應 Telegram（不跳提示）；結果由 alarm 改進同一則訊息（2026-12-12 使用者要求）。
+    if (command?.kind === "mcp" || command?.kind === "proposal") {
+      const text = command.kind === "mcp" ? await this.agentAccess.pressLogin(command) : await this.agentAccess.pressProposal(command);
+      await this.answerButton(callbackId, text);
+      await this.schedule.scheduleAt(this.clock());
+      this.meter.flush(this.clock());
+      return;
+    }
     if (command) {
       await this.answerButton(callbackId, this.replies.pressCommand(command));
       // 背景執行，不拖住 webhook：Telegram 等這個回應才送下一個按鈕，/audit 套用要等 Notion 好幾秒，

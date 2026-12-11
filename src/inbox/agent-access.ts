@@ -60,6 +60,12 @@ function randomSecret(): string {
 /** 4 位數的代碼：登入頁和 Telegram 訊息上都顯示，使用者對照是不是同一次登入。 */
 const randomCode = (): string => String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, "0");
 
+/** 「處理中」按鈕的動作：按下沒有作用（只回應 Telegram，不顯示提示）。 */
+const BUSY_ACTION = "busy";
+/** 按下「允許」「同意」等按鈕後顯示在原位置的「處理中」按鈕（2026-12-12 使用者要求，同 /audit 的「正在套用…」）。 */
+const busyButton = (kind: "mcp" | "proposal", id: number, text: string): CommandButton =>
+  ({ text: `⏳ ${text}`, data: commandData(kind, BUSY_ACTION, id) });
+
 const cleanClient = (name: string): string => name.replace(/[\s\u0000-\u001f]+/gu, " ").trim().slice(0, MAX_CLIENT) || "（沒有名稱）";
 
 export class AgentAccess {
@@ -151,8 +157,13 @@ export class AgentAccess {
       { text: "拒絕", data: commandData("mcp", "deny", row.id), sameRow: true }];
   }
 
-  /** Telegram「允許」「拒絕」（同步）：回傳按下後顯示的短訊息。 */
-  pressLogin(press: CommandPress): string {
+  /**
+   * Telegram「允許」「拒絕」：同步認領（連按只有一次成功），按下的按鈕立刻變成「⏳ 允許中…」、其他按鈕收掉，
+   * 不跳提示（2026-12-12 使用者要求），之後 alarm 把訊息改成結果。回傳按鈕上方的提示（空字串是不顯示），
+   * 只有按鈕已經不能用時才提示原因。「處理中」按鈕再按沒有作用。
+   */
+  async pressLogin(press: CommandPress): Promise<string> {
+    if (press.action === BUSY_ACTION) return "";
     const id = press.messageNumber;
     const row = this.host.sql.exec<LoginRow>("SELECT * FROM mcp_logins WHERE id = ?", id).toArray()[0];
     if (!row) return "找不到這次登入";
@@ -162,10 +173,33 @@ export class AgentAccess {
     }
     const to = press.action === "allow" ? "allowed" : press.action === "deny" ? "denied" : null;
     if (!to) return "這個按鈕已經不能用了。";
-    const claimed = this.host.sql.exec("UPDATE mcp_logins SET state = ?, notice = 'pending' WHERE id = ? AND state = 'pending'", to, id);
-    if (!claimed.rowsWritten) return "已經處理了";
+    const claimed = this.host.sql.exec("UPDATE mcp_logins SET state = ?, notice = 'pressing' WHERE id = ? AND state = 'pending'", to, id);
+    if (!claimed.rowsWritten) return "";
     log("INFO", "mcp_login_pressed", { id, allowed: to === "allowed" });
-    return to === "allowed" ? "已允許，回到瀏覽器頁面完成登入" : "已拒絕";
+    await this.showBusy("mcp_logins", id, row.notice_id, this.loginText(row),
+      busyButton("mcp", id, to === "allowed" ? "允許中…" : "拒絕中…"));
+    return "";
+  }
+
+  /**
+   * 按下後先把通知改成「處理中」：原本的文字加一個什麼都不做的按鈕（其他按鈕收掉）。認領時 notice 記 pressing，
+   * alarm 不會在這之前送出結果、被這次編輯蓋回「處理中」；改完（或改不了）才排 alarm 送結果。
+   */
+  private async showBusy(table: "agent_proposals" | "mcp_logins", id: number, noticeId: number | null, text: string,
+    button: CommandButton): Promise<void> {
+    const { host } = this;
+    try {
+      if (host.owner && host.telegram.token && noticeId && host.store.pausedUntil("telegram_pause") <= host.clock()) {
+        await host.telegram.edit(host.owner, text, noticeId, [button]);
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 429) {
+        host.store.setMeta("telegram_pause", host.clock() + (error.retryAfter ?? retryDelay(1)));
+      }
+      log("WARN", "agent_notice_busy_failed", { status: statusOf(error) });
+    } finally {
+      host.sql.exec(`UPDATE ${table} SET notice = 'pending' WHERE id = ? AND notice = 'pressing'`, id);
+    }
   }
 
   // ── 提案 ─────────────────────────────────────────────
@@ -205,21 +239,30 @@ export class AgentAccess {
     return this.host.sql.exec<{ n: number }>("SELECT count(*) AS n FROM agent_proposals WHERE state = 'pending'").one().n;
   }
 
-  /** Telegram「同意」「拒絕」（同步）。 */
-  pressProposal(press: CommandPress): string {
-    if (press.action === "ok") return this.act(press.messageNumber, "approve").message;
-    if (press.action === "no") return this.act(press.messageNumber, "reject").message;
-    return "這個按鈕已經不能用了。";
+  /** Telegram「同意」「拒絕」：同 pressLogin，按下的按鈕變成「⏳ 套用中…」或「⏳ 拒絕中…」，其他按鈕收掉，不跳提示。 */
+  async pressProposal(press: CommandPress): Promise<string> {
+    if (press.action === BUSY_ACTION) return "";
+    const action = press.action === "ok" ? "approve" : press.action === "no" ? "reject" : null;
+    if (!action) return "這個按鈕已經不能用了。";
+    const row = this.proposalRow(press.messageNumber);
+    const result = this.act(press.messageNumber, action, "pressing");
+    if (!result.done || !row) return result.message;
+    await this.showBusy("agent_proposals", row.id, row.notice_id, this.proposalNotice(row).text,
+      busyButton("proposal", row.id, action === "approve" ? "套用中…" : "拒絕中…"));
+    return "";
   }
 
-  /** 同意或拒絕（Telegram 與管理畫面共用，同步認領，連按只有一次成功）。同意後在背景套用。 */
-  act(id: number, action: "approve" | "reject"): { done: boolean; message: string } {
+  /**
+   * 同意或拒絕（Telegram 與管理畫面共用，同步認領，連按只有一次成功）。同意後在背景套用。
+   * notice 是認領後通知的狀態：Telegram 按鈕用 pressing（先改成「處理中」再排送結果），管理畫面用 pending。
+   */
+  act(id: number, action: "approve" | "reject", notice: "pending" | "pressing" = "pending"): { done: boolean; message: string } {
     const row = this.proposalRow(id);
     if (!row) return { done: false, message: "找不到這個提案" };
     if (row.state !== "pending") return { done: false, message: `這個提案${PROPOSAL_STATE_TEXT[row.state]}` };
     const to = action === "approve" ? "approved" : "rejected";
-    const claimed = this.host.sql.exec(`UPDATE agent_proposals SET state = ?, notice = 'pending', closed_at = ?
-      WHERE id = ? AND state = 'pending'`, to, to === "rejected" ? this.host.clock() : null, id);
+    const claimed = this.host.sql.exec(`UPDATE agent_proposals SET state = ?, notice = ?, closed_at = ?
+      WHERE id = ? AND state = 'pending'`, to, notice, to === "rejected" ? this.host.clock() : null, id);
     if (!claimed.rowsWritten) return { done: false, message: "正在處理，請稍候" };
     log("INFO", "agent_proposal_decided", { id, approved: to === "approved" });
     if (to === "rejected") return { done: true, message: "已拒絕這個提案" };
@@ -277,7 +320,7 @@ export class AgentAccess {
       return { text: `${head}\n\n目前用量：分類 ${usage.categoryOptions}／${usage.limit}、標籤 ${usage.tagOptions}／${usage.limit}。`
         + "同意後才會套用，可以全部復原。", buttons };
     }
-    if (row.state === "approved") return { text: `${head}\n\n已同意，正在套用…`, buttons: [] };
+    if (row.state === "approved") return { text: `${head}\n\n已同意，正在套用…`, buttons: [busyButton("proposal", row.id, "套用中…")] };
     if (row.state === "rejected") return { text: `${head}\n\n已拒絕。`, buttons: [] };
     if (row.state === "applied") return { text: `${head}\n\n✅ ${row.message ?? "已套用。"}`, buttons: [] };
     return { text: `${head}\n\n沒有套用：${row.message ?? "原因不明"}`, buttons: [] };
