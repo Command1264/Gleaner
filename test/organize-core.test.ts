@@ -64,7 +64,7 @@ describe("整理提示", () => {
   it("結構化輸出的標籤只能從清單選", () => {
     const tags = ORGANIZE_SCHEMA.properties.tags.items.enum;
     expect(new Set(tags)).toEqual(new Set(CARD_TAGS));
-    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "author", "reposter", "related"]);
+    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "author", "reposter", "related", "suggest"]);
   });
 });
 

@@ -265,6 +265,40 @@ export const MIGRATIONS: readonly string[] = [
      name TEXT NOT NULL,
      PRIMARY KEY (db, property, option_id));
    ALTER TABLE taxonomy_jobs ADD COLUMN scope TEXT;`,
+  // v24（#133 第 5 步，2026-12-11 使用者同意 Q38～Q44）：線上分類與整理時模型建議新增的分類或標籤（src/inbox/taxonomy-suggest.ts）。
+  // taxonomy_suggestions 一筆是一個建議（field 是 category 或 tag，key 是比對用的名稱）；state：open 累積中（到門檻後等通知）、
+  // notified 已通知、adopting／merging 按了按鈕等背景處理、added 已新增、cancelled 已取消。同一個名稱同時只有一筆還沒結束的。
+  // merge 是門檻到時挑的合併候選（JSON {name, into}，'none' 是找不到）；view 是通知目前顯示的畫面（main 或 confirm 合併確認）；
+  // notice 是通知要不要送或改（pending、sending、sent、failed）。taxonomy_suggestion_items 是累積到的頁面
+  // （分類是收件匣頁面與來源，標籤是卡片），from_label 是當時的分類。taxonomy_job_pages.expect 是採用建議時那一頁原本的分類
+  // （還是這個分類才改，之後被改過的不動）。
+  `CREATE TABLE taxonomy_suggestions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     field TEXT NOT NULL,
+     key TEXT NOT NULL,
+     name TEXT NOT NULL,
+     hint TEXT NOT NULL DEFAULT '',
+     reason TEXT NOT NULL DEFAULT '',
+     state TEXT NOT NULL DEFAULT 'open',
+     merge TEXT,
+     view TEXT NOT NULL DEFAULT 'main',
+     notice TEXT,
+     notice_id INTEGER,
+     job INTEGER,
+     message TEXT,
+     at REAL NOT NULL,
+     notified_at REAL,
+     closed_at REAL);
+   CREATE UNIQUE INDEX taxonomy_suggestions_live ON taxonomy_suggestions (field, key) WHERE state NOT IN ('added', 'cancelled');
+   CREATE TABLE taxonomy_suggestion_items (
+     suggestion INTEGER NOT NULL,
+     page_id TEXT NOT NULL,
+     source_key TEXT,
+     title TEXT NOT NULL,
+     from_label TEXT NOT NULL,
+     at REAL NOT NULL,
+     PRIMARY KEY (suggestion, page_id));
+   ALTER TABLE taxonomy_job_pages ADD COLUMN expect TEXT;`,
 ];
 
 /**

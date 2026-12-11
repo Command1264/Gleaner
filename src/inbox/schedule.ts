@@ -37,7 +37,7 @@ export class Schedule {
     // 有通道時（#86 第二段）分類與整理的醒來時間由通道決定：沒在跑的來源到期、或租約到期時。
     if (!host.governor.aiPaused()) candidates.push(...host.lanes.wakeAt(now));
     candidates.push(...host.alerts.wakeAt(now), ...host.organize.noticeWakeAt(now), ...host.audit.wakeAt(now),
-      ...host.taxonomyJobs.wakeAt(now));
+      ...host.taxonomyJobs.wakeAt(now), ...host.taxonomySuggest.wakeAt(now));
     if (!candidates.length) {
       await host.storage.deleteAlarm();
       return;

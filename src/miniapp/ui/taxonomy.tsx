@@ -1,10 +1,11 @@
 // 管理畫面的「分類」分頁（#133 第 3 步，2026-12-10 使用者同意 Q31～Q37）。由上到下：用量、Notion 不一致的事項、
 // 改名合併刪除的進度、分類清單、標籤清單、最近的修改。改名、合併、刪除後卡片在背景改，進度在分頁上方自動更新。
-// 「待處理的建議」（線上整理自動建議新分類）在第 5 步加上（Q32）。
+// 「待處理的建議」（線上分類與整理自動建議的新分類或標籤，第 5 步 Q44）放在用量下面：到門檻的可以新增、合併或取消，
+// 還在累積的收在「累積中」（只能看）。
 import { useState } from "preact/hooks";
 import { MAX_HINT, MAX_NAME, OTHER_TAG } from "../../core/taxonomy.ts";
 import type { TaxonomyEdit } from "../../core/taxonomy.ts";
-import type { TaxonomyJobItem, TaxonomyPage } from "../types.ts";
+import type { SuggestionAction, SuggestionItem, TaxonomyJobItem, TaxonomyPage } from "../types.ts";
 import { busyClass, Card, Meter } from "./components.tsx";
 import { ProgressBox } from "./views.tsx";
 import { confirmBox } from "./webapp.ts";
@@ -13,6 +14,8 @@ import { confirmBox } from "./webapp.ts";
 export type TaxonomyActor = (edit: TaxonomyEdit) => Promise<boolean>;
 /** 全部復原（等待中的按鈕是 `taxonomy:undo:<job>`）。 */
 export type TaxonomyUndoer = (job: number) => Promise<void>;
+/** 處理一個自動建議（等待中的按鈕是 `suggestion:<action>:<id>`）；新增時可以改名稱與說明。 */
+export type SuggestionActor = (id: number, action: SuggestionAction, edits?: { name: string; hint: string }) => Promise<void>;
 
 type Field = "category" | "tag";
 type Mode = "rename" | "note" | "merge" | "delete";
@@ -185,8 +188,91 @@ function JobRow({ job, disabled, busy, undo }: { job: TaxonomyJobItem; disabled:
   );
 }
 
-export function TaxonomyTab({ page, act, undo, acting, pending, pollStopped }: {
-  page: TaxonomyPage | null; act: TaxonomyActor; undo: TaxonomyUndoer; acting: boolean; pending: string | null; pollStopped: boolean;
+/** 合併候選的一句話。 */
+const mergeLine = (m: NonNullable<SuggestionItem["merge"]>): string => `把「${m.name}」（${m.count} 張）併入「${m.into}」（${m.intoCount} 張）`;
+
+/**
+ * 一個到門檻的建議（Q44）：名稱、說明、理由、累積的標題與三個按鈕；建議按的那個用主要樣式。
+ * 用量到上限時「新增」不能按並說明原因；沒有合併候選時「合併」不能按。新增前可以改名稱與說明（Q43）。
+ */
+function SuggestionRow({ s, disabled, pending, onAct }: { s: SuggestionItem; disabled: boolean; pending: string | null; onAct: SuggestionActor }) {
+  const [name, setName] = useState(s.name);
+  const [hint, setHint] = useState(s.hint);
+  const label = s.field === "category" ? "分類" : "標籤";
+  const busy = (action: SuggestionAction) => pending === `suggestion:${action}:${s.id}`;
+  const working = s.state === "adopting" || s.state === "merging";
+  const style = (primary: boolean, action: SuggestionAction) => busyClass(busy(action), primary ? "command" : "row-action plain");
+  const merge = async () => {
+    if (!s.merge) return;
+    const what = s.field === "category" ? "卡片與收件匣頁面" : "卡片";
+    if (await confirmBox(`確定要${mergeLine(s.merge)}嗎？用到「${s.merge.name}」的 ${s.merge.count} 張${what}會在背景改成「${s.merge.into}」，`
+      + `7 天內可以全部復原。「${s.name}」的建議會留著。`)) await onAct(s.id, "merge");
+  };
+  const cancel = async () => {
+    if (await confirmBox(`取消建議新增${label}「${s.name}」？之後再有同樣的建議會從 0 開始累積。`)) await onAct(s.id, "cancel");
+  };
+  return (
+    <li class="suggestion">
+      <div class="job-head">
+        <strong>{label}「{s.name}」</strong>
+        <span class="result">{working ? (s.state === "adopting" ? "正在新增…" : "正在合併…") : `${s.count} ${s.field === "category" ? "筆分享" : "張卡片"}`}</span>
+      </div>
+      {s.reason ? <p class="note">理由：{s.reason}</p> : null}
+      <details>
+        <summary>累積的{s.field === "category" ? "分享" : "卡片"}（原本的分類：{s.from}）</summary>
+        <ul class="lines">{s.items.map((item, i) => <li key={i}>{item.title}</li>)}</ul>
+        {s.count > s.items.length ? <p class="muted">…還有 {s.count - s.items.length} 筆</p> : null}
+      </details>
+      <input type="text" aria-label={`新${label}的名稱`} maxLength={MAX_NAME} value={name} disabled={disabled || working}
+        onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+      <textarea aria-label={s.field === "category" ? "適用內容" : "什麼時候加這個標籤"} rows={2} maxLength={MAX_HINT} value={hint}
+        disabled={disabled || working} placeholder={s.field === "category" ? "適用內容（分類模型照這段判斷）" : "什麼時候加這個標籤（選填）"}
+        onInput={(e) => setHint((e.target as HTMLTextAreaElement).value)} />
+      <p class="note">{s.merge ? `合併候選：${mergeLine(s.merge)}` : "沒有合適的合併候選。"}</p>
+      {s.full ? <p class="note">{label}已經到 Notion 的上限，要先合併或刪除一些才能新增。</p> : null}
+      {s.message ? <p class="note">{s.message}</p> : null}
+      <div class="label-add-row">
+        <button type="button" class={style(s.focus === "add" && !s.full, "add")} aria-busy={busy("add")}
+          disabled={disabled || working || s.full || !name.trim()} onClick={() => void onAct(s.id, "add", { name: name.trim(), hint: hint.trim() })}>
+          新增{label}
+        </button>
+        <button type="button" class={style(s.focus === "merge" && Boolean(s.merge), "merge")} aria-busy={busy("merge")}
+          disabled={disabled || working || !s.merge} onClick={() => void merge()}>合併</button>
+        <button type="button" class={style(false, "cancel")} aria-busy={busy("cancel")} disabled={disabled || working}
+          onClick={() => void cancel()}>取消</button>
+      </div>
+    </li>
+  );
+}
+
+/** 待處理的建議與累積中的建議（Q44）。 */
+function Suggestions({ page, disabled, pending, onAct }: { page: TaxonomyPage; disabled: boolean; pending: string | null; onAct: SuggestionActor }) {
+  const { ready, accumulating } = page.suggestions;
+  return (
+    <Card title="待處理的建議">
+      {ready.length ? (
+        <ul class="rows suggestions">
+          {ready.map((s) => <SuggestionRow key={s.id} s={s} disabled={disabled} pending={pending} onAct={onAct} />)}
+        </ul>
+      ) : <p class="muted">目前沒有建議。</p>}
+      {accumulating.length ? (
+        <details class="accumulating">
+          <summary>累積中（{accumulating.length}）</summary>
+          <ul class="lines">
+            {accumulating.map((s) => (
+              <li key={s.id}>{s.field === "category" ? "分類" : "標籤"}「{s.name}」：{s.count} {s.field === "category" ? "筆分享" : "張卡片"}
+                {s.reason ? <span class="muted">（{s.reason}）</span> : null}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </Card>
+  );
+}
+
+export function TaxonomyTab({ page, act, undo, suggest, acting, pending, pollStopped }: {
+  page: TaxonomyPage | null; act: TaxonomyActor; undo: TaxonomyUndoer; suggest: SuggestionActor; acting: boolean; pending: string | null;
+  pollStopped: boolean;
 }) {
   const t = page?.view.taxonomy;
   const usage = page?.view.usage;
@@ -207,6 +293,7 @@ export function TaxonomyTab({ page, act, undo, acting, pending, pollStopped }: {
           level={usage ? level(usage.tagOptions, usage.limit) : "ok"} />
         <p class="note">＊卡片張數用匯出到 Obsidian 的資料算，最多晚 15 分鐘</p>
       </Card>
+      {page ? <Suggestions page={page} disabled={!ready} pending={pending} onAct={suggest} /> : null}
       {page?.notes.length ? (
         <Card title="Notion 選項和分類樹不一致">
           <ul class="lines">{page.notes.map((n) => <li key={n}>{n}</li>)}</ul>

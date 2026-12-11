@@ -8,7 +8,7 @@
 // 3. 做完發一則靜音通知，附「全部復原」（7 天內，Q22）：加回舊選項、分類樹改回去，Notion 上還是這次改的值的頁面改回原本的值，
 //    之後又改過的不動；改名新增的選項沒有頁面在用時移除。之後又有修改動到同一個名稱時不能復原。
 import { type CommandButton, type CommandPress, taxonomyUndoButton } from "../core/command-buttons.ts";
-import { type Relabel, type TaxonomyEdit, type TaxonomyUndo, applyTaxonomyEdit, applyTaxonomyUndo, relabelValues }
+import { type Relabel, type TaxonomyEdit, type TaxonomyUndo, adoptValues, applyTaxonomyEdit, applyTaxonomyUndo, relabelValues }
   from "../core/taxonomy.ts";
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
@@ -56,7 +56,14 @@ type JobRow = {
   source: string; at: number; finished_at: number | null; notice: string | null; notice_id: number | null; undo_saved: number;
   message: string | null; scope: DbName | null;
 };
-type PageRow = { db: DbName; page_id: string; before: string | null; after: string | null; state: string; undo_state: string | null };
+type PageRow = { db: DbName; page_id: string; before: string | null; after: string | null; state: string; undo_state: string | null;
+  expect: string | null };
+
+/** 採用自動建議（#133 第 5 步）新增的分類或標籤：要改的頁面已經知道（累積到的頁面），不用找、做完也沒有舊選項要移除。 */
+const isAdopt = (edit: TaxonomyEdit): edit is Extract<TaxonomyEdit, { kind: "addCategory" | "addTag" }> =>
+  edit.kind === "addCategory" || edit.kind === "addTag";
+/** 採用建議的標籤放在哪個分組（沒有時建在「其他」之前）。 */
+export const SUGGESTED_TAG_GROUP = "自動建議";
 
 const parse = <T>(json: string | null, fallback: T): T => {
   if (!json) return fallback;
@@ -77,6 +84,8 @@ export function describeEdit(edit: TaxonomyEdit): string {
     case "mergeCategory": return `把分類「${edit.name.trim()}」併入「${edit.into.trim()}」`;
     case "mergeTag": return `把標籤「${edit.name.trim()}」併入「${edit.into.trim()}」`;
     case "deleteTag": return `刪除標籤「${edit.name.trim()}」`;
+    case "addCategory": return `新增分類「${edit.name.trim()}」`;
+    case "addTag": return `新增標籤「${edit.name.trim()}」`;
     default: return `修改「${edit.name.trim()}」`;
   }
 }
@@ -193,6 +202,50 @@ export class TaxonomyJobs {
   }
 
   /**
+   * 採用自動建議（#133 第 5 步 Q43）：新增分類或標籤 → Notion 加選項 → 存新版本 → 記工作，直接從「改頁面」開始。
+   * pages 是累積到的頁面：分類是收件匣頁面與由它們整理出的卡片（expect 是建議時的分類，之後被改過的頁面不動）；
+   * 標籤是卡片（加上新標籤，原本只有「其他」時拿掉「其他」）。復原時拿掉這個分類或標籤，頁面改回原本的值。
+   */
+  async startAdopt(field: "category" | "tag", name: string, hint: string,
+    pages: ReadonlyArray<{ db: DbName; page: string; expect: string | null }>, source: string): Promise<StartResult> {
+    const busy = this.progressText();
+    if (busy) return { done: false, message: `還在處理上一個修改（${busy}），完成後再新增` };
+    if (field === "tag" && !this.dbs().cards) return { done: false, message: "沒有設定卡片資料庫，不能新增標籤" };
+    const edit: TaxonomyEdit = field === "category" ? { kind: "addCategory", name, hint }
+      : { kind: "addTag", name, guide: hint, group: SUGGESTED_TAG_GROUP };
+    const first = applyTaxonomyEdit(this.store.current(), edit);
+    if (!first.ok) return { done: false, message: first.errors.join("；") };
+    const added: Array<{ db: DbName; property: string; name: string }> = [];
+    try {
+      for (const db of field === "category" ? (["inbox", "cards"] as const) : (["cards"] as const)) {
+        const property = field === "category" ? "分類" : "標籤";
+        const names = await this.db(db)?.addOptions(property, [name]) ?? [];
+        added.push(...names.map((n) => ({ db, property, name: n })));
+      }
+    } catch (error) {
+      log("WARN", "taxonomy_notion_failed", { state: statusOf(error) });
+      return { done: false, message: "Notion 的選項沒有新增成功，分類樹沒有改；請稍後再試" };
+    }
+    if (this.active()) return { done: false, message: "還在處理上一個修改，完成後再新增" };
+    const again = applyTaxonomyEdit(this.store.current(), edit);
+    if (!again.ok) return { done: false, message: again.errors.join("；") };
+    const saved = this.store.save(again.taxonomy, source);
+    if (!saved.ok) return { done: false, message: saved.errors.join("；") };
+    const relabel: Relabel = { field, from: "", to: name };
+    const undo: TaxonomyUndo = field === "category" ? { kind: "dropCategory", name } : { kind: "dropTag", name };
+    const id = this.host.sql.exec<{ id: number }>(`INSERT INTO taxonomy_jobs (edit, relabel, undo, added, phase, source, at)
+      VALUES (?, ?, ?, ?, 'apply', ?, ?) RETURNING id`, JSON.stringify(edit), JSON.stringify(relabel), JSON.stringify(undo),
+    JSON.stringify(added), source, this.host.clock()).one().id;
+    for (const p of pages) {
+      if (p.db === "cards" && !this.dbs().cards) continue;
+      this.host.sql.exec(`INSERT INTO taxonomy_job_pages (job, db, page_id, state, expect) VALUES (?, ?, ?, 'todo', ?)
+        ON CONFLICT(job, page_id) DO NOTHING`, id, p.db, p.page, p.expect);
+    }
+    log("INFO", "taxonomy_adopt_started", { job: id, kind: edit.kind, version: saved.id });
+    return { done: true, job: id, message: `已經${describeEdit(edit)}；正在背景修改累積到的頁面，完成時會在 Telegram 通知妳。` };
+  }
+
+  /**
    * 跟上 Notion 畫面裡的改名（第 2d 步，Q25）：分類樹已經改了，另一個資料庫還是舊名稱的頁面排背景工作逐頁改成新名稱，
    * 改完才移除舊選項。每一筆一個工作、依序做（同時只跑一個）；新名稱的選項 Notion 寫入時會自動建立，這裡不先加。
    */
@@ -291,8 +344,12 @@ export class TaxonomyJobs {
     else this.set(job.id, { phase: "apply", cursor: null });
   }
 
-  /** 改一批頁面：讀目前的值 → 算出新的值 → 寫入 → 讀回確認；記下原本的值（復原用）。全部改完就再找一次。 */
+  /**
+   * 改一批頁面：讀目前的值 → 算出新的值 → 寫入 → 讀回確認；記下原本的值（復原用）。全部改完就再找一次
+   * （採用建議的工作沒有要找的舊名稱，改完就結束）。
+   */
   private async apply(job: JobRow, relabel: Relabel): Promise<void> {
+    const adopt = isAdopt(parse<TaxonomyEdit>(job.edit, { kind: "deleteTag", name: "" }));
     const rows = this.host.sql.exec<PageRow>(`SELECT * FROM taxonomy_job_pages WHERE job = ? AND state = 'todo'
       ORDER BY rowid LIMIT ?`, job.id, PAGES_PER_STEP).toArray();
     for (const row of rows) {
@@ -305,7 +362,7 @@ export class TaxonomyJobs {
         if (!db) state = "failed";
         else if (!now) state = "gone";
         else {
-          const next = relabelValues(now, relabel);
+          const next = adopt && relabel.to ? adoptValues(now, relabel.field, relabel.to, row.expect) : relabelValues(now, relabel);
           if (same(now, next)) state = "same";
           else {
             await db.setPageLabels(row.page_id, next, { withTags: row.db === "cards" });
@@ -324,7 +381,9 @@ export class TaxonomyJobs {
         state, before, after, job.id, row.page_id);
     }
     const left = this.host.sql.exec("SELECT 1 FROM taxonomy_job_pages WHERE job = ? AND state = 'todo' LIMIT 1", job.id).toArray();
-    if (!left.length) this.set(job.id, { phase: "collect", cursor: null, rounds: job.rounds + 1 });
+    if (left.length) return;
+    if (adopt) this.finish(job.id, "done");
+    else this.set(job.id, { phase: "collect", cursor: null, rounds: job.rounds + 1 });
   }
 
   /** 確認沒有頁面還用舊名稱之後，移除舊選項。 */
@@ -370,7 +429,11 @@ export class TaxonomyJobs {
         + `舊選項「${relabel.from}」先留著；請到 Notion 檢查用到它的頁面。`;
     }
     const lines = [`分類樹已經${describeEdit(edit)}。`, `Notion 改了 ${done.length} 頁${where}。`];
-    if (job.phase === "done") lines.push(`已移除舊選項「${relabel.from}」。`);
+    if (isAdopt(edit)) {
+      const skipped = rows.filter((r) => r.state === "same").length;
+      if (skipped) lines.push(`${skipped} 頁之後已經改過或已經是這個值，沒有動。`);
+      if (failed) lines.push(`${failed} 頁沒有改成功，請到 Notion 檢查。`);
+    } else if (job.phase === "done") lines.push(`已移除舊選項「${relabel.from}」。`);
     else lines.push(`${failed} 頁沒有改成功（試了 ${MAX_ROUNDS} 輪），舊選項「${relabel.from}」先留著；請到 Notion 檢查用到它的頁面。`);
     lines.push(`${UNDO_DAYS} 天內可以按「全部復原」。`);
     return lines.join("\n");

@@ -198,3 +198,7 @@ button.busy::after { content: ""; position: absolute; top: 50%; left: 50%; width
 .job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .job-row .note { margin-top: 2px; }
 .job-head .result { flex: none; white-space: nowrap; }
+/* 「分類」分頁的待處理建議（#133 第 5 步）。 */
+.rows li.suggestion { display: block; padding: 10px 0; }
+.suggestion input, .suggestion textarea { width: 100%; box-sizing: border-box; margin-top: 6px; }
+.suggestion details summary, .accumulating summary { cursor: pointer; color: var(--muted); }

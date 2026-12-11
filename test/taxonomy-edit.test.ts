@@ -153,4 +153,15 @@ describe("管理畫面：分類樹的路由", () => {
     const got = await (await call("GET")).json() as { page: TaxonomyPage };
     expect(got.page).toMatchObject({ progress: null, recent: [] });
   });
+
+  it("自動建議（第 5 步）：id 與動作要合格；找不到時回原因；GET 附上待處理與累積中的建議", async () => {
+    for (const bad of [{ kind: "suggestion", id: 1 }, { kind: "suggestion", id: 0, action: "add" }, { kind: "suggestion", id: 1, action: "drop" },
+      { kind: "suggestion", id: 1, action: "add", name: "字".repeat(41) }]) {
+      expect((await call("POST", bad)).status).toBe(400);
+    }
+    const res = await (await call("POST", { kind: "suggestion", id: 999, action: "cancel" })).json() as { result: TaxonomyActionResult };
+    expect(res.result).toMatchObject({ done: false, message: "找不到這個建議" });
+    const got = await (await call("GET")).json() as { page: TaxonomyPage };
+    expect(got.page.suggestions).toEqual({ ready: [], accumulating: [] });
+  });
 });

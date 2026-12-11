@@ -389,11 +389,11 @@ export class Organize {
     const list = await this.similar(input);
     at("model");
     const taxonomy = host.taxonomy.current();
-    const prompt = buildOrganizePrompt({ input, ...(list ?? {}), taxonomy });
+    const prompt = buildOrganizePrompt({ input, ...(list ?? {}), taxonomy, pending: host.taxonomySuggest.pending("tag") });
     const out = await writer.write({ system: prompt.system, page: prompt.page, schema: prompt.schema });
     host.governor.claudeOk();
     this.spend(out.costUsd, out.cache);
-    const parsed = parseDraft(out.raw);
+    const parsed = parseDraft(out.raw, taxonomy);
     if (!parsed.ok) throw new ApiError("draft_invalid", 502);
     const card = draftToCard(parsed.draft, input);
     const related = relatedIds(parsed.draft.related, prompt.refs);
@@ -428,6 +428,10 @@ export class Organize {
       throw new ApiError("verify_failed", 502);
     }
     this.record(row, cardId, "new", card, events, [], seed.url, seed.uncertain === true, Boolean(seed.incomplete));
+    // 模型建議新增的標籤（#133 第 5 步）：卡片建好、讀回確認之後才記，累積到門檻時通知。
+    if (parsed.draft.suggest) {
+      host.taxonomySuggest.record("tag", parsed.draft.suggest, { page: cardId, sourceKey: row.key, title: card.title, from: card.category });
+    }
   }
 
   /**
