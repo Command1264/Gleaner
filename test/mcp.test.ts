@@ -1,0 +1,383 @@
+// 遠端 MCP（#133 第 4 步，Q45～Q50）：協定處理（2026-07-28 與舊版 initialize）、4 個工具的參數、
+// OAuth 登入（Telegram「允許」）、提案的同意與套用、管理畫面的提案與「已連線的 Agent」。
+// 全部在本機 workerd 執行，Telegram 與 Notion 用假的，不連外部服務；OAuth 的資料存在本機模擬的 KV。
+import { runInDurableObject } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { AGENT_TOOLS, type AgentBackend, agentServer, changeText, parseProposal } from "../src/core/agent-tools.ts";
+import { parseCommandPress } from "../src/core/command-buttons.ts";
+import { type McpHttpRequest, MODERN_VERSION, RPC, ToolError, handleMcp } from "../src/core/mcp.ts";
+import type { InboxDO } from "../src/inbox-do.ts";
+import { LOGIN_SECONDS } from "../src/inbox/agent-access.ts";
+
+const OWNER = 42;
+const ORIGIN = "http://localhost";
+
+// ── 協定 ─────────────────────────────────────────────
+
+const backend = (over: Partial<AgentBackend> = {}): AgentBackend => ({
+  taxonomy: async () => ({ version: 3, categories: [{ name: "VTuber", hint: "h", cards: 2 }], tagGroups: [], usage: { categoryOptions: 2,
+    tagOptions: 0, limit: 100 }, countsAt: null, pendingProposals: 0 }),
+  cards: async () => null,
+  propose: async (edit, reason) => ({ ok: true, proposal: { id: 7, change: changeText(edit), reason, state: "pending", message: null,
+    at: "2026-12-11T00:00:00.000Z" } }),
+  proposal: async () => null,
+  ...over,
+});
+const server = agentServer(backend(), "Claude Code", "1.0.0");
+
+const meta = { "io.modelcontextprotocol/protocolVersion": MODERN_VERSION, "io.modelcontextprotocol/clientCapabilities": {} };
+function req(body: unknown, headers: Record<string, string> = {}, method = "POST"): McpHttpRequest {
+  const h = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
+  return { method, header: (n) => h.get(n) ?? null, body: typeof body === "string" ? body : JSON.stringify(body), selfOrigin: ORIGIN };
+}
+/** 2026-07-28 的請求：標頭與 _meta 都帶齊。 */
+const modern = (method: string, params: Record<string, unknown> = {}, extra: Record<string, string> = {}) => req(
+  { jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: meta } },
+  { "MCP-Protocol-Version": MODERN_VERSION, "Mcp-Method": method, ...(typeof params.name === "string" ? { "Mcp-Name": params.name } : {}),
+    ...extra });
+
+describe("協定（core/mcp.ts）", () => {
+  it("舊版 initialize：照客戶端要的版本回，附工具能力與說明；通知回 202", async () => {
+    const out = await handleMcp(req({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }), server);
+    expect(out.status).toBe(200);
+    expect(out.body).toMatchObject({ id: 1, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} },
+      serverInfo: { name: "gleaner" } } });
+    const unknown = await handleMcp(req({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "2099-01-01" } }), server);
+    expect((unknown.body as { result: { protocolVersion: string } }).result.protocolVersion).toBe("2025-11-25");
+    expect((await handleMcp(req({ jsonrpc: "2.0", method: "notifications/initialized" }), server)).status).toBe(202);
+    const list = await handleMcp(req({ jsonrpc: "2.0", id: 3, method: "tools/list" }, { "MCP-Protocol-Version": "2025-06-18" }), server);
+    expect((list.body as { result: { tools: unknown[]; resultType?: string } }).result.tools).toHaveLength(4);
+    expect((list.body as { result: { resultType?: string } }).result.resultType).toBeUndefined();
+  });
+
+  it("2026-07-28：server/discover 與 tools/list 帶 resultType 與 serverInfo", async () => {
+    const out = await handleMcp(modern("server/discover"), server);
+    expect(out.body).toMatchObject({ result: { resultType: "complete", supportedVersions: expect.arrayContaining([MODERN_VERSION]),
+      capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "gleaner", version: "1.0.0" } } } });
+    const list = await handleMcp(modern("tools/list"), server);
+    expect((list.body as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name))
+      .toEqual(["get_taxonomy", "list_cards", "propose_change", "get_proposal"]);
+  });
+
+  it("2026-07-28：標頭和本文不一致回 400（-32020）；不支援的版本回 -32022 並列出支援的版本；缺能力回 -32602", async () => {
+    const mismatch = await handleMcp(modern("tools/list", {}, { "Mcp-Method": "tools/call" }), server);
+    expect(mismatch.status).toBe(400);
+    expect((mismatch.body as { error: { code: number } }).error.code).toBe(RPC.headerMismatch);
+    const name = await handleMcp(modern("tools/call", { name: "get_taxonomy", arguments: {} }, { "Mcp-Name": "list_cards" }), server);
+    expect((name.body as { error: { code: number } }).error.code).toBe(RPC.headerMismatch);
+    const version = await handleMcp(req({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { "MCP-Protocol-Version": "1999-01-01" }), server);
+    expect(version.status).toBe(400);
+    expect(version.body).toMatchObject({ error: { code: RPC.unsupportedVersion, data: { requested: "1999-01-01" } } });
+    const caps = await handleMcp(req({ jsonrpc: "2.0", id: 1, method: "tools/list",
+      params: { _meta: { "io.modelcontextprotocol/protocolVersion": MODERN_VERSION } } },
+    { "MCP-Protocol-Version": MODERN_VERSION, "Mcp-Method": "tools/list" }), server);
+    expect((caps.body as { error: { code: number } }).error.code).toBe(RPC.invalidParams);
+  });
+
+  it("不認得的方法：新版回 404、舊版回 200；GET 回 405；其他網站的 Origin 回 403；壞 JSON 與批次回 400", async () => {
+    expect((await handleMcp(modern("resources/list"), server)).status).toBe(404);
+    const legacy = await handleMcp(req({ jsonrpc: "2.0", id: 1, method: "resources/list" }), server);
+    expect(legacy.status).toBe(200);
+    expect((legacy.body as { error: { code: number } }).error.code).toBe(RPC.methodNotFound);
+    expect((await handleMcp(req("", {}, "GET"), server)).status).toBe(405);
+    expect((await handleMcp(req({ jsonrpc: "2.0", id: 1, method: "ping" }, { Origin: "https://evil.example" }), server)).status).toBe(403);
+    expect((await handleMcp(req({ jsonrpc: "2.0", id: 1, method: "ping" }, { Origin: ORIGIN }), server)).status).toBe(200);
+    expect((await handleMcp(req("{"), server)).status).toBe(400);
+    expect((await handleMcp(req([{ jsonrpc: "2.0", id: 1, method: "ping" }]), server)).status).toBe(400);
+  });
+
+  it("工具用法錯誤回 isError 的結果（模型看得到原因）；不認得的工具回 -32602", async () => {
+    const call = (name: string, args: unknown) => handleMcp(req({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }), server);
+    const bad = await call("list_cards", { category: "A", tag: "B" });
+    expect(bad.body).toMatchObject({ result: { isError: true, content: [{ type: "text", text: "give exactly one of category or tag" }] } });
+    const none = await call("list_cards", { category: "VTuber" });
+    expect((none.body as { result: { isError: boolean } }).result.isError).toBe(true);
+    expect((await call("nope", {})).body).toMatchObject({ error: { code: RPC.invalidParams } });
+    const ok = await call("get_taxonomy", {});
+    expect(ok.body).toMatchObject({ result: { isError: false, structuredContent: { version: 3 } } });
+  });
+});
+
+describe("工具的參數（core/agent-tools.ts）", () => {
+  it("提案要有理由；種類與欄位要對；新增標籤要給群組", () => {
+    expect(() => parseProposal({ kind: "renameTag", name: "A", to: "B" })).toThrow(ToolError);
+    expect(() => parseProposal({ kind: "renameTag", name: "A", to: "B", reason: "x".repeat(301) })).toThrow(/300/u);
+    expect(() => parseProposal({ kind: "renameTag", name: "A", reason: "r" })).toThrow(/Invalid change/u);
+    expect(() => parseProposal({ kind: "addTag", name: "寵物", reason: "r" })).toThrow(/group/u);
+    expect(parseProposal({ kind: "mergeTag", name: "A", into: "B", reason: " 太 像 " })).toEqual({
+      edit: { kind: "mergeTag", name: "A", into: "B" }, reason: "太 像" });
+    expect(parseProposal({ kind: "addCategory", name: "寵物", hint: "貓狗", reason: "r" }).edit)
+      .toEqual({ kind: "addCategory", name: "寵物", hint: "貓狗" });
+  });
+
+  it("每種修改都有給人看的說明；工具的 schema 不收多餘的欄位", () => {
+    expect(changeText({ kind: "mergeCategory", name: "A", into: "B" })).toBe("把分類「A」併入「B」");
+    expect(changeText({ kind: "addTag", name: "寵物", guide: "", group: "生活" })).toBe("新增標籤「寵物」到「生活」群組：（沒有說明）");
+    for (const tool of AGENT_TOOLS) expect(tool.inputSchema.additionalProperties).toBe(false);
+  });
+});
+
+// ── InboxDO：登入與提案 ─────────────────────────────────────────────
+
+type Button = { text: string; data: string; url?: string };
+class FakeTelegram {
+  token = "t";
+  sent: Array<{ text: string; buttons: Button[] }> = [];
+  edits: Array<{ text: string; id: number; buttons: Button[] }> = [];
+  async send() {
+    return 1;
+  }
+  async notify(_chat: number, text: string, { buttons = [] }: { buttons?: Button[] } = {}) {
+    this.sent.push({ text, buttons });
+    return 100 + this.sent.length;
+  }
+  async edit(_chat: number, text: string, id: number, buttons: Button[] = []) {
+    this.edits.push({ text, id, buttons });
+    return id;
+  }
+}
+
+/** 假的 Notion：新增選項都成功。 */
+const fakeNotion = { addOptions: async (_p: string, names: readonly string[]) => [...names] };
+
+async function withInbox(fn: (i: InboxDO, t: FakeTelegram, now: { t: number }) => Promise<void>, id = env.INBOX.newUniqueId()): Promise<void> {
+  await runInDurableObject(env.INBOX.get(id), async (i: InboxDO) => {
+    const telegram = new FakeTelegram();
+    const now = { t: 1_000_000 };
+    Object.assign(i, { notion: fakeNotion, auditCards: fakeNotion, telegram, owner: OWNER, clock: () => now.t,
+      vault: { labelCounts: async () => ({ cards: 3, categories: { VTuber: 2 }, tags: { Claude: 1 }, at: 1_700_000_000 }),
+        labelCards: async (_f: string, _n: string, limit: number, offset: number) => ({ total: 3, at: 1_700_000_000,
+          cards: [{ id: "a-b", title: "卡片 A", category: "VTuber", tags: ["Claude"] }].slice(offset, offset + limit) }) } });
+    Object.assign(i.schedule, { scheduleAt: async () => {} });
+    await fn(i, telegram, now);
+  });
+}
+
+const press = (i: InboxDO, data: string) => i.replies.pressCommand(parseCommandPress(data)!);
+
+describe("登入（Q46）", () => {
+  it("Bot 傳訊息附「允許」「拒絕」；按了允許才能完成登入，只能完成一次；訊息改成結果", async () => {
+    await withInbox(async (i, t) => {
+      const started = await i.mcpStartLogin({ client: "Claude Code", host: "localhost", loopback: true });
+      if (!started.ok) throw new Error(started.error);
+      expect(t.sent[0].text).toContain(`代碼：${started.code}`);
+      expect(t.sent[0].text).toContain("妳電腦上的程式");
+      expect(t.sent[0].buttons.map((b) => b.text)).toEqual(["允許", "拒絕"]);
+      expect(i.mcpLoginStatus(started.secret)).toBe("pending");
+      expect(i.mcpFinishLogin(started.secret)).toBeNull();
+      expect(press(i, t.sent[0].buttons[0].data)).toContain("已允許");
+      expect(press(i, t.sent[0].buttons[0].data)).toBe("已經允許了");
+      expect(i.mcpLoginStatus(started.secret)).toBe("allowed");
+      expect(i.mcpFinishLogin(started.secret)).toBe("Claude Code");
+      expect(i.mcpFinishLogin(started.secret)).toBeNull();
+      await i.agentAccess.step();
+      expect(t.edits.at(-1)).toMatchObject({ id: 101, buttons: [] });
+      expect(t.edits.at(-1)!.text).toContain("已允許");
+    });
+  });
+
+  it("拒絕、過期都不能完成登入；等按的登入最多 3 個", async () => {
+    await withInbox(async (i, t, now) => {
+      const a = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
+      const b = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
+      const c = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
+      expect(await i.mcpStartLogin({ client: "x", host: "h", loopback: false })).toMatchObject({ ok: false });
+      if (!a.ok || !b.ok || !c.ok) throw new Error("start");
+      press(i, t.sent[0].buttons[1].data);
+      expect(i.mcpLoginStatus(a.secret)).toBe("denied");
+      now.t += LOGIN_SECONDS + 1;
+      expect(press(i, t.sent[1].buttons[0].data)).toContain("過期");
+      expect(i.mcpLoginStatus(b.secret)).toBe("expired");
+      expect(i.mcpLoginStatus("nope")).toBe("expired");
+      expect(i.mcpFinishLogin(b.secret)).toBeNull();
+      expect(await i.mcpStartLogin({ client: "x", host: "h", loopback: false })).toMatchObject({ ok: true });
+      // 24 小時內最多 20 次（不論有沒有按）。
+      for (let n = 0; n < 16; n++) {
+        const s = await i.mcpStartLogin({ client: "x", host: "h", loopback: false });
+        if (!s.ok) throw new Error(s.error);
+        i.sql.exec("UPDATE mcp_logins SET state = 'denied' WHERE secret = ?", s.secret);
+      }
+      expect(await i.mcpStartLogin({ client: "x", host: "h", loopback: false })).toMatchObject({ ok: false, error: expect.stringContaining("明天") });
+    });
+  });
+});
+
+describe("提案（Q48）", () => {
+  it("套不上目前分類樹的修改直接回錯誤；提案先通知，按同意後在背景套用、通知改成結果", async () => {
+    await withInbox(async (i, t) => {
+      expect(await i.agentPropose({ kind: "renameCategory", name: "不存在", to: "X" }, "r", "Claude Code")).toMatchObject({ ok: false });
+      const got = await i.agentPropose({ kind: "addCategory", name: "寵物", hint: "貓狗與寵物用品" }, "清單裡沒有寵物", "Claude Code");
+      if (!got.ok) throw new Error(got.error);
+      expect(got.proposal).toMatchObject({ state: "pending", change: "新增分類「寵物」：貓狗與寵物用品" });
+      expect((await i.agentTaxonomy()).pendingProposals).toBe(1);
+      expect((await i.taxonomyPage()).proposals).toEqual([{ id: got.proposal.id, client: "Claude Code", change: got.proposal.change,
+        reason: "清單裡沒有寵物", state: "pending" }]);
+      await i.agentAccess.step();
+      const notice = t.sent.at(-1)!;
+      expect(notice.text).toContain("Claude Code 提出修改分類樹");
+      expect(notice.buttons.map((b) => b.text)).toEqual(["同意", "拒絕"]);
+      expect(i.agentProposal(got.proposal.id)?.state).toBe("pending");
+      expect(i.taxonomy.current().categories.some((c) => c.name === "寵物")).toBe(false);
+
+      expect(press(i, notice.buttons[0].data)).toBe("正在套用…");
+      expect(press(i, notice.buttons[1].data)).toContain("正在套用");
+      await i.agentAccess.step();
+      expect(i.agentProposal(got.proposal.id)).toMatchObject({ state: "applied", message: "新增了分類「寵物」。" });
+      expect(i.taxonomy.current().categories.some((c) => c.name === "寵物")).toBe(true);
+      expect(t.edits.at(-1)!.text).toContain("✅ 新增了分類「寵物」。");
+      expect(t.edits.at(-1)!.buttons).toEqual([]);
+      expect((await i.taxonomyPage()).proposals).toEqual([]);
+    });
+  });
+
+  it("同意時再檢查一次：分類樹已經改了就不套用並說明；拒絕的提案不套用；管理畫面也能同意", async () => {
+    await withInbox(async (i) => {
+      const a = await i.agentPropose({ kind: "addCategory", name: "寵物", hint: "h" }, "r", "c");
+      const b = await i.agentPropose({ kind: "addCategory", name: "寵物", hint: "h2" }, "r", "c");
+      const c = await i.agentPropose({ kind: "addCategory", name: "旅遊", hint: "h" }, "r", "c");
+      if (!a.ok || !b.ok || !c.ok) throw new Error("propose");
+      expect((await i.proposalAction(a.proposal.id, "approve")).done).toBe(true);
+      await i.agentAccess.step();
+      expect((await i.proposalAction(b.proposal.id, "approve")).done).toBe(true);
+      await i.agentAccess.step();
+      expect(i.agentProposal(b.proposal.id)?.state).toBe("failed");
+      expect(i.agentProposal(b.proposal.id)?.message).toBeTruthy();
+      expect((await i.proposalAction(c.proposal.id, "reject")).done).toBe(true);
+      expect((await i.proposalAction(c.proposal.id, "approve")).message).toContain("拒絕");
+      await i.agentAccess.step();
+      expect(i.taxonomy.current().categories.some((x) => x.name === "旅遊")).toBe(false);
+    });
+  });
+
+  it("list_cards 用匯出的卡片，附 Notion 連結", async () => {
+    await withInbox(async (i) => {
+      expect(await i.agentCards("category", "VTuber", 10, 0)).toEqual({ total: 3, offset: 0, countsAt: "2023-11-14T22:13:20.000Z",
+        cards: [{ title: "卡片 A", url: "https://www.notion.so/ab", category: "VTuber", tags: ["Claude"] }] });
+      const t = await i.agentTaxonomy();
+      expect(t.categories.find((c) => c.name === "VTuber")?.cards).toBe(2);
+    });
+  });
+});
+
+// ── Worker：OAuth 登入到呼叫工具 ─────────────────────────────────────────────
+
+const b64url = (bytes: ArrayBuffer | Uint8Array): string =>
+  btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+
+describe("OAuth 與 MCP 端點（Worker）", () => {
+  it("沒有 token 時回 401 並指向資源說明；註冊、登入頁、Telegram 允許、換 token 之後能呼叫工具與提出修改", async () => {
+    const fetchW = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${ORIGIN}${path}`, init));
+    const unauth = await fetchW("/mcp", { method: "POST", body: "{}" });
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("www-authenticate")).toContain("resource_metadata");
+    expect((await fetchW("/.well-known/oauth-authorization-server")).status).toBe(200);
+
+    const redirect = "http://localhost:33418/callback";
+    const reg = await fetchW("/oauth/register", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Claude Code", redirect_uris: [redirect], token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }) });
+    expect(reg.status).toBe(201);
+    const { client_id: clientId } = await reg.json() as { client_id: string };
+
+    const inboxId = env.INBOX.idFromName("inbox");
+    const telegram = new FakeTelegram();
+    await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
+      Object.assign(i, { telegram, owner: OWNER, notion: fakeNotion, auditCards: fakeNotion });
+      Object.assign(i.schedule, { scheduleAt: async () => {} });
+    });
+
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    const query = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect, state: "s1",
+      code_challenge: challenge, code_challenge_method: "S256", resource: `${ORIGIN}/mcp` });
+    const login = await fetchW(`/authorize?${query}`);
+    expect(login.status).toBe(200);
+    const html = await login.text();
+    expect(html).toContain("Claude Code");
+    expect(login.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
+    const handle = /name="handle" value="([^"]+)"/u.exec(html)![1];
+    const secret = /name="login" value="([^"]+)"/u.exec(html)![1];
+    expect(telegram.sent[0].buttons[0].text).toBe("允許");
+
+    const form = () => new URLSearchParams({ handle, login: secret });
+    const submit = () => fetchW("/authorize", { method: "POST", redirect: "manual",
+      headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: form() });
+    expect((await submit()).status).toBe(409);
+    const status = async () => (await (await fetchW("/authorize/status", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ login: secret }) })).json() as { state: string }).state;
+    expect(await status()).toBe("pending");
+    await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
+      press(i, telegram.sent[0].buttons[0].data);
+    });
+    expect(await status()).toBe("allowed");
+    const done = await submit();
+    expect(done.status).toBe(302);
+    const back = new URL(done.headers.get("location")!);
+    expect(`${back.origin}${back.pathname}`).toBe(redirect);
+    expect(back.searchParams.get("state")).toBe("s1");
+
+    const token = await fetchW("/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code: back.searchParams.get("code")!, redirect_uri: redirect,
+        client_id: clientId, code_verifier: verifier, resource: `${ORIGIN}/mcp` }) });
+    expect(token.status).toBe(200);
+    const { access_token: access, refresh_token: refresh, expires_in: expiresIn } = await token.json() as
+      { access_token: string; refresh_token: string; expires_in: number };
+    expect(expiresIn).toBe(3600);
+    expect(refresh).toBeTruthy();
+
+    const rpc = async (method: string, params: Record<string, unknown> = {}) => {
+      const res = await fetchW("/mcp", { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json",
+        "MCP-Protocol-Version": MODERN_VERSION, "Mcp-Method": method, ...(typeof params.name === "string" ? { "Mcp-Name": params.name } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: meta } }) });
+      return { status: res.status, body: await res.json() as { result?: Record<string, unknown>; error?: unknown } };
+    };
+    expect((await rpc("tools/list")).body.result?.tools).toHaveLength(4);
+    const proposed = await rpc("tools/call", { name: "propose_change",
+      arguments: { kind: "addCategory", name: "寵物", hint: "貓狗", reason: "清單裡沒有寵物" } });
+    expect(proposed.body.result).toMatchObject({ isError: false, structuredContent: { state: "pending" } });
+    const id = (proposed.body.result!.structuredContent as { id: number }).id;
+    await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
+      expect(i.agentProposal(id)?.change).toContain("寵物");
+      expect((i.agentAccess.list())[0].client).toBe("Claude Code");
+    });
+    const status2 = await rpc("tools/call", { name: "get_proposal", arguments: { id } });
+    expect(status2.body.result).toMatchObject({ structuredContent: { id, state: "pending" } });
+
+    // 「已連線的 Agent」：列出、撤銷後 token 失效。
+    const { listConnections, revokeConnection } = await import("../src/mcp/routes.ts");
+    const listed = await listConnections(env, ORIGIN);
+    expect(listed.enabled).toBe(true);
+    expect(listed.connections.map((c) => c.client)).toEqual(["Claude Code"]);
+    await revokeConnection(env, ORIGIN, listed.connections[0].id);
+    expect((await listConnections(env, ORIGIN)).connections).toEqual([]);
+    expect((await rpc("tools/list")).status).toBe(401);
+  });
+
+  it("在 Telegram 拒絕時，登入頁轉回程式並帶 access_denied", async () => {
+    const fetchW = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${ORIGIN}${path}`, init));
+    const redirect = "http://127.0.0.1:40000/callback";
+    const { client_id: clientId } = await (await fetchW("/oauth/register", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_name: "Other", redirect_uris: [redirect], token_endpoint_auth_method: "none" }) })).json() as { client_id: string };
+    const telegram = new FakeTelegram();
+    const inboxId = env.INBOX.idFromName("inbox");
+    await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
+      Object.assign(i, { telegram, owner: OWNER });
+    });
+    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("v".repeat(43))));
+    const login = await fetchW(`/authorize?${new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirect,
+      state: "s2", code_challenge: challenge, code_challenge_method: "S256" })}`);
+    const html = await login.text();
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
+    await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
+      press(i, telegram.sent[0].buttons[1].data);
+    });
+    const res = await fetchW("/authorize", { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ handle: /name="handle" value="([^"]+)"/u.exec(html)![1], login: /name="login" value="([^"]+)"/u.exec(html)![1] }) });
+    expect(res.status).toBe(302);
+    const back = new URL(res.headers.get("location")!);
+    expect(back.searchParams.get("error")).toBe("access_denied");
+    expect(back.searchParams.get("state")).toBe("s2");
+  });
+});

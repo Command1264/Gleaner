@@ -85,7 +85,7 @@ With automatic organizing off, no card is written; the page is marked and the re
 | [docs/adr/](docs/adr/) | Architecture decision records (Chinese) |
 | [docs/TAXONOMY.md](docs/TAXONOMY.md) | Category tree used by classification and organizing (Chinese) |
 | [docs/research/platform-capabilities.md](docs/research/platform-capabilities.md) | What Telegram, Cloudflare, Notion and each content platform allow, with sources (Chinese) |
-| [src/](src/) | Cloudflare Worker and Durable Objects: `InboxDO` (inbox, classification, organizing, replies), `VaultDO` (export to R2), `LaneDO` (parallel lanes) |
+| [src/](src/) | Cloudflare Worker and Durable Objects: `InboxDO` (inbox, classification, organizing, replies), `VaultDO` (export to R2), `LaneDO` (parallel lanes); `src/mcp/` is the remote MCP server for Claude Code ([install step 10](docs/runbooks/install.md#10-connect-claude-code-optional)) |
 | [CHANGELOG.md](CHANGELOG.md) | User-facing changes; after a deploy the bot sends the versions and items not announced yet |
 | [test/](test/) | Worker tests, run locally in workerd |
 | [scripts/](scripts/) | Local `wrangler dev` (`dev.ts`), deploy and rollback (`deploy.ts`), webhook and key setup; all read the credentials file outside the repository. The `.ps1` files only forward to the `.ts` scripts and will be removed in the next version |

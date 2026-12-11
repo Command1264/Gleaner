@@ -4,7 +4,7 @@
 // 重算回覆並編輯同一則訊息（Telegram 限 64 bytes，所以只放短代號與數字）。
 
 /** 有按鈕的指令（/block 的「移除」用自己的 unblock: 格式，#115）。 */
-export type ButtonCommand = "usage" | "export" | "backfill" | "audit" | "taxonomy" | "suggest";
+export type ButtonCommand = "usage" | "export" | "backfill" | "audit" | "taxonomy" | "suggest" | "mcp" | "proposal";
 /**
  * 回覆下方的一個按鈕；sameRow 接在前一個按鈕的同一列（與 telegram.ts 的 ReplyButton 相同）。
  * url：打開管理畫面（Telegram Mini App）的按鈕，這時 data 不用。
@@ -13,7 +13,7 @@ export interface CommandButton { text: string; data: string; sameRow?: boolean; 
 /** 按下的指令按鈕。messageNumber 是使用者那則指令訊息的 Telegram message_id。 */
 export interface CommandPress { kind: ButtonCommand; action: string; messageNumber: number }
 
-const DATA = /^(usage|export|backfill|audit|taxonomy|suggest):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
+const DATA = /^(usage|export|backfill|audit|taxonomy|suggest|mcp|proposal):([a-z0-9-]{1,20}):([1-9]\d{0,15})$/u;
 
 export const commandData = (kind: ButtonCommand, action: string, messageNumber: number): string =>
   `${kind}:${action}:${messageNumber}`;

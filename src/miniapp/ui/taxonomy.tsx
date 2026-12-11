@@ -5,7 +5,7 @@
 import { useState } from "preact/hooks";
 import { MAX_HINT, MAX_NAME, OTHER_TAG } from "../../core/taxonomy.ts";
 import type { TaxonomyEdit } from "../../core/taxonomy.ts";
-import type { SuggestionAction, SuggestionItem, TaxonomyJobItem, TaxonomyPage } from "../types.ts";
+import type { ProposalAction, ProposalItem, SuggestionAction, SuggestionItem, TaxonomyJobItem, TaxonomyPage } from "../types.ts";
 import { busyClass, Card, Meter } from "./components.tsx";
 import { ProgressBox } from "./views.tsx";
 import { confirmBox } from "./webapp.ts";
@@ -15,6 +15,8 @@ export type TaxonomyActor = (edit: TaxonomyEdit) => Promise<boolean>;
 /** 全部復原（等待中的按鈕是 `taxonomy:undo:<job>`）。 */
 export type TaxonomyUndoer = (job: number) => Promise<void>;
 /** 處理一個自動建議（等待中的按鈕是 `suggestion:<action>:<id>`）；新增時可以改名稱與說明。 */
+/** 同意或拒絕本機 Agent 的提案（#133 第 4 步 Q48）。 */
+export type ProposalActor = (id: number, action: ProposalAction) => Promise<void>;
 export type SuggestionActor = (id: number, action: SuggestionAction, edits?: { name: string; hint: string }) => Promise<void>;
 
 type Field = "category" | "tag";
@@ -245,13 +247,40 @@ function SuggestionRow({ s, disabled, pending, onAct }: { s: SuggestionItem; dis
   );
 }
 
-/** 待處理的建議與累積中的建議（Q44）。 */
-function Suggestions({ page, disabled, pending, onAct }: { page: TaxonomyPage; disabled: boolean; pending: string | null; onAct: SuggestionActor }) {
+/** 本機 Agent 的一個提案（Q48）：修改內容、理由與「同意」「拒絕」；同意後在背景套用。 */
+function ProposalRow({ p, disabled, pending, onAct }: { p: ProposalItem; disabled: boolean; pending: string | null; onAct: ProposalActor }) {
+  const busy = (action: ProposalAction) => pending === `proposal:${action}:${p.id}`;
+  const working = p.state === "approved";
+  const approve = async () => {
+    if (await confirmBox(`同意「${p.change}」？改名、合併、刪除會在背景改卡片，7 天內可以全部復原。`)) await onAct(p.id, "approve");
+  };
+  return (
+    <li class="suggestion">
+      <div class="job-head">
+        <strong>{p.change}</strong>
+        <span class="result">{working ? "正在套用…" : `來自 ${p.client || "本機 Agent"}`}</span>
+      </div>
+      {p.reason ? <p class="note">理由：{p.reason}</p> : null}
+      <div class="label-add-row">
+        <button type="button" class={busyClass(busy("approve"), "command")} aria-busy={busy("approve")} disabled={disabled || working}
+          onClick={() => void approve()}>同意</button>
+        <button type="button" class={busyClass(busy("reject"), "row-action plain")} aria-busy={busy("reject")} disabled={disabled || working}
+          onClick={() => void onAct(p.id, "reject")}>拒絕</button>
+      </div>
+    </li>
+  );
+}
+
+/** 待處理的建議（本機 Agent 的提案在前）與累積中的建議（Q44）。 */
+function Suggestions({ page, disabled, pending, onAct, onProposal }: { page: TaxonomyPage; disabled: boolean; pending: string | null;
+  onAct: SuggestionActor; onProposal: ProposalActor }) {
   const { ready, accumulating } = page.suggestions;
+  const proposals = page.proposals ?? [];
   return (
     <Card title="待處理的建議">
-      {ready.length ? (
+      {proposals.length || ready.length ? (
         <ul class="rows suggestions">
+          {proposals.map((p) => <ProposalRow key={`p${p.id}`} p={p} disabled={disabled} pending={pending} onAct={onProposal} />)}
           {ready.map((s) => <SuggestionRow key={s.id} s={s} disabled={disabled} pending={pending} onAct={onAct} />)}
         </ul>
       ) : <p class="muted">目前沒有建議。</p>}
@@ -270,8 +299,9 @@ function Suggestions({ page, disabled, pending, onAct }: { page: TaxonomyPage; d
   );
 }
 
-export function TaxonomyTab({ page, act, undo, suggest, acting, pending, pollStopped }: {
-  page: TaxonomyPage | null; act: TaxonomyActor; undo: TaxonomyUndoer; suggest: SuggestionActor; acting: boolean; pending: string | null;
+export function TaxonomyTab({ page, act, undo, suggest, propose, acting, pending, pollStopped }: {
+  page: TaxonomyPage | null; act: TaxonomyActor; undo: TaxonomyUndoer; suggest: SuggestionActor; propose: ProposalActor; acting: boolean;
+  pending: string | null;
   pollStopped: boolean;
 }) {
   const t = page?.view.taxonomy;
@@ -293,7 +323,7 @@ export function TaxonomyTab({ page, act, undo, suggest, acting, pending, pollSto
           level={usage ? level(usage.tagOptions, usage.limit) : "ok"} />
         <p class="note">＊卡片張數用匯出到 Obsidian 的資料算，最多晚 15 分鐘</p>
       </Card>
-      {page ? <Suggestions page={page} disabled={!ready} pending={pending} onAct={suggest} /> : null}
+      {page ? <Suggestions page={page} disabled={!ready} pending={pending} onAct={suggest} onProposal={propose} /> : null}
       {page?.notes.length ? (
         <Card title="Notion 選項和分類樹不一致">
           <ul class="lines">{page.notes.map((n) => <li key={n}>{n}</li>)}</ul>

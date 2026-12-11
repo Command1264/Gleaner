@@ -299,6 +299,36 @@ export const MIGRATIONS: readonly string[] = [
      at REAL NOT NULL,
      PRIMARY KEY (suggestion, page_id));
    ALTER TABLE taxonomy_job_pages ADD COLUMN expect TEXT;`,
+  // v25（#133 第 4 步）：本機 Agent 經遠端 MCP 連線與提出修改。
+  // mcp_logins：OAuth 登入頁等使用者在 Telegram 按「允許」（secret 是登入頁查狀態用的隨機字串，id 放在按鈕上）。
+  //   state：pending 等按、allowed 已允許、denied 已拒絕、used 已完成登入、failed 通知送不出；過期由程式依 at 判斷。
+//   notice：按下之後要把通知改成結果（pending、sending、sent、failed）。
+  // agent_proposals：Agent 提出的分類樹修改（edit 是 TaxonomyEdit 的 JSON），使用者同意才套用。
+  //   state：pending 等同意、approved 按了同意等背景套用、applied 已套用、rejected 已拒絕、failed 套用失敗（message 是原因）。
+  //   notice 同 taxonomy_suggestions：pending 要送或改通知、sending、sent、failed。
+  `CREATE TABLE mcp_logins (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     secret TEXT NOT NULL UNIQUE,
+     code TEXT NOT NULL,
+     client TEXT NOT NULL,
+     host TEXT NOT NULL,
+     loopback INTEGER NOT NULL DEFAULT 0,
+     state TEXT NOT NULL DEFAULT 'pending',
+     notice TEXT,
+     notice_id INTEGER,
+     at REAL NOT NULL,
+     closed_at REAL);
+   CREATE TABLE agent_proposals (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     edit TEXT NOT NULL,
+     reason TEXT NOT NULL DEFAULT '',
+     client TEXT NOT NULL DEFAULT '',
+     state TEXT NOT NULL DEFAULT 'pending',
+     message TEXT,
+     notice TEXT,
+     notice_id INTEGER,
+     at REAL NOT NULL,
+     closed_at REAL);`,
 ];
 
 /**

@@ -9,6 +9,7 @@ import { buildPrompt, noteText, parseResult, readingScope } from "./core/classif
 import { released } from "./rpc.ts";
 import { handleHome } from "./home.ts";
 import { handleMiniApp } from "./miniapp/routes.ts";
+import { handleMcpRoutes } from "./mcp/routes.ts";
 import { parseTaxonomyEdit } from "./core/taxonomy.ts";
 
 export { InboxDO } from "./inbox-do.ts";
@@ -60,7 +61,7 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === WEBHOOK_PATH) {
@@ -71,6 +72,10 @@ export default {
     if (request.method === "GET" && url.pathname === "/") {
       return handleHome(env, url.origin);
     }
+
+    // 遠端 MCP 與它的 OAuth 登入（#133 第 4 步）：本機 Agent 讀分類樹、提出修改。
+    const mcp = await handleMcpRoutes(request, env, ctx, url);
+    if (mcp) return mcp;
 
     // 管理畫面（Telegram Mini App，#52）：畫面本身與擁有者才拿得到的資料。
     const miniApp = await handleMiniApp(request, env, url);

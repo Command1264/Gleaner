@@ -78,3 +78,16 @@ test("--taxonomy：用 Notion 的選項名稱檢查卡片與列出標籤（#133 
   await writeFile(options, JSON.stringify({ categories: "學習資源" }));
   await assert.rejects(run(["rules", "--taxonomy", options]), /need \{"categories"/u);
 });
+
+test("--taxonomy：也收 Gleaner MCP 的 get_taxonomy 結果，用裡面的說明與分組（#133 第 4 步）", async (t) => {
+  const dir = await tmp(t);
+  const file = join(dir, "taxonomy.json");
+  await writeFile(file, JSON.stringify({ version: 5, categories: [{ name: "寵物", hint: "貓狗", cards: 3 }],
+    tagGroups: [{ name: "生活", tags: [{ name: "寵物用品", guide: "飼料與玩具", cards: 1 }, { name: "其他", guide: "", cards: 0 }] }],
+    usage: { categoryOptions: 2, tagOptions: 2, limit: 100 }, countsAt: null, pendingProposals: 0 }));
+  const rules = (await run(["rules", "--taxonomy", file]) as { text: string }).text;
+  assert.match(rules, /寵物用品/u);
+  assert.match(rules, /飼料與玩具/u);
+  await writeFile(file, JSON.stringify({ categories: [{ name: "寵物" }], tagGroups: [] }));
+  await assert.rejects(run(["rules", "--taxonomy", file]), /not a valid get_taxonomy result/u);
+});

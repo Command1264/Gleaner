@@ -474,7 +474,8 @@ describe("部署腳本通知 Worker（POST /deployed）", () => {
     const testEnv = { INBOX: inbox, CF_VERSION_METADATA: version, TELEGRAM_WEBHOOK_SECRET: secret } as unknown as Env;
     const post = (key: string | null, method = "POST", expected: string | null = null) =>
       worker.fetch(new Request("https://gleaner.example/deployed", { method, headers: {
-        ...(key === null ? {} : { "X-Gleaner-Deploy-Secret": key }), ...(expected ? { "X-Gleaner-Expected-Version": expected } : {}) } }), testEnv);
+        ...(key === null ? {} : { "X-Gleaner-Deploy-Secret": key }), ...(expected ? { "X-Gleaner-Expected-Version": expected } : {}) } }), testEnv,
+        {} as ExecutionContext);
     return { calls, post };
   };
 

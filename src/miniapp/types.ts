@@ -210,7 +210,20 @@ export interface TaxonomyPage {
   notes: string[];
   /** 自動建議新增的分類或標籤（#133 第 5 步 Q44）：ready 到門檻、等妳處理；accumulating 還在累積（只能看）。 */
   suggestions: { ready: SuggestionItem[]; accumulating: SuggestionItem[] };
+  /** 本機 Agent 經遠端 MCP 提出、等同意或正在套用的修改（#133 第 4 步 Q48）。 */
+  proposals: ProposalItem[];
 }
+
+/** 本機 Agent 的一個提案：change 是給人看的修改說明，client 是提出的程式名稱。 */
+export interface ProposalItem { id: number; client: string; change: string; reason: string; state: "pending" | "approved" }
+export const PROPOSAL_ACTIONS = ["approve", "reject"] as const;
+export type ProposalAction = typeof PROPOSAL_ACTIONS[number];
+
+/** 設定分頁「已連線的 Agent」（#133 第 4 步 Q49）：遠端 MCP 的登入。 */
+export interface AgentConnection { id: string; client: string; createdAt: number; expiresAt: number | null }
+export type AgentConnectionsResponse =
+  | { ok: true; enabled: boolean; connections: AgentConnection[] }
+  | { ok: false; error: string };
 
 /**
  * 一個自動建議（#133 第 5 步）：count 是累積幾筆分享（分類）或幾張卡片（標籤），items 是最近的標題與當時的分類，

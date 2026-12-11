@@ -543,6 +543,9 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
 - schema v23（#133 第 2d 步，2026-12-10 使用者同意）：`taxonomy_options`（上次檢查時收件匣「分類」、卡片資料庫「分類」「標籤」
   每個選項的 ID 與名稱）與 `taxonomy_jobs.scope`（跟上 Notion 改名的工作只改哪一個資料庫）。回退到沒有它們的版本時不再跟上
   Notion 畫面裡的改名；再升級時用記住的 ID 補上這段期間的改名。
+- schema v25（#133 第 4 步，2026-12-11 使用者同意）：`mcp_logins`（遠端 MCP 的登入：登入頁查狀態用的隨機字串、代碼、程式名稱、
+  存取權送到哪裡、狀態與 Telegram 訊息）與 `agent_proposals`（本機 Agent 提出的分類樹修改、理由、狀態、結果與通知）。
+  回退到沒有它們的版本時遠端 MCP 不能用（`/mcp` 等路徑不存在），等同意的提案留著，再升級時照常處理。
 - **回滾與 schema**：2026-11-30 夜間重構之前的程式（含目前回退點 7266e3f4 之前的版本）看到比自己新的 schema 版本會停止（`unsupported_schema_version`），
   整個收件匣會無法使用，所以不能回到比資料庫 schema 舊的那些版本。之後的版本遇到較新的 schema 只記警告、照常運作（migration 必須只增不改），
   可以用 [回退](runbooks/rollback.zh-TW.md) 回到上一版。
@@ -1037,6 +1040,32 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   CI 檢查產物和原始碼一致（`npm run build:miniapp -- --check`）。
 - 入口：擁有者在 @BotFather 把 Bot 的選單按鈕設成 `https://<Worker 網址>/app`（安裝文件第 9 步）。Worker 不呼叫
   `setChatMenuButton`，不動正式 Bot 的設定。
+
+### 遠端 MCP（#133 第 4 步，2026-12-11 使用者同意 Q45～Q50）
+
+本機的 Claude Code 經 Gleaner 自己的遠端 MCP 讀分類樹、提出修改。這也是
+[Notion 替代品](research/storage-alternatives.md) 驗證順序的第一步：之後換儲存平台時，Agent 的用法不用變。
+
+- 協定（`src/core/mcp.ts`）：自己寫的精簡版，只有工具；無狀態，`POST /mcp` 回 `application/json`，GET 與 DELETE 回 405。
+  同時支援 2026-07-28（每個請求帶 `_meta` 與 `MCP-Protocol-Version`、`Mcp-Method`、`Mcp-Name` 標頭，檢查不一致回 400／-32020，
+  `server/discover`）與舊版的 `initialize`（2025-11-25、2025-06-18、2025-03-26），因為官方文件沒寫 Claude Code 先用哪一版。
+  瀏覽器送來的 `Origin` 不是 Worker 自己時回 403。沒有加 `agents` 套件（Q47）。
+- 工具（`src/core/agent-tools.ts`，Q45）：`get_taxonomy`（分類樹、說明、分組、卡片張數、Notion 選項用量、等同意的提案數）、
+  `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，最多晚 15 分鐘，沒有 Obsidian
+  同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`。用法錯誤回 `isError` 的結果，
+  讓模型看得到原因。
+- 登入（`src/mcp/routes.ts`、`src/inbox/agent-access.ts`，Q46、Q47、Q49）：OAuth 用 `@cloudflare/workers-oauth-provider` 1.4.0
+  （2026-12-11 使用者同意新增依賴），資料（client、grant、token 的雜湊，props 加密）存在 KV `OAUTH_KV`（第一次部署時 Wrangler 自動建立；
+  沒有綁定時這些路徑回 503）。程式自己註冊（DCR）、PKCE S256。`/authorize` 是 Gleaner 自己的頁面：顯示程式名稱（程式自己填的）、
+  存取權送到哪個主機（送到本機時加警告）與 4 位數代碼，Bot 同時傳一則附「允許」「拒絕」的訊息；頁面每 2 秒查一次狀態，
+  允許後完成登入、拒絕時轉回程式並帶 `access_denied`。10 分鐘內沒按就過期；同時等按的最多 3 個、24 小時內最多 20 次，避免有人
+  一直開登入頁洗訊息。使用者只有一位，grant 的 userId 固定是 `owner`。存取權 1 小時，refresh token 連續 30 天沒用就失效。
+  管理畫面「設定」分頁的「已連線的 Agent」列出 grant（`GET /app/api/agents`），可以撤銷（`POST /app/api/agents`）。
+- 提案（`src/inbox/agent-access.ts`，Q48）：`propose_change` 先用目前的分類樹檢查一次，套不上就直接回錯誤；可以的記成
+  `agent_proposals` 的「等同意」（最多 20 個），alarm 送一則通知附「同意」「拒絕」與打開「分類」分頁的按鈕。管理畫面的
+  「待處理的建議」也列出（`POST /app/api/taxonomy` 的 `{kind: "proposal", id, action}`）。按「同意」同步認領，alarm 再用
+  `InboxDO.taxonomyAction(edit, "agent:<編號>")` 套用（和使用者自己在管理畫面改的流程相同，改名、合併、刪除可以全部復原；
+  前一個修改還在跑時等它做完）；套用時分類樹已經改了、套不上就記「套用失敗」與原因。結果寫回同一則通知。
 
 ## 5. 決定紀錄與待確認事項
 
