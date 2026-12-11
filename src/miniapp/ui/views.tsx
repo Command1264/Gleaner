@@ -341,10 +341,57 @@ export function NoticeDialog({ notice, close }: { notice: Notice | null; close: 
 export type AgentList = { enabled: boolean; connections: AgentConnection[] } | null;
 
 const day = (seconds: number): string => new Date(seconds * 1000).toLocaleDateString("zh-TW");
+/** 登入時間到分鐘：同一天在兩台電腦登入時，用時間對照哪一列是剛剛登入的。 */
+const minute = (seconds: number): string => new Date(seconds * 1000).toLocaleString("zh-TW",
+  { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+/** 連線名稱最多幾個字（同 mcp/routes.ts 的 MAX_CONNECTION_NAME）。 */
+const MAX_AGENT_NAME = 40;
 
-/** 經遠端 MCP 連線 Gleaner 的程式，每個都可以撤銷（之後要重新登入）。 */
-function AgentsCard({ agents, revoke, pending, disabled }: {
-  agents: AgentList; revoke: (id: string, client: string) => Promise<void>; pending: string | null; disabled: boolean;
+type RenameAgent = (id: string, name: string) => Promise<boolean>;
+
+/** 一個連線：名稱（沒取名時是程式自己報的名稱）、登入時間，「改名」打開輸入框，「撤銷」要確認。 */
+function AgentRow({ c, revoke, rename, pending, disabled }: {
+  c: AgentConnection; revoke: (id: string, client: string) => Promise<void>; rename: RenameAgent; pending: string | null; disabled: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const label = c.name ?? c.client;
+  const renaming = pending === `agent:rename:${c.id}`;
+  const open = () => {
+    setText(c.name ?? "");
+    setEditing(!editing);
+  };
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (disabled || text.trim() === (c.name ?? "")) return;
+    if (await rename(c.id, text)) setEditing(false);
+  };
+  return (
+    <li class="job-row">
+      <div class="job-head">
+        <span><strong>{label}</strong><br /><span class="muted">
+          {c.name ? `${c.client}，` : ""}{minute(c.createdAt)} 登入{c.expiresAt ? `，沒有使用時 ${day(c.expiresAt)} 失效` : ""}</span></span>
+        <span class="agent-actions">
+          <button type="button" class="row-action plain" aria-pressed={editing} disabled={disabled} onClick={open}>改名</button>
+          <button type="button" class={busyClass(pending === `agent:revoke:${c.id}`, "row-action plain")}
+            aria-busy={pending === `agent:revoke:${c.id}`} disabled={disabled} onClick={() => void revoke(c.id, label)}>撤銷</button>
+        </span>
+      </div>
+      {editing ? (
+        <form class="label-form agent-form" onSubmit={(e) => void submit(e)}>
+          <input type="text" aria-label={`「${label}」的名稱`} placeholder={c.client} maxLength={MAX_AGENT_NAME} value={text}
+            onInput={(e) => setText((e.target as HTMLInputElement).value)} />
+          <button type="submit" class={busyClass(renaming, "command")} aria-busy={renaming}
+            disabled={disabled || text.trim() === (c.name ?? "")}>儲存</button>
+        </form>
+      ) : null}
+    </li>
+  );
+}
+
+/** 經遠端 MCP 連線 Gleaner 的程式，每個都可以取名、撤銷（之後要重新登入）。 */
+function AgentsCard({ agents, revoke, rename, pending, disabled }: {
+  agents: AgentList; revoke: (id: string, client: string) => Promise<void>; rename: RenameAgent; pending: string | null; disabled: boolean;
 }) {
   return (
     <Card title="已連線的 Agent">
@@ -352,23 +399,16 @@ function AgentsCard({ agents, revoke, pending, disabled }: {
         : !agents.enabled ? <p class="muted">遠端 MCP 沒有設定（部署時沒有建立 OAuth 用的 KV）。</p>
           : agents.connections.length ? (
             <ul class="rows">
-              {agents.connections.map((c) => (
-                <li key={c.id} class="job-head">
-                  <span><strong>{c.client}</strong><br /><span class="muted">
-                    {day(c.createdAt)} 登入{c.expiresAt ? `，沒有使用時 ${day(c.expiresAt)} 失效` : ""}</span></span>
-                  <button type="button" class={busyClass(pending === `agent:revoke:${c.id}`, "row-action plain")}
-                    aria-busy={pending === `agent:revoke:${c.id}`} disabled={disabled} onClick={() => void revoke(c.id, c.client)}>撤銷</button>
-                </li>
-              ))}
+              {agents.connections.map((c) => <AgentRow key={c.id} c={c} revoke={revoke} rename={rename} pending={pending} disabled={disabled} />)}
             </ul>
           ) : <p class="muted">還沒有程式連線。用 Claude Code 連線的方法見 README。</p>}
     </Card>
   );
 }
 
-export function SettingsView({ data, change, changing, pending, agents, revokeAgent }: {
+export function SettingsView({ data, change, changing, pending, agents, revokeAgent, renameAgent }: {
   data: Dashboard | null; change: ChangeSetting; changing: boolean; pending: string | null;
-  agents: AgentList; revokeAgent: (id: string, client: string) => Promise<void>;
+  agents: AgentList; revokeAgent: (id: string, client: string) => Promise<void>; renameAgent: RenameAgent;
 }) {
   const groups = data?.settings ?? [{ title: "設定", items: [{ label: "--", value: "--" }] }];
   return (
@@ -377,7 +417,7 @@ export function SettingsView({ data, change, changing, pending, agents, revokeAg
         {data ? data.editable.map((s) => <SettingRow key={s.key} setting={s} disabled={changing} pending={pending} change={change} />)
           : <KeyValues items={[{ label: "--", value: "--" }]} />}
       </Card>
-      <AgentsCard agents={agents} revoke={revokeAgent} pending={pending} disabled={changing} />
+      <AgentsCard agents={agents} revoke={revokeAgent} rename={renameAgent} pending={pending} disabled={changing} />
       {groups.map((g) => <Card key={g.title} title={g.title}><KeyValues items={g.items} /></Card>)}
     </>
   );

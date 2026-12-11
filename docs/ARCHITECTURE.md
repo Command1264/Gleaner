@@ -1060,7 +1060,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   存取權送到哪個主機（送到本機時加警告）與 4 位數代碼，Bot 同時傳一則附「允許」「拒絕」的訊息；頁面每 2 秒查一次狀態，
   允許後完成登入、拒絕時轉回程式並帶 `access_denied`。10 分鐘內沒按就過期；同時等按的最多 3 個、24 小時內最多 20 次，避免有人
   一直開登入頁洗訊息。使用者只有一位，grant 的 userId 固定是 `owner`。存取權 1 小時，refresh token 連續 30 天沒用就失效。
-  管理畫面「設定」分頁的「已連線的 Agent」列出 grant（`GET /app/api/agents`），可以撤銷（`POST /app/api/agents`）。
+  管理畫面「設定」分頁的「已連線的 Agent」列出 grant（`GET /app/api/agents`），可以撤銷或取名（`POST /app/api/agents`
+  的 `{action: "revoke", id}`、`{action: "rename", id, name}`）。程式自己報的名稱常常一樣（例如兩台電腦都是「Claude Code」），
+  使用者取的名稱（最多 40 字，空的就拿掉）存在 `OAUTH_KV` 的 `gleaner-agent-name:<grant id>`，和 OAuth 套件的
+  `client:`、`grant:`、`token:` 前綴分開；只能替目前存在的 grant 取名，撤銷時一起刪。
 - 提案（`src/inbox/agent-access.ts`，Q48）：`propose_change` 先用目前的分類樹檢查一次，套不上就直接回錯誤；可以的記成
   `agent_proposals` 的「等同意」（最多 20 個），alarm 送一則通知附「同意」「拒絕」與打開「分類」分頁的按鈕。管理畫面的
   「待處理的建議」也列出（`POST /app/api/taxonomy` 的 `{kind: "proposal", id, action}`）。按「同意」同步認領，alarm 再用

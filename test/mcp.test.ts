@@ -345,12 +345,26 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
     const status2 = await rpc("tools/call", { name: "get_proposal", arguments: { id } });
     expect(status2.body.result).toMatchObject({ structuredContent: { id, state: "pending" } });
 
-    // 「已連線的 Agent」：列出、撤銷後 token 失效。
-    const { listConnections, revokeConnection } = await import("../src/mcp/routes.ts");
+    // 「已連線的 Agent」：列出、取名、撤銷後 token 失效。
+    const { listConnections, renameConnection, revokeConnection } = await import("../src/mcp/routes.ts");
+    const kv = (env as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV;
     const listed = await listConnections(env, ORIGIN);
     expect(listed.enabled).toBe(true);
-    expect(listed.connections.map((c) => c.client)).toEqual(["Claude Code"]);
-    await revokeConnection(env, ORIGIN, listed.connections[0].id);
+    expect(listed.connections.map((c) => [c.client, c.name])).toEqual([["Claude Code", null]]);
+    const grantId = listed.connections[0].id;
+    // 取名：空白合成一個、最多 40 字；不存在的連線不能取名；空白名稱拿掉名稱。
+    expect(await renameConnection(env, ORIGIN, grantId, "  桌機的\n Claude   Code ")).toBe(true);
+    expect((await listConnections(env, ORIGIN)).connections[0]).toMatchObject({ client: "Claude Code", name: "桌機的 Claude Code" });
+    expect(await renameConnection(env, ORIGIN, "owner:nope:nope", "別台")).toBe(false);
+    expect(await kv.get("gleaner-agent-name:owner:nope:nope")).toBeNull();
+    expect(await renameConnection(env, ORIGIN, grantId, "字".repeat(50))).toBe(true);
+    expect((await listConnections(env, ORIGIN)).connections[0].name).toBe("字".repeat(40));
+    expect(await renameConnection(env, ORIGIN, grantId, "   ")).toBe(true);
+    expect((await listConnections(env, ORIGIN)).connections[0].name).toBeNull();
+    // 撤銷時名稱一起刪。
+    await renameConnection(env, ORIGIN, grantId, "筆電");
+    await revokeConnection(env, ORIGIN, grantId);
+    expect(await kv.get(`gleaner-agent-name:${grantId}`)).toBeNull();
     expect((await listConnections(env, ORIGIN)).connections).toEqual([]);
     expect((await rpc("tools/list")).status).toBe(401);
   });

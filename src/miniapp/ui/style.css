@@ -160,7 +160,8 @@ button.icon.reset.idle { visibility: hidden; }
 /* 等待中（2026-12-09 使用者要求）：按鈕裡是圓形的無限進度，文字隱藏但保留寬度；進度區塊與對話框是直線進度條。 */
 button.busy { position: relative; color: transparent !important; }
 button.busy:disabled { opacity: 1; }
-button.busy::after { content: ""; position: absolute; top: 50%; left: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+/* 偽元素不吃 `* { box-sizing }`：明寫 border-box，邊框才算在 14px 裡，圓圈才會正中（否則偏右下 2px）。 */
+button.busy::after { content: ""; position: absolute; top: 50%; left: 50%; box-sizing: border-box; width: 14px; height: 14px; margin: -7px 0 0 -7px;
   border: 2px solid var(--spin, var(--accent-text)); border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; }
 .setting-form button.secondary, .row-action, .chip-remove, button.icon, .switch:not(.on) { --spin: var(--accent); }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -198,6 +199,9 @@ button.busy::after { content: ""; position: absolute; top: 50%; left: 50%; width
 .job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .job-row .note { margin-top: 2px; }
 .job-head .result { flex: none; white-space: nowrap; }
+/* 設定分頁「已連線的 Agent」：每列的「改名」「撤銷」與改名的輸入框。 */
+.agent-actions { display: flex; flex: none; gap: 6px; }
+.agent-form { margin: 6px 0 4px; }
 /* 「分類」分頁的待處理建議（#133 第 5 步）。 */
 .rows li.suggestion { display: block; padding: 10px 0; }
 .suggestion input, .suggestion textarea { width: 100%; box-sizing: border-box; margin-top: 6px; }

@@ -248,3 +248,25 @@ describe("管理畫面第六版：改設定的路由", () => {
     expect(back.ok && byKey(back.result.editable, "GLEANER_AUTO_AUDIT_DAYS").source).toBe("deploy");
   });
 });
+
+describe("設定分頁「已連線的 Agent」的路由", () => {
+  const testEnv = () => ({ ...env, TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: String(OWNER) }) as typeof env;
+  const url = "https://gleaner.test/app/api/agents";
+  const post = async (body: unknown, owner = true) => {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (owner) headers[INIT_DATA_HEADER] = await initData();
+    return (await handleMiniApp(new Request(url, { method: "POST", headers, body: JSON.stringify(body) }), testEnv(), new URL(url)))!;
+  };
+
+  it("不是擁有者回 401；動作或欄位不對回 400；取名找不到連線回 404", async () => {
+    expect((await post({ action: "rename", id: "owner:a:b", name: "桌機" }, false)).status).toBe(401);
+    for (const bad of [{ action: "rename", id: "owner:a:b" }, { action: "rename", id: "owner:a:b", name: 1 },
+      { action: "rename", id: "owner:a:b", name: "字".repeat(161) }, { action: "rename", id: "", name: "桌機" },
+      { action: "delete", id: "owner:a:b" }, { action: "revoke" }]) {
+      expect((await post(bad)).status).toBe(400);
+    }
+    const missing = await post({ action: "rename", id: "owner:a:b", name: "桌機" });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ ok: false, error: "not_found" });
+  });
+});
