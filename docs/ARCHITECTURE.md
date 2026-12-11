@@ -326,13 +326,19 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     含 Data API 說明開頭 60 字就不當成字幕。Threads 依 Exa 的格式（開頭、`# Thread`、帳號、日期、內文）取比較長的一段，
     帳號當作者（`parseExaThreads`）。補讀失敗照原本讀到的內容分類，不轉人工；key 失效或額度用完時同樣暫停 6 小時。
     `/backfill` 重讀不補讀。X、Facebook、Instagram 的網址 Exa 一律回 403，不問。
-  - 沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53，2026-12-12 使用者同意，查證文件 G14，`src/platforms/gemini.ts`）：
-    Exa 補讀之後還是沒有字幕時，用 watch 網址呼叫 Gemini API（`file_data` 帶影片網址、低解析度），只送影片網址與固定提示詞，
-    不送分享備註。先用 `gemini-3.8-flash`（品質接近 `gemini-4-hydrogen`，約 1 分鐘，免費層每天 20 次；hydrogen 實測常回 503 不用），
-    額度用完（429）、逾時或伺服器錯誤時依序改用 `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`（各每天 500 次）。回來的帶時間點重點與原話放進 `videoNotes`（最多 8,000 字），交給分類模型、
-    寫進收件匣頁面的「網址讀到的內容」，標題寫明是 Gemini 的筆記、不是逐字稿；閱讀範圍寫「Gemini 看影片整理的重點」。
-    成功時記用量歷史 `gemini_videos`，`/usage` 的 Claude 明細列出本月支數。沒設定 `GEMINI_API_KEY` 時不呼叫；401／403 暫停 6 小時並通知一次；
-    400（影片不能讀）、429 與逾時只這一支影片少了重點。`/backfill` 與 `reread_card` 不呼叫 Gemini。
+  - 沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53，2026-12-12 使用者同意，查證文件 G14，`src/platforms/gemini.ts`、`src/inbox/video.ts`）：
+    Exa 補讀之後還是沒有字幕時，分類先不呼叫 Claude，把影片排進獨立的「看影片」佇列（`sources.video_state = 'pending'`，
+    這次不算一次分類嘗試），由專用的通道（`LaneDO` 的 `lane-video`，meta `lane:-1`）一次看一支；Claude 的 3 條通道照常處理其他分享。
+    `GLEANER_LANES=0` 時改在 alarm 裡看。看完把重點存進 `video_notes`、讓分類接著做；排隊期間回覆寫「正在請 Gemini 看影片」。
+    呼叫 Gemini API 時 `file_data` 帶 watch 網址、低解析度，只送影片網址與固定提示詞，不送分享備註。
+    換模型（2026-12-12 隨機 5 支影片比較 4 個模型，使用者選品質優先）：先用 `gemini-3.8-flash`（約 1 分鐘，免費層每天 20 次）；
+    每分鐘額度用完時 1 分鐘後再試；當天額度用完或出錯時改用 `gemini-4-hydrogen`（每天 20 次，常回 503）。
+    兩個都沒拿到時：3.8 Flash 是當天額度用完就每 30 分鐘再試、不算重試次數，等額度恢復（不改用 Lite，使用者決定）；
+    3.8 Flash 是出錯就隔 10、30 分鐘重試，第 3 次再加上 `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`，都沒拿到就照說明與章節分類。
+    重點最多 8,000 字，交給分類模型、寫進收件匣頁面的「網址讀到的內容」，標題寫明是 Gemini 的筆記、不是逐字稿；閱讀範圍寫「Gemini 看影片整理的重點」。
+    看過的來源再分類（例如再分享帶新備註）時沿用存下的重點，不再看、也不再向 Exa 補讀字幕。
+    成功時記用量歷史 `gemini_videos`，`/usage` 的 Claude 明細列出本月支數。沒設定 `GEMINI_API_KEY` 時不排；
+    排隊中拿掉 key 時直接照說明與章節分類。401／403 暫停 6 小時並通知一次；400（影片不能讀）不重試。`/backfill` 與 `reread_card` 不呼叫 Gemini。
   - 讀一般網頁的 `Accept` 用瀏覽器常見的值（`PAGE_ACCEPT`），平台 API 與 oEmbed 才用含 `application/json` 的 Accept：
     techapple.com（SiteGround CDN）對 `text/html,application/json` 固定回 502，換成瀏覽器的值就是 200（2026-12-06 用 Gleaner 的 User-Agent 實測，
     與連線來源無關，本機也一樣）。Threads 公開頁兩種 Accept 都讀得到 og 標籤。

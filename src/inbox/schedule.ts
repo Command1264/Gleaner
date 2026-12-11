@@ -30,7 +30,8 @@ export class Schedule {
     const candidates = [...host.writer.wakeAt(now), ...host.replies.wakeAt(now), ...host.governor.wakeAt(now)];
     // 熔斷中或分類沒開時，分類與補讀不排 alarm（熔斷時由 governor 在重置時間醒來重新判斷）。
     if (host.classify.classifyReady() && !host.governor.aiPaused()) {
-      candidates.push(...(host.lanes.enabled() ? [] : host.classify.wakeAt(now)), ...host.backfill.wakeAt(now));
+      candidates.push(...(host.lanes.enabled() ? [] : [...host.classify.wakeAt(now), ...host.video.wakeAt(now)]),
+        ...host.backfill.wakeAt(now));
     }
     // 自動整理（ADR 0005）：開關打開、還沒到預算上限、沒有熔斷時才排。
     if (host.organize.ready() && !host.governor.aiPaused() && !host.lanes.enabled()) candidates.push(...host.organize.wakeAt(now));

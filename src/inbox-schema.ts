@@ -329,6 +329,13 @@ export const MIGRATIONS: readonly string[] = [
      notice_id INTEGER,
      at REAL NOT NULL,
      closed_at REAL);`,
+  // 看影片的獨立佇列（ADR 0009 Q53）：沒有字幕的 YouTube 影片先請 Gemini 看完，才交給分類（Claude 的通道）。
+  // video_state：NULL 不用看、pending 排隊中、done 看完（video_notes 為 NULL 表示沒拿到重點，照說明與章節分類）。
+  `ALTER TABLE sources ADD COLUMN video_state TEXT;
+   ALTER TABLE sources ADD COLUMN video_url TEXT;
+   ALTER TABLE sources ADD COLUMN video_next_at REAL NOT NULL DEFAULT 0;
+   ALTER TABLE sources ADD COLUMN video_attempts INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE sources ADD COLUMN video_notes TEXT;`,
 ];
 
 /**

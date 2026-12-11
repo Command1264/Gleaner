@@ -231,7 +231,7 @@ describe("schedule：合併各模組的醒來時間", () => {
       meter: { add: (metric: string, n: number) => calls.push([metric, n]) },
       writer: { wakeAt: () => writer }, replies: { wakeAt: () => replies }, alerts: { wakeAt: () => [] },
       governor: { wakeAt: () => [], aiPaused: () => aiPaused },
-      classify: { classifyReady: () => true, wakeAt: () => classify }, backfill: { wakeAt: () => [] },
+      classify: { classifyReady: () => true, wakeAt: () => classify }, video: { wakeAt: () => [] }, backfill: { wakeAt: () => [] },
       organize: { ready: () => false, wakeAt: () => [], noticeWakeAt: () => [] },
       lanes: { enabled: () => false, wakeAt: () => [] },
       audit: { wakeAt: () => [] }, taxonomyJobs: { wakeAt: () => [] }, taxonomySuggest: { wakeAt: () => [] }, agentAccess: { wakeAt: () => [] },
