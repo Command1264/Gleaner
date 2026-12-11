@@ -30,6 +30,8 @@ export interface Card {
   adoption: string;
   summary: string;
   points: string[];
+  /** 長內容的具體細節（ADR 0009）；沒有時不寫「細節」。 */
+  details?: string[];
   sources: CardSource[];
   tags?: string[];
   images?: CardImage[];
@@ -51,6 +53,7 @@ interface RawCard {
   adoption?: unknown;
   summary?: unknown;
   points?: unknown;
+  details?: unknown;
   sources?: unknown;
   tags?: unknown;
   images?: unknown;
@@ -145,6 +148,7 @@ export function validateCard(card: RawCard | null | undefined, taxonomy: Taxonom
   if (!inSet(ADOPTION_NAMES, c.adoption)) bad.push("adoption");
   if (!text(c.summary)) bad.push("summary");
   if (!Array.isArray(c.points) || c.points.length === 0 || !c.points.every(text)) bad.push("points");
+  if (c.details !== undefined && (!Array.isArray(c.details) || !c.details.every(text))) bad.push("details");
   const validSource = (s: RawSource | null | undefined): boolean => text(s?.key)
     && (!s?.url || (typeof s.url === "string" && /^https?:\/\//u.test(s.url)))
     && (s?.shares === undefined || (Array.isArray(s?.shares)
@@ -319,16 +323,19 @@ export function noAutoLink(text: string): string {
  * 逐字稿與畫面描述放在收合區塊。
  */
 export function notionContent(card: Card, imageMarkdown: string[] = []): string {
+  const item = (p: string): string => notionText(noAutoLink(oneLine(p)));
+  // ADR 0009：來源連結放最上面，不用捲到最下面找；接著摘要、重點，長內容的細節收在「細節」底下。
   const lines = [
-    notionText(noAutoLink(oneLine(card.summary))),
-    "",
-    "## 重點",
-    "",
-    ...card.points.map((p) => `- ${notionText(noAutoLink(oneLine(p)))}`),
-    "",
     "## 來源",
     "",
     ...sourceLines(card.sources, noAutoLink).map(notionText),
+    "",
+    item(card.summary),
+    "",
+    "## 重點",
+    "",
+    ...card.points.map((p) => `- ${item(p)}`),
+    ...(card.details?.length ? ["- 細節", ...card.details.map((d) => `  - ${item(d)}`)] : []),
   ];
   const status = linkLine(card);
   if (status) lines.push("", status);

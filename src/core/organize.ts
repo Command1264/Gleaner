@@ -44,7 +44,8 @@ export interface OrganizeInput {
 /** 模型寫的卡片內容。 */
 /** related：可能同主題的既有卡片編號（提示裡的 C1、R1…），由程式換成卡片 ID 並檢查存在。 */
 export interface OrganizeDraft {
-  title: string; tags: string[]; summary: string; points: string[]; author: string; reposter: string; related: string[];
+  title: string; tags: string[]; summary: string; points: string[]; details: string[]; author: string; reposter: string;
+  related: string[];
   /** 模型建議新增的標籤（#133 第 5 步）：標籤清單裡沒有合適的才有。 */
   suggest?: Suggestion;
 }
@@ -60,12 +61,13 @@ export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
     tags: { type: "array", items: { type: "string", enum: [...cardTagNames(taxonomy)] } },
     summary: { type: "string" },
     points: { type: "array", items: { type: "string" } },
+    details: { type: "array", items: { type: "string" } },
     author: { type: "string" },
     reposter: { type: "string" },
     related: { type: "array", items: { type: "string" } },
     suggest: SUGGEST_SCHEMA,
   },
-  required: ["title", "tags", "summary", "points", "author", "reposter", "related", "suggest"],
+  required: ["title", "tags", "summary", "points", "details", "author", "reposter", "related", "suggest"],
   additionalProperties: false,
 } as const);
 
@@ -74,7 +76,7 @@ export const ORGANIZE_SCHEMA = organizeSchema();
 
 const SYSTEM_HEAD = [
   "你是 Gleaner 的卡片整理員：把使用者分享的一筆收件寫成一張知識卡片。",
-  "只輸出 JSON：title、tags、summary、points、author、reposter、related、suggest。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
+  "只輸出 JSON：title、tags、summary、points、details、author、reposter、related、suggest。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
   "author、reposter 讀不到就給空字串。",
   `related：「可能同主題」的既有卡片編號（例如 C2、R1），最多 ${MAX_RELATED} 個，依卡片寫法的從嚴規則判斷；沒有或沒有卡片清單時給空陣列。`,
   "有相似的既有卡片時，參考相似卡片的標籤：同一類內容用一致的標籤（仍只從標籤清單選、依這筆內容判斷，不照抄）。",
@@ -155,8 +157,10 @@ export function parseDraft(raw: unknown, taxonomy: Taxonomy = DEFAULT_TAXONOMY):
   const trim = (s: unknown): string => String(s).trim();
   // related 舊的輸出沒有，缺漏時當成空陣列；不是字串陣列時同樣當成沒有（只是建議，不值得重寫整張卡片）。
   const related = Array.isArray(v.related) && v.related.every(isText) ? (v.related as string[]).map(trim) : [];
+  // details（ADR 0009）：舊的輸出沒有；格式不對時當成沒有，不重寫整張卡片。
+  const details = Array.isArray(v.details) && v.details.every(isText) ? (v.details as string[]).map(trim).filter(Boolean) : [];
   return { ok: true, draft: { title: trim(v.title), summary: trim(v.summary), author: trim(v.author), reposter: trim(v.reposter),
-    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), related,
+    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), details, related,
     // 建議新增的標籤（#133 第 5 步）：缺漏或不合格時當成沒有建議，不影響卡片。
     ...(() => { const suggest = parseSuggestion(v.suggest, "tag", taxonomy); return suggest ? { suggest } : {}; })() } };
 }
@@ -177,6 +181,7 @@ export function draftToCard(draft: OrganizeDraft, input: OrganizeInput): Card {
     adoption: input.adoption,
     summary: draft.summary,
     points: draft.points,
+    ...(draft.details.length ? { details: draft.details } : {}),
     tags: draft.tags,
     sources: [{ key: input.key, url: input.url ?? "", author: draft.author, reposter: draft.reposter,
       ...(input.shares && input.shares.length > 1 ? { shares: input.shares } : { note: input.note, sharedAt: input.sharedAt }) }],

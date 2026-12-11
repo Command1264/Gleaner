@@ -64,7 +64,7 @@ describe("整理提示", () => {
   it("結構化輸出的標籤只能從清單選", () => {
     const tags = ORGANIZE_SCHEMA.properties.tags.items.enum;
     expect(new Set(tags)).toEqual(new Set(CARD_TAGS));
-    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "author", "reposter", "related", "suggest"]);
+    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "details", "author", "reposter", "related", "suggest"]);
   });
 });
 
@@ -272,5 +272,42 @@ describe("第 4 段：提案顯示可能同主題", () => {
     const text = renderProposal({ date: "2026-12-02", inbox: "測試收件匣",
       items: [{ action: "new", title: "卡片", category: "生活與其他", pages: [{ name: "頁" }], related: 2 }] });
     expect(text).toContain("生活與其他 · 來源 1 · 可能同主題 2");
+  });
+});
+
+describe("ADR 0009：來源連結在最上面、摘要用減法、長內容另寫細節", () => {
+  it("版面由上到下：來源、摘要、重點、細節；連結狀態、圖片與逐字稿照舊在最後", () => {
+    const c = card({ details: ["花了 20 多個小時", "用 Fable 5.2 做的"] });
+    const types = (cardBlocks(c) as unknown as Array<{ type: string }>).map((b) => b.type);
+    expect(types.slice(0, 2)).toEqual(["heading_2", "bulleted_list_item"]);
+    const md = notionContent({ ...c, transcripts: [] });
+    expect(md.indexOf("## 來源")).toBe(0);
+    expect(md.indexOf("## 來源")).toBeLessThan(md.indexOf("介紹 `verify.py`"));
+    expect(md.indexOf("介紹 `verify.py`")).toBeLessThan(md.indexOf("## 重點"));
+    expect(md).toContain("- 細節\n  - 花了 20 多個小時\n  - 用 Fable 5.2 做的");
+    expect(sameLinks(blocksToMarkdown(asRead(cardBlocks(c)))).split("\n<toggle>")[0]).toBe(md);
+  });
+
+  it("沒有細節時不寫「細節」", () => {
+    expect(notionContent({ ...card(), transcripts: [] })).not.toContain("細節");
+  });
+
+  it("草稿的 details：有就照收，缺漏或格式不對時當成沒有；draftToCard 帶進卡片", () => {
+    const parsed = parseDraft(draft({ details: [" 數字 ", ""] }));
+    if (!parsed.ok) throw new Error("parse failed");
+    expect(parsed.draft.details).toEqual(["數字"]);
+    expect(draftToCard(parsed.draft, input()).details).toEqual(["數字"]);
+    const none = parseDraft(draft());
+    if (!none.ok) throw new Error("parse failed");
+    expect(none.draft.details).toEqual([]);
+    expect(ORGANIZE_SCHEMA.required).toContain("details");
+  });
+
+  it("寫法：摘要最多 10 句、用減法；細節保留具體的數字、版本與過程", () => {
+    const rules = cardRulesText();
+    expect(rules).toMatch(/最多 10 句/u);
+    expect(rules).toMatch(/減法/u);
+    expect(rules).toMatch(/細節（details）/u);
+    expect(rules).not.toMatch(/摘要（summary）1～2 句；重點/u);
   });
 });
