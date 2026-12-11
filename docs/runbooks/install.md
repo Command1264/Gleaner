@@ -270,3 +270,5 @@ and propose changes. A proposal changes nothing until you approve it in Telegram
 
 Access refreshes automatically. After 30 days without use, sign in again. To disconnect a program, open the
 management screen, go to the 「設定」 tab, and select **撤銷** (Revoke) next to it under 「已連線的 Agent」.
+If you connect from more than one computer, every row shows the same program name. Select **改名** (Rename) next to a row,
+type a name such as 「桌機」, and select **儲存** (Save). The newest sign-in is at the top, with its time to the minute.

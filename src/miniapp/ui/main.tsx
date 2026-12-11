@@ -137,8 +137,9 @@ async function sendTaxonomy(body: TaxonomyEdit | { kind: "undo"; job: number }
   }
 }
 
-/** 已連線的 Agent（#133 第 4 步 Q49）：GET 列出，POST 撤銷一個。 */
-async function agentsRequest(body: { action: "revoke"; id: string } | null): Promise<NonNullable<AgentList> | { error: string }> {
+/** 已連線的 Agent（#133 第 4 步 Q49）：GET 列出，POST 撤銷一個或取名。 */
+async function agentsRequest(body: { action: "revoke"; id: string } | { action: "rename"; id: string; name: string } | null):
+  Promise<NonNullable<AgentList> | { error: string }> {
   const initData = webApp?.initData ?? "";
   if (!initData) return { error: ERROR_TEXT.outside };
   try {
@@ -148,6 +149,7 @@ async function agentsRequest(body: { action: "revoke"; id: string } | null): Pro
       : { headers: { "X-Telegram-Init-Data": initData }, cache: "no-store" });
     const got = await response.json() as AgentConnectionsResponse;
     if (got.ok) return { enabled: got.enabled, connections: got.connections };
+    if (got.error === "not_found") return { error: "找不到這個連線，可能已經撤銷或過期。請切到別的分頁再回來重新讀取。" };
     return { error: ERROR_TEXT[got.error] ?? (body ? ACTION_ERROR : fallbackError) };
   } catch {
     return { error: body ? ACTION_ERROR : fallbackError };
@@ -373,6 +375,19 @@ function App() {
     setPending(null);
   };
 
+  /** 替連線取名；成功時回 true（關掉輸入框）。 */
+  const renameAgent = async (id: string, name: string): Promise<boolean> => {
+    setChanging(true);
+    setPending(`agent:rename:${id}`);
+    const res = await agentsRequest({ action: "rename", id, name });
+    const ok = !("error" in res);
+    if ("error" in res) setNotice({ text: res.error });
+    else setAgents(res);
+    setChanging(false);
+    setPending(null);
+    return ok;
+  };
+
   // 有改名、合併、刪除在跑時每 5 秒重讀分頁；跑完再讀一次就停。最多 30 分鐘；畫面在背景時先不讀。
   useEffect(() => {
     const working = taxonomy?.suggestions.ready.some((s) => s.state === "adopting" || s.state === "merging")
@@ -455,7 +470,7 @@ function App() {
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
         {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending}
-          agents={agents} revokeAgent={revokeAgent} /> : null}
+          agents={agents} revokeAgent={revokeAgent} renameAgent={renameAgent} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} pending={pending} auditAct={auditAct}
           auditing={auditing} progress={progress} pollStopped={pollStopped} /> : null}
         {tab === "taxonomy" ? <TaxonomyTab page={taxonomy} act={taxonomyAct} undo={taxonomyUndo} suggest={taxonomySuggest} propose={taxonomyProposal} acting={taxonomyActing} pending={pending}

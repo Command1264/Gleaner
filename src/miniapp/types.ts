@@ -219,8 +219,11 @@ export interface ProposalItem { id: number; client: string; change: string; reas
 export const PROPOSAL_ACTIONS = ["approve", "reject"] as const;
 export type ProposalAction = typeof PROPOSAL_ACTIONS[number];
 
-/** 設定分頁「已連線的 Agent」（#133 第 4 步 Q49）：遠端 MCP 的登入。 */
-export interface AgentConnection { id: string; client: string; createdAt: number; expiresAt: number | null }
+/**
+ * 設定分頁「已連線的 Agent」（#133 第 4 步 Q49）：遠端 MCP 的登入。client 是程式自己報的名稱；
+ * name 是使用者在管理畫面取的名稱（沒取時 null），用來分辨不同電腦上的同一種程式。
+ */
+export interface AgentConnection { id: string; client: string; name: string | null; createdAt: number; expiresAt: number | null }
 export type AgentConnectionsResponse =
   | { ok: true; enabled: boolean; connections: AgentConnection[] }
   | { ok: false; error: string };

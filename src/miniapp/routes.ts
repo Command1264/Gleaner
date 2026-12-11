@@ -13,7 +13,8 @@
 //   POST /app/api/taxonomy  改分類樹（JSON {kind, name, hint|guide, group?, before?}：新增分類或標籤、改說明；
 //                           {kind, name, to|into}：改名、合併、刪除，背景逐頁改 Notion（2c）；{kind: "undo", job}：全部復原），同樣驗證擁有者。
 //   GET /app/api/agents     「已連線的 Agent」（#133 第 4 步 Q49）：經遠端 MCP 登入的程式；
-//   POST /app/api/agents    撤銷一個（JSON {action: "revoke", id}），同樣驗證擁有者。
+//   POST /app/api/agents    撤銷一個（JSON {action: "revoke", id}）或取名（JSON {action: "rename", id, name}，
+//                           name 空字串時拿掉名稱），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
@@ -24,7 +25,7 @@ import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
-import { listConnections, revokeConnection } from "../mcp/routes.ts";
+import { MAX_CONNECTION_NAME, listConnections, renameConnection, revokeConnection } from "../mcp/routes.ts";
 import { AUDIT_ACTIONS, type AuditAction, PROPOSAL_ACTIONS, SUGGESTION_ACTIONS, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup, settingDef } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
@@ -271,7 +272,7 @@ async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
-/** 已連線的 Agent（#133 第 4 步 Q49）：GET 列出；POST 撤銷一個。 */
+/** 已連線的 Agent（#133 第 4 步 Q49）：GET 列出；POST 撤銷一個或取名。 */
 async function agents(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
@@ -279,10 +280,17 @@ async function agents(request: Request, env: MiniAppEnv): Promise<Response> {
   try {
     if (request.method === "POST") {
       const body = await jsonBody(request);
-      if (body?.action !== "revoke" || typeof body.id !== "string" || !body.id || body.id.length > 200) {
+      const id = body?.id;
+      if (typeof id !== "string" || !id || id.length > 200) return json({ ok: false, error: "bad_request" }, 400);
+      if (body?.action === "revoke") {
+        await revokeConnection(env, origin, id);
+      } else if (body?.action === "rename") {
+        // 名稱整理後最多 MAX_CONNECTION_NAME 字；這裡只擋明顯過長的請求。
+        if (typeof body.name !== "string" || body.name.length > MAX_CONNECTION_NAME * 4) return json({ ok: false, error: "bad_request" }, 400);
+        if (!await renameConnection(env, origin, id, body.name)) return json({ ok: false, error: "not_found" }, 404);
+      } else {
         return json({ ok: false, error: "bad_request" }, 400);
       }
-      await revokeConnection(env, origin, body.id);
     }
     return json({ ok: true, ...await listConnections(env, origin) });
   } catch (error) {

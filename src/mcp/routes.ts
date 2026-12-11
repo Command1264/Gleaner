@@ -216,9 +216,19 @@ export async function handleMcpRoutes(request: Request, env: McpEnv, ctx: Execut
 
 // ── 管理畫面「已連線的 Agent」（Q49） ─────────────────────────────
 
-/** 列出已連線的程式；沒有 KV 時 enabled 是 false。 */
-export async function listConnections(env: McpEnv, origin: string): Promise<{ enabled: boolean; connections: AgentConnection[] }> {
-  if (!env.OAUTH_KV) return { enabled: false, connections: [] };
+/** 使用者替連線取的名稱最多幾個字元。 */
+export const MAX_CONNECTION_NAME = 40;
+/**
+ * 使用者替連線取的名稱（例如「桌機的 Claude Code」）：每個程式自己報的名稱都一樣時，用它分辨哪台電腦。
+ * 存在 OAUTH_KV，鍵和 OAuth 套件的 client:、grant:、token: 等前綴分開；撤銷時一起刪。
+ */
+const nameKey = (grantId: string): string => `gleaner-agent-name:${grantId}`;
+
+/** 名稱整理：空白與控制字元合成一個空格，最多 MAX_CONNECTION_NAME 字。 */
+export const cleanConnectionName = (name: string): string =>
+  name.replace(/[\s\u0000-\u001f]+/gu, " ").trim().slice(0, MAX_CONNECTION_NAME).trim();
+
+async function listGrants(env: McpEnv, origin: string): Promise<GrantSummary[]> {
   const api = getOAuthApi(options(origin), env);
   const grants: GrantSummary[] = [];
   let cursor: string | undefined;
@@ -227,10 +237,20 @@ export async function listConnections(env: McpEnv, origin: string): Promise<{ en
     grants.push(...page.items);
     cursor = page.cursor;
   } while (cursor && grants.length < 200);
+  return grants;
+}
+
+/** 列出已連線的程式；沒有 KV 時 enabled 是 false。 */
+export async function listConnections(env: McpEnv, origin: string): Promise<{ enabled: boolean; connections: AgentConnection[] }> {
+  const kv = env.OAUTH_KV;
+  if (!kv) return { enabled: false, connections: [] };
+  const api = getOAuthApi(options(origin), env);
+  const grants = await listGrants(env, origin);
   const connections = await Promise.all(grants.map(async (g) => {
     const named = typeof g.metadata?.client === "string" ? g.metadata.client as string : null;
     const client = named ?? (await api.lookupClient(g.clientId).catch(() => null))?.clientName ?? g.clientId;
-    return { id: g.id, client, createdAt: g.createdAt, expiresAt: g.expiresAt ?? null };
+    const name = await kv.get(nameKey(g.id));
+    return { id: g.id, client, name: name || null, createdAt: g.createdAt, expiresAt: g.expiresAt ?? null };
   }));
   return { enabled: true, connections: connections.sort((a, b) => b.createdAt - a.createdAt) };
 }
@@ -239,6 +259,18 @@ export async function listConnections(env: McpEnv, origin: string): Promise<{ en
 export async function revokeConnection(env: McpEnv, origin: string, id: string): Promise<boolean> {
   if (!env.OAUTH_KV) return false;
   await getOAuthApi(options(origin), env).revokeGrant(id, OWNER);
+  await env.OAUTH_KV.delete(nameKey(id));
   log("INFO", "mcp_connection_revoked", {});
+  return true;
+}
+
+/** 替連線取名；名稱是空的時拿掉，改回顯示程式自己報的名稱。找不到這個連線時回 false。 */
+export async function renameConnection(env: McpEnv, origin: string, id: string, name: string): Promise<boolean> {
+  if (!env.OAUTH_KV) return false;
+  if (!(await listGrants(env, origin)).some((g) => g.id === id)) return false;
+  const cleaned = cleanConnectionName(name);
+  if (cleaned) await env.OAUTH_KV.put(nameKey(id), cleaned);
+  else await env.OAUTH_KV.delete(nameKey(id));
+  log("INFO", "mcp_connection_renamed", { named: Boolean(cleaned) });
   return true;
 }
