@@ -224,3 +224,21 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 3. 打開和 Bot 的聊天，按左下角的按鈕，就會打開管理畫面。
 
 這個按鈕會取代原本列出指令的選單。要看指令，在輸入框打 `/`。
+
+## 10. 連接 Claude Code（選用）
+
+Gleaner 有自己的遠端 MCP：`https://gleaner.<子網域>.workers.dev/mcp`。連上之後，妳電腦上的 Claude Code 可以讀分類樹
+（分類、標籤、各用了幾張卡片）、列出某個分類或標籤的卡片，也可以提出修改。提出的修改要妳在 Telegram 或管理畫面的
+「分類」分頁按「同意」才會套用。第一次部署時會建立一個 Workers KV（`OAUTH_KV`），存登入用的資料。
+
+1. 在終端機執行：
+
+   ```sh
+   claude mcp add --transport http --scope user gleaner https://gleaner.<子網域>.workers.dev/mcp
+   ```
+
+2. 在 Claude Code 執行 `/mcp`，選 **gleaner**，再選 **Authenticate**。瀏覽器會打開一個頁面，顯示 4 位數的代碼。
+3. Bot 會在 Telegram 傳一則訊息，附上同樣的代碼。代碼一樣就按「允許」，瀏覽器頁面會自動完成登入。
+
+存取權會自動更新；連續 30 天沒有使用就要重新登入。要中斷某個程式的連線：打開管理畫面的「設定」分頁，
+在「已連線的 Agent」按它旁邊的「撤銷」。

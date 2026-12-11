@@ -67,8 +67,10 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 3. 對要整理的頁面 `notion-fetch`：讀摘要、閱讀範圍、事件區塊（原始分享文字＝備註、分享時間）、
    `inbox-reading` 收合區塊（逐字稿、畫面描述、圖片描述）與 `<image source="notion-file-block://...">`。
 4. 讀卡片資料庫全部列（`Name`、`分類`、`來源Key`、`url`）。
-5. 分類樹（#133）可以在管理畫面修改，程式裡的清單只是預設值：`notion-fetch` 卡片 data source，把「分類」「標籤」欄目前的
-   選項名稱存成 `W\taxonomy-options.json`（`{"categories": [...], "tags": [...]}`）。之後每次執行 `org rules` 與
+5. 分類樹（#133）可以在管理畫面修改，程式裡的清單只是預設值。連得到 Gleaner 的 MCP（工具 `get_taxonomy`，連線方法見
+   [安裝文件第 10 步](../../../docs/runbooks/install.zh-TW.md#10-連接-claude-code選用)）時，呼叫 `get_taxonomy`，把結果原樣存成
+   `W\taxonomy-options.json`（有說明與分組）；連不上時改用 `notion-fetch` 卡片 data source，把「分類」「標籤」欄目前的選項名稱
+   存成同一個檔案（`{"categories": [...], "tags": [...]}`，說明沿用預設值）。之後每次執行 `org rules` 與
    `org notion-card` 都加 `--taxonomy W\taxonomy-options.json`。
 ## 第 2 步：產生提案
 
@@ -115,11 +117,11 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 
 每一筆依序做；任何一步失敗就執行「復原」並停止整份提案。
 
-1. 標籤：只有使用者在提案裡同意的新通用標籤才加。請使用者在管理畫面新增（同時會加上 Notion 的選項，Worker 也立刻認得）；
-   管理畫面還沒有「分類」分頁時（#133 第 3 步之前），改 `src/core/taxonomy.ts` 的預設值與 [分類樹](../../../docs/TAXONOMY.md)，
-   但分類樹已經在管理畫面改過時預設值不會生效，要請使用者先等第 3 步。Notion 的選項用 `notion-update-data-source` 的
-   `ALTER COLUMN "標籤" SET MULTI_SELECT(...)`，必須列出**全部**既有選項再加新的（漏列的選項會被刪掉）；
-   連接器不會自動新增選項，一次最多列 100 個，所以選項總數不得超過 100。
+1. 標籤：只有使用者在提案裡同意的新通用標籤才加。連得到 Gleaner 的 MCP 時，用 `propose_change`（`kind: "addTag"`、`name`、
+   `guide`、`group` 選 `get_taxonomy` 裡的分組、`reason`）提出，請使用者在 Telegram 或管理畫面的「分類」分頁按「同意」，
+   再用 `get_proposal` 確認是 `applied`（已套用）才寫用到這個標籤的卡片；被拒絕或失敗時那些卡片改用既有標籤。
+   之後重跑 `get_taxonomy` 更新 `W\taxonomy-options.json`。連不上 MCP 時，請使用者在管理畫面「分類」分頁自己新增。
+   Notion 的「標籤」選項只經 Gleaner 改：直接用 Notion 連接器加的選項，Gleaner 的分類樹不會跟著加，Worker 會當成不認得的標籤。
 2. 圖片：`notion-get-file-download-urls` 取得收件匣圖片的下載網址 → `notion-create-attachment`
    （`source_url` = 下載網址，`filename` = 原檔名）取得 `suggested_markdown`（`<image source="file-upload://…" />`），放進 `card.notionImages`。只放純 `markdown_source` 網址會變成一般文字行，不是圖片。
    下載網址幾分鐘就過期，過期就重新取得。不要改用 `notion-create-file-upload`（上傳標頭可能含憑證）；

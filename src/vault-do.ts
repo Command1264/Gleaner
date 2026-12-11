@@ -429,6 +429,24 @@ export class VaultDO extends DurableObject<Env> {
     return countLabels(rows.map((r) => JSON.parse(r.card) as ExportCard), Number(this.meta("last_scan_at") ?? 0) || null);
   }
 
+  /**
+   * 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP 的 list_cards）：用已匯出的卡片，標題排序，從 offset 起最多 limit 張。
+   * at 同 labelCounts（還沒掃描過是 null）。
+   */
+  labelCards(field: "category" | "tag", name: string, limit: number, offset: number):
+    { total: number; cards: Array<{ id: string; title: string; category: string; tags: string[] }>; at: number | null } {
+    const rows = this.sql.exec<{ page_id: string; card: string }>(
+      "SELECT page_id, card FROM vault_cards WHERE state IN ('done', 'incomplete') AND card IS NOT NULL").toArray();
+    const match = rows.map((r) => ({ id: r.page_id, card: JSON.parse(r.card) as ExportCard }))
+      .filter(({ card }) => (field === "category" ? card.category === name : card.tags.includes(name)))
+      .sort((a, b) => a.card.title.localeCompare(b.card.title, "zh-Hant"));
+    return {
+      total: match.length,
+      cards: match.slice(offset, offset + limit).map(({ id, card }) => ({ id, title: card.title, category: card.category, tags: card.tags })),
+      at: Number(this.meta("last_scan_at") ?? 0) || null,
+    };
+  }
+
   stats() {
     const count = (sql: string, ...args: unknown[]): number => this.sql.exec<{ n: number }>(sql, ...args).one().n;
     return {

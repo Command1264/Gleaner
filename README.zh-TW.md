@@ -67,7 +67,7 @@ Bot 回覆提醒妳在「人工補充」貼上原文。貼好之後，在 Claude
 | [docs/adr/](docs/adr/) | 難以回頭的設計決定紀錄（ADR） |
 | [docs/TAXONOMY.md](docs/TAXONOMY.md) | 分類樹（LLM 分類與整理的單一權威清單） |
 | [docs/research/platform-capabilities.md](docs/research/platform-capabilities.md) | Telegram、Cloudflare、Notion 與各內容平台的官方文件查證 |
-| [src/](src/) | Cloudflare Worker 與 Durable Object：`InboxDO`（收件、分類、整理、回覆）、`VaultDO`（匯出到 R2）、`LaneDO`（同時處理的通道） |
+| [src/](src/) | Cloudflare Worker 與 Durable Object：`InboxDO`（收件、分類、整理、回覆）、`VaultDO`（匯出到 R2）、`LaneDO`（同時處理的通道）；`src/mcp/` 是給 Claude Code 連的遠端 MCP（[安裝第 10 步](docs/runbooks/install.zh-TW.md#10-連接-claude-code選用)） |
 | [CHANGELOG.md](CHANGELOG.md) | 給使用者看的變更紀錄；部署後 Bot 送出還沒通知過的版本與項目 |
 | [test/](test/) | Worker 測試，在本機 workerd 執行 |
 | [scripts/](scripts/) | 本機 `wrangler dev`（`dev.ts`）、部署與回退（`deploy.ts`）、webhook 與金鑰設定，都讀 repo 外的憑證檔；`.ps1` 只把參數轉給 `.ts`，下一個版本移除 |

@@ -1,0 +1,214 @@
+// 遠端 MCP 給本機 Agent 的 4 個工具（#133 第 4 步 Q45）：讀分類樹、列出某分類或標籤的卡片、提出修改、查提案狀態。
+// Agent 的修改一律先給使用者同意（#133 已決定 3）：propose_change 只建立「待同意」的提案，使用者在 Telegram 或
+// 管理畫面按「同意」才套用，套用時再檢查一次。
+import { type McpServer, type McpTool, type ToolOutput, ToolError } from "./mcp.ts";
+import { MAX_HINT, MAX_NAME, type TaxonomyEdit, parseTaxonomyEdit } from "./taxonomy.ts";
+
+/** 提案理由最多幾個字元（Telegram 通知與管理畫面顯示）。 */
+export const MAX_REASON = 300;
+/** list_cards 一次最多幾張。 */
+export const MAX_CARD_PAGE = 200;
+const DEFAULT_CARD_PAGE = 50;
+
+/** get_taxonomy 的結果：分類樹加上每項的卡片張數（cards 是 null＝還讀不到張數）。 */
+export interface AgentTaxonomy {
+  version: number | null;
+  categories: Array<{ name: string; hint: string; cards: number | null }>;
+  tagGroups: Array<{ name: string; tags: Array<{ name: string; guide: string; cards: number | null }> }>;
+  usage: { categoryOptions: number; tagOptions: number; limit: number };
+  /** 卡片張數依據的是哪個時間的匯出（ISO 字串）；還沒匯出過是 null。 */
+  countsAt: string | null;
+  pendingProposals: number;
+}
+
+export interface AgentCard { title: string; url: string; category: string; tags: string[] }
+export interface AgentCards { total: number; offset: number; cards: AgentCard[]; countsAt: string | null }
+
+export type ProposalState = "pending" | "approved" | "applied" | "rejected" | "failed";
+export interface ProposalStatus {
+  id: number;
+  change: string;
+  reason: string;
+  state: ProposalState;
+  /** 套用的結果或失敗原因。 */
+  message: string | null;
+  /** 提出的時間（ISO 字串）。 */
+  at: string;
+}
+
+/** 工具背後的資料（InboxDO）。cards 讀不到卡片（沒有 Obsidian 同步）時回 null。 */
+export interface AgentBackend {
+  taxonomy(): Promise<AgentTaxonomy>;
+  cards(field: "category" | "tag", name: string, limit: number, offset: number): Promise<AgentCards | null>;
+  /** 建立待同意的提案；修改套不上目前的分類樹時回錯誤訊息。 */
+  propose(edit: TaxonomyEdit, reason: string, client: string): Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }>;
+  proposal(id: number): Promise<ProposalStatus | null>;
+}
+
+/** 提案狀態給人（與模型）看的說明。 */
+export const PROPOSAL_STATE_TEXT: Record<ProposalState, string> = {
+  pending: "等使用者同意",
+  approved: "使用者已同意，正在套用",
+  applied: "已套用",
+  rejected: "使用者拒絕了",
+  failed: "套用失敗",
+};
+
+/** 一項修改給人看的說明（Telegram 通知、管理畫面、get_proposal）。 */
+export function changeText(edit: TaxonomyEdit): string {
+  const n = edit.name.trim();
+  switch (edit.kind) {
+    case "addCategory": return `新增分類「${n}」：${edit.hint.trim() || "（沒有說明）"}${edit.before ? `（放在「${edit.before.trim()}」前面）` : ""}`;
+    case "addTag": return `新增標籤「${n}」到「${edit.group.trim()}」群組：${edit.guide.trim() || "（沒有說明）"}`;
+    case "editCategory": return `把分類「${n}」的說明改成：${edit.hint.trim() || "（空白）"}`;
+    case "editTag": return `把標籤「${n}」的說明改成：${edit.guide.trim() || "（空白）"}`;
+    case "renameCategory": return `把分類「${n}」改名為「${edit.to.trim()}」`;
+    case "renameTag": return `把標籤「${n}」改名為「${edit.to.trim()}」`;
+    case "mergeCategory": return `把分類「${n}」併入「${edit.into.trim()}」`;
+    case "mergeTag": return `把標籤「${n}」併入「${edit.into.trim()}」`;
+    case "deleteTag": return `刪除標籤「${n}」`;
+  }
+}
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+
+export const AGENT_TOOLS: readonly McpTool[] = [
+  {
+    name: "get_taxonomy",
+    title: "讀取分類樹",
+    description: "Read Gleaner's current taxonomy: every card category (with its hint), every tag grouped (with its guide), "
+      + "how many cards use each one, Notion option usage against the 100-option limit, and how many change proposals "
+      + "are waiting for the user. Read this before proposing any change.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_cards",
+    title: "列出某分類或標籤的卡片",
+    description: "List the cards (title, Notion URL, category, tags) that use one category or one tag. Give exactly one of "
+      + "`category` or `tag`. Counts come from the last export to Obsidian, so they can lag Notion by about 15 minutes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: { type: "string", maxLength: MAX_NAME, description: "Category name, exactly as get_taxonomy returns it." },
+        tag: { type: "string", maxLength: MAX_NAME, description: "Tag name, exactly as get_taxonomy returns it." },
+        limit: { type: "integer", minimum: 1, maximum: MAX_CARD_PAGE, default: DEFAULT_CARD_PAGE },
+        offset: { type: "integer", minimum: 0, default: 0 },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "propose_change",
+    title: "提出分類樹修改",
+    description: "Propose ONE change to the taxonomy. Nothing changes yet: the user gets a Telegram message and approves or "
+      + "rejects it there or in Gleaner's admin screen; on approval Gleaner applies it (renames, merges and deletes relabel "
+      + "every affected card in the background and can be undone). Use get_proposal to follow it. Kinds and their fields: "
+      + "addCategory(name, hint, before?), addTag(name, guide, group), editCategory(name, hint), editTag(name, guide), "
+      + "renameCategory(name, to), renameTag(name, to), mergeCategory(name, into), mergeTag(name, into), deleteTag(name). "
+      + "Keep concepts broad: prefer reusing or merging over adding narrow categories or tags. Write names, hints and the "
+      + "reason in Traditional Chinese (Taiwan), like the existing taxonomy.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["addCategory", "addTag", "editCategory", "editTag", "renameCategory", "renameTag",
+          "mergeCategory", "mergeTag", "deleteTag"] },
+        name: { type: "string", maxLength: MAX_NAME, description: "The category or tag to add or change." },
+        to: { type: "string", maxLength: MAX_NAME, description: "New name (rename)." },
+        into: { type: "string", maxLength: MAX_NAME, description: "Existing category or tag to merge into (merge)." },
+        hint: { type: "string", maxLength: MAX_HINT, description: "What belongs in the category (addCategory, editCategory)." },
+        guide: { type: "string", maxLength: MAX_HINT, description: "When to use the tag (addTag, editTag)." },
+        group: { type: "string", maxLength: MAX_NAME, description: "Tag group for a new tag (addTag)." },
+        before: { type: "string", maxLength: MAX_NAME, description: "Put the new category before this one (optional)." },
+        reason: { type: "string", maxLength: MAX_REASON, description: "Why, shown to the user when they decide." },
+      },
+      required: ["kind", "name", "reason"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "get_proposal",
+    title: "查詢提案狀態",
+    description: "Check one proposal made with propose_change: waiting for the user, approved and being applied, applied, "
+      + "rejected, or failed (with the reason).",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "integer", minimum: 1 } },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+];
+
+export const AGENT_INSTRUCTIONS = "Gleaner files the links the user shares on Telegram into Notion cards. These tools read "
+  + "Gleaner's taxonomy (card categories and tags) and let you propose changes. Every change needs the user's approval: "
+  + "propose_change only creates a proposal. Read get_taxonomy first; propose broad, reusable concepts.";
+
+const intArg = (v: unknown, min: number, max: number, fallback: number): number => {
+  if (v === undefined) return fallback;
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min || v > max) throw new ToolError(`must be an integer from ${min} to ${max}`);
+  return v;
+};
+
+const json = (data: Record<string, unknown>): ToolOutput => ({ text: JSON.stringify(data, null, 1), data });
+
+/** 解析 propose_change 的參數；不對時丟 ToolError 說明原因。 */
+export function parseProposal(args: Record<string, unknown>): { edit: TaxonomyEdit; reason: string } {
+  const reason = typeof args.reason === "string" ? args.reason.replace(/\s+/gu, " ").trim() : "";
+  if (!reason) throw new ToolError("reason is required: explain to the user why this change helps");
+  if (reason.length > MAX_REASON) throw new ToolError(`reason is limited to ${MAX_REASON} characters`);
+  // 新增標籤沒給群組時不猜，請 Agent 從現有群組挑一個。
+  if (args.kind === "addTag" && typeof args.group !== "string") {
+    throw new ToolError("addTag needs group: one of the tag groups get_taxonomy returns");
+  }
+  const { reason: _, ...rest } = args;
+  const edit = parseTaxonomyEdit({ hint: "", guide: "", ...rest });
+  if (!edit) {
+    throw new ToolError("Invalid change. Check kind and the fields it needs (see the tool description); names are "
+      + `1-${MAX_NAME} characters.`);
+  }
+  return { edit, reason };
+}
+
+/** 組出 MCP 伺服器：client 是這次連線的程式名稱（登入時記下）。 */
+export function agentServer(backend: AgentBackend, client: string, version: string): McpServer {
+  return {
+    info: { name: "gleaner", version },
+    instructions: AGENT_INSTRUCTIONS,
+    tools: AGENT_TOOLS,
+    async call(name, args) {
+      switch (name) {
+        case "get_taxonomy":
+          return json({ ...await backend.taxonomy() });
+        case "list_cards": {
+          const { category, tag } = args;
+          const field = typeof category === "string" ? "category" : typeof tag === "string" ? "tag" : null;
+          if (!field || (category !== undefined && tag !== undefined)) throw new ToolError("give exactly one of category or tag");
+          const label = (field === "category" ? category : tag) as string;
+          const got = await backend.cards(field, label, intArg(args.limit, 1, MAX_CARD_PAGE, DEFAULT_CARD_PAGE),
+            intArg(args.offset, 0, 1_000_000, 0));
+          if (!got) throw new ToolError("Card lists are not available: Gleaner's Obsidian export is off or has not run yet.");
+          return json({ ...got });
+        }
+        case "propose_change": {
+          const { edit, reason } = parseProposal(args);
+          const result = await backend.propose(edit, reason, client);
+          if (!result.ok) throw new ToolError(result.error);
+          return json({ ...result.proposal, note: "Waiting for the user's approval in Telegram or the admin screen. "
+            + "Check later with get_proposal." });
+        }
+        case "get_proposal": {
+          const id = intArg(args.id, 1, Number.MAX_SAFE_INTEGER, 0);
+          const got = await backend.proposal(id);
+          if (!got) throw new ToolError(`No proposal ${id}`);
+          return json({ ...got });
+        }
+        default:
+          throw new ToolError(`Unknown tool ${name}`);
+      }
+    },
+  };
+}

@@ -5,6 +5,8 @@ import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText }
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
 import { ORIGIN_KEY, TaxonomySuggest } from "./inbox/taxonomy-suggest.ts";
+import { AgentAccess, type LoginState } from "./inbox/agent-access.ts";
+import type { AgentCards, AgentTaxonomy, ProposalStatus } from "./core/agent-tools.ts";
 import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
@@ -119,6 +121,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly taxonomySync: TaxonomySync;
   /** 線上分類與整理時模型建議新增的分類或標籤（#133 第 5 步）。 */
   readonly taxonomySuggest: TaxonomySuggest;
+  /** 本機 Agent 經遠端 MCP 的登入與提案（#133 第 4 步）。 */
+  readonly agentAccess: AgentAccess;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
   /** 背景跑的 /audit 工作（測試用來等它做完）。 */
@@ -167,6 +171,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 門檻（設定「自動建議的門檻」）每次用的時候才讀：管理畫面改了立刻生效。
     this.taxonomySuggest = new TaxonomySuggest(this, this.taxonomy, this.taxonomyJobs,
       () => suggestThreshold((this.effectiveEnv() as unknown as Record<string, string | undefined>).GLEANER_SUGGEST_THRESHOLD));
+    // Agent 的提案同意後照使用者自己修改的流程套用（Q48）。
+    this.agentAccess = new AgentAccess(this, this.taxonomy, this.taxonomyJobs, (edit, source) => this.taxonomyAction(edit, source));
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
@@ -305,6 +311,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       recent: this.taxonomyJobs.recent().map(({ at, ...job }) => ({ ...job, when: formatLocal(at, this.timeZone) })),
       notes: this.taxonomySync.openNotes(),
       suggestions: await this.taxonomySuggest.list(),
+      proposals: this.agentAccess.list(),
     };
   }
 
@@ -321,6 +328,48 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const result = this.taxonomySuggest.act(id, action, edits);
     if (result.done) await this.schedule.scheduleAt(this.clock());
     return { ...result, view: this.taxonomyView() };
+  }
+
+  /** 管理畫面同意或拒絕 Agent 的提案（#133 第 4 步 Q48）。同意後在背景套用，排 alarm。 */
+  async proposalAction(id: number, action: "approve" | "reject"): Promise<TaxonomyActionResult> {
+    const result = this.agentAccess.act(id, action);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { ...result, view: this.taxonomyView() };
+  }
+
+  // ── 遠端 MCP（#133 第 4 步）：Worker 的 OAuth 登入頁與 MCP 工具呼叫這些 ──
+
+  /** 登入頁要求連線：Bot 傳訊息附「允許」「拒絕」。按下後排 alarm 把訊息改成結果。 */
+  async mcpStartLogin(request: { client: string; host: string; loopback: boolean }):
+    Promise<{ ok: true; secret: string; code: string } | { ok: false; error: string }> {
+    return this.agentAccess.startLogin(request);
+  }
+
+  mcpLoginStatus(secret: string): LoginState {
+    return this.agentAccess.loginStatus(secret);
+  }
+
+  mcpFinishLogin(secret: string): string | null {
+    return this.agentAccess.finishLogin(secret);
+  }
+
+  async agentTaxonomy(): Promise<AgentTaxonomy> {
+    return this.agentAccess.taxonomy();
+  }
+
+  async agentCards(field: "category" | "tag", name: string, limit: number, offset: number): Promise<AgentCards | null> {
+    return this.agentAccess.cards(field, name, limit, offset);
+  }
+
+  async agentPropose(edit: TaxonomyEdit, reason: string, client: string):
+    Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }> {
+    const result = this.agentAccess.propose(edit, reason, client);
+    if (result.ok) await this.schedule.scheduleAt(this.clock());
+    return result;
+  }
+
+  agentProposal(id: number): ProposalStatus | null {
+    return this.agentAccess.proposal(id);
   }
 
   /** 改名、合併、刪除的進度與最近的紀錄（#133 第 2c 步，管理畫面用）。 */
@@ -522,6 +571,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
       if (!slots) await this.taxonomyJobs.step();
       // 自動建議新增分類或標籤（#133 第 5 步）：到門檻時挑合併候選並通知，處理按了新增或合併的（同樣避開寫事件的 alarm）。
       if (!slots) await this.taxonomySuggest.step();
+      // 本機 Agent 的提案（#133 第 4 步）：套用同意了的，送或改登入與提案的通知。
+      if (!slots) await this.agentAccess.step();
       await this.alerts.alert();
     } catch (error) {
       // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。

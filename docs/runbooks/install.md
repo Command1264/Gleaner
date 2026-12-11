@@ -250,3 +250,23 @@ the Telegram signature and your user ID.
 3. Open the chat with your bot and select the button at the bottom left. The screen opens.
 
 The button replaces the menu that listed the commands. To see the commands, type `/` in the message box.
+
+## 10. Connect Claude Code (optional)
+
+Gleaner has its own remote MCP server at `https://gleaner.<subdomain>.workers.dev/mcp`. With it, Claude Code on your
+computer can read the taxonomy (categories, tags and how many cards use each), list the cards of a category or tag,
+and propose changes. A proposal changes nothing until you approve it in Telegram or in the management screen's
+「分類」 tab. The first deployment creates a Workers KV namespace (`OAUTH_KV`) for the sign-in data.
+
+1. In a terminal, run:
+
+   ```sh
+   claude mcp add --transport http --scope user gleaner https://gleaner.<subdomain>.workers.dev/mcp
+   ```
+
+2. In Claude Code, run `/mcp`, select **gleaner**, then **Authenticate**. A browser page opens and shows a 4-digit code.
+3. The bot sends you a Telegram message with the same code. If the codes match, select **允許** (Allow).
+   The browser page finishes the sign-in by itself.
+
+Access refreshes automatically. After 30 days without use, sign in again. To disconnect a program, open the
+management screen, go to the 「設定」 tab, and select **撤銷** (Revoke) next to it under 「已連線的 Agent」.

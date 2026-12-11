@@ -1,0 +1,368 @@
+// 本機 Agent 經遠端 MCP 連線 Gleaner（#133 第 4 步，2026-12-11 使用者同意 Q45～Q50）。InboxDO 這一側：
+// 1. 登入（Q46）：OAuth 登入頁（mcp/routes.ts）要求連線時，Bot 傳一則訊息附「允許」「拒絕」；登入頁查狀態，
+//    允許後完成登入。10 分鐘內沒按就過期。
+// 2. 提案（Q48）：Agent 用 propose_change 提出一項修改，先記成「待同意」並通知（附「同意」「拒絕」）；
+//    使用者在 Telegram 或管理畫面按「同意」後在背景套用（照使用者自己修改的流程，可以全部復原），
+//    套用時再檢查一次（例如要改名的分類已經被刪掉就不套用，說明原因）。
+import { type AgentTaxonomy, type AgentCards, type ProposalState, type ProposalStatus, PROPOSAL_STATE_TEXT, changeText }
+  from "../core/agent-tools.ts";
+import { type CommandButton, type CommandPress, commandData } from "../core/command-buttons.ts";
+import { type TaxonomyEdit, applyTaxonomyEdit, taxonomyView } from "../core/taxonomy.ts";
+import { ApiError } from "../http.ts";
+import { log } from "../log.ts";
+import { MINIAPP_PATH } from "../miniapp/routes.ts";
+import type { ProposalItem } from "../miniapp/types.ts";
+import type { InboxHost } from "./host.ts";
+import { retryDelay, statusOf } from "./store.ts";
+import type { TaxonomyStore } from "./taxonomy.ts";
+import type { TaxonomyJobs } from "./taxonomy-jobs.ts";
+import { ORIGIN_KEY } from "./taxonomy-suggest.ts";
+
+/** 登入要在幾秒內按「允許」。 */
+export const LOGIN_SECONDS = 600;
+/** 同時等按的登入最多幾個（避免有人一直開登入頁洗 Telegram 訊息）。 */
+export const MAX_PENDING_LOGINS = 3;
+/** 24 小時內最多開始幾次登入（登入頁誰都打得開，避免一直傳 Telegram 訊息）。 */
+export const MAX_DAILY_LOGINS = 20;
+/** 同時等同意的提案最多幾個。 */
+export const MAX_PENDING_PROPOSALS = 20;
+/** 程式名稱最多顯示幾個字元（名稱是程式自己填的）。 */
+const MAX_CLIENT = 60;
+
+type LoginRow = {
+  id: number; secret: string; code: string; client: string; host: string; loopback: number; state: string;
+  notice: string | null; notice_id: number | null; at: number; closed_at: number | null;
+};
+type ProposalRow = {
+  id: number; edit: string; reason: string; client: string; state: ProposalState; message: string | null;
+  notice: string | null; notice_id: number | null; at: number; closed_at: number | null;
+};
+
+export type LoginState = "pending" | "allowed" | "denied" | "expired" | "used" | "failed";
+
+/** 套用一項修改（InboxDO.taxonomyAction）。 */
+export type ApplyEdit = (edit: TaxonomyEdit, source: string) => Promise<{ done: boolean; message: string }>;
+
+const parseEdit = (json: string): TaxonomyEdit | null => {
+  try {
+    return JSON.parse(json) as TaxonomyEdit;
+  } catch {
+    return null;
+  }
+};
+
+/** 隨機字串（登入頁查狀態用，不放在網址列以外的地方）。 */
+function randomSecret(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+}
+
+/** 4 位數的代碼：登入頁和 Telegram 訊息上都顯示，使用者對照是不是同一次登入。 */
+const randomCode = (): string => String(crypto.getRandomValues(new Uint32Array(1))[0] % 10000).padStart(4, "0");
+
+const cleanClient = (name: string): string => name.replace(/[\s\u0000-\u001f]+/gu, " ").trim().slice(0, MAX_CLIENT) || "（沒有名稱）";
+
+export class AgentAccess {
+  private readonly host: InboxHost;
+  private readonly store: TaxonomyStore;
+  private readonly jobs: TaxonomyJobs;
+  private readonly apply: ApplyEdit;
+
+  constructor(host: InboxHost, store: TaxonomyStore, jobs: TaxonomyJobs, apply: ApplyEdit) {
+    this.host = host;
+    this.store = store;
+    this.jobs = jobs;
+    this.apply = apply;
+  }
+
+  // ── 登入 ─────────────────────────────────────────────
+
+  private loginState(row: LoginRow): LoginState {
+    if (row.state === "pending" || row.state === "allowed") {
+      if (row.at + LOGIN_SECONDS < this.host.clock()) return "expired";
+    }
+    return row.state as LoginState;
+  }
+
+  /**
+   * 開始一次登入：記下來並傳 Telegram 訊息（附「允許」「拒絕」）。回傳登入頁要用的 secret 與代碼；
+   * 送不出訊息或等按的登入太多時回錯誤訊息。
+   */
+  async startLogin(request: { client: string; host: string; loopback: boolean }):
+    Promise<{ ok: true; secret: string; code: string } | { ok: false; error: string }> {
+    const { host } = this;
+    const owner = host.owner;
+    if (!owner || !host.telegram.token) return { ok: false, error: "Gleaner 沒有設定 Telegram，無法確認登入。" };
+    const now = host.clock();
+    const waiting = host.sql.exec<{ n: number }>("SELECT count(*) AS n FROM mcp_logins WHERE state = 'pending' AND at > ?",
+      now - LOGIN_SECONDS).one().n;
+    if (waiting >= MAX_PENDING_LOGINS) return { ok: false, error: "等待確認的登入太多了，請先處理 Telegram 裡的登入訊息，或 10 分鐘後再試。" };
+    const today = host.sql.exec<{ n: number }>("SELECT count(*) AS n FROM mcp_logins WHERE at > ?", now - 86_400).one().n;
+    if (today >= MAX_DAILY_LOGINS) return { ok: false, error: "今天的登入次數太多了，請明天再試。" };
+    const secret = randomSecret();
+    const code = randomCode();
+    const client = cleanClient(request.client);
+    const row = host.sql.exec<LoginRow>(`INSERT INTO mcp_logins (secret, code, client, host, loopback, at)
+      VALUES (?, ?, ?, ?, ?, ?) RETURNING *`, secret, code, client, request.host.slice(0, 200), request.loopback ? 1 : 0, now).one();
+    try {
+      const id = await host.telegram.notify(owner, this.loginText(row), { buttons: this.loginButtons(row) });
+      host.sql.exec("UPDATE mcp_logins SET notice_id = ?, notice = 'sent' WHERE id = ?", id, row.id);
+    } catch (error) {
+      host.sql.exec("UPDATE mcp_logins SET state = 'failed', closed_at = ? WHERE id = ?", now, row.id);
+      log("WARN", "mcp_login_notice_failed", { status: statusOf(error) });
+      return { ok: false, error: "Telegram 訊息送不出去，請稍後再試。" };
+    }
+    log("INFO", "mcp_login_started", { id: row.id, loopback: request.loopback });
+    return { ok: true, secret, code };
+  }
+
+  private loginRow(secret: string): LoginRow | null {
+    return this.host.sql.exec<LoginRow>("SELECT * FROM mcp_logins WHERE secret = ?", secret).toArray()[0] ?? null;
+  }
+
+  /** 登入頁查狀態。找不到時當成過期。 */
+  loginStatus(secret: string): LoginState {
+    const row = this.loginRow(secret);
+    return row ? this.loginState(row) : "expired";
+  }
+
+  /** 登入頁完成登入：已允許、還沒過期、還沒用過時認領（只成功一次），回傳程式名稱；不能完成時回 null。 */
+  finishLogin(secret: string): string | null {
+    const row = this.host.sql.exec<{ client: string }>(`UPDATE mcp_logins SET state = 'used', closed_at = ? WHERE secret = ?
+      AND state = 'allowed' AND at > ? RETURNING client`, this.host.clock(), secret, this.host.clock() - LOGIN_SECONDS).toArray()[0];
+    if (row) log("INFO", "mcp_login_finished", {});
+    return row?.client ?? null;
+  }
+
+  private loginText(row: LoginRow): string {
+    const state = this.loginState(row);
+    const head = `🔑 有程式要求連線 Gleaner 的 MCP\n程式：${row.client}（名稱是程式自己填的）\n`
+      + `存取權會送到：${row.host}${row.loopback ? "（妳電腦上的程式）" : ""}\n代碼：${row.code}`;
+    if (state === "allowed" || state === "used") return `${head}\n\n✅ 已允許。回到瀏覽器頁面，會自動完成登入。`;
+    if (state === "denied") return `${head}\n\n已拒絕這次連線。`;
+    if (state === "expired") return `${head}\n\n這次登入已經過期（${LOGIN_SECONDS / 60} 分鐘內沒有按）。`;
+    return `${head}\n\n只有在妳剛剛自己開始登入、而且瀏覽器頁面上的代碼也是 ${row.code} 時，才按「允許」。`
+      + "允許後這個程式可以讀分類樹和卡片標題，也可以提出修改，修改要再經妳同意才會套用。";
+  }
+
+  private loginButtons(row: LoginRow): CommandButton[] {
+    if (this.loginState(row) !== "pending") return [];
+    return [{ text: "允許", data: commandData("mcp", "allow", row.id) },
+      { text: "拒絕", data: commandData("mcp", "deny", row.id), sameRow: true }];
+  }
+
+  /** Telegram「允許」「拒絕」（同步）：回傳按下後顯示的短訊息。 */
+  pressLogin(press: CommandPress): string {
+    const id = press.messageNumber;
+    const row = this.host.sql.exec<LoginRow>("SELECT * FROM mcp_logins WHERE id = ?", id).toArray()[0];
+    if (!row) return "找不到這次登入";
+    const state = this.loginState(row);
+    if (state !== "pending") {
+      return state === "expired" ? "這次登入已經過期，請在電腦上重新登入" : state === "denied" ? "已經拒絕了" : "已經允許了";
+    }
+    const to = press.action === "allow" ? "allowed" : press.action === "deny" ? "denied" : null;
+    if (!to) return "這個按鈕已經不能用了。";
+    const claimed = this.host.sql.exec("UPDATE mcp_logins SET state = ?, notice = 'pending' WHERE id = ? AND state = 'pending'", to, id);
+    if (!claimed.rowsWritten) return "已經處理了";
+    log("INFO", "mcp_login_pressed", { id, allowed: to === "allowed" });
+    return to === "allowed" ? "已允許，回到瀏覽器頁面完成登入" : "已拒絕";
+  }
+
+  // ── 提案 ─────────────────────────────────────────────
+
+  private proposalRow(id: number): ProposalRow | null {
+    return this.host.sql.exec<ProposalRow>("SELECT * FROM agent_proposals WHERE id = ?", id).toArray()[0] ?? null;
+  }
+
+  private status(row: ProposalRow): ProposalStatus {
+    const edit = parseEdit(row.edit);
+    return { id: row.id, change: edit ? changeText(edit) : "（讀不到這項修改）", reason: row.reason, state: row.state,
+      message: row.message, at: new Date(row.at * 1000).toISOString() };
+  }
+
+  /** 建立待同意的提案並排通知。修改套不上目前的分類樹、或等同意的提案太多時回錯誤。 */
+  propose(edit: TaxonomyEdit, reason: string, client: string): { ok: true; proposal: ProposalStatus } | { ok: false; error: string } {
+    const { host } = this;
+    const check = applyTaxonomyEdit(this.store.current(), edit);
+    if (!check.ok) return { ok: false, error: `This change does not fit the current taxonomy: ${check.errors.join("; ")}` };
+    const waiting = host.sql.exec<{ n: number }>("SELECT count(*) AS n FROM agent_proposals WHERE state IN ('pending', 'approved')")
+      .one().n;
+    if (waiting >= MAX_PENDING_PROPOSALS) {
+      return { ok: false, error: `${waiting} proposals are already waiting for the user; wait until they decide.` };
+    }
+    const row = host.sql.exec<ProposalRow>(`INSERT INTO agent_proposals (edit, reason, client, notice, at) VALUES (?, ?, ?, 'pending', ?)
+      RETURNING *`, JSON.stringify(edit), reason, cleanClient(client), host.clock()).one();
+    log("INFO", "agent_proposal_created", { id: row.id, kind: edit.kind });
+    return { ok: true, proposal: this.status(row) };
+  }
+
+  proposal(id: number): ProposalStatus | null {
+    const row = this.proposalRow(id);
+    return row ? this.status(row) : null;
+  }
+
+  pendingCount(): number {
+    return this.host.sql.exec<{ n: number }>("SELECT count(*) AS n FROM agent_proposals WHERE state = 'pending'").one().n;
+  }
+
+  /** Telegram「同意」「拒絕」（同步）。 */
+  pressProposal(press: CommandPress): string {
+    if (press.action === "ok") return this.act(press.messageNumber, "approve").message;
+    if (press.action === "no") return this.act(press.messageNumber, "reject").message;
+    return "這個按鈕已經不能用了。";
+  }
+
+  /** 同意或拒絕（Telegram 與管理畫面共用，同步認領，連按只有一次成功）。同意後在背景套用。 */
+  act(id: number, action: "approve" | "reject"): { done: boolean; message: string } {
+    const row = this.proposalRow(id);
+    if (!row) return { done: false, message: "找不到這個提案" };
+    if (row.state !== "pending") return { done: false, message: `這個提案${PROPOSAL_STATE_TEXT[row.state]}` };
+    const to = action === "approve" ? "approved" : "rejected";
+    const claimed = this.host.sql.exec(`UPDATE agent_proposals SET state = ?, notice = 'pending', closed_at = ?
+      WHERE id = ? AND state = 'pending'`, to, to === "rejected" ? this.host.clock() : null, id);
+    if (!claimed.rowsWritten) return { done: false, message: "正在處理，請稍候" };
+    log("INFO", "agent_proposal_decided", { id, approved: to === "approved" });
+    if (to === "rejected") return { done: true, message: "已拒絕這個提案" };
+    return { done: true, message: this.jobs.active() ? "上一個修改做完就套用…" : "正在套用…" };
+  }
+
+  // ── 背景 ─────────────────────────────────────────────
+
+  /** 什麼時候要醒來：有同意了等套用的、有通知要送或要改。 */
+  wakeAt(now: number): number[] {
+    const out: number[] = [];
+    if (this.host.sql.exec("SELECT 1 FROM agent_proposals WHERE state = 'approved' LIMIT 1").toArray().length) out.push(now + 1);
+    if (this.host.sql.exec(`SELECT 1 FROM agent_proposals WHERE notice = 'pending' UNION ALL
+      SELECT 1 FROM mcp_logins WHERE notice = 'pending' LIMIT 1`).toArray().length) {
+      out.push(Math.max(now, this.host.store.pausedUntil("telegram_pause")));
+    }
+    return out;
+  }
+
+  /** 背景的一小步（每次 alarm）：套用同意了的提案（一次一個、等前一個修改做完），送該送的通知。 */
+  async step(): Promise<void> {
+    const { host } = this;
+    const approved = host.sql.exec<ProposalRow>("SELECT * FROM agent_proposals WHERE state = 'approved' ORDER BY id LIMIT 1")
+      .toArray()[0];
+    if (approved && !this.jobs.active()) {
+      const edit = parseEdit(approved.edit);
+      const result = edit ? await this.apply(edit, `agent:${approved.id}`) : { done: false, message: "讀不到這項修改" };
+      host.sql.exec("UPDATE agent_proposals SET state = ?, message = ?, closed_at = ?, notice = 'pending' WHERE id = ?",
+        result.done ? "applied" : "failed", result.message, host.clock(), approved.id);
+      log("INFO", "agent_proposal_applied", { id: approved.id, done: result.done });
+    }
+    for (const row of host.sql.exec<ProposalRow>("SELECT * FROM agent_proposals WHERE notice = 'pending' ORDER BY id").toArray()) {
+      await this.sendNotice("agent_proposals", row.id, row.notice_id, () => this.proposalNotice(row), true);
+    }
+    for (const row of host.sql.exec<LoginRow>("SELECT * FROM mcp_logins WHERE notice = 'pending' ORDER BY id").toArray()) {
+      if (!row.notice_id) continue;
+      await this.sendNotice("mcp_logins", row.id, row.notice_id, () => ({ text: this.loginText(row), buttons: this.loginButtons(row) }), false);
+    }
+  }
+
+  private appUrl(): string | null {
+    const origin = this.host.store.metaText(ORIGIN_KEY);
+    return origin ? `${origin}${MINIAPP_PATH}#taxonomy` : null;
+  }
+
+  private proposalNotice(row: ProposalRow): { text: string; buttons: CommandButton[] } {
+    const s = this.status(row);
+    const usage = taxonomyView(this.store.current(), null).usage;
+    const head = `🤖 ${row.client || "本機 Agent"} 提出修改分類樹：\n${s.change}\n理由：${s.reason}`;
+    if (row.state === "pending") {
+      const buttons: CommandButton[] = [{ text: "同意", data: commandData("proposal", "ok", row.id) },
+        { text: "拒絕", data: commandData("proposal", "no", row.id), sameRow: true }];
+      const url = this.appUrl();
+      if (url) buttons.push({ text: "打開分類分頁", data: "", url });
+      return { text: `${head}\n\n目前用量：分類 ${usage.categoryOptions}／${usage.limit}、標籤 ${usage.tagOptions}／${usage.limit}。`
+        + "同意後才會套用，可以全部復原。", buttons };
+    }
+    if (row.state === "approved") return { text: `${head}\n\n已同意，正在套用…`, buttons: [] };
+    if (row.state === "rejected") return { text: `${head}\n\n已拒絕。`, buttons: [] };
+    if (row.state === "applied") return { text: `${head}\n\n✅ ${row.message ?? "已套用。"}`, buttons: [] };
+    return { text: `${head}\n\n沒有套用：${row.message ?? "原因不明"}`, buttons: [] };
+  }
+
+  /**
+   * 送通知或改原本那則。先記 sending 再送；Telegram 限流（429，確定沒送出）時留著等限流結束再送，
+   * 其他失敗記 failed、不重送。改不了原本那則時，提案另發一則（newIfEditFails），登入不另發。
+   */
+  private async sendNotice(table: "agent_proposals" | "mcp_logins", id: number, noticeId: number | null,
+    content: () => { text: string; buttons: CommandButton[] }, newIfEditFails: boolean): Promise<void> {
+    const { host } = this;
+    if (host.store.pausedUntil("telegram_pause") > host.clock()) return;
+    const owner = host.owner;
+    if (!owner || !host.telegram.token) {
+      host.sql.exec(`UPDATE ${table} SET notice = 'failed' WHERE id = ?`, id);
+      return;
+    }
+    const claimed = host.sql.exec(`UPDATE ${table} SET notice = 'sending' WHERE id = ? AND notice = 'pending'`, id);
+    if (!claimed.rowsWritten) return;
+    const { text, buttons } = content();
+    try {
+      if (noticeId) {
+        try {
+          await host.telegram.edit(owner, text, noticeId, buttons);
+          host.sql.exec(`UPDATE ${table} SET notice = 'sent' WHERE id = ?`, id);
+          return;
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 429) throw error;
+          log("WARN", "agent_notice_edit_failed", { status: statusOf(error) });
+          if (!newIfEditFails) {
+            host.sql.exec(`UPDATE ${table} SET notice = 'failed' WHERE id = ?`, id);
+            return;
+          }
+        }
+      }
+      const sent = await host.telegram.notify(owner, text, { buttons });
+      host.sql.exec(`UPDATE ${table} SET notice = 'sent', notice_id = ? WHERE id = ?`, sent, id);
+    } catch (error) {
+      const limited = error instanceof ApiError && error.status === 429;
+      if (limited) host.store.setMeta("telegram_pause", host.clock() + (error.retryAfter ?? retryDelay(1)));
+      host.sql.exec(`UPDATE ${table} SET notice = ? WHERE id = ?`, limited ? "pending" : "failed", id);
+      log("WARN", "agent_notice_failed", { status: statusOf(error) });
+    }
+  }
+
+  // ── 讀取 ─────────────────────────────────────────────
+
+  /** get_taxonomy：分類樹加上卡片張數（讀不到張數時是 null）。 */
+  async taxonomy(): Promise<AgentTaxonomy> {
+    const t = this.store.current();
+    let counts: { categories: Record<string, number>; tags: Record<string, number>; at: number | null } | null = null;
+    try {
+      const got = await this.host.vault?.labelCounts?.();
+      if (got && got.at !== null) counts = got;
+    } catch (error) {
+      log("WARN", "agent_counts_failed", { status: statusOf(error) });
+    }
+    return {
+      version: this.store.currentVersion(),
+      categories: t.categories.map((c) => ({ name: c.name, hint: c.hint, cards: counts ? counts.categories[c.name] ?? 0 : null })),
+      tagGroups: t.tagGroups.map((g) => ({ name: g.name,
+        tags: g.tags.map((tag) => ({ name: tag.name, guide: tag.guide, cards: counts ? counts.tags[tag.name] ?? 0 : null })) })),
+      usage: taxonomyView(t, null).usage,
+      countsAt: counts?.at ? new Date(counts.at * 1000).toISOString() : null,
+      pendingProposals: this.pendingCount(),
+    };
+  }
+
+  /** list_cards：某分類或標籤的卡片（用匯出的卡片，不讀 Notion）。 */
+  async cards(field: "category" | "tag", name: string, limit: number, offset: number): Promise<AgentCards | null> {
+    const got = await this.host.vault?.labelCards?.(field, name, limit, offset);
+    if (!got || got.at === null) return null;
+    return { total: got.total, offset, countsAt: new Date(got.at * 1000).toISOString(),
+      cards: got.cards.map((c) => ({ title: c.title, url: `https://www.notion.so/${c.id.replace(/-/gu, "")}`, category: c.category, tags: c.tags })) };
+  }
+
+  // ── 管理畫面 ─────────────────────────────────────────────
+
+  /** 「分類」分頁的待處理建議裡，Agent 的提案（等同意與正在套用的）。 */
+  list(): ProposalItem[] {
+    return this.host.sql.exec<ProposalRow>("SELECT * FROM agent_proposals WHERE state IN ('pending', 'approved') ORDER BY id")
+      .toArray().map((row) => {
+        const s = this.status(row);
+        return { id: row.id, client: row.client, change: s.change, reason: s.reason, state: row.state === "approved" ? "approved" : "pending" };
+      });
+  }
+}

@@ -8,7 +8,9 @@
 //   node tools/organize/cli.ts notion-card  --card card.json [--taxonomy options.json]
 //   node tools/organize/cli.ts rules        [--taxonomy options.json]（卡片寫法：標題、標籤、摘要、重點、來源；和 Worker 自動整理共用）
 //
-// --taxonomy：卡片資料庫「分類」「標籤」欄目前的選項名稱 {"categories": [...], "tags": [...]}（Skill 用 Notion 連接器讀到後存成檔案）。
+// --taxonomy：目前的分類樹。兩種格式（#133 第 4 步）：Gleaner MCP 的 get_taxonomy 結果（{"categories": [{name, hint}],
+//   "tagGroups": [{name, tags: [{name, guide}]}]}，有說明與分組），或卡片資料庫「分類」「標籤」欄的選項名稱
+//   {"categories": [...], "tags": [...]}（連不上 MCP 時，Skill 用 Notion 連接器讀到後存成檔案，說明沿用預設值）。
 // 分類樹可以在管理畫面修改（#133），沒給時用程式裡的預設值，可能和 Notion 不一致。
 //
 // 成功時在 stdout 印一行 JSON（proposal 印提案文字）；失敗時在 stderr 印原因並以非 0 結束。
@@ -20,7 +22,7 @@ import { USER_AGENT } from "../../src/http.ts";
 import { cleanCard, linkStatus, notionContent, notionProperties, renderProposal, validateCard } from "../../src/core/cards.ts";
 import type { Card, Proposal } from "../../src/core/cards.ts";
 import { cardRulesText } from "../../src/core/card-rules.ts";
-import { DEFAULT_TAXONOMY, type Taxonomy, taxonomyFromOptions } from "../../src/core/taxonomy.ts";
+import { DEFAULT_TAXONOMY, type Taxonomy, parseTaxonomy, taxonomyFromOptions } from "../../src/core/taxonomy.ts";
 
 export { USER_AGENT };
 const LINK_TIMEOUT_MS = 15_000;
@@ -85,12 +87,17 @@ async function readJson(path: string): Promise<unknown> {
   try { return JSON.parse(await readFile(path, "utf8")); } catch (e) { throw new CliError(`cannot read JSON ${path}: ${errorMessage(e)}`); }
 }
 
-/** --taxonomy 檔案（Notion 選項名稱）組出的分類樹；沒給時用預設值。 */
+/** --taxonomy 檔案（MCP 的 get_taxonomy 結果，或 Notion 選項名稱）組出的分類樹；沒給時用預設值。 */
 async function taxonomyOption(opts: Options): Promise<Taxonomy> {
   const path = opts.taxonomy;
   if (path === undefined) return DEFAULT_TAXONOMY;
   if (typeof path !== "string") throw new CliError("bad --taxonomy");
-  const data = await readJson(path) as { categories?: unknown; tags?: unknown } | null;
+  const data = await readJson(path) as { categories?: unknown; tags?: unknown; tagGroups?: unknown } | null;
+  if (data && Array.isArray(data.tagGroups)) {
+    const full = parseTaxonomy(JSON.stringify(data));
+    if (!full) throw new CliError(`invalid taxonomy ${path}: not a valid get_taxonomy result`);
+    return full;
+  }
   const list = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
   if (!list(data?.categories) || !list(data?.tags)) throw new CliError(`invalid taxonomy ${path}: need {"categories": [...], "tags": [...]}`);
   const t = taxonomyFromOptions({ categories: data.categories, tags: data.tags });

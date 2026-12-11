@@ -1,6 +1,6 @@
 // 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核（「分類」分頁在 taxonomy.tsx）。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
+import type { AgentConnection, AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
   ProgressItem, SettingGroup } from "../types.ts";
 import { settingDef, settingTestable } from "../types.ts";
 import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter } from "./components.tsx";
@@ -337,8 +337,38 @@ export function NoticeDialog({ notice, close }: { notice: Notice | null; close: 
   );
 }
 
-export function SettingsView({ data, change, changing, pending }: {
+/** 設定分頁的「已連線的 Agent」（#133 第 4 步 Q49）：null 是還沒讀到。 */
+export type AgentList = { enabled: boolean; connections: AgentConnection[] } | null;
+
+const day = (seconds: number): string => new Date(seconds * 1000).toLocaleDateString("zh-TW");
+
+/** 經遠端 MCP 連線 Gleaner 的程式，每個都可以撤銷（之後要重新登入）。 */
+function AgentsCard({ agents, revoke, pending, disabled }: {
+  agents: AgentList; revoke: (id: string, client: string) => Promise<void>; pending: string | null; disabled: boolean;
+}) {
+  return (
+    <Card title="已連線的 Agent">
+      {agents === null ? <p class="muted">--</p>
+        : !agents.enabled ? <p class="muted">遠端 MCP 沒有設定（部署時沒有建立 OAuth 用的 KV）。</p>
+          : agents.connections.length ? (
+            <ul class="rows">
+              {agents.connections.map((c) => (
+                <li key={c.id} class="job-head">
+                  <span><strong>{c.client}</strong><br /><span class="muted">
+                    {day(c.createdAt)} 登入{c.expiresAt ? `，沒有使用時 ${day(c.expiresAt)} 失效` : ""}</span></span>
+                  <button type="button" class={busyClass(pending === `agent:revoke:${c.id}`, "row-action plain")}
+                    aria-busy={pending === `agent:revoke:${c.id}`} disabled={disabled} onClick={() => void revoke(c.id, c.client)}>撤銷</button>
+                </li>
+              ))}
+            </ul>
+          ) : <p class="muted">還沒有程式連線。用 Claude Code 連線的方法見 README。</p>}
+    </Card>
+  );
+}
+
+export function SettingsView({ data, change, changing, pending, agents, revokeAgent }: {
   data: Dashboard | null; change: ChangeSetting; changing: boolean; pending: string | null;
+  agents: AgentList; revokeAgent: (id: string, client: string) => Promise<void>;
 }) {
   const groups = data?.settings ?? [{ title: "設定", items: [{ label: "--", value: "--" }] }];
   return (
@@ -347,6 +377,7 @@ export function SettingsView({ data, change, changing, pending }: {
         {data ? data.editable.map((s) => <SettingRow key={s.key} setting={s} disabled={changing} pending={pending} change={change} />)
           : <KeyValues items={[{ label: "--", value: "--" }]} />}
       </Card>
+      <AgentsCard agents={agents} revoke={revokeAgent} pending={pending} disabled={changing} />
       {groups.map((g) => <Card key={g.title} title={g.title}><KeyValues items={g.items} /></Card>)}
     </>
   );

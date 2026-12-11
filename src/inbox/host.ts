@@ -17,6 +17,7 @@ import type { Audit } from "./audit.ts";
 import type { TaxonomyStore } from "./taxonomy.ts";
 import type { TaxonomyDb, TaxonomyJobs } from "./taxonomy-jobs.ts";
 import type { TaxonomySuggest } from "./taxonomy-suggest.ts";
+import type { AgentAccess } from "./agent-access.ts";
 import type { AppSetting } from "../miniapp/types.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
@@ -208,6 +209,9 @@ export interface VaultClient {
   similarCards(text: string, limit: number, options?: { keywords?: boolean }): Promise<{ cards: SimilarCard[] } | null>;
   /** 每個分類與標籤用了幾張卡片（#133 第 3 步）。測試用的假 client 可以沒有。 */
   labelCounts?(): Promise<LabelCounts>;
+  /** 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP）。測試用的假 client 可以沒有。 */
+  labelCards?(field: "category" | "tag", name: string, limit: number, offset: number):
+    Promise<{ total: number; cards: Array<{ id: string; title: string; category: string; tags: string[] }>; at: number | null }>;
   /** 管理畫面改了 VaultDO 也讀的設定（自動分類，#52）：同步紀錄過去。測試用的假 client 可以沒有。 */
   applySettings?(rows: Record<string, { value: string; env: string }>): Promise<void>;
 }
@@ -325,6 +329,8 @@ export interface InboxHost {
   readonly taxonomyJobs: TaxonomyJobs;
   /** 線上分類與整理時模型建議新增的分類或標籤（#133 第 5 步）。 */
   readonly taxonomySuggest: TaxonomySuggest;
+  /** 本機 Agent 經遠端 MCP 的登入與提案（#133 第 4 步）。 */
+  readonly agentAccess: AgentAccess;
   /** 管理畫面的可改設定（目前的值與來源，#52）。 */
   editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */

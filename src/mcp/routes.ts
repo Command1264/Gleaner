@@ -1,0 +1,244 @@
+// 遠端 MCP 的 Worker 端（#133 第 4 步，2026-12-11 使用者同意 Q45～Q50）：
+//   POST /mcp                 MCP（要 OAuth 的 access token）；工具見 core/agent-tools.ts，協定見 core/mcp.ts
+//   GET  /authorize           登入頁：Bot 在 Telegram 傳「允許」「拒絕」，頁面等使用者按（Q46）
+//   POST /authorize           登入頁送出：已允許才完成登入、轉回程式（拒絕時轉回 access_denied）
+//   POST /authorize/status    登入頁查狀態（JSON {login}）
+//   /oauth/token、/oauth/register、/.well-known/oauth-*：交給 @cloudflare/workers-oauth-provider（Q47）
+// OAuth 的資料（client、grant、token 的雜湊）存在 KV（OAUTH_KV）；沒有綁定時這些路徑回 503，其他功能照常。
+// 存取權 1 小時、自動更新；連續 30 天沒用就要重新登入（Q49）。使用者只有一位，userId 固定是 OWNER。
+import { AuthorizationError, CimdFetchError, type GrantSummary, OAuthProvider, type OAuthProviderOptions, getOAuthApi }
+  from "@cloudflare/workers-oauth-provider";
+import { type AgentBackend, agentServer } from "../core/agent-tools.ts";
+import { handleMcp } from "../core/mcp.ts";
+import { changelogSections } from "../core/release-notes.ts";
+import { log } from "../log.ts";
+import { CHANGELOG } from "../release-notes.ts";
+import { released } from "../rpc.ts";
+import type { AgentConnection } from "../miniapp/types.ts";
+
+export const MCP_PATH = "/mcp";
+const AUTHORIZE_PATH = "/authorize";
+const STATUS_PATH = "/authorize/status";
+/** grant 的 userId：Gleaner 只有一位使用者。 */
+export const OWNER = "owner";
+const HOUR = 3600;
+const DAYS_30 = 30 * 24 * HOUR;
+
+type McpEnv = Env & { OAUTH_KV?: KVNamespace };
+/** 登入時存進 grant 的資料（加密存在 KV），每次呼叫 MCP 時拿得到。 */
+interface AuthProps { client: string }
+
+const inbox = (env: McpEnv) => env.INBOX.get(env.INBOX.idFromName("inbox"));
+
+const isMcpPath = (path: string): boolean => path === MCP_PATH || path.startsWith(`${MCP_PATH}/`) || path === AUTHORIZE_PATH
+  || path === STATUS_PATH || path.startsWith("/oauth/") || path.startsWith("/.well-known/oauth-");
+
+const escape = (value: string): string => value.replace(/[&<>"']/gu, (c) => `&#${c.charCodeAt(0)};`);
+
+const releaseVersion = (): string => changelogSections(CHANGELOG).find((s) => s.version !== null)?.version ?? "0.0.0";
+
+/** 工具背後的資料：都問 InboxDO。 */
+function backend(env: McpEnv): AgentBackend {
+  return {
+    taxonomy: async () => released(await inbox(env).agentTaxonomy()),
+    cards: async (field, name, limit, offset) => released(await inbox(env).agentCards(field, name, limit, offset)),
+    propose: async (edit, reason, client) => released(await inbox(env).agentPropose(edit, reason, client)),
+    proposal: async (id) => released(await inbox(env).agentProposal(id)),
+  };
+}
+
+/** MCP 端點（token 已驗證）。 */
+const mcpHandler = {
+  async fetch(request: Request, env: McpEnv, ctx: ExecutionContext & { props?: AuthProps }): Promise<Response> {
+    const origin = new URL(request.url).origin;
+    const body = request.method === "POST" ? await request.text() : "";
+    const client = typeof ctx.props?.client === "string" ? ctx.props.client : "";
+    try {
+      const out = await handleMcp({ method: request.method, header: (n) => request.headers.get(n), body, selfOrigin: origin },
+        agentServer(backend(env), client, releaseVersion()));
+      const headers = new Headers({ "cache-control": "no-store", ...out.headers });
+      if (out.body === null) return new Response(null, { status: out.status, headers });
+      headers.set("content-type", "application/json; charset=utf-8");
+      return new Response(JSON.stringify(out.body), { status: out.status, headers });
+    } catch (error) {
+      log("ERROR", "mcp_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+      return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32603, message: "Internal error" } }, { status: 500 });
+    }
+  },
+};
+
+// ── 登入頁 ─────────────────────────────────────────────
+
+const PAGE_HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer" };
+
+function page(title: string, body: string, nonce: string | null = null, extra?: Headers): Response {
+  const headers = new Headers(extra);
+  for (const [k, v] of Object.entries(PAGE_HEADERS)) headers.set(k, v);
+  headers.set("content-security-policy", ["default-src 'none'", "style-src 'unsafe-inline'", "connect-src 'self'",
+    `script-src ${nonce ? `'nonce-${nonce}'` : "'none'"}`, "base-uri 'none'", "frame-ancestors 'none'"].join("; "));
+  const html = `<!doctype html>
+<html lang="zh-Hant-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escape(title)}</title>
+<style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;line-height:1.6}
+.code{font-size:2.4rem;letter-spacing:.3rem;font-weight:700}.warn{background:#fff4e0;padding:.6rem .8rem;border-radius:.4rem}
+button{font-size:1rem;padding:.4rem 1rem}</style></head><body>${body}</body></html>`;
+  return new Response(html, { status: 200, headers });
+}
+
+const errorPage = (message: string, status = 400): Response => {
+  const res = page("無法登入 Gleaner", `<h1>無法登入 Gleaner</h1><p>${escape(message)}</p><p>請回到程式重新登入。</p>`);
+  return new Response(res.body, { status, headers: res.headers });
+};
+
+/** GET /authorize：記下這次登入、傳 Telegram 訊息，顯示代碼並等使用者按「允許」。 */
+async function showLogin(request: Request, env: McpEnv, oauth: ReturnType<typeof getOAuthApi>): Promise<Response> {
+  const auth = await oauth.parseAuthRequest(request);
+  const details = await oauth.describeConsent(auth);
+  const started = released(await inbox(env).mcpStartLogin({ client: details.clientName, host: details.redirectHost,
+    loopback: details.redirectIsLoopback }));
+  if (!started.ok) return errorPage(started.error, 503);
+  const consent = await oauth.beginConsent(auth);
+  const nonce = crypto.randomUUID().replace(/-/gu, "");
+  const body = `<h1>連線 Gleaner</h1>
+<p><strong>${escape(details.clientName)}</strong> 要求讀取 Gleaner 的分類樹和卡片標題，並提出修改（修改要再經妳同意）。
+${details.clientDomain ? `發布者：<strong>${escape(details.clientDomain)}</strong>。` : "這個名稱是程式自己填的，沒有經過驗證。"}</p>
+<p>存取權會送到：<strong>${escape(details.redirectHost)}</strong></p>
+${details.redirectIsLoopback ? "<p class=\"warn\">存取權會送到妳電腦上的程式。只有在妳剛剛自己從程式開始登入時才繼續。</p>" : ""}
+<p>這次登入的代碼：</p><p class="code">${escape(started.code)}</p>
+<p id="status">Bot 已在 Telegram 傳了一則訊息。確認訊息上的代碼也是 ${escape(started.code)}，再按「允許」。這個頁面會自動完成登入（10 分鐘內有效）。</p>
+<form id="go" method="post">
+<input type="hidden" name="handle" value="${escape(consent.handle)}">
+<input type="hidden" name="login" value="${escape(started.secret)}">
+<button id="done" name="decision" value="continue">我已經在 Telegram 按了</button>
+</form>
+<script nonce="${nonce}">
+const form = document.getElementById("go"), status = document.getElementById("status");
+const login = form.elements.login.value;
+async function poll() {
+  try {
+    const res = await fetch("${STATUS_PATH}", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ login }) });
+    const { state } = await res.json();
+    if (state === "allowed" || state === "denied") { status.textContent = state === "allowed" ? "已允許，正在完成登入…" : "已拒絕，正在回到程式…"; form.submit(); return; }
+    if (state === "expired" || state === "failed") { status.textContent = "這次登入已經過期，請回到程式重新登入。"; return; }
+  } catch { /* 網路不穩：下次再查 */ }
+  setTimeout(poll, 2000);
+}
+setTimeout(poll, 2000);
+</script>`;
+  return page("連線 Gleaner", body, nonce, consent.headers);
+}
+
+/** POST /authorize：使用者在 Telegram 允許了才完成登入；拒絕時轉回程式；還沒按時再顯示一次說明。 */
+async function submitLogin(request: Request, env: McpEnv, oauth: ReturnType<typeof getOAuthApi>): Promise<Response> {
+  const form = await request.formData();
+  const handle = String(form.get("handle") ?? "");
+  const login = String(form.get("login") ?? "");
+  if (!handle || !login || login.length > 100) return errorPage("登入資料不完整。");
+  const state = released(await inbox(env).mcpLoginStatus(login));
+  if (state === "denied") {
+    const denied = await oauth.denyConsent(request, handle, { description: "使用者在 Telegram 拒絕了這次連線" });
+    return new Response(null, { status: 302, headers: denied.headers });
+  }
+  if (state === "pending") {
+    return errorPage("還沒有在 Telegram 按「允許」。請回到上一頁，按了之後再繼續。", 409);
+  }
+  if (state !== "allowed") return errorPage("這次登入已經過期或用過了。");
+  const client = released(await inbox(env).mcpFinishLogin(login));
+  if (client === null) return errorPage("這次登入已經過期或用過了。");
+  const approved = await oauth.approveConsent(request, handle, { scope: [] });
+  const { redirectTo } = await oauth.completeAuthorization({
+    request: approved.request,
+    userId: OWNER,
+    metadata: { client },
+    scope: approved.request.scope,
+    props: { client } satisfies AuthProps,
+  });
+  approved.headers.set("location", redirectTo);
+  log("INFO", "mcp_login_completed", {});
+  return new Response(null, { status: 302, headers: approved.headers });
+}
+
+/** POST /authorize/status：登入頁查狀態。 */
+async function loginStatus(request: Request, env: McpEnv): Promise<Response> {
+  let login: unknown;
+  try {
+    login = ((await request.json()) as { login?: unknown }).login;
+  } catch {
+    login = null;
+  }
+  if (typeof login !== "string" || !login || login.length > 100) return Response.json({ state: "expired" }, { status: 400 });
+  const state = released(await inbox(env).mcpLoginStatus(login));
+  return Response.json({ state: state === "used" ? "expired" : state }, { headers: { "cache-control": "no-store" } });
+}
+
+/** 登入頁與其他不用 token 的路徑（OAuth 的標準端點由函式庫處理，不會到這裡）。 */
+const defaultHandler = {
+  async fetch(request: Request, env: McpEnv): Promise<Response> {
+    const url = new URL(request.url);
+    // OAuthProvider 把 OAuth 的輔助函式放在 env.OAUTH_PROVIDER 交給 defaultHandler。
+    const oauth = (env as McpEnv & { OAUTH_PROVIDER: ReturnType<typeof getOAuthApi> }).OAUTH_PROVIDER;
+    try {
+      if (url.pathname === STATUS_PATH && request.method === "POST") return await loginStatus(request, env);
+      if (url.pathname === AUTHORIZE_PATH && request.method === "GET") return await showLogin(request, env, oauth);
+      if (url.pathname === AUTHORIZE_PATH && request.method === "POST") return await submitLogin(request, env, oauth);
+    } catch (error) {
+      if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
+      if (error instanceof AuthorizationError) return errorPage(`${error.description}`);
+      if (error instanceof CimdFetchError) return errorPage("無法確認這個程式的資料。");
+      throw error;
+    }
+    return new Response("Not found", { status: 404 });
+  },
+};
+
+function options(origin: string): OAuthProviderOptions<McpEnv> {
+  return {
+    apiRoute: MCP_PATH,
+    apiHandler: mcpHandler as never,
+    defaultHandler: defaultHandler as never,
+    authorizeEndpoint: AUTHORIZE_PATH,
+    tokenEndpoint: "/oauth/token",
+    clientRegistrationEndpoint: "/oauth/register",
+    resourceMetadata: { resource: `${origin}${MCP_PATH}`, authorization_servers: [origin] },
+    accessTokenTTL: HOUR,
+    refreshTokenTTL: DAYS_30,
+    refreshTokenIdleTTL: DAYS_30,
+  };
+}
+
+/** 遠端 MCP 與 OAuth 的請求；不是這裡的路徑回 null。 */
+export async function handleMcpRoutes(request: Request, env: McpEnv, ctx: ExecutionContext, url: URL): Promise<Response | null> {
+  if (!isMcpPath(url.pathname)) return null;
+  if (!env.OAUTH_KV) return new Response("Gleaner MCP is not set up (no OAUTH_KV binding).", { status: 503 });
+  return new OAuthProvider<McpEnv>(options(url.origin)).fetch(request, env, ctx);
+}
+
+// ── 管理畫面「已連線的 Agent」（Q49） ─────────────────────────────
+
+/** 列出已連線的程式；沒有 KV 時 enabled 是 false。 */
+export async function listConnections(env: McpEnv, origin: string): Promise<{ enabled: boolean; connections: AgentConnection[] }> {
+  if (!env.OAUTH_KV) return { enabled: false, connections: [] };
+  const api = getOAuthApi(options(origin), env);
+  const grants: GrantSummary[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await api.listUserGrants(OWNER, cursor ? { cursor } : {});
+    grants.push(...page.items);
+    cursor = page.cursor;
+  } while (cursor && grants.length < 200);
+  const connections = await Promise.all(grants.map(async (g) => {
+    const named = typeof g.metadata?.client === "string" ? g.metadata.client as string : null;
+    const client = named ?? (await api.lookupClient(g.clientId).catch(() => null))?.clientName ?? g.clientId;
+    return { id: g.id, client, createdAt: g.createdAt, expiresAt: g.expiresAt ?? null };
+  }));
+  return { enabled: true, connections: connections.sort((a, b) => b.createdAt - a.createdAt) };
+}
+
+/** 撤銷一個連線（之後那個程式要重新登入）。 */
+export async function revokeConnection(env: McpEnv, origin: string, id: string): Promise<boolean> {
+  if (!env.OAUTH_KV) return false;
+  await getOAuthApi(options(origin), env).revokeGrant(id, OWNER);
+  log("INFO", "mcp_connection_revoked", {});
+  return true;
+}

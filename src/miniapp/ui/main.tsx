@@ -4,13 +4,13 @@ import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AuditAction, AuditActionResponse, AuditActionResult, CardProgress, CommandAction, CommandActionResponse,
   CommandActionResult, DashboardProgress, DashboardResponse, DomainAction, DomainActionResponse, DomainActionResult,
-  ProgressResponse, SettingActionResponse, SettingActionResult, SuggestionAction, TaxonomyActionResponse, TaxonomyPage, TaxonomyPageResponse }
+  AgentConnectionsResponse, ProgressResponse, ProposalAction, SettingActionResponse, SettingActionResult, SuggestionAction, TaxonomyActionResponse, TaxonomyPage, TaxonomyPageResponse }
   from "../types.ts";
 import type { TaxonomyEdit } from "../../core/taxonomy.ts";
 import { Tabs } from "./components.tsx";
 import { confirmBox, webApp } from "./webapp.ts";
 import { TaxonomyTab } from "./taxonomy.tsx";
-import { type Dashboard, ListsView, type Notice, NoticeDialog, SettingsView, StatusView, UsageView } from "./views.tsx";
+import { type AgentList, type Dashboard, ListsView, type Notice, NoticeDialog, SettingsView, StatusView, UsageView } from "./views.tsx";
 
 type TabId = "status" | "usage" | "settings" | "lists" | "taxonomy";
 const TABS: Array<{ id: TabId; label: string }> = [
@@ -122,7 +122,8 @@ async function loadTaxonomy(): Promise<{ page: TaxonomyPage } | { error: string 
 
 /** 改分類樹或全部復原（POST /app/api/taxonomy）。 */
 async function sendTaxonomy(body: TaxonomyEdit | { kind: "undo"; job: number }
-  | { kind: "suggestion"; id: number; action: SuggestionAction; name?: string; hint?: string }): Promise<{ done: boolean; message: string } | { error: string }> {
+  | { kind: "suggestion"; id: number; action: SuggestionAction; name?: string; hint?: string }
+  | { kind: "proposal"; id: number; action: ProposalAction }): Promise<{ done: boolean; message: string } | { error: string }> {
   const initData = webApp?.initData ?? "";
   if (!initData) return { error: ERROR_TEXT.outside };
   try {
@@ -133,6 +134,23 @@ async function sendTaxonomy(body: TaxonomyEdit | { kind: "undo"; job: number }
     return { error: ERROR_TEXT[got.error] ?? ACTION_ERROR };
   } catch {
     return { error: ACTION_ERROR };
+  }
+}
+
+/** 已連線的 Agent（#133 第 4 步 Q49）：GET 列出，POST 撤銷一個。 */
+async function agentsRequest(body: { action: "revoke"; id: string } | null): Promise<NonNullable<AgentList> | { error: string }> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return { error: ERROR_TEXT.outside };
+  try {
+    const response = await fetch("/app/api/agents", body
+      ? { method: "POST", cache: "no-store", headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" },
+        body: JSON.stringify(body) }
+      : { headers: { "X-Telegram-Init-Data": initData }, cache: "no-store" });
+    const got = await response.json() as AgentConnectionsResponse;
+    if (got.ok) return { enabled: got.enabled, connections: got.connections };
+    return { error: ERROR_TEXT[got.error] ?? (body ? ACTION_ERROR : fallbackError) };
+  } catch {
+    return { error: body ? ACTION_ERROR : fallbackError };
   }
 }
 
@@ -182,6 +200,8 @@ function App() {
   const [taxonomyTick, setTaxonomyTick] = useState(0);
   const [taxonomyStopped, setTaxonomyStopped] = useState(false);
   const taxonomyStart = useRef(0);
+  // 設定分頁「已連線的 Agent」：切到設定分頁時讀。
+  const [agents, setAgents] = useState<AgentList>(null);
 
   // 名單動作：成功時只換掉名單（其他資料不重抓），名單本身就是結果；沒做成時用對話框說明原因。
   // 白名單上的網域要封鎖時先確認，再用 forceblock 送一次。
@@ -305,6 +325,20 @@ function App() {
     setPending(null);
   };
 
+  // 本機 Agent 的提案（#133 第 4 步 Q48）：同意後在背景套用，分頁會自動重讀到做完。
+  const taxonomyProposal = async (id: number, action: ProposalAction): Promise<void> => {
+    setTaxonomyActing(true);
+    setPending(`proposal:${action}:${id}`);
+    const res = await sendTaxonomy({ kind: "proposal", id, action });
+    if ("error" in res) setNotice({ text: res.error });
+    else {
+      if (!res.done) setNotice({ text: res.message });
+      await refreshTaxonomy();
+    }
+    setTaxonomyActing(false);
+    setPending(null);
+  };
+
   const taxonomyUndo = async (job: number): Promise<void> => {
     setTaxonomyActing(true);
     setPending(`taxonomy:undo:${job}`);
@@ -320,11 +354,29 @@ function App() {
 
   useEffect(() => {
     if (tab === "taxonomy" && !taxonomy) void refreshTaxonomy(true);
+    if (tab === "settings") {
+      void agentsRequest(null).then((res) => {
+        if ("error" in res) setNotice({ text: res.error });
+        else setAgents(res);
+      });
+    }
   }, [tab]);
+
+  const revokeAgent = async (id: string, client: string): Promise<void> => {
+    if (!await confirmBox(`撤銷「${client}」的連線？之後它要重新登入才能讀分類樹或提出修改。`)) return;
+    setChanging(true);
+    setPending(`agent:revoke:${id}`);
+    const res = await agentsRequest({ action: "revoke", id });
+    if ("error" in res) setNotice({ text: res.error });
+    else setAgents(res);
+    setChanging(false);
+    setPending(null);
+  };
 
   // 有改名、合併、刪除在跑時每 5 秒重讀分頁；跑完再讀一次就停。最多 30 分鐘；畫面在背景時先不讀。
   useEffect(() => {
-    const working = taxonomy?.suggestions.ready.some((s) => s.state === "adopting" || s.state === "merging");
+    const working = taxonomy?.suggestions.ready.some((s) => s.state === "adopting" || s.state === "merging")
+      || taxonomy?.proposals?.some((p) => p.state === "approved");
     if (tab !== "taxonomy" || (!taxonomy?.progress && !working)) {
       taxonomyStart.current = 0;
       return undefined;
@@ -402,10 +454,11 @@ function App() {
         {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} pending={pending} message={commandMessage}
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
-        {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending} /> : null}
+        {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending}
+          agents={agents} revokeAgent={revokeAgent} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} pending={pending} auditAct={auditAct}
           auditing={auditing} progress={progress} pollStopped={pollStopped} /> : null}
-        {tab === "taxonomy" ? <TaxonomyTab page={taxonomy} act={taxonomyAct} undo={taxonomyUndo} suggest={taxonomySuggest} acting={taxonomyActing} pending={pending}
+        {tab === "taxonomy" ? <TaxonomyTab page={taxonomy} act={taxonomyAct} undo={taxonomyUndo} suggest={taxonomySuggest} propose={taxonomyProposal} acting={taxonomyActing} pending={pending}
           pollStopped={taxonomyStopped} /> : null}
       </div>
     </main>

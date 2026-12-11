@@ -12,6 +12,8 @@
 //                           Notion 不一致的事項，同樣驗證擁有者。
 //   POST /app/api/taxonomy  改分類樹（JSON {kind, name, hint|guide, group?, before?}：新增分類或標籤、改說明；
 //                           {kind, name, to|into}：改名、合併、刪除，背景逐頁改 Notion（2c）；{kind: "undo", job}：全部復原），同樣驗證擁有者。
+//   GET /app/api/agents     「已連線的 Agent」（#133 第 4 步 Q49）：經遠端 MCP 登入的程式；
+//   POST /app/api/agents    撤銷一個（JSON {action: "revoke", id}），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
@@ -22,7 +24,8 @@ import { CHANGELOG } from "../release-notes.ts";
 import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
-import { AUDIT_ACTIONS, type AuditAction, SUGGESTION_ACTIONS, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup, settingDef } from "./types.ts";
+import { listConnections, revokeConnection } from "../mcp/routes.ts";
+import { AUDIT_ACTIONS, type AuditAction, PROPOSAL_ACTIONS, SUGGESTION_ACTIONS, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup, settingDef } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
 export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
@@ -248,6 +251,15 @@ async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
       log("INFO", "miniapp_suggestion_action", { done: result.done });
       return json({ ok: true, result });
     }
+    // 本機 Agent 的提案（#133 第 4 步 Q48）：同意或拒絕。
+    const proposal = body as { kind?: unknown; id?: unknown; action?: unknown } | null;
+    if (proposal?.kind === "proposal") {
+      const action = PROPOSAL_ACTIONS.find((a) => a === proposal.action);
+      if (!action || !Number.isSafeInteger(proposal.id) || (proposal.id as number) < 1) return json({ ok: false, error: "bad_request" }, 400);
+      const result = released(await inbox.proposalAction(proposal.id as number, action));
+      log("INFO", "miniapp_proposal_action", { action, done: result.done });
+      return json({ ok: true, result });
+    }
     const edit = parseTaxonomyEdit(body);
     if (!edit) return json({ ok: false, error: "bad_request" }, 400);
     const result = released(await inbox.taxonomyAction(edit, "admin"));
@@ -255,6 +267,26 @@ async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
     return json({ ok: true, result });
   } catch (error) {
     log("ERROR", "miniapp_taxonomy_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "unavailable" }, 502);
+  }
+}
+
+/** 已連線的 Agent（#133 第 4 步 Q49）：GET 列出；POST 撤銷一個。 */
+async function agents(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  const origin = new URL(request.url).origin;
+  try {
+    if (request.method === "POST") {
+      const body = await jsonBody(request);
+      if (body?.action !== "revoke" || typeof body.id !== "string" || !body.id || body.id.length > 200) {
+        return json({ ok: false, error: "bad_request" }, 400);
+      }
+      await revokeConnection(env, origin, body.id);
+    }
+    return json({ ok: true, ...await listConnections(env, origin) });
+  } catch (error) {
+    log("ERROR", "miniapp_agents_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
     return json({ ok: false, error: "unavailable" }, 502);
   }
 }
@@ -296,6 +328,9 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
   }
   if (url.pathname === `${MINIAPP_PATH}/api/taxonomy`) {
     return request.method === "GET" || request.method === "POST" ? taxonomy(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
+  if (url.pathname === `${MINIAPP_PATH}/api/agents`) {
+    return request.method === "GET" || request.method === "POST" ? agents(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
   }
   if (url.pathname === `${MINIAPP_PATH}/api/commands`) {
     return request.method === "POST" ? commands(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
