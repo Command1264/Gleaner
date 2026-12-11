@@ -1,5 +1,6 @@
 // 管理畫面（Telegram Mini App，#52）Worker 與前端共用的資料型別。前端也會載入這個檔案，所以只能 import 不依賴 Workers 的模組。
 import type { AuditChange, ApplyResult } from "../core/audit.ts";
+import type { TaxonomyView } from "../core/taxonomy.ts";
 import type { ClassifyUsage, R2Usage, UsagePoint, UsageRow, VectorStats } from "../core/usage.ts";
 
 export interface DashboardAuditItem {
@@ -187,3 +188,31 @@ export interface SettingGroup { title: string; items: SettingItem[] }
 export type DashboardResponse =
   | { ok: true; data: DashboardData & { settings: SettingGroup[] } }
   | { ok: false; error: "unauthorized" | "expired" | "unavailable" | string };
+
+/**
+ * 一次改名、合併或刪除（#133 第 2c 步）的紀錄：when 是當地時間（YYYY-MM-DD HH:MM）；undo 是不能復原的原因，可以復原時是 null；
+ * notion 是跟著 Notion 畫面裡的改名排的（2d），不放復原按鈕。
+ */
+export interface TaxonomyJobItem { id: number; what: string; phase: string; when: string; undo: string | null; notion: boolean }
+
+/**
+ * 管理畫面「分類」分頁（#133 第 3 步）的資料（GET /app/api/taxonomy）。
+ * counts：每個分類與標籤用了幾張卡片（用匯出存下的卡片算，最多晚 15 分鐘，Q31）；沒有匯出服務或讀不到時是 null。
+ * progress：正在跑的改名、合併、刪除；notes：Notion 選項和分類樹不一致、還沒解決的事項（2d，Q37）。
+ */
+export interface TaxonomyPage {
+  view: TaxonomyView;
+  counts: { categories: Record<string, number>; tags: Record<string, number> } | null;
+  progress: ProgressItem | null;
+  recent: TaxonomyJobItem[];
+  notes: string[];
+}
+
+export type TaxonomyPageResponse =
+  | { ok: true; page: TaxonomyPage }
+  | { ok: false; error: "unauthorized" | "expired" | "unavailable" | string };
+
+/** POST /app/api/taxonomy 的結果：done 是有沒有改成；message 給人看。 */
+export type TaxonomyActionResponse =
+  | { ok: true; result: { done: boolean; message: string } }
+  | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };

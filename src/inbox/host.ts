@@ -11,6 +11,7 @@ import type { R2Usage, UsageHistoryRow, VectorStats } from "../core/usage.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import type { Card } from "../core/cards.ts";
 import type { Labels } from "../core/audit.ts";
+import type { LabelCounts } from "../core/taxonomy.ts";
 import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
 import type { Audit } from "./audit.ts";
 import type { TaxonomyStore } from "./taxonomy.ts";
@@ -204,6 +205,8 @@ export interface VaultClient {
   markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
   /** 找相似卡片（自動整理 #26、/find）；keywords：/find 混入關鍵字比對。Workers AI 沒開或用量到 95% 時為 null。 */
   similarCards(text: string, limit: number, options?: { keywords?: boolean }): Promise<{ cards: SimilarCard[] } | null>;
+  /** 每個分類與標籤用了幾張卡片（#133 第 3 步）。測試用的假 client 可以沒有。 */
+  labelCounts?(): Promise<LabelCounts>;
   /** 管理畫面改了 VaultDO 也讀的設定（自動分類，#52）：同步紀錄過去。測試用的假 client 可以沒有。 */
   applySettings?(rows: Record<string, { value: string; env: string }>): Promise<void>;
 }

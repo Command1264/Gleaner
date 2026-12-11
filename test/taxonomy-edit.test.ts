@@ -3,10 +3,11 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_TAXONOMY, type TaxonomyView } from "../src/core/taxonomy.ts";
+import { DEFAULT_TAXONOMY, countLabels } from "../src/core/taxonomy.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "../src/inbox/taxonomy.ts";
 import { INIT_DATA_HEADER, handleMiniApp } from "../src/miniapp/routes.ts";
+import type { TaxonomyPage } from "../src/miniapp/types.ts";
 
 /** 假的 Notion 欄位：記下加了哪些選項；fail 為 true 時丟錯。 */
 class FakeOptions {
@@ -104,6 +105,13 @@ async function initData(): Promise<string> {
   return new URLSearchParams({ ...fields, hash }).toString();
 }
 
+describe("countLabels", () => {
+  it("算每個分類與標籤的卡片張數；同一張卡片重複的標籤只算一次；沒有分類的不算", () => {
+    expect(countLabels([{ category: "A", tags: ["x", "y"] }, { category: "A", tags: ["x", "x"] }, { category: "", tags: [] }], 9))
+      .toEqual({ cards: 3, categories: { A: 2 }, tags: { x: 2, y: 1 }, at: 9 });
+  });
+});
+
 describe("管理畫面：分類樹的路由", () => {
   const testEnv = () => ({ ...env, TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: String(OWNER) }) as typeof env;
   const url = "https://gleaner.test/app/api/taxonomy";
@@ -124,14 +132,16 @@ describe("管理畫面：分類樹的路由", () => {
   });
 
   it("GET 回目前的分類樹與用量；POST 改說明後 GET 讀到新的", async () => {
-    const before = await (await call("GET")).json() as { ok: boolean; view: TaxonomyView };
+    const before = await (await call("GET")).json() as { ok: boolean; page: TaxonomyPage };
     expect(before.ok).toBe(true);
-    expect(before.view.usage.limit).toBe(100);
+    expect(before.page.view.usage.limit).toBe(100);
+    // 還沒匯出過卡片：張數是 null（畫面顯示「—」）；沒有 Notion 不一致的事項。
+    expect(before.page).toMatchObject({ counts: null, progress: null, notes: [] });
     const post = await (await call("POST", { kind: "editTag", name: "Claude", guide: "路由測試" })).json() as { result: TaxonomyActionResult };
     expect(post.result).toMatchObject({ done: true, message: "改了標籤的說明「Claude」。" });
-    const after = await (await call("GET")).json() as { view: TaxonomyView };
-    expect(after.view.taxonomy.tagGroups[0].tags[0].guide).toBe("路由測試");
-    expect(after.view.version).not.toBeNull();
+    const after = await (await call("GET")).json() as { page: TaxonomyPage };
+    expect(after.page.view.taxonomy.tagGroups[0].tags[0].guide).toBe("路由測試");
+    expect(after.page.view.version).not.toBeNull();
   });
 
   it("全部復原（2c）：job 要是正整數；找不到時回原因；GET 附上改名、合併、刪除的紀錄", async () => {
@@ -140,7 +150,7 @@ describe("管理畫面：分類樹的路由", () => {
     }
     const undo = await (await call("POST", { kind: "undo", job: 999 })).json() as { result: TaxonomyActionResult };
     expect(undo.result).toMatchObject({ done: false, message: "找不到這個修改" });
-    const got = await (await call("GET")).json() as { jobs: { progress: string | null; recent: unknown[] } };
-    expect(got.jobs).toEqual({ progress: null, recent: [] });
+    const got = await (await call("GET")).json() as { page: TaxonomyPage };
+    expect(got.page).toMatchObject({ progress: null, recent: [] });
   });
 });

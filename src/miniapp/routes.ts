@@ -8,7 +8,8 @@
 //   POST /app/api/audit     第五版：稽核建議的套用與不套用（JSON {action, batch, n?}），同樣驗證擁有者。
 //   POST /app/api/settings  第六版：不用部署就能改的設定（JSON {key, value, test?}；value 是 null 時改回部署設定，
 //                           test 時只測試呼叫模型、不改設定），同樣驗證擁有者。
-//   GET /app/api/taxonomy   分類樹（#133 第 2b 步）：目前的分類與標籤、版本與 Notion 選項用量，同樣驗證擁有者。
+//   GET /app/api/taxonomy   「分類」分頁（#133 第 3 步）：分類樹、Notion 選項用量、卡片張數、改名合併刪除的進度與紀錄、
+//                           Notion 不一致的事項，同樣驗證擁有者。
 //   POST /app/api/taxonomy  改分類樹（JSON {kind, name, hint|guide, group?, before?}：新增分類或標籤、改說明；
 //                           {kind, name, to|into}：改名、合併、刪除，背景逐頁改 Notion（2c）；{kind: "undo", job}：全部復原），同樣驗證擁有者。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
@@ -216,14 +217,14 @@ async function settings(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
-/** 分類樹（#133 第 2b 步）：GET 讀目前的分類樹；POST 改一項（管理畫面的「分類」分頁在第 3 步）。 */
+/** 分類樹（#133 第 2b 步）：GET 讀「分類」分頁的資料（第 3 步）；POST 改一項。 */
 async function taxonomy(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
   const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
   try {
     if (request.method === "GET") {
-      return json({ ok: true, view: released(await inbox.taxonomyView()), jobs: released(await inbox.taxonomyJobList()) });
+      return json({ ok: true, page: released(await inbox.taxonomyPage()) });
     }
     const body = await jsonBody(request);
     // 全部復原（#133 第 2c 步）：job 是改名、合併、刪除的編號。

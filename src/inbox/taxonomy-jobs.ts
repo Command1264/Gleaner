@@ -122,12 +122,21 @@ export class TaxonomyJobs {
 
   /** 正在跑的工作的進度（給人看）；沒有時是 null。 */
   progressText(): string | null {
+    return this.progress()?.text ?? null;
+  }
+
+  /**
+   * 正在跑的工作的進度：text 給人看；ratio 是完成的比例（0～1），還在找要改的頁面時是 null（管理畫面畫無限進度條）。
+   * 沒有正在跑的工作時是 null。
+   */
+  progress(): { text: string; ratio: number | null } | null {
     const job = this.active();
     if (!job) return null;
     const what = describeEdit(parse<TaxonomyEdit>(job.edit, { kind: "deleteTag", name: "" }));
-    if (job.phase === "collect" && job.rounds === 0) return `正在${what}：正在找要改的頁面`;
+    if (job.phase === "collect" && job.rounds === 0) return { text: `正在${what}：正在找要改的頁面`, ratio: null };
     const { total, finished } = this.counts(job.id, job.phase.startsWith("undo"));
-    return `正在${job.phase.startsWith("undo") ? "復原" : ""}${what}：進度 ${finished}／${total}`;
+    return { text: `正在${job.phase.startsWith("undo") ? "復原" : ""}${what}：進度 ${finished}／${total}`,
+      ratio: total ? finished / total : null };
   }
 
   private counts(id: number, undo: boolean): { total: number; finished: number } {
@@ -522,11 +531,14 @@ export class TaxonomyJobs {
     log("INFO", "taxonomy_job_undone", { job: job.id, failed: Boolean(failed) });
   }
 
-  /** 最近的工作（管理畫面用）：編號、做了什麼、階段、可不可以復原。 */
-  recent(limit = 10): Array<{ id: number; what: string; phase: string; at: number; undo: string | null }> {
+  /**
+   * 最近的工作（管理畫面用）：編號、做了什麼、階段、可不可以復原（undo 是不能復原的原因，可以時是 null）；
+   * notion 是跟著 Notion 畫面裡的改名排的工作（2d，沒有復原按鈕）。
+   */
+  recent(limit = 10): Array<{ id: number; what: string; phase: string; at: number; undo: string | null; notion: boolean }> {
     return this.host.sql.exec<JobRow>("SELECT * FROM taxonomy_jobs ORDER BY id DESC LIMIT ?", limit).toArray().map((job) => ({
       id: job.id, what: describeEdit(parse<TaxonomyEdit>(job.edit, { kind: "deleteTag", name: "" })), phase: job.phase, at: job.at,
-      undo: this.canUndo(job),
+      undo: this.canUndo(job), notion: job.source === NOTION_SOURCE,
     }));
   }
 }

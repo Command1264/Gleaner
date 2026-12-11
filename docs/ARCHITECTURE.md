@@ -975,7 +975,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   `kind` 是 `addCategory`、`addTag`、`editCategory`、`editTag`（InboxDO `taxonomyAction()` → `src/inbox/taxonomy.ts` 的 `editTaxonomy`）。
   新增時先在 Notion 加選項（`Notion.addOptions`：既有選項全部用 ID 列回去，讀回確認既有的都還在、新的有加上），成功才存成
   分類樹的新版本；Notion 失敗時分類樹不變。分類加在收件匣與卡片資料庫的「分類」欄，標籤只加在卡片資料庫的「標籤」欄；
-  改說明不動 Notion。畫面（「分類」分頁）在第 3 步。
+  改說明不動 Notion。畫面是「分類」分頁（第 3 步，見下）。
 - 分類樹的改名、合併、刪除（#133 第 2c 步，2026-12-10 使用者同意 Q17～Q23）：同一個 `POST /app/api/taxonomy` 收
   `{kind, name, to}`（`renameCategory`、`renameTag`）、`{kind, name, into}`（`mergeCategory`、`mergeTag`；刪除分類就是合併到指定的分類）、
   `{kind: "deleteTag", name}`，以及 `{kind: "undo", job}`（全部復原）；`GET` 另外回 `jobs`（進度與最近的紀錄）。
@@ -1002,6 +1002,15 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   不跟著改、只通知的情況：改成分類樹已經有的名稱、改了固定的「其他」或「待補資料」、只差大小寫（Notion 加不了），
   記得的選項在 Notion 不見了（刪掉了，Q26）、Notion 有分類樹沒有的選項（Q27）。同樣的待處理事項只通知一次（meta `taxonomy_sync_notes`）。
   有改名、合併、刪除的工作在跑時不檢查（Q29）；第一次檢查時用名稱對上選項、記下 ID（Q30）。
+  每次檢查都把還沒解決的事項存在 meta `taxonomy_sync_open`（不論通知有沒有送出），管理畫面的「分類」分頁列出來。
+- 「分類」分頁（#133 第 3 步，2026-12-11 使用者同意 Q31～Q37，`src/miniapp/ui/taxonomy.tsx`）：切到這個分頁時才讀
+  `GET /app/api/taxonomy`，回 `page`（InboxDO `taxonomyPage()`）：分類樹與用量、每個分類與標籤用了幾張卡片（VaultDO `labelCounts()`
+  用已匯出的卡片算，不讀 Notion，最多晚 15 分鐘；還沒掃描過或讀不到時是 `null`，畫面顯示「—」，Q31）、正在跑的工作的進度
+  （`TaxonomyJobs.progress()`，有完成比例）、最近 10 筆改名合併刪除（`notion` 的是跟著 Notion 改名排的，不放復原按鈕，Q35）、
+  Notion 不一致的事項（Q37）。由上到下：用量（主分類數＝「主分類／子分類」的主分類去重）、不一致的事項（有才顯示）、正在修改
+  （有才顯示，每 5 秒安靜重讀，最多 30 分鐘）、分類、標籤（依分組）、最近的修改。點一項展開說明與「改名、改說明、合併到…、刪除」；
+  刪除分類就是合併到選的分類（Q34），合併與刪除先確認並寫出卡片張數。「其他」只能改說明，「待補資料」不列（Q36）。
+  「待處理的建議」等第 5 步再加（Q32）。
 - 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
   在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
   官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。

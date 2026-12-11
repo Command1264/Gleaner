@@ -1,4 +1,4 @@
-// 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
+// 管理畫面（#52）的四個分頁：狀態、用量、設定、名單與稽核（「分類」分頁在 taxonomy.tsx）。data 為 null 時（還沒載入）照同樣的版面顯示「--」。
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
   ProgressItem, SettingGroup } from "../types.ts";
@@ -37,7 +37,7 @@ const isBackfillLine = (line: string): boolean => line.startsWith("補讀：") |
  * 匯出、補讀與稽核套用的進度：知道總數時畫有限進度條，不知道時畫無限進度條；結束後不畫。
  * 自動更新不另外寫「自動更新中」（背景更新保持安靜，2026-12-09 使用者要求），只在停止自動更新時提示要手動重新整理。
  */
-function ProgressBox({ id, item, stopped }: { id: string; item: ProgressItem; stopped: boolean }) {
+export function ProgressBox({ id, item, stopped }: { id: string; item: ProgressItem; stopped: boolean }) {
   const note = !item.final && stopped ? "已超過 30 分鐘，之後請按「重新整理」查看" : "";
   return (
     <div class="progress-box" id={id}>
