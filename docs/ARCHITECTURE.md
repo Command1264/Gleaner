@@ -328,8 +328,8 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     `/backfill` 重讀不補讀。X、Facebook、Instagram 的網址 Exa 一律回 403，不問。
   - 沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53，2026-12-12 使用者同意，查證文件 G14，`src/platforms/gemini.ts`）：
     Exa 補讀之後還是沒有字幕時，用 watch 網址呼叫 Gemini API（`file_data` 帶影片網址、低解析度），只送影片網址與固定提示詞，
-    不送分享備註。先用 `gemini-4-hydrogen`（最完整，約 4 分鐘，免費層每天 20 次），額度用完（429）、逾時或伺服器錯誤時改用
-    `gemini-3.5-flash-lite`（約 20 秒，每天 500 次）。回來的帶時間點重點與原話放進 `videoNotes`（最多 8,000 字），交給分類模型、
+    不送分享備註。先用 `gemini-3.8-flash`（品質接近 `gemini-4-hydrogen`，約 1 分鐘，免費層每天 20 次；hydrogen 實測常回 503 不用），
+    額度用完（429）、逾時或伺服器錯誤時依序改用 `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`（各每天 500 次）。回來的帶時間點重點與原話放進 `videoNotes`（最多 8,000 字），交給分類模型、
     寫進收件匣頁面的「網址讀到的內容」，標題寫明是 Gemini 的筆記、不是逐字稿；閱讀範圍寫「Gemini 看影片整理的重點」。
     成功時記用量歷史 `gemini_videos`，`/usage` 的 Claude 明細列出本月支數。沒設定 `GEMINI_API_KEY` 時不呼叫；401／403 暫停 6 小時並通知一次；
     400（影片不能讀）、429 與逾時只這一支影片少了重點。`/backfill` 與 `reread_card` 不呼叫 Gemini。

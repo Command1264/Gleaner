@@ -5,12 +5,15 @@
 // 失敗一律回傳狀態碼、不丟例外：呼叫端依狀態碼降級（key 失效時暫停，其他只這一支影片照原本的說明與章節整理）。
 
 /**
- * 依序嘗試的模型。gemini-4-hydrogen 讀得最完整（實測讀到改版過程與實驗數字），但一支 15 分鐘影片約 4 分鐘、
- * 免費層每天 20 次；額度用完、逾時或失敗時改用 gemini-3.5-flash-lite（約 20 秒，免費層每天 500 次）。2026-12-12 實測，G14。
+ * 依序嘗試的模型（2026-12-12 隨機 5 支影片比較 4 個模型，使用者選品質優先）：
+ * gemini-3.8-flash 品質接近 gemini-4-hydrogen、5 支都照格式，約 35～70 秒，免費層每天 20 次；
+ * hydrogen 當天 9 次請求有 8 次 503 且要等 2～3 分鐘才失敗，不用。額度用完、逾時或伺服器錯誤時改用
+ * gemini-3.5-flash-lite（約 10～40 秒，每天 500 次；偶爾不照格式、寫成逐字稿），再改用 gemini-3.1-flash-lite（最快、寫得最少，每天 500 次）。
  */
 export const GEMINI_VIDEO_MODELS: ReadonlyArray<{ model: string; timeoutMs: number }> = [
-  { model: "gemini-4-hydrogen", timeoutMs: 6 * 60_000 },
+  { model: "gemini-3.8-flash", timeoutMs: 3 * 60_000 },
   { model: "gemini-3.5-flash-lite", timeoutMs: 2 * 60_000 },
+  { model: "gemini-3.1-flash-lite", timeoutMs: 2 * 60_000 },
 ];
 /** 重點最多保留這麼多字（實測 15 分鐘影片約 4,500 字）。 */
 export const MAX_VIDEO_NOTES = 8000;

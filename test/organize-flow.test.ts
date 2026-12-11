@@ -1583,7 +1583,7 @@ describe("沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53）",
   const youtube = async (url: string) => ({ kind: "youtube", title: "學 AI 遊戲", author: "Mia", description: "說明", chapters: [],
     comments: [], seconds: 890, skipped: null, finalUrl: url }) as unknown as Meta;
   const notes = (): Gemini => ({ ok: true, notes: "* 10:20 程式是 Claude Fable 5.2 寫的\n* 12:34 「Token 有七八亿个」",
-    model: "gemini-4-hydrogen", inputTokens: 90000, outputTokens: 2000 });
+    model: "gemini-3.8-flash", inputTokens: 90000, outputTokens: 2000 });
 
   it("Exa 沒拿到字幕：Gemini 的重點交給分類與整理、寫進收件匣頁面；只送 watch 網址；用量記一支", async () => {
     const t = await setup();

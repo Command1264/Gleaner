@@ -36,7 +36,7 @@ describe("fetchGeminiVideoNotes", () => {
         asked.push(String(url));
         return asked.length === 1 ? first() : answer("重點");
       });
-      expect(asked.map((u) => u.split("/models/")[1])).toEqual(GEMINI_VIDEO_MODELS.map((m) => `${m.model}:generateContent`));
+      expect(asked.map((u) => u.split("/models/")[1])).toEqual(GEMINI_VIDEO_MODELS.slice(0, 2).map((m) => `${m.model}:generateContent`));
       expect(result).toMatchObject({ ok: true, notes: "重點", model: GEMINI_VIDEO_MODELS[1].model });
     }
   });
