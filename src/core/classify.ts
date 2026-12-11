@@ -35,6 +35,11 @@ export interface LinkMeta {
   transcript?: string;
   /** Threads 貼文內容是向 Exa 補讀到的全文，不是 og 標籤的開頭（2026-12-07）。 */
   fullText?: true;
+  /**
+   * YouTube 影片沒有字幕時，Gemini 看影片整理的帶時間點重點與關鍵原話（ADR 0009 Q53，2026-12-12 使用者同意，查證文件 G14）。
+   * 是模型整理的筆記，不是逐字稿：可能有同音錯字。沒有呼叫或失敗時沒有這個欄位。
+   */
+  videoNotes?: string;
 }
 
 /** 驗證後的分類結果。 */
@@ -130,7 +135,8 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
   if (note) parts.push("分享備註");
   if (meta?.kind === "youtube") {
     const read = ["標題", meta.description ? "說明" : null, meta.chapters?.length ? "章節" : null,
-      meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null].filter(Boolean);
+      meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null,
+      meta.videoNotes ? "Gemini 看影片整理的重點" : null].filter(Boolean);
     parts.push(`YouTube ${read.length > 1 ? `${read.slice(0, -1).join("、")}與${read.at(-1)}` : read[0]}`);
   } else if (meta?.title || meta?.description || meta?.body) {
     // X 的 oEmbed 沒有標題，讀到的是貼文本身（description）。
@@ -142,6 +148,7 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
     parts.push(scopes[meta.kind ?? ""] ?? html);
     // YouTube Data API 失敗改用 oEmbed 時，字幕另外列出。
     if (meta.transcript) parts.push("YouTube 字幕");
+    if (meta.videoNotes) parts.push("Gemini 看影片整理的重點");
   }
   let scope = parts.join("＋");
   if (meta?.skipped) scope += `（${meta.skipped}）`;
@@ -246,8 +253,12 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
   if (meta.comments?.length) lines.push(`熱門留言：${meta.comments.map((c) => `「${c}」`).join("、")}`);
   if (meta.body) lines.push(`網頁正文（節錄，自動擷取）：${meta.body}`);
   if (meta.transcript) lines.push(`影片字幕（節錄，經 Exa 取得）：${meta.transcript}`);
+  if (meta.videoNotes) lines.push(`${VIDEO_NOTES_LABEL}：\n${meta.videoNotes}`);
   return lines;
 }
+
+/** Gemini 看影片整理的重點在模型提示與收件匣頁面上的標題（卡片寫法 card-rules.ts 也用這個字串辨認）。 */
+export const VIDEO_NOTES_LABEL = "影片重點（Gemini 看影片整理，不是逐字稿，可能有同音錯字；「」內是影片原話）";
 
 /** 網址讀到的內容在收件匣頁面上的收合區塊標記；用來避免重寫。 */
 export const linkReadingMarker = (key: string): string => `inbox-reading:link:${key}`;
@@ -258,7 +269,7 @@ export const linkReadingMarker = (key: string): string => `inbox-reading:link:${
  */
 export function linkReadingBlock(meta: LinkMeta | null | undefined, key: string): NotionBlock | null {
   if (!meta || !(meta.title || meta.description || meta.body || meta.quoted || meta.chapters?.length || meta.comments?.length
-    || meta.transcript)) {
+    || meta.transcript || meta.videoNotes)) {
     return null;
   }
   const text = ["網址讀到的內容（自動擷取）：", ...metaLines(meta)].join("\n");

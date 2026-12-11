@@ -213,6 +213,24 @@ export class Classify {
             host.services.record("exa", exa.status, { pause: true });
           }
         }
+        // YouTube 影片還是沒有字幕（Exa 只拿到說明欄或沒設定）：請 Gemini 看影片整理重點（ADR 0009 Q53，2026-12-12 使用者同意）。
+        // 只送影片網址與固定提示詞。失敗只是少了重點，照原本讀到的說明與章節分類；key 失效時暫停。
+        const video = host.gemini && !problem && meta && !meta.transcript && !host.services.paused("gemini", now)
+          ? exaExtraTarget(sourceUrl, meta) : null;
+        if (video?.kind === "youtube" && meta && host.gemini) {
+          step = "gemini_video";
+          const gemini = await host.gemini(video.url);
+          if (gemini.ok) {
+            meta = { ...meta, videoNotes: gemini.notes };
+            host.meter.add("gemini_videos", 1);
+            host.services.record("gemini", 0);
+            log("INFO", "classify_video_via_gemini", { model: gemini.model, input: gemini.inputTokens, output: gemini.outputTokens });
+          } else {
+            // 只有 key 失效或沒有權限才算服務失效；400（影片不能讀）、429（額度用完）與逾時只這一支影片少了重點。
+            if (gemini.status === 401 || gemini.status === 403) host.services.record("gemini", gemini.status, { pause: true });
+            log("INFO", "classify_video_gemini_failed", { status: gemini.status });
+          }
+        }
         // YouTube Data API 失敗（已改用 oEmbed）：記下狀態給失效通知；成功讀到就解除（#140）。
         if (meta?.youtubeStatus !== undefined) host.services.record("youtube", meta.youtubeStatus);
         else if (meta?.kind === "youtube") host.services.record("youtube", 0);

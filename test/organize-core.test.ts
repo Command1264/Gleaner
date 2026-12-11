@@ -314,7 +314,8 @@ describe("ADR 0009：來源連結在最上面、摘要用減法、長內容另�
   // 2026-12-12 新舊並排比較：4 支 YouTube 都只讀到說明與章節，照片長當長內容寫會把章節標題灌成細節。
   it("長內容看實際讀到的逐字稿或正文；章節標題不當事實；熱門留言只當參考", () => {
     const rules = cardRulesText();
-    expect(rules).toMatch(/看實際讀到的逐字稿或正文/u);
+    expect(rules).toMatch(/看實際讀到的逐字稿、影片重點或正文/u);
+    expect(rules).toMatch(/影片內容由 Gemini 看影片整理/u);
     expect(rules).toMatch(/只讀到影片說明與章節時，照短內容寫/u);
     expect(rules).toMatch(/章節標題只說明影片談了什麼/u);
     expect(rules).toMatch(/熱門留言是觀眾意見/u);

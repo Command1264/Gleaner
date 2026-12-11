@@ -24,6 +24,7 @@ exactly as listed below.
 | YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos. Without it, only the title and author are read | Optional |
 | Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification, automatic organizing and `/audit`; uses paid API credit. Without it, classification uses only the free Workers AI model | Yes, if automatic organizing is on |
 | Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading, and reads YouTube captions and the full text of Threads posts | Optional |
+| Gemini API key ([aistudio.google.com](https://aistudio.google.com)) | Watches public YouTube videos that have no captions and writes timestamped notes. The free tier is enough; Google may use free-tier inputs and outputs to improve its products. Only the video URL and a fixed prompt are sent | Optional |
 | Node.js 24, Git | Deploy tools | Yes |
 
 ## 2. Get the code
@@ -146,15 +147,15 @@ Limits for now:
   (Update Gleaner) in the **Actions** tab of your copy. The copy has no `.github` folder, so add this workflow once before
   your first upgrade (see [Upgrade](release.md#upgrade-users)).
 
-The button does not ask for the optional keys (Anthropic, YouTube, Exa). To add one later, open the Worker in the
+The button does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini). To add one later, open the Worker in the
 Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
-name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY` or `EXA_API_KEY`. Send `/status` to the bot to see which keys are missing.
+name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` or `GEMINI_API_KEY`. Send `/status` to the bot to see which keys are missing.
 
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
    Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). The optional keys are not in the
-   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=` (see step 1).
+   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=`, `GEMINI_API_KEY=` (see step 1).
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
    ```sh

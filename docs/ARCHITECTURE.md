@@ -326,6 +326,13 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     含 Data API 說明開頭 60 字就不當成字幕。Threads 依 Exa 的格式（開頭、`# Thread`、帳號、日期、內文）取比較長的一段，
     帳號當作者（`parseExaThreads`）。補讀失敗照原本讀到的內容分類，不轉人工；key 失效或額度用完時同樣暫停 6 小時。
     `/backfill` 重讀不補讀。X、Facebook、Instagram 的網址 Exa 一律回 403，不問。
+  - 沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53，2026-12-12 使用者同意，查證文件 G14，`src/platforms/gemini.ts`）：
+    Exa 補讀之後還是沒有字幕時，用 watch 網址呼叫 Gemini API（`file_data` 帶影片網址、低解析度），只送影片網址與固定提示詞，
+    不送分享備註。先用 `gemini-4-hydrogen`（最完整，約 4 分鐘，免費層每天 20 次），額度用完（429）、逾時或伺服器錯誤時改用
+    `gemini-3.5-flash-lite`（約 20 秒，每天 500 次）。回來的帶時間點重點與原話放進 `videoNotes`（最多 8,000 字），交給分類模型、
+    寫進收件匣頁面的「網址讀到的內容」，標題寫明是 Gemini 的筆記、不是逐字稿；閱讀範圍寫「Gemini 看影片整理的重點」。
+    成功時記用量歷史 `gemini_videos`，`/usage` 的 Claude 明細列出本月支數。沒設定 `GEMINI_API_KEY` 時不呼叫；401／403 暫停 6 小時並通知一次；
+    400（影片不能讀）、429 與逾時只這一支影片少了重點。`/backfill` 與 `reread_card` 不呼叫 Gemini。
   - 讀一般網頁的 `Accept` 用瀏覽器常見的值（`PAGE_ACCEPT`），平台 API 與 oEmbed 才用含 `application/json` 的 Accept：
     techapple.com（SiteGround CDN）對 `text/html,application/json` 固定回 502，換成瀏覽器的值就是 200（2026-12-06 用 Gleaner 的 User-Agent 實測，
     與連線來源無關，本機也一樣）。Threads 公開頁兩種 Accept 都讀得到 og 標籤。
@@ -1111,7 +1118,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
 - `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 4 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
-  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
+  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
   `TELEGRAM_WEBHOOK_SECRET`（沒設定時由 Bot token 以 HMAC-SHA256 推導，`src/config.ts` 的 `webhookSecret`）不列。
   依 Wrangler 原始碼，有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
   `wrangler.dev.json`，把憑證檔裡有填的 `TELEGRAM_WEBHOOK_SECRET` 與選用 secret 加進清單，並把 `GLEANER_AUTO_WEBHOOK`

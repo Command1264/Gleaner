@@ -427,6 +427,7 @@ export class Replies {
       ? { spendUsd: host.governor.monthSpend(), budgetUsd: host.budgetUsd, hasFree: Boolean(host.classifier.hasFree),
         resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
         ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),
+        ...(host.gemini ? { geminiVideos: host.governor.geminiVideos() } : {}),
         cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
         ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
         ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };

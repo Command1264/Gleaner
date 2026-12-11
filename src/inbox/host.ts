@@ -26,6 +26,7 @@ import type { ReplyButton } from "../telegram.ts";
 import type { Alerts } from "./alerts.ts";
 import type { Services } from "./services.ts";
 import type { ExaOutcome } from "../platforms/exa.ts";
+import type { GeminiVideoOutcome } from "../platforms/gemini.ts";
 import type { Backfill } from "./backfill.ts";
 import type { Classify } from "./classify.ts";
 import type { Governor } from "./governor.ts";
@@ -335,4 +336,6 @@ export interface InboxHost {
   editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
   exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
+  /** YouTube 影片沒有字幕時請 Gemini 看影片整理重點（ADR 0009 Q53）；沒有設定 GEMINI_API_KEY 時為 null。 */
+  gemini: ((videoUrl: string) => Promise<GeminiVideoOutcome>) | null;
 }

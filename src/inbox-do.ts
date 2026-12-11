@@ -32,6 +32,7 @@ import { COMMAND_KINDS, Intake, type IngestResult } from "./inbox/ingest.ts";
 import { Reading } from "./inbox/reading.ts";
 import { Services } from "./inbox/services.ts";
 import { type ExaOutcome, fetchExa } from "./platforms/exa.ts";
+import { type GeminiVideoOutcome, fetchGeminiVideoNotes } from "./platforms/gemini.ts";
 import { type AnnounceResult, Releases, type UpdateResult, type VersionInfo } from "./inbox/releases.ts";
 import { CHANGELOG } from "./release-notes.ts";
 import { REPLIES_PER_RUN, Replies } from "./inbox/replies.ts";
@@ -98,6 +99,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   reader!: Reader | null;
   fetchMeta: (url: string) => Promise<LinkMeta | null>;
   exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
+  gemini: ((videoUrl: string) => Promise<GeminiVideoOutcome>) | null;
   downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
   files: FileSource;
   vault: VaultClient | null;
@@ -186,6 +188,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 讀不到的網站改向 Exa 拿內容（#140）：EXA_API_KEY 是選用的 secret，沒設定就照原本標「待人工補充」。
     const exaKey = String((env as { EXA_API_KEY?: unknown }).EXA_API_KEY ?? "");
     this.exa = exaKey ? (url, max) => fetchExa(url, exaKey, undefined, max) : null;
+    // YouTube 影片沒有字幕時請 Gemini 看影片（ADR 0009 Q53）：GEMINI_API_KEY 是選用的 secret，沒設定就照原本的說明與章節整理。
+    const geminiKey = String((env as { GEMINI_API_KEY?: unknown }).GEMINI_API_KEY ?? "");
+    this.gemini = geminiKey ? (videoUrl) => fetchGeminiVideoNotes(videoUrl, geminiKey) : null;
     // 網址分享的影片（X 貼文、IG Reels）：只從平台自己的影片主機下載（platforms/video.ts 的 isVideoHost）。
     this.downloadVideo = (url, maxBytes) => downloadLinkVideo(url, maxBytes);
     // 附件來源：正式環境是 Telegram；本機驗收（Telegram 關掉）改用內建的測試檔。
