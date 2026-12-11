@@ -334,5 +334,5 @@ export interface InboxHost {
   /** 管理畫面的可改設定（目前的值與來源，#52）。 */
   editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
-  exa: ((url: string) => Promise<ExaOutcome>) | null;
+  exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
 }

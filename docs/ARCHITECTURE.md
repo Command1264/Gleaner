@@ -1054,6 +1054,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，最多晚 15 分鐘，沒有 Obsidian
   同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`。用法錯誤回 `isError` 的結果，
   讓模型看得到原因。
+- `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），
+  並照收件時的路重抓「來源網址」（網站或專門處理器；拒絕或在黑名單時改問 Exa；YouTube 字幕、Threads 全文向 Exa 補讀）。
+  收件時給模型的內容截在 3000 字，這裡要完整原文：向 Exa 要最多 3 萬字，網頁正文被截斷的長文章也向 Exa 要全文。
+  Exa 金鑰留在 Worker，每次一樣記進 `/usage` 的 `exa_pages`，金鑰失效或額度用完時照常暫停；不改卡片、不記網域的拒絕次數。
+  一次最多抓 4 個網址（Workers 的 subrequest 上限），其餘回 `nextFrom` 讓 Agent 再呼叫。
 - 登入（`src/mcp/routes.ts`、`src/inbox/agent-access.ts`，Q46、Q47、Q49）：OAuth 用 `@cloudflare/workers-oauth-provider` 1.4.0
   （2026-12-11 使用者同意新增依賴），資料（client、grant、token 的雜湊，props 加密）存在 KV `OAUTH_KV`（第一次部署時 Wrangler 自動建立；
   沒有綁定時這些路徑回 503）。程式自己註冊（DCR）、PKCE S256。`/authorize` 是 Gleaner 自己的頁面：顯示程式名稱（程式自己填的）、

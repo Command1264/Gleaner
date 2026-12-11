@@ -201,3 +201,30 @@ describe("第 4 段：欄位檢查", () => {
     expect(await no.client.columns()).toEqual({ related: false, confidence: false });
   });
 });
+
+describe("NotionCards.content（reread_card，ADR 0009）", () => {
+  it("讀欄位、內文與收合區塊的文字；卡片在垃圾桶時 null", async () => {
+    const props = {
+      Name: { title: rt("Mia 的遊戲") }, 分類: { select: { name: "AI 工具" } }, 標籤: { multi_select: [{ name: "Claude" }] },
+      來源網址: { rich_text: rt("https://youtu.be/x\nhttps://example.com") },
+    };
+    const { client } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), ({ path }) => {
+      if (path === "pages/card-1") return { properties: props };
+      if (path.startsWith("blocks/card-1/children")) {
+        return { results: [
+          { id: "b1", type: "paragraph", paragraph: { rich_text: rt("摘要") } },
+          { id: "t1", type: "toggle", has_children: true, toggle: { rich_text: rt("逐字稿（影片）") } },
+        ] };
+      }
+      if (path.startsWith("blocks/t1/children")) {
+        return { results: [{ type: "paragraph", paragraph: { rich_text: rt("第一段") } },
+          { type: "paragraph", paragraph: { rich_text: rt("第二段") } }] };
+      }
+      return new ApiError("not_found", 404);
+    });
+    expect(await client.content("card-1")).toEqual({ title: "Mia 的遊戲", category: "AI 工具", tags: ["Claude"],
+      urls: ["https://youtu.be/x", "https://example.com"], body: "摘要", toggles: [{ label: "逐字稿（影片）", text: "第一段\n第二段" }] });
+    const trashed = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ properties: props, in_trash: true }));
+    expect(await trashed.client.content("card-1")).toBeNull();
+  });
+});

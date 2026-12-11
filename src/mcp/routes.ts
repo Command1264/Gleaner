@@ -44,6 +44,7 @@ function backend(env: McpEnv): AgentBackend {
     cards: async (field, name, limit, offset) => released(await inbox(env).agentCards(field, name, limit, offset)),
     propose: async (edit, reason, client) => released(await inbox(env).agentPropose(edit, reason, client)),
     proposal: async (id) => released(await inbox(env).agentProposal(id)),
+    reread: async (page, from) => released(await inbox(env).agentReread(page, from)),
   };
 }
 

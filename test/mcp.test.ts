@@ -1,10 +1,10 @@
-// 遠端 MCP（#133 第 4 步，Q45～Q50）：協定處理（2026-07-28 與舊版 initialize）、4 個工具的參數、
+// 遠端 MCP（#133 第 4 步，Q45～Q50）：協定處理（2026-07-28 與舊版 initialize）、5 個工具的參數、
 // OAuth 登入（Telegram「允許」）、提案的同意與套用、管理畫面的提案與「已連線的 Agent」。
 // 全部在本機 workerd 執行，Telegram 與 Notion 用假的，不連外部服務；OAuth 的資料存在本機模擬的 KV。
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { AGENT_TOOLS, type AgentBackend, agentServer, changeText, parseProposal } from "../src/core/agent-tools.ts";
+import { AGENT_TOOLS, type AgentBackend, agentServer, cardPageId, changeText, parseProposal } from "../src/core/agent-tools.ts";
 import { parseCommandPress } from "../src/core/command-buttons.ts";
 import { type McpHttpRequest, MODERN_VERSION, RPC, ToolError, handleMcp } from "../src/core/mcp.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
@@ -22,6 +22,7 @@ const backend = (over: Partial<AgentBackend> = {}): AgentBackend => ({
   propose: async (edit, reason) => ({ ok: true, proposal: { id: 7, change: changeText(edit), reason, state: "pending", message: null,
     at: "2026-12-11T00:00:00.000Z" } }),
   proposal: async () => null,
+  reread: async () => ({ card: null }),
   ...over,
 });
 const server = agentServer(backend(), "Claude Code", "1.0.0");
@@ -47,7 +48,7 @@ describe("協定（core/mcp.ts）", () => {
     expect((unknown.body as { result: { protocolVersion: string } }).result.protocolVersion).toBe("2025-11-25");
     expect((await handleMcp(req({ jsonrpc: "2.0", method: "notifications/initialized" }), server)).status).toBe(202);
     const list = await handleMcp(req({ jsonrpc: "2.0", id: 3, method: "tools/list" }, { "MCP-Protocol-Version": "2025-06-18" }), server);
-    expect((list.body as { result: { tools: unknown[]; resultType?: string } }).result.tools).toHaveLength(4);
+    expect((list.body as { result: { tools: unknown[]; resultType?: string } }).result.tools).toHaveLength(5);
     expect((list.body as { result: { resultType?: string } }).result.resultType).toBeUndefined();
   });
 
@@ -57,7 +58,7 @@ describe("協定（core/mcp.ts）", () => {
       capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "gleaner", version: "1.0.0" } } } });
     const list = await handleMcp(modern("tools/list"), server);
     expect((list.body as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name))
-      .toEqual(["get_taxonomy", "list_cards", "propose_change", "get_proposal"]);
+      .toEqual(["get_taxonomy", "list_cards", "propose_change", "get_proposal", "reread_card"]);
   });
 
   it("2026-07-28：標頭和本文不一致回 400（-32020）；不支援的版本回 -32022 並列出支援的版本；缺能力回 -32602", async () => {
@@ -115,6 +116,22 @@ describe("工具的參數（core/agent-tools.ts）", () => {
     expect(changeText({ kind: "mergeCategory", name: "A", into: "B" })).toBe("把分類「A」併入「B」");
     expect(changeText({ kind: "addTag", name: "寵物", guide: "", group: "生活" })).toBe("新增標籤「寵物」到「生活」群組：（沒有說明）");
     for (const tool of AGENT_TOOLS) expect(tool.inputSchema.additionalProperties).toBe(false);
+  });
+
+  it("reread_card（ADR 0009）：收 Notion 網址或 ID；卡片不存在、卡片資料庫沒設定時回清楚的錯誤", async () => {
+    const id = "4334041fc29b8129b0b9c304932e116f";
+    expect(cardPageId(`https://www.notion.so/Mia-${id}?pvs=4`)).toBe(id);
+    expect(cardPageId("4334041f-c29b-8129-b0b9-c304932e116f")).toBe(id);
+    expect(cardPageId("not a page")).toBeNull();
+    const asked: Array<[string, number]> = [];
+    const card = { title: "T", category: "C", tags: [], urls: [], body: "b", transcripts: [], sources: [], skipped: [] };
+    const ok = agentServer(backend({ reread: async (page, from) => { asked.push([page, from]); return { card }; } }), "c", "1");
+    expect((await ok.call("reread_card", { card: id, from: 4 })).data).toEqual(card);
+    expect(asked).toEqual([[id, 4]]);
+    await expect(ok.call("reread_card", { card: "x" })).rejects.toThrow(/Notion page URL or ID/u);
+    await expect(server.call("reread_card", { card: id })).rejects.toThrow(/No such card/u);
+    const off = agentServer(backend({ reread: async () => ({ error: "not set up" }) }), "c", "1");
+    await expect(off.call("reread_card", { card: id })).rejects.toThrow(/not set up/u);
   });
 });
 
@@ -388,7 +405,7 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: meta } }) });
       return { status: res.status, body: await res.json() as { result?: Record<string, unknown>; error?: unknown } };
     };
-    expect((await rpc("tools/list")).body.result?.tools).toHaveLength(4);
+    expect((await rpc("tools/list")).body.result?.tools).toHaveLength(5);
     const proposed = await rpc("tools/call", { name: "propose_change",
       arguments: { kind: "addCategory", name: "寵物", hint: "貓狗", reason: "清單裡沒有寵物" } });
     expect(proposed.body.result).toMatchObject({ isError: false, structuredContent: { state: "pending" } });

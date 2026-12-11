@@ -22,13 +22,15 @@ type ExaResponse = {
 };
 
 /** 用 Exa 讀一個網址。 */
-export async function fetchExa(url: string, key: string, fetcher: typeof fetch = (...args) => fetch(...args)): Promise<ExaOutcome> {
+/** maxCharacters：內文上限；reread_card 要完整的原文時給較大的值（ADR 0009）。Exa 依頁數計費，字數不影響價格。 */
+export async function fetchExa(url: string, key: string, fetcher: typeof fetch = (...args) => fetch(...args),
+  maxCharacters = EXA_MAX_CHARACTERS): Promise<ExaOutcome> {
   let response: Response;
   try {
     response = await fetcher(ENDPOINT, {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": key },
-      body: JSON.stringify({ urls: [url], text: { maxCharacters: EXA_MAX_CHARACTERS } }),
+      body: JSON.stringify({ urls: [url], text: { maxCharacters } }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch {
@@ -44,7 +46,7 @@ export async function fetchExa(url: string, key: string, fetcher: typeof fetch =
   const text = String(result?.text ?? "").trim();
   if (failed || !result || !text) return { ok: false, status: 404 };
   return { ok: true, meta: { kind: "exa", title: String(result.title ?? "").trim().slice(0, MAX_TITLE), description: "",
-    author: String(result.author ?? "").trim().slice(0, MAX_TITLE), body: text.slice(0, EXA_MAX_CHARACTERS), skipped: null,
+    author: String(result.author ?? "").trim().slice(0, MAX_TITLE), body: text.slice(0, maxCharacters), skipped: null,
     finalUrl: url } };
 }
 
