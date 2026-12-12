@@ -496,7 +496,7 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | watch 頁內嵌 `captionTracks`、timedtext、innertube | 字幕（含自動字幕） | 不需登入；常要 PO token | **違反**：ToS 禁止爬蟲，robots.txt 擋 `/api/`、`/youtubei/` | watch 頁有 `captionTracks`；取字幕回 404 或空白；innertube `UNPLAYABLE` |
 | yt-dlp、youtube-transcript-api | 字幕、影音、留言 | 要 Python 或執行檔，Worker 不能跑 | **違反** | — |
 | Supadata（第三方） | 逐字稿 | 免費 100 點／月；逐字稿 1 點，AI 生成 2 點／分鐘 | 第三方代抓 | — |
-| Gemini API 直接讀 YouTube 網址 | 模型看完整影片，產生摘要 | 預覽期免費，免費層每日最多 8 小時影片；免費層內容會用來改進產品 | 官方功能 | — |
+| Gemini API 直接讀 YouTube 網址 | 模型看完整影片，產生摘要 | 預覽期免費，免費層每日最多 8 小時影片；免費層內容會用來改進產品（2026-12-12 重新查證見 G14） | 官方功能 | — |
 
 - 影片本體與音軌：開發者政策 III.E.1.a 禁止下載或儲存影音內容，III.I.7 禁止分離音訊或影像。
 - Shorts 判斷：一般影片走 `/shorts/<id>` 會 303 轉到 `/watch`，真正的 Shorts 不會轉（非官方行為）。
@@ -775,6 +775,46 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
   網站自己的 WordPress REST、oEmbed、AMP 頁面（一樣被 Cloudflare 擋下）。
 - 不同意：冒用 `facebookexternalhit` 等其他服務的 User-Agent；YouTube 網頁內嵌字幕、timedtext、innertube；
   任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外（被擋的網站、YouTube 字幕、Threads 全文）。
+
+### G14. Gemini API 讀 YouTube 網址（2026-12-12 查證，ADR 0009 Q53）
+
+起因：ADR 0009 的新舊並排比較裡，4 支 YouTube 影片的 `reread_card` 都只讀到說明與章節，Exa 沒有回字幕（G13 的情況）。
+Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語音裡。以下由子代理讀官方頁面；頁面經小模型摘要，數字實作前要再核對一次。
+
+| 項目 | 結果 | 狀態 |
+|---|---|---|
+| 是否仍可用、費用 | 仍在預覽，文件寫「available at no charge」；價格與限制可能改變 | 已查證 |
+| 可讀的影片 | 只限公開影片，不支援私人與不公開影片 | 已查證 |
+| 免費層每日上限 | 每天最多 8 小時 YouTube 影片；付費層沒有依影片長度的上限 | 已查證 |
+| 每次請求 | 2.5 起最多 10 支影片；單支長度沒有 YouTube 專屬上限，一般影片在 1M context 下約 1 小時（預設解析度）或 3 小時（低解析度） | 已查證，解析度的說法有歧義 |
+| 模型 | 文件寫所有 Gemini 模型都能處理影片；YouTube 範例用 `gemini-4-hydrogen`。2026-12-12 用 `GET /v1beta/models` 確認這個模型存在，另有 `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`、`gemini-2.5-flash-lite` 等 | 已查證 |
+| token 數 | 低解析度每秒約 100 token（每格 66 token、1 FPS，加音訊每秒 32 token）；較高解析度每秒約 300 token | 已查證 |
+| 15 分鐘影片的成本（付費時） | 約 9 萬輸入 token：2.5 Flash-Lite 約 US$0.009、3.1 Flash-Lite 約 US$0.023、3.5 Flash-Lite 約 US$0.027；輸出另計約 US$0.003～0.005 | 依定價頁估算 |
+| 免費層 RPM／TPM／RPD | 公開頁面沒列；使用者 2026-12-12 從 AI Studio「Rate Limit」頁截圖：Gemini 3.5 Flash Lite 與 3.1 Flash Lite 都是 15 RPM、250K TPM、500 RPD；2.5 Flash Lite 10／250K／20；Gemini 4 Hydrogen、3.8／3.6／3 Flash 都是 5／250K／20 | 已查證（使用者帳號的值） |
+| 免費層資料使用 | 輸入與輸出會用來改進 Google 產品，人工審查員可能讀取（先和帳號、key、專案脫鉤）；條款建議不要送敏感或個人資料。付費層（綁 Cloud 帳單）不用於改進產品，只為防濫用短期記錄 | 已查證 |
+| 台灣 | Gemini API 與 AI Studio 的可用地區包含台灣；頁面沒有分開寫免費層 | 已查證（免費層可用屬推論） |
+| 帶時間點的重點與原話 | 文件只示範摘要；2026-12-12 實測（見下）可以照提示詞產生帶 `MM:SS` 的詳細筆記，並照原話引用關鍵句；不是完整逐字稿，有同音錯字 | 已實測 |
+| YouTube 條款 | Gemini 的影片文件與 API 條款沒有個人用途的限制；YouTube 自己的條款這次沒讀 | **未查證** |
+
+實測（2026-12-12，本機腳本，免費層 key，`gemini-3.5-flash-lite`，`mediaResolution: MEDIA_RESOLUTION_LOW`）：
+
+| 影片 | 片長 | 輸入 token | 花費時間 | 讀到的關鍵事實 |
+|---|---|---|---|---|
+| Mia 码上 AI〈我让 Claude 把学 AI 做成了一个游戏〉 | 14:50 | 81,156（影片 80,992） | 21 秒 | 程式由 Claude Fable 5.2 寫、從第一行程式到上線 20 小時、Claude 讀寫過的 token「有七八億個」、800 多張圖、20 首主題曲由 AI 寫、三個土辦法（分工、內容進表格、親自驗收） |
+| Mia 码上 AI〈你的野心，才是 AI 的瓶颈〉 | 9:07 | 49,855 | 17 秒 | Excel 實驗 24 分 53 秒交卷、60 多種公式、266 道自測全過、自己出 12 題找出剪下後公式歸零與日期報錯、2／5／10／100 倍各層的瓶頸、「除以 30」三分類 |
+
+- 每秒約 91 token（低解析度），和文件的約 100 token 相符；15 分鐘影片約 8 萬 token，在 250K TPM 內。預設解析度約每秒 300 token，
+  15 分鐘會超過 250K TPM，所以要用低解析度。
+- 原話引用大致正確，但有同音錯字與名稱錯誤（例如「多靈國」、「坎史萊姆」）；第二支影片的筆記寫 Addy Osmani 是 Anthropic 的工程師，
+  沒有核對是影片原話還是模型聽錯。卡片要標明「由 Gemini 看影片整理」，也不能當成逐字稿照原文保存。
+- 舊卡片缺的「改了好幾版都不滿意」這次沒有讀到。
+
+建議（Agent 推論，待使用者決定）：先用免費層，只送公開影片網址與固定提示詞，不送使用者的備註；只在讀不到字幕時使用；
+卡片標明「由 Gemini 看影片整理」。實作前要使用者在 AI Studio 申請 key（Agent 不建立、不經手憑證），並確認模型名稱（建議 `gemini-3.5-flash-lite`：免費層 500 RPD）。
+
+- 來源：https://aistudio.google.com/docs/video-understanding 、https://aistudio.google.com/docs/pricing 、
+  https://aistudio.google.com/docs/rate-limits 、https://aistudio.google.com/docs/terms 、https://aistudio.google.com/docs/available-regions
+  （`ai.google.dev/gemini-api/docs/*` 已 301 轉址到這些網址）。
 
 ## H. GitHub REST API（新版本提醒，#54，2026-12-07 查證）
 
