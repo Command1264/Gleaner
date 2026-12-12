@@ -21,6 +21,7 @@
 | YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節；沒有時只讀得到標題與作者 | 選用 |
 | Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類、自動整理與 `/audit`；花 API 額度。沒有時分類只用免費的 Workers AI | 開啟自動整理時必要 |
 | Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容，也補讀 YouTube 字幕與 Threads 全文 | 選用 |
+| Gemini API key（[aistudio.google.com](https://aistudio.google.com)） | 沒有字幕的公開 YouTube 影片請 Gemini 看影片，寫出帶時間點的重點。免費層就夠用；免費層的輸入與輸出可能被 Google 用來改進產品，只送影片網址與固定提示詞 | 選用 |
 | Node.js 24、Git | 部署工具 | 必要 |
 
 ## 2. 取得程式
@@ -131,14 +132,14 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 - 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
 - 複本不會自己跟上新版本：有新版本時 Bot 會提醒，到複本的 **Actions** 分頁執行「更新 Gleaner」。複本不含 `.github` 資料夾，第一次升級前要先加入這個 workflow（見[升級](release.zh-TW.md#升級使用者)）。
 
-按鈕不會問選用的 key（Anthropic、YouTube、Exa）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
-**設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY` 或 `EXA_API_KEY`。
+按鈕不會問選用的 key（Anthropic、YouTube、Exa、Gemini）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
+**設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 或 `GEMINI_API_KEY`。
 在 Telegram 傳 `/status` 可以看到還缺哪些 key。
 
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
-   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`（見第 1 步）。
+   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步）。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
    ```sh

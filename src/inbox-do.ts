@@ -21,6 +21,7 @@ import { Alerts } from "./inbox/alerts.ts";
 import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
+import { Video } from "./inbox/video.ts";
 import { Organize } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
 import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
@@ -32,6 +33,7 @@ import { COMMAND_KINDS, Intake, type IngestResult } from "./inbox/ingest.ts";
 import { Reading } from "./inbox/reading.ts";
 import { Services } from "./inbox/services.ts";
 import { type ExaOutcome, fetchExa } from "./platforms/exa.ts";
+import { type GeminiVideoOutcome, fetchGeminiVideoNotes } from "./platforms/gemini.ts";
 import { type AnnounceResult, Releases, type UpdateResult, type VersionInfo } from "./inbox/releases.ts";
 import { CHANGELOG } from "./release-notes.ts";
 import { REPLIES_PER_RUN, Replies } from "./inbox/replies.ts";
@@ -98,6 +100,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   reader!: Reader | null;
   fetchMeta: (url: string) => Promise<LinkMeta | null>;
   exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
+  gemini: ((videoUrl: string, model: string) => Promise<GeminiVideoOutcome>) | null;
   downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
   files: FileSource;
   vault: VaultClient | null;
@@ -110,6 +113,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   autoAudit!: number | null;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients!: LaneClient[] | null;
+  videoClient!: LaneClient | null;
   missingKeys!: MissingKeys;
   /** 檢查新版本（GLEANER_UPDATE_CHECK，管理畫面可以改）。 */
   updateCheck!: boolean;
@@ -143,6 +147,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly writer = new Writer(this);
   readonly reading = new Reading(this);
   readonly classify = new Classify(this);
+  readonly video = new Video(this);
   readonly organize = new Organize(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
@@ -186,6 +191,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 讀不到的網站改向 Exa 拿內容（#140）：EXA_API_KEY 是選用的 secret，沒設定就照原本標「待人工補充」。
     const exaKey = String((env as { EXA_API_KEY?: unknown }).EXA_API_KEY ?? "");
     this.exa = exaKey ? (url, max) => fetchExa(url, exaKey, undefined, max) : null;
+    // YouTube 影片沒有字幕時請 Gemini 看影片（ADR 0009 Q53）：GEMINI_API_KEY 是選用的 secret，沒設定就照原本的說明與章節整理。
+    const geminiKey = String((env as { GEMINI_API_KEY?: unknown }).GEMINI_API_KEY ?? "");
+    this.gemini = geminiKey ? (videoUrl, model) => fetchGeminiVideoNotes(videoUrl, geminiKey, model) : null;
     // 網址分享的影片（X 貼文、IG Reels）：只從平台自己的影片主機下載（platforms/video.ts 的 isVideoHost）。
     this.downloadVideo = (url, maxBytes) => downloadLinkVideo(url, maxBytes);
     // 附件來源：正式環境是 Telegram；本機驗收（Telegram 關掉）改用內建的測試檔。
@@ -226,6 +234,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
       ? Array.from({ length: laneCount }, (_, i) => env.LANE.get(env.LANE.idFromName(`lane-${i}`))) : null;
+    this.videoClient = env.LANE && laneCount && this.gemini ? env.LANE.get(env.LANE.idFromName("lane-video")) : null;
     this.updateCheck = env.GLEANER_UPDATE_CHECK !== "0";
   }
 
@@ -574,6 +583,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
         await this.lanes.dispatch();
         if (!slots && !classifyDue) await this.backfill.backfillNext();
       } else if (!this.governor.aiPaused()) {
+        // 沒有通道時看影片也在 alarm 裡做（舊設定與測試）；有通道時由看影片專用的通道做，不卡分類。
+        if (!slots) await this.video.next();
         await this.classify.classifyNext(slots > 0);
         // 自動整理（ADR 0005）排在分類之後、由另一次 alarm 做：這次沒寫事件、也沒有分類要做時才整理一筆
         // （每次 alarm 最多 50 個 subrequest）；整理過就不再補讀。

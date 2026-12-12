@@ -26,8 +26,10 @@ import type { ReplyButton } from "../telegram.ts";
 import type { Alerts } from "./alerts.ts";
 import type { Services } from "./services.ts";
 import type { ExaOutcome } from "../platforms/exa.ts";
+import type { GeminiVideoOutcome } from "../platforms/gemini.ts";
 import type { Backfill } from "./backfill.ts";
 import type { Classify } from "./classify.ts";
+import type { Video } from "./video.ts";
 import type { Governor } from "./governor.ts";
 import type { Intake } from "./ingest.ts";
 import type { Organize } from "./organize.ts";
@@ -303,6 +305,8 @@ export interface InboxHost {
   autoAudit: number | null;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
+  /** 看影片專用的通道（ADR 0009 Q53）；沒有通道或沒有設定 GEMINI_API_KEY 時為 null，改在 alarm 裡看。 */
+  videoClient: LaneClient | null;
   /** 沒有設定的選用金鑰（新手模式，#54）：/status 說明少了什麼功能。 */
   missingKeys: MissingKeys;
   /** 這個 InboxDO 的 ID（字串），通道回呼時用。 */
@@ -313,6 +317,7 @@ export interface InboxHost {
   readonly writer: Writer;
   readonly reading: Reading;
   readonly classify: Classify;
+  readonly video: Video;
   readonly organize: Organize;
   readonly backfill: Backfill;
   readonly replies: Replies;
@@ -335,4 +340,6 @@ export interface InboxHost {
   editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
   exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
+  /** YouTube 影片沒有字幕時請 Gemini 看影片整理重點（ADR 0009 Q53）；沒有設定 GEMINI_API_KEY 時為 null。 */
+  gemini: ((videoUrl: string, model: string) => Promise<GeminiVideoOutcome>) | null;
 }

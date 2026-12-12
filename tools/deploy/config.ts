@@ -140,7 +140,7 @@ export function resolveConfig(file: unknown, overrides: Record<string, string>):
 /** 這次部署用的 wrangler 設定與給使用者看的摘要。vars 是 wrangler 設定裡的 vars（同一個物件）。 */
 /**
  * 本機 wrangler dev 用的設定：有 secrets.required 時 Wrangler 只載入列出的名稱，所以把憑證檔裡有填的選用 secret
- * （ANTHROPIC_API_KEY、YOUTUBE_API_KEY、EXA_API_KEY，#54）加進清單。repo 的 wrangler.jsonc 不列它們，部署按鈕才不會當成必填。
+ * （ANTHROPIC_API_KEY、YOUTUBE_API_KEY、EXA_API_KEY、GEMINI_API_KEY，#54）加進清單。repo 的 wrangler.jsonc 不列它們，部署按鈕才不會當成必填。
  */
 export function devWrangler(wranglerText: string, present: string[]): Record<string, unknown> {
   const wrangler = parseJsonc(wranglerText) as Record<string, unknown>;

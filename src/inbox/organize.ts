@@ -53,6 +53,7 @@ export type OrganizeStatus =
   | { kind: "waiting"; ahead?: number }
   | { kind: "queued"; ahead: number }
   | { kind: "media_wait"; resume: string }
+  | { kind: "video_wait" }
   | { kind: "budget_wait"; resume: string }
   | { kind: "credit_wait"; resume: string; auth?: boolean }
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean }
@@ -643,9 +644,9 @@ export class Organize {
     const now = host.clock();
     const sources = host.sql.exec<{ key: string; seq: number; organize_state: string | null; organize_reason: string | null;
       classify_state: string | null; classify_reason: string | null; classify_next_at: number;
-      fetch_problem: string | null; fetch_retries: number }>(`SELECT e.source_key AS key,
+      fetch_problem: string | null; fetch_retries: number; video_state: string | null }>(`SELECT e.source_key AS key,
       max(e.seq) AS seq, s.organize_state, s.organize_reason, s.classify_state, s.classify_reason, s.classify_next_at,
-      s.fetch_problem, s.fetch_retries
+      s.fetch_problem, s.fetch_retries, s.video_state
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
       WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
     return sources.map((s): OrganizeStatus | null => {
@@ -664,6 +665,8 @@ export class Organize {
       if (s.classify_state === "pending" && s.classify_reason === MEDIA_WAIT_REASON) {
         return { kind: "media_wait", resume: formatLocal(s.classify_next_at, host.timeZone).slice(5, 10).replace("-", "/") };
       }
+      // 沒有字幕的 YouTube 影片排隊等 Gemini 看（ADR 0009 Q53）。
+      if (s.classify_state === "pending" && s.video_state === "pending") return { kind: "video_wait" };
       // 網頁暫時連不上、等重試（#115）：說明發生什麼事、什麼時候再讀、第幾次重試。
       if (s.classify_state === "pending" && s.classify_reason === SITE_WAIT_REASON && s.fetch_problem) {
         const at = formatLocal(s.classify_next_at, host.timeZone).slice(5).replace("-", "/");

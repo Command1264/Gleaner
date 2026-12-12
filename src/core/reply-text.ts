@@ -129,6 +129,8 @@ export type OrganizeLine =
   | { kind: "queued"; ahead: number }
   /** 等「影片抽畫面」額度重置後才讀、才整理（#58）；resume 是重置日「MM/DD」。 */
   | { kind: "media_wait"; resume: string }
+  /** 沒有字幕的 YouTube 影片排隊等 Gemini 看（ADR 0009 Q53）；看完才整理成卡片。 */
+  | { kind: "video_wait" }
   /** 本月 Claude 花費到了上限（#138）；resume 是換月日「MM/DD」。 */
   | { kind: "budget_wait"; resume: string }
   /** Claude API 額度用完（#151）；resume 是下一次再試的時間「MM/DD HH:mm」。 */
@@ -170,6 +172,9 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     else if (line.kind === "media_wait") {
       out.push(`${many ? "・" : ""}「影片抽畫面」的免費額度這個月用完了，${line.resume} 重置後再整理成卡片。`);
     }
+    else if (line.kind === "video_wait") {
+      out.push(`${many ? "・" : ""}影片沒有字幕，正在請 Gemini 看影片，看完再整理成卡片；免費額度用完時會等額度恢復。`);
+    }
     else if (line.kind === "credit_wait") {
       out.push(`${many ? "・" : ""}${line.auth
         ? `Claude API key 無法使用，自動整理暫停；換好 key 重新部署後會繼續（${line.resume} 再試一次）。`
@@ -206,6 +211,6 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
       }
     }
   }
-  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
+  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "video_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
   return { text: [reply.text, ...out].join("\n"), final: reply.final && !waiting, progress: false, buttons };
 }

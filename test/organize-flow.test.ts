@@ -1577,6 +1577,184 @@ describe("YouTube 字幕與 Threads 全文向 Exa 補讀（2026-12-07）", () =>
   });
 });
 
+describe("沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  type Gemini = import("../src/platforms/gemini.ts").GeminiVideoOutcome;
+  const youtube = async (url: string) => ({ kind: "youtube", title: "學 AI 遊戲", author: "Mia", description: "說明", chapters: [],
+    comments: [], seconds: 890, skipped: null, finalUrl: url }) as unknown as Meta;
+  const notes = (): Extract<Gemini, { ok: true }> => ({ ok: true, notes: "* 10:20 程式是 Claude Fable 5.2 寫的\n* 12:34 「Token 有七八亿个」",
+    model: "gemini-3.8-flash", inputTokens: 90000, outputTokens: 2000 });
+
+  it("Exa 沒拿到字幕：Gemini 的重點交給分類與整理、寫進收件匣頁面；只送 watch 網址；用量記一支", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    const prompts: string[] = [];
+    const appended: unknown[] = [];
+    const classify = t.model.classify.bind(t.model);
+    t.model.classify = async (prompt) => { prompts.push(prompt.user); return classify(prompt); };
+    Object.assign(t.notion, { appendBlocks: async (_page: string, blocks: unknown[]) => { appended.push(...blocks); } });
+    await t.run((i) => {
+      i.fetchMeta = youtube;
+      i.exa = async () => ({ ok: false, status: 404 });
+      i.gemini = async (url) => { asked.push(url); return notes(); };
+    });
+    await t.share("看這支 https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    expect(asked).toEqual(["https://www.youtube.com/watch?v=bp5VQw9FAGw"]);
+    expect(prompts[0]).toContain("程式是 Claude Fable 5.2 寫的");
+    expect(t.writer.calls[0].page).toContain("影片重點（Gemini 看影片整理");
+    expect(t.writer.calls[0].page).toContain("「Token 有七八亿个」");
+    expect(JSON.stringify(appended)).toContain("Claude Fable 5.2");
+    expect(await t.run((i) => i.governor.geminiVideos())).toBe(1);
+  });
+
+  it("已經有字幕、不是 YouTube 或沒有設定時不呼叫 Gemini", async () => {
+    const asked: string[] = [];
+    const exaCaptions = async (url: string) => ({ ok: true, meta: { kind: "exa", title: "", description: "", author: "",
+      body: "大家好，今天介紹 MCP server 的設定。", skipped: null, finalUrl: url } }) as import("../src/platforms/exa.ts").ExaOutcome;
+    const t = await setup();
+    await t.run((i) => { i.fetchMeta = youtube; i.exa = exaCaptions; i.gemini = async (url) => { asked.push(url); return notes(); }; });
+    await t.share("https://youtu.be/p5bC9gIP3hQ");
+    await t.drain();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(asked).toEqual([]);
+    const off = await setup();
+    await off.run((i) => { i.fetchMeta = youtube; i.gemini = null; });
+    await off.share("https://youtu.be/bp5VQw9FAGw");
+    await off.drain();
+    expect(off.cards.cards.size).toBe(1);
+    expect(off.writer.calls[0].page).not.toContain("影片重點");
+  });
+
+  const M = { flash: "gemini-3.8-flash", hydrogen: "gemini-4-hydrogen", lite35: "gemini-3.5-flash-lite", lite31: "gemini-3.1-flash-lite" };
+  const fail = (status: number, quota?: "day" | "minute"): Gemini => ({ ok: false, status, ...(quota ? { quota } : {}) });
+  /** 依序回傳 replies 的假 Gemini，記下問了哪個模型。 */
+  const scripted = (replies: Gemini[]) => {
+    const asked: string[] = [];
+    return { asked, gemini: async (_url: string, model: string) => { asked.push(model); return replies.shift() ?? notes(); } };
+  };
+
+  it("key 失效（401）暫停並通知；影片不能讀（400）不換模型：都照說明與章節整理", async () => {
+    const t = await setup();
+    const g = scripted([fail(400), fail(401)]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    for (const id of ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"]) {
+      await t.share(`https://youtu.be/${id}`);
+      await t.drain();
+      t.advance(60);
+    }
+    expect(g.asked).toEqual([M.flash, M.flash]);
+    expect(t.cards.cards.size).toBe(3);
+    expect(t.writer.calls.every((c) => !c.page.includes("影片重點"))).toBe(true);
+    expect(t.telegram.notified.join(" ")).toContain("Gemini API key");
+    expect(await t.run((i) => i.governor.geminiVideos())).toBe(0);
+  });
+
+  it("3.8 Flash 當天額度用完改用 Hydrogen；兩個都沒拿到就等，不用 Lite，期間其他分享照常整理；額度恢復後交回 3.8 Flash", async () => {
+    const t = await setup();
+    const g = scripted([fail(429, "day"), fail(503), fail(429, "day"), fail(503)]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen]);
+    expect(t.cards.cards.size).toBe(0);
+    expect(t.model.replies).toEqual([]);
+    expect(t.telegram.edits.map((e) => e.text).join(" ")).toContain("正在請 Gemini 看影片");
+    // 等額度期間，其他分享不受影響。
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    t.advance(30 * 60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen]);
+    expect(t.cards.cards.size).toBe(1);
+    t.advance(30 * 60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen, M.flash]);
+    expect(t.cards.cards.size).toBe(2);
+    expect(t.writer.calls.at(-1)!.page).toContain("影片重點（Gemini 看影片整理");
+    expect(await t.run((i) => i.governor.geminiVideos())).toBe(1);
+  });
+
+  it("3.8 Flash 每分鐘額度用完：1 分鐘後再試，不改用 Hydrogen；當天額度用完時 Hydrogen 拿到就用", async () => {
+    const t = await setup();
+    const g = scripted([fail(429, "minute"), fail(429, "day"), { ...notes(), model: M.hydrogen }]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    expect(g.asked).toEqual([M.flash]);
+    t.advance(60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.flash, M.hydrogen]);
+    expect(t.writer.calls[0].page).toContain("Claude Fable 5.2");
+  });
+
+  it("3.8 Flash 一直出錯（不是額度）：重試 3 次，最後一次加上 3.5、3.1 Flash Lite", async () => {
+    const t = await setup();
+    const g = scripted([fail(503), fail(0), fail(503), fail(503), fail(0), fail(503), fail(503), { ...notes(), model: M.lite31 }]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    t.advance(10 * 60);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(0);
+    t.advance(30 * 60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen, M.flash, M.hydrogen, M.lite35, M.lite31]);
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls[0].page).toContain("影片重點");
+  });
+
+  it("有通道時：看影片交給專用通道，Claude 的通道照常處理其他分享", async () => {
+    const t = await setup({ lanes: 3 });
+    const video: Array<{ key: string; lane: number }> = [];
+    const g = scripted([]);
+    await t.run((i) => {
+      i.fetchMeta = youtube;
+      i.gemini = g.gemini;
+      i.videoClient = { start: async (job) => { video.push(job); } };
+      i.setMeta("lane_done_at", START);
+    });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    await t.stub.runJob(t.starts[0].key, t.starts[0].lane);
+    await t.drain();
+    // 分類發現要看影片：排進看影片的佇列、交給專用通道，不佔 Claude 的通道。
+    expect(video).toHaveLength(1);
+    expect(t.model.replies).toEqual([]);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.starts.at(-1)!.key).not.toBe(video[0].key);
+    await t.stub.runJob(video[0].key, video[0].lane);
+    expect(g.asked).toEqual([M.flash]);
+    await t.drain();
+    expect(t.starts.filter((s) => s.key === video[0].key)).toHaveLength(2);
+  });
+
+  it("拿掉 GEMINI_API_KEY 後，還在排隊的影片不再等，照說明與章節整理", async () => {
+    const t = await setup({ lanes: 3 });
+    const video: Array<{ key: string; lane: number }> = [];
+    await t.run((i) => {
+      i.fetchMeta = youtube;
+      i.gemini = scripted([]).gemini;
+      i.videoClient = { start: async (job) => { video.push(job); } };
+      i.setMeta("lane_done_at", START);
+    });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    await t.stub.runJob(t.starts[0].key, t.starts[0].lane);
+    await t.run((i) => { i.gemini = null; i.videoClient = null; });
+    await t.drain();
+    expect(await t.sql("SELECT video_state AS v, video_notes AS n FROM sources")).toEqual([{ v: "done", n: null }]);
+    for (let round = 0; round < 3 && !t.cards.cards.size; round++) {
+      await Promise.all(t.starts.slice(1).map((s) => t.stub.runJob(s.key, s.lane)));
+      await t.drain();
+    }
+    expect(t.cards.cards.size).toBe(1);
+  });
+});
+
 describe("各 API key 失效時降級並通知（#140）", () => {
   type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
 

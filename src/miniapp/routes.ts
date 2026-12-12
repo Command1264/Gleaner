@@ -34,6 +34,7 @@ export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
 
 type MiniAppEnv = Env & {
   EXA_API_KEY?: string;
+  GEMINI_API_KEY?: string;
   GLEANER_ORGANIZE_MODEL?: string;
 };
 
@@ -94,6 +95,7 @@ export function settingGroups(env: MiniAppEnv): SettingGroup[] {
       { label: "Anthropic API key", value: present(env.ANTHROPIC_API_KEY) },
       { label: "YouTube API key", value: present(env.YOUTUBE_API_KEY) },
       { label: "Exa API key", value: present(env.EXA_API_KEY) },
+      { label: "Gemini API key", value: present(env.GEMINI_API_KEY) },
     ] },
   ];
 }
