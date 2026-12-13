@@ -2,7 +2,8 @@
 // 格式：[YYYY-MM-DD HH:MM:SS] [INFO] code key=value（時間為 UTC）。
 const SAFE_VALUE = /^[A-Za-z0-9_.:-]{1,64}$/u;
 // 只允許這些欄位：數字或狀態代碼。其他欄位（例如 chat、url、text、token）一律丟掉，寫錯也不會外洩。
-const ALLOWED_FIELDS = new Set(["attempt", "status", "state", "events", "count"]);
+// kind 是 OAuth token 請求的種類；grant 只放遠端 MCP 授權 ID 的前 4 碼（core/mcp-grant.ts 的 grantTag），用來對照同一筆。
+const ALLOWED_FIELDS = new Set(["attempt", "status", "state", "events", "count", "kind", "grant"]);
 
 export function formatLog(level: string, code: string, fields: Record<string, unknown> = {}, now = new Date()): string {
   const stamp = now.toISOString().slice(0, 19).replace("T", " ");
