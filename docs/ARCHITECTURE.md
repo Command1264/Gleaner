@@ -1103,7 +1103,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 保險：換 token 成功後，Worker 請 InboxDO 在 2 分鐘後檢查（等 KV 讀取快取過去；記在 meta `mcp_grant_checks`，最多 20 筆）。
     alarm 讀那筆 grant 與 KV 列出的到期時間：
     - 資料是正式版本、期限比應有的短 1 小時以上：用應有的期限（同 OAuth 套件：`max(expiresAt, now + 65)`）連同 metadata 重寫。
-    - 還是暫時版本（留著授權碼）或已經不見：救不回來（換 token 的結果只在那次回應裡，Gleaner 不另存 refresh token），
+    - 還是暫時版本（留著授權碼的 `authCodeWrappedKey`；換 token 後 OAuth 套件會刪掉它，但 `authCodeId` 會留著）或已經不見：救不回來（換 token 的結果只在那次回應裡，Gleaner 不另存 refresh token），
       Bot 傳一則請使用者重新登入。
     - 這段期間撤銷的（管理畫面或程式用撤銷端點）不檢查。
 - 提案（`src/inbox/agent-access.ts`，Q48）：`propose_change` 先用目前的分類樹檢查一次，套不上就直接回錯誤；可以的記成

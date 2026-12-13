@@ -36,15 +36,16 @@ export type GrantVerdict =
  */
 export function checkGrant(raw: string | null, expiration: number | undefined, now: number): GrantVerdict {
   if (raw === null) return { state: "lost", client: "" };
-  let grant: { authCodeId?: unknown; expiresAt?: unknown; metadata?: { client?: unknown } };
+  let grant: { authCodeWrappedKey?: unknown; expiresAt?: unknown; metadata?: { client?: unknown } };
   try {
     grant = JSON.parse(raw) as typeof grant;
   } catch {
     return { state: "lost", client: "" };
   }
   const client = typeof grant.metadata?.client === "string" ? grant.metadata.client.slice(0, 60) : "";
-  // 還留著授權碼：換 token 的結果沒有存下來（暫時版本），refresh token 對不上。
-  if (grant.authCodeId) return { state: "lost", client };
+  // 還留著授權碼的金鑰：換 token 的結果沒有存下來（暫時版本），refresh token 對不上。
+  // 換 token 時 OAuth 套件只刪 authCodeWrappedKey，authCodeId 會留著，不能用它判斷（2026-12-13 實測誤報）。
+  if (grant.authCodeWrappedKey) return { state: "lost", client };
   const want = typeof grant.expiresAt === "number" ? Math.max(grant.expiresAt, now + 65) : null;
   // 比應有的期限短 1 小時以上才改（應有的期限是 30 天，暫時版本只有 10 分鐘）。
   if (expiration !== undefined && (want === null || expiration < want - 3600)) return { state: "fix", expiration: want };
