@@ -284,6 +284,11 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     文章把 `article.title` 寫成標題、`preview_text` 寫成內容；`LinkMeta.incomplete` 記原因，閱讀範圍寫
     「X 貼文與作者（X 長文只讀到開頭）」或「（X 文章只讀到標題與開頭）」，提示詞加一行「原文不完整」。只針對 X，Threads 等不算。
     已經有人工補充時不算不完整（模型與卡片已讀到補充）。後續處理見第 4 節 (e) 的「原文不完整」。
+  - **向 fxtwitter 補讀全文**（2026-12-13 使用者同意，#169，查證文件 G8、G9a）：syndication 讀到長文或文章時，
+    再問一次 `api.fxtwitter.com/status/<ID>`（Gleaner 的 User-Agent，失敗不重試）。長文用回應的 `text` 當貼文內容；
+    文章把 `article.content.blocks`（Draft.js 段落）轉成文字放進 `body`（清單加「・」或序號，圖片、分隔線等 `atomic` 段落略過），
+    兩者都和網頁正文一樣最多 3,000 字（`MAX_ARTICLE_TEXT`）。補讀到就不算不完整，閱讀範圍寫「X 貼文全文與作者」或「X 文章全文與作者」，
+    提示詞的正文標成「X 文章正文（節錄，經 fxtwitter 取得）」；補讀失敗照上面的「原文不完整」處理。`reread_card` 走同一條讀取流程。
 - **跳轉**：Gleaner 自己一站一站跟 HTTP 跳轉（最多 5 次，只跟 http／https），每一站都重新套用「不抓」與 oEmbed
   規則，所以 share.google 這類短網址跳到 Threads、Instagram 時不會讀那些網頁。Threads 貼文網址的最後一段是
   貼文開頭的文字，Gleaner 只取這段（不讀 Threads 網頁），閱讀範圍標成「網址內的貼文文字」。

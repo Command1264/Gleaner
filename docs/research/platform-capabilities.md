@@ -655,7 +655,15 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | 長貼文 `poteto/status/2116576229319233596` | 回應有 `note_tweet`，但 `note_tweet` 只有 `{ id }`，**沒有 `text`**；`text` 只有前約 275 字（截斷） |
 | X 文章（Article）`Remake___/status/2114696368883429580` | `text` 只有一個 t.co 短網址；回應有 `article: { title, preview_text（約 38 字）, id, rest_id, cover_media }`，**沒有正文** |
 
-- syndication 拿不到長文全文與文章正文。拿全文要用官方 X API（`note_tweet.text`、`article` 欄位，每則 US$0.005，見 G3），目前沒有串接。
+- syndication 拿不到長文全文與文章正文。官方 X API（`note_tweet.text`、`article` 欄位，每則 US$0.005，見 G3）拿得到，但使用者不想付費，沒有串接。
+- fxtwitter 拿得到（2026-12-13 實測，G8 已同意的端點，Gleaner 的 User-Agent，各 1 次；`/status/<ID>` 不帶帳號也是 200）：
+
+  | 案例 | syndication | fxtwitter `api.fxtwitter.com/status/<ID>` |
+  |---|---|---|
+  | 長貼文 `lucian__03/status/2131383369913274398` | 開頭約 275 字 | `is_note_tweet: true`，`text` 是全文 4,738 字（沒有 t.co 短網址） |
+  | X 文章 `0xCodez/status/2124586834072330269` | 標題＋約 38 字開頭 | `article.content` 有 `blocks`（148 段：`unstyled`、`header-one/two`、清單、`blockquote`、`atomic`）與 `entityMap`，正文約 8,092 字；`atomic` 是圖片或分隔線 |
+
+  2026-12-13 起 Gleaner 用 fxtwitter 補讀全文（使用者同意，#169）；fxtwitter 失敗時照下面的方式處理。
 - Gleaner 的處理（2026-12-06 使用者決定，`src/platforms/x.ts`）：長貼文保留 `text` 給的那段（套用 `display_text_range`、t.co 換回原網址），
   閱讀範圍寫「X 長文只讀到開頭」；文章把 `article.title` 與 `preview_text` 當成讀到的內容，寫「X 文章只讀到標題與開頭」。
   卡片照建，收件匣頁面保留並標「待人工補充」，請使用者在「人工補充」貼上原文（流程見[架構](../ARCHITECTURE.md)第 4 節 (e) 的「原文不完整」）。
@@ -752,6 +760,7 @@ Bilibili 使用者偶爾會看，但只有非官方端點；2026-11-29 使用者
 AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner 自己的 User-Agent、低頻、有快取，失敗就退回官方端點：
 
 - X：`cdn.syndication.twimg.com/tweet-result`（貼文文字、影片 mp4、引用）；失敗時可用 `api.fxtwitter.com`。
+  syndication 讀到長文或 X 文章（只有開頭）時，也向 `api.fxtwitter.com/status/<ID>` 補讀全文與文章正文（2026-12-13 使用者同意，#169，實測見 G9a）。
 - Threads：貼文公開頁的 og 標籤（作者與開頭文字、縮圖）；不解析頁面內嵌的 JSON。
 - Instagram：貼文公開頁的 og 標籤（caption、作者、縮圖）。
 - Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：
