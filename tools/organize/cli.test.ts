@@ -53,6 +53,44 @@ test("proposal 印出提案文字；notion-card 產生欄位與內文、不送 O
   await assert.rejects(run(["notion-card", "--card", cardFile]), /invalid card: category/u);
 });
 
+test("topic-card：重整用的主題卡，來源在最上面、主題摘要、每個來源一個小節（新的在上面）（ADR 0009 第 5 步）", async (t) => {
+  const dir = await tmp(t);
+  const file = join(dir, "topic.json");
+  const topic = {
+    ...card({ title: "pstack", summary: "主題摘要。", points: [] }),
+    sources: [
+      { url: "https://example.com/old", key: "k1", author: "poteto", reposter: "", note: "", sharedAt: "2026-11-30T10:00:00+08:00" },
+      { url: "https://example.com/new", key: "k2", author: "", reposter: "", note: "", sharedAt: "2026-12-05" },
+    ],
+    sections: [
+      { title: "舊的分享", sharedAt: "2026-11-30T10:00:00+08:00", summary: "舊摘要。", points: ["舊重點"], details: [] },
+      { title: "新的分享", sharedAt: "2026-12-05", summary: "新摘要 AGENTS.md。", points: ["新重點"], details: ["細節一"] },
+    ],
+    transcripts: [{ label: "逐字稿（舊的分享）", text: "原文" }],
+  };
+  await writeFile(file, JSON.stringify(topic));
+  const payload = await run(["topic-card", "--card", file]) as { properties: Record<string, unknown>; content: string };
+  assert.equal(payload.properties.Name, "pstack");
+  assert.equal(payload.properties.來源Key, "k1\nk2");
+  assert.equal(payload.properties.來源網址, "https://example.com/old\nhttps://example.com/new");
+  assert.equal(payload.content, [
+    "## 來源", "",
+    "- [poteto：https://example.com/old](https://example.com/old)", "  - 分享時間：2026-11-30 10:00:00",
+    "- [https://example.com/new](https://example.com/new)", "  - 分享日期：2026-12-05", "",
+    "主題摘要。", "",
+    "### 2026-12-05｜新的分享", "", "新摘要 `AGENTS.md`。", "", "- 新重點", "- 細節", "  - 細節一", "",
+    "### 2026-11-30｜舊的分享", "", "舊摘要。", "", "- 舊重點", "",
+    "<toggle>逐字稿（舊的分享）\n\n原文\n</toggle>",
+  ].join("\n"));
+  // 主題卡至少兩個小節，每個小節要有摘要與重點；基本欄位照 validateCard 檢查。
+  await writeFile(file, JSON.stringify({ ...topic, sections: topic.sections.slice(0, 1) }));
+  await assert.rejects(run(["topic-card", "--card", file]), /invalid topic card: sections/u);
+  await writeFile(file, JSON.stringify({ ...topic, sections: [topic.sections[0], { ...topic.sections[1], points: [] }] }));
+  await assert.rejects(run(["topic-card", "--card", file]), /invalid topic card: sections/u);
+  await writeFile(file, JSON.stringify({ ...topic, category: "待補資料" }));
+  await assert.rejects(run(["topic-card", "--card", file]), /invalid topic card: category/u);
+});
+
 test("拿掉的本機 vault 指令與未知指令都報錯", async () => {
   for (const command of ["write-card", "init-vault", "save-image", "nope"]) {
     await assert.rejects(run([command]), /unknown command/u);
