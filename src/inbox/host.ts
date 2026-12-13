@@ -87,7 +87,7 @@ export interface CardsClient {
   findCardsByKey(key: string): Promise<string[]>;
   verifyCard(id: string, card: Card, options?: { images?: number }): Promise<string[]>;
   appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
-  appendSupplement(cardId: string, text: string): Promise<string[]>;
+  appendSupplement(cardId: string, text: string, heading?: string): Promise<string[]>;
   touchCard(cardId: string, date: string): Promise<void>;
   trashPage(page: string): Promise<void>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;

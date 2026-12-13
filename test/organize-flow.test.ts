@@ -80,7 +80,7 @@ class FakeFiles {
 
 class FakeCards {
   cards = new Map<string, { card: Card; trashed: boolean; shares: Array<{ urls: string[] | null; line: string }>; updated: string;
-    images?: { uploads: string[]; imageNote: string | null }; supplements?: string[] }>();
+    images?: { uploads: string[]; imageNote: string | null }; supplements?: string[]; supplementHeadings?: string[] }>();
   verifyImages: number[] = [];
   verifyResult: string[] = [];
   async createCard(card: Card, images?: { uploads: string[]; imageNote: string | null }) {
@@ -138,9 +138,10 @@ class FakeCards {
     return `block-${c.shares.length}`;
   }
   async touchCard(cardId: string, date: string) { this.cards.get(cardId)!.updated = date; }
-  async appendSupplement(cardId: string, text: string) {
+  async appendSupplement(cardId: string, text: string, heading = "人工補充") {
     const c = this.cards.get(cardId)!;
     c.supplements = [...(c.supplements ?? []), text];
+    c.supplementHeadings = [...(c.supplementHeadings ?? []), heading];
     return [`supplement-${c.supplements.length}-heading`, `supplement-${c.supplements.length}-text`];
   }
   deleted: string[] = [];
@@ -2082,6 +2083,119 @@ describe("X 長文與文章只讀到開頭（2026-12-06 使用者決定）", () 
     expect(t.telegram.sent.map((s) => s.text)).toEqual(["已存入 Notion 收件匣。"]);
     expect(t.telegram.edits).toEqual([]);
     expect(t.notion.pages.get("page-1")!.status).toBe("待整理");
+  });
+});
+
+describe("重讀只讀到開頭的 X 長文與文章（#169，2026-12-13 使用者決定）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  const X_URL = "https://x.com/poteto/status/2116576229319233596";
+  const texts = (t: Awaited<ReturnType<typeof setup>>) => [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+  /** 依序回傳的讀取結果：null 是只讀到開頭，其他是讀到的全文（article 時放在 body）。 */
+  const xSetup = async (results: Array<string | { body: string } | null>) => {
+    const t = await setup();
+    const reads: string[] = [];
+    await t.run((i) => {
+      i.fetchMeta = async (url) => {
+        reads.push(url);
+        const r = results.length > 1 ? results.shift()! : results[0];
+        return { kind: "x_post", title: "", description: typeof r === "string" ? r : "長文的開頭", author: "P @p",
+          ...(r === null ? { incomplete: "X 長文只讀到開頭" } : {}), ...(r && typeof r === "object" ? r : {}),
+          skipped: null, finalUrl: X_URL } as unknown as Meta;
+      };
+    });
+    return { ...t, reads };
+  };
+  const card = (t: Awaited<ReturnType<typeof setup>>) => [...t.cards.cards.values()][0];
+
+  it("再分享時重讀到全文：全文加在卡片最後（標題「全文」），收件匣頁面刪除，回覆不再提醒貼原文", async () => {
+    const t = await xSetup([null, "長文的全文"]);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(1);
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(2);
+    expect(t.writer.calls).toHaveLength(1);
+    expect(card(t)).toMatchObject({ supplements: ["長文的全文"], supplementHeadings: ["全文"] });
+    expect(card(t).shares).toHaveLength(1);
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect((await organizeState(t))[0]).toMatchObject({ state: "done" });
+    const rows = await t.sql("SELECT action, card FROM organized ORDER BY id");
+    expect(JSON.parse(String(rows.at(-1)!.card))).toMatchObject({ supplemented: true, reread: true });
+    expect(texts(t).at(-1)).not.toContain("只讀到開頭");
+  });
+
+  it("X 文章重讀到正文：加進卡片的是正文", async () => {
+    const t = await xSetup([null, { body: "文章正文" }]);
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(card(t).supplements).toEqual(["文章正文"]);
+  });
+
+  it("再分享時還是只讀到開頭：照舊保留頁面、標「待人工補充」，不加任何東西進卡片", async () => {
+    const t = await xSetup([null]);
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(2);
+    expect(card(t).supplements).toBeUndefined();
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "incomplete" });
+  });
+
+  it("使用者貼了人工補充：用人工補充，不重讀", async () => {
+    const t = await xSetup([null, "不該用到的全文"]);
+    await t.share(X_URL);
+    await t.drain();
+    t.notion.pages.get("page-1")!.supplement = "使用者貼的原文";
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(1);
+    expect(card(t)).toMatchObject({ supplements: ["使用者貼的原文"], supplementHeadings: ["人工補充"] });
+  });
+
+  it("重讀的全文加進卡片後按「復原」：拿掉全文，收件匣頁面還原", async () => {
+    const t = await xSetup([null, "長文的全文"]);
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    const [last] = await t.sql("SELECT id FROM organized ORDER BY id DESC LIMIT 1");
+    expect(await t.run((i) => i.organize.undo(Number(last.id)))).toContain("已復原");
+    expect(t.cards.deleted).toEqual(["supplement-1-heading", "supplement-1-text"]);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "不自動整理" });
+  });
+
+  it("部署後補齊一次：等人工補充的來源排入整理（每則間隔 60 秒），重讀到全文就加進卡片；只做一次", async () => {
+    const t = await xSetup([null, null, "第一則全文", "第二則全文"]);
+    const OTHER = "https://x.com/poteto/status/2116576229319233597";
+    await t.share(X_URL);
+    await t.drain();
+    await t.share(OTHER);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(2);
+    expect((await organizeState(t)).map((r) => r.reason)).toEqual(["incomplete", "incomplete"]);
+    // 測試的 InboxDO 建立時還沒有來源（已經記下做過）：清掉紀錄，模擬部署後第一次啟動。
+    await t.sql("DELETE FROM meta WHERE key = 'organize_reread_sweep'");
+    expect(await t.run(async (i) => {
+      const n = i.organize.sweepIncomplete();
+      await i.schedule.scheduleAt(i.clock());
+      return n;
+    })).toBe(2);
+    const due = await t.sql("SELECT organize_next_at AS at FROM sources ORDER BY organize_next_at");
+    expect(Number(due[1].at) - Number(due[0].at)).toBe(60);
+    for (let i = 0; i < 3; i++) { await t.drain(); t.advance(61); }
+    expect([...t.cards.cards.values()].flatMap((c) => c.supplements ?? []).sort()).toEqual(["第一則全文", "第二則全文"]);
+    expect([...t.notion.pages.values()].every((p) => p.trashed)).toBe(true);
+    expect(await t.run((i) => i.organize.sweepIncomplete())).toBe(0);
   });
 });
 

@@ -761,6 +761,8 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
 
 - X：`cdn.syndication.twimg.com/tweet-result`（貼文文字、影片 mp4、引用）；失敗時可用 `api.fxtwitter.com`。
   syndication 讀到長文或 X 文章（只有開頭）時，也向 `api.fxtwitter.com/status/<ID>` 補讀全文與文章正文（2026-12-13 使用者同意，#169，實測見 G9a）。
+  標「待人工補充」的 X 頁面再分享時重讀一次；部署後補齊既有頁面時每則間隔 60 秒（2026-12-13 使用者決定，#169）。
+  2026-12-13 本機用正式程式試抓收件匣 20 則「待人工補充」的 X 貼文：20 則都讀到全文（長文與 fxtwitter 全文長度差 0.4～2.6%，文章正文最長 8,184 字）。
 - Threads：貼文公開頁的 og 標籤（作者與開頭文字、縮圖）；不解析頁面內嵌的 JSON。
 - Instagram：貼文公開頁的 og 標籤（caption、作者、縮圖）。
 - Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：

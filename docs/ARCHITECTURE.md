@@ -910,7 +910,12 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     2. 自動整理：Worker 不定期掃描 Notion（ADR 0005），所以只在同一個網址再分享時整理這個來源（`enqueueReshare` 也接受
        `skipped／incomplete`）。先把新的分享紀錄併進卡片；有人工補充就在卡片最後加「人工補充」段落（原文，`appendSupplement`，
        區塊 ID 先記在 meta 避免重試重複加），記一筆 `organized`（`supplemented`，復原時拿掉這段），再刪收件匣頁面。
-       還沒有人工補充時只加分享紀錄，頁面繼續保留。
+       還沒有人工補充時先重讀一次網址（#169，2026-12-13 使用者決定）：和收件時同一條路（syndication，不完整時向 fxtwitter 補讀），
+       讀到全文就在卡片最後加「全文」段落（文章用正文、長文用貼文全文），之後和人工補充相同（`organized.card` 記
+       `supplemented` 與 `reread`，復原時拿掉這段），再刪收件匣頁面；還是只讀到開頭時只加分享紀錄，頁面繼續保留。
+       剛建好的卡片不重讀（分類時才讀過）；重讀只在卡片是這次之前建的時候做（再分享，或下面的部署後補齊）。
+       部署後補齊一次（`sweepIncomplete`，InboxDO 建立時呼叫，做過記在 meta `organize_reread_sweep`）：把 `skipped／incomplete`
+       的來源排回整理，每則間隔 60 秒（不在短時間內連續問 fxtwitter），整理時走上面的重讀；自動整理關閉時不做、也不記。
     自動整理關閉時：不建卡片，分類寫回時同一次 PATCH 把 `Status` 標「待人工補充」，`sources` 同樣記 `skipped／incomplete`；
     X 貼文還在分類時回覆先不收尾，分類後只讀到開頭就加一行提醒貼上原文。
   - 新卡片：Opus 5.5 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。

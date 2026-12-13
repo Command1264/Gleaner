@@ -37,6 +37,12 @@ import { type AtRow, retryDelay } from "./store.ts";
 export const ORGANIZE_MAX_ATTEMPTS = 5;
 /** 整理途中又有同一個來源的分享時，隔多久再整理一次（等它寫進收件匣、併進卡片，#134）。 */
 export const RESHARE_WAIT_SECONDS = 30;
+/** 加在卡片最後的原文標題：使用者貼的人工補充，或重讀到的全文（#169）。 */
+export const SUPPLEMENT_HEADING = "人工補充";
+export const FULL_TEXT_HEADING = "全文";
+/** 部署後補齊重讀（#169）做過的紀錄（meta）與每則的間隔（秒）。 */
+export const REREAD_SWEEP_KEY = "organize_reread_sweep";
+export const REREAD_SWEEP_SPACING = 60;
 /**
  * 建立卡片的結果不明、又查不到卡片時，等多久再查一次（Notion 的查詢可能晚幾秒才看得到新頁面，#138）。
  * 等過這段時間仍查不到才重建。
@@ -80,6 +86,8 @@ interface OrganizedCard { title?: string; category?: string; tags?: string[]; ke
   incomplete?: boolean;
   /** 使用者貼的原文（人工補充）已經加進卡片。 */
   supplemented?: boolean;
+  /** 加進卡片的不是人工補充，是重讀到的全文（#169）。 */
+  reread?: boolean;
   /** 主題卡併入（ADR 0009）：併入前的樣子，復原時改回去（Q73）。 */
   topic?: TopicUndo }
 
@@ -166,6 +174,24 @@ export class Organize {
     }
   }
 
+  /**
+   * 部署後補齊一次（#169，2026-12-13 使用者決定）：自動整理留著等人工補充的 X 長文或文章，排入整理，
+   * 整理時重讀全文（settleKept）。每則間隔 REREAD_SWEEP_SPACING 秒，不在短時間內連續問 fxtwitter（平台查證 G8 低頻）。
+   * 做過就記在 meta，不再做；自動整理關閉時不做、也不記，打開後下次啟動再做。回傳排入幾則。
+   */
+  sweepIncomplete(): number {
+    const { host } = this;
+    if (!host.cardWriter || host.store.metaText(REREAD_SWEEP_KEY)) return 0;
+    const now = host.clock();
+    const keys = host.sql.exec<{ key: string }>(`SELECT key FROM sources WHERE organize_state = 'skipped' AND organize_reason = 'incomplete'
+      AND notion_page_id IS NOT NULL ORDER BY key`).toArray();
+    keys.forEach(({ key }, i) => host.sql.exec(`UPDATE sources SET organize_state = 'pending', organize_attempts = 0, organize_next_at = ?,
+      organize_reason = NULL WHERE key = ?`, now + i * REREAD_SWEEP_SPACING, key));
+    host.store.setMeta(REREAD_SWEEP_KEY, now);
+    log("INFO", "organize_reread_sweep", { count: keys.length });
+    return keys.length;
+  }
+
   /** 整理一個等待中的來源；有處理（成功、略過或失敗）時回 true。分類還在等的來源先不整理。 */
   async organizeNext(only: string | null = null): Promise<boolean> {
     const { host } = this;
@@ -217,7 +243,7 @@ export class Organize {
         return true;
       }
       if (kept && !newer?.done) {
-        await this.settleKept(row, page, fields.supplement, finish, (s) => { step = s; });
+        await this.settleKept(row, page, fields.supplement, finish, (s) => { step = s; }, true);
         return true;
       }
       const seed = row.organize_input ? JSON.parse(row.organize_input) as OrganizeSeed : null;
@@ -278,7 +304,8 @@ export class Organize {
         return true;
       }
       if (this.awaitingSupplement(row.key, page)) {
-        await this.settleKept(row, page, fields.supplement, finish, (s) => { step = s; });
+        // 卡片是這次之前建的（再分享或補齊）才重讀；剛建好的卡片在分類時才讀過，不再問一次。
+        await this.settleKept(row, page, fields.supplement, finish, (s) => { step = s; }, Boolean(done));
         return true;
       }
       step = "trash";
@@ -337,13 +364,25 @@ export class Organize {
    * X 長文或文章的卡片已建好、收件匣頁面留著（2026-12-06 使用者決定）。還沒有人工補充：頁面保留並標「待人工補充」。
    * 使用者貼了原文（人工補充）：把原文加進同一張卡片（同一個來源 Key），記錄（復原時拿掉）後才刪收件匣頁面。
    * 加原文的區塊 ID 先記下：後面的步驟失敗重試時不再加一次（架構第 1 節 #5 不盲目重試）。
+   * 還沒有人工補充、reread 為 true 時（再分享或部署後補齊，#169，2026-12-13 使用者決定）：先重讀一次網址，
+   * 讀到全文就當成原文加進卡片（標題「全文」），流程同人工補充；還是只讀到開頭就照舊保留頁面。
    */
-  private async settleKept(row: SourceRow, page: string, supplement: string, finish: Finish, at: (step: string) => void): Promise<void> {
+  private async settleKept(row: SourceRow, page: string, supplement: string, finish: Finish, at: (step: string) => void,
+    reread = false): Promise<void> {
     const { host } = this;
     const latest = host.sql.exec<OrganizedRow>(`SELECT id, card_page_id, card, notice_state FROM organized
       WHERE source_key = ? AND inbox_page_id = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1`, row.key, page).toArray()[0];
-    const text = supplement.trim();
-    if (!text) {
+    const progressKey = `organize_supplement:${row.key}`;
+    const saved = JSON.parse(host.store.metaText(progressKey) || "null") as { card: string; blocks: string[]; full?: boolean } | null;
+    let text = supplement.trim();
+    // 上一次重讀後已經加進卡片、後面的步驟失敗：沿用，不再重讀。
+    let full = !text && saved?.card === latest.card_page_id && Boolean(saved.full);
+    if (!text && !full && reread) {
+      at("reread");
+      text = await this.rereadFullText(row);
+      full = Boolean(text);
+    }
+    if (!text && !full) {
       at("mark_needs_info");
       await host.notion.markNeedsInfo(page);
       await this.pageNotice(row.key, page);
@@ -354,13 +393,12 @@ export class Organize {
     const cards = this.cards();
     const cardId = latest.card_page_id;
     at("supplement");
-    const progressKey = `organize_supplement:${row.key}`;
-    const saved = JSON.parse(host.store.metaText(progressKey) || "null") as { card: string; blocks: string[] } | null;
-    const blocks = saved?.card === cardId ? saved.blocks : await cards.appendSupplement(cardId, text);
-    host.store.setMeta(progressKey, JSON.stringify({ card: cardId, blocks }));
+    const blocks = saved?.card === cardId ? saved.blocks
+      : await cards.appendSupplement(cardId, text, full ? FULL_TEXT_HEADING : SUPPLEMENT_HEADING);
+    host.store.setMeta(progressKey, JSON.stringify({ card: cardId, blocks, ...(full ? { full: true } : {}) }));
     at("touch");
     await cards.touchCard(cardId, this.today());
-    const summary: OrganizedCard = { lastSeq: this.coveredSeq(row.key), supplemented: true };
+    const summary: OrganizedCard = { lastSeq: this.coveredSeq(row.key), supplemented: true, ...(full ? { reread: true } : {}) };
     host.sql.exec(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks, at, notice_state)
       VALUES (?, ?, ?, 'merge', ?, ?, ?, NULL)`, row.key, cardId, page, JSON.stringify(summary), JSON.stringify(blocks), host.clock());
     host.store.setMeta(progressKey, "");
@@ -368,7 +406,26 @@ export class Organize {
     await host.notion.trashPage(page);
     await this.pageNotice(row.key, page);
     finish("done");
-    log("INFO", "organize_supplement_merged", {});
+    log("INFO", full ? "organize_reread_merged" : "organize_supplement_merged", {});
+  }
+
+  /**
+   * 重讀只讀到開頭的 X 長文或文章（#169）：和收件時同一條路（syndication，不完整時向 fxtwitter 補讀）。
+   * 讀到全文時回傳全文（文章用正文、長文用貼文全文），讀不到或還是不完整時回空字串。失敗不重試，照舊保留頁面。
+   */
+  private async rereadFullText(row: SourceRow): Promise<string> {
+    const { host } = this;
+    const url = host.sql.exec<{ original_url: string }>(`SELECT original_url FROM events WHERE source_key = ? AND original_url != ''
+      ORDER BY seq DESC LIMIT 1`, row.key).toArray()[0]?.original_url || row.canonical;
+    let meta: Awaited<ReturnType<InboxHost["fetchMeta"]>> = null;
+    try {
+      meta = await host.fetchMeta(url);
+    } catch {
+      meta = null;
+    }
+    const text = meta?.kind === "x_post" && !meta.incomplete ? (meta.body || meta.description || "").trim() : "";
+    log("INFO", "organize_reread", { state: text ? "full" : meta?.incomplete ? "incomplete" : "unread" });
+    return text;
   }
 
   /** 這一頁的整理紀錄裡還沒送出的「其他」通知（頁面留著的流程沒有走一般的收尾）。 */
