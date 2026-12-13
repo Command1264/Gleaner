@@ -237,11 +237,21 @@ export class CardWriter {
     return claudeResult(await callClaude(this.client, {
       model: this.model,
       max_tokens: 2000,
-      system: `把卡片標題縮短到 ${max} 個字元以內：保留主題與產品名，用繁體中文，不加平台名稱。只輸出 JSON：title。`,
+      system: shortenPrompt(title, max),
       messages: [{ role: "user", content: title }],
       output_config: { effort: "low", format: { type: "json_schema", schema: TITLE_SCHEMA } },
     }), this.model);
   }
+}
+
+/**
+ * 縮短標題的指示。只說上限時模型常照抄原標題（2026-12-13 實測：61 字元的標題縮短後仍是 61 字元），
+ * 所以寫出目前字數與至少要刪掉幾個字元，並說明怎麼數。
+ */
+export function shortenPrompt(title: string, max: number): string {
+  const length = [...title].length;
+  return `把卡片標題縮短到 ${max} 個字元以內。目前是 ${length} 個字元，至少要刪掉 ${Math.max(1, length - max)} 個`
+    + `（中文字、英文字母、數字、空白與標點各算 1 個字元）。保留主題與產品名，刪掉說明性的副標或重複的詞；用繁體中文，不加平台名稱。只輸出 JSON：title。`;
 }
 
 /**
