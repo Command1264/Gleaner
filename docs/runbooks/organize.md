@@ -76,3 +76,21 @@ token 與加密密碼只輸入到 Cloudflare、Remotely Save 與金鑰腳本，�
   `vault_step_failed`、`vault_image_degraded`、`vault_not_configured`。
 - 測試：`npx vitest run test/vault-do.test.ts test/vault-markdown.test.ts test/vault-commands.test.ts test/organize.test.ts`，
   本機工具 `npm run test:tools`。
+
+## 重整既有卡片（ADR 0009 第 5 步）
+
+同一個主題的幾張舊卡片合成一張主題卡（[ADR 0009](../adr/0009-topic-cards.md)）。由本機 Claude Code 做，只經 Notion 連接器與
+Gleaner MCP（`reread_card` 由 Worker 重抓原文，本機不經手任何 key）。2026-12-14 試跑 20 組，做法如下，全部跑完時照做。
+
+1. **分組**：用 Notion 連接器讀卡片資料庫全部列（`Name`、`分類`、`標籤`、`來源網址`），依 ADR 0009 的主題定義分組，每組 2～20 張，
+   標 high／medium／low 把握。Notion 的 SQL 查詢額度整個 workspace 共用，一次讀幾百列可能用完（約 40 分鐘重置），讀不完時改用資料庫檢視。
+2. **起草**（只讀）：每組每張舊卡片 `notion-fetch`（逐字稿、圖片標記、來源作者）＋ `reread_card` 一次，用原文重寫成主題卡 JSON：
+   `summary` 是主題摘要，`sections` 每張舊卡片一個小節（`title`、`sharedAt`、`summary`、`points`、`details`），`sources` 是所有來源。
+   `node tools/organize/cli.ts topic-card --card <檔案> --taxonomy <分類樹>` 檢查並產生 Notion 的 `properties` 與 `content`。
+   原文讀不到時用 Notion 存的逐字稿，再不行用舊卡片內容並在重點寫明「取自舊卡片」。判斷不了的（不確定是不是同一個主題、說法對不上）記下來交給使用者。
+3. **報告**：給使用者看新舊比較與要判斷的地方；同意後才寫入。同一支影片的不同網址不做主題卡，改成一張卡片兩個來源（`notion-card`）。
+4. **寫入**：先把每張舊卡片的 `notion-fetch` 結果存成備份檔 → `notion-create-pages` 建新卡片（`content` 從檔案逐字複製）→ 讀回比對 →
+   全部通過後才把舊卡片移到 Notion 垃圾桶（30 天內可以還原），並把「哪幾張併成哪一張」記成紀錄檔，照紀錄可以整批還原。
+5. **還原**：用 Notion 連接器的 `notion-restore-pages` 還原紀錄裡的舊卡片，再把新卡片移到垃圾桶。
+
+已知狀況：`reread_card` 偶爾回 Internal error 或 502，重試 1～3 次會成功；Notion 讀出的網址會把 `_` 顯示成 `\_`，那只是輸出寫法。
