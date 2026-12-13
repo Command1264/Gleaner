@@ -51,6 +51,30 @@ function sourceBlocks(lines: string[]): NotionBlock[] {
   return out.map((s) => block("bulleted_list_item", s.text, s.children));
 }
 
+/** 主題卡併入（ADR 0009 Q70）：新來源在「來源」清單的項目（和建立卡片時的寫法相同，再分享時 appendShare 找得到）。 */
+export function topicSourceBlocks(card: Card): NotionBlock[] {
+  return sourceBlocks(sourceLines(card.sources, noAutoLink));
+}
+
+/**
+ * 主題卡併入（ADR 0009 Q70）：新來源的小節，放在主題摘要下面。標題是「分享日期｜這個來源的標題」，
+ * 接著這個來源的摘要、重點，細節是「細節」底下的子項目（和卡片的「重點」同一種寫法）。
+ */
+export function topicSectionBlocks(heading: string, card: Card): NotionBlock[] {
+  const item = (text: string): NotionBlock => block("bulleted_list_item", noAutoLink(oneLine(text)));
+  return [
+    block("heading_3", noAutoLink(oneLine(heading))),
+    block("paragraph", noAutoLink(oneLine(card.summary))),
+    ...card.points.map(item),
+    ...(card.details?.length ? [block("bulleted_list_item", "細節", card.details.map(item))] : []),
+  ];
+}
+
+/** 改寫主題摘要的段落內容（PATCH blocks/{id} 的 body）。 */
+export function paragraphBody(text: string): Record<string, unknown> {
+  return { paragraph: { rich_text: inlineRich(noAutoLink(oneLine(text))) } };
+}
+
 /** 卡片的圖片：已上傳到 Notion 的上傳 ID，以及沒放進卡片的圖片說明（沒有時為 null）。 */
 export interface CardImages { uploads: string[]; imageNote: string | null }
 const NO_IMAGES: CardImages = { uploads: [], imageNote: null };

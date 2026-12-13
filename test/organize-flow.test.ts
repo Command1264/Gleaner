@@ -86,10 +86,42 @@ class FakeCards {
   async createCard(card: Card, images?: { uploads: string[]; imageNote: string | null }) {
     const id = `card-${this.cards.size + 1}`;
     this.cards.set(id, { card, trashed: false, shares: [], updated: card.updated, images });
+    this.props.set(id, { title: card.title, keys: card.sources.map((s) => s.key), urls: card.sources.map((s) => s.url).filter((u): u is string => Boolean(u)) });
+    this.paragraphs.set(`${id}-summary`, card.summary);
     return id;
   }
   async findCardsByKey(key: string) {
-    return [...this.cards.entries()].filter(([, c]) => !c.trashed && c.card.sources.some((s) => s.key === key)).map(([id]) => id);
+    return [...this.cards.entries()].filter(([id, c]) => !c.trashed && (this.props.get(id)?.keys ?? []).includes(key)).map(([id]) => id);
+  }
+  // 主題卡併入（ADR 0009）：卡片的標題、來源 Key 與網址，主題摘要段落，以及插入的區塊。
+  props = new Map<string, { title: string; keys: string[]; urls: string[] }>();
+  paragraphs = new Map<string, string>();
+  inserts: Array<{ card: string; after: string; blocks: Array<{ type: string; text: string }> }> = [];
+  /** 舊版面的卡片（摘要在最上面，Q68）。 */
+  oldLayout = new Set<string>();
+  async topicLayout(cardId: string) {
+    const c = this.cards.get(cardId);
+    if (!c || c.trashed || this.oldLayout.has(cardId)) return null;
+    const sources = this.props.get(cardId)!.keys.length;
+    const last = [...this.inserts].reverse().find((i) => i.card === cardId && i.blocks[0]?.type === "bulleted_list_item");
+    return { lastSource: last ? `${cardId}-insert-${this.inserts.indexOf(last)}-0` : `${cardId}-src-1`, sources,
+      summaryId: `${cardId}-summary`, summary: this.paragraphs.get(`${cardId}-summary`) ?? "" };
+  }
+  async topicProps(cardId: string) {
+    const c = this.cards.get(cardId);
+    return c && !c.trashed ? structuredClone(this.props.get(cardId)!) : null;
+  }
+  async insertAfter(cardId: string, after: string, blocks: Array<Record<string, unknown>>) {
+    const text = (b: Record<string, unknown>): string => ((b[b.type as string] as { rich_text: Array<{ text: { content: string } }> })
+      .rich_text ?? []).map((r) => r.text.content).join("");
+    const n = this.inserts.push({ card: cardId, after, blocks: blocks.map((b) => ({ type: String(b.type), text: text(b) })) }) - 1;
+    return blocks.map((_b, i) => `${cardId}-insert-${n}-${i}`);
+  }
+  async setParagraph(blockId: string, text: string) { this.paragraphs.set(blockId, text); }
+  async setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }) {
+    const cur = this.props.get(cardId)!;
+    this.props.set(cardId, { title: props.title ?? cur.title, keys: props.keys, urls: props.urls });
+    if (props.updated) this.cards.get(cardId)!.updated = props.updated;
   }
   async verifyCard(_id: string, _card: Card, options?: { images?: number }) {
     this.verifyImages.push(options?.images ?? 0);
@@ -842,6 +874,127 @@ describe("自動整理：可能同主題（第 4 段，#26 改用卡片向量）
     await t.share("https://example.com/b");
     await t.drain();
     expect(t.cards.columnCalls).toBe(1);
+  });
+});
+
+describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
+  /** 先建一張卡片（card-1），再分享另一個網址、模型說和 C1 同主題。 */
+  async function merged(extra: { title?: string; rewrite?: unknown; before?: (t: Awaited<ReturnType<typeof setup>>) => void } = {}) {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    t.advance(86400);
+    t.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t.writer.drafts.push(draft({ title: extra.title ?? "MCP server 的進階用法", summary: "進階用法。", points: ["可以批次寫入"],
+      details: ["v2 支援 OAuth"], same_topic: "C1" }));
+    t.writer.drafts.push(extra.rewrite ?? { title: "Notion MCP server", summary: "主題摘要：基本與進階用法。" });
+    extra.before?.(t);
+    await t.share("用法補充 https://example.com/advanced");
+    await t.drain();
+    return t;
+  }
+
+  it("模型說同主題：不建新卡片；來源加一行、摘要下面加小節，重寫主題摘要，第一次併入改標題，來源 Key 與網址加上新的", async () => {
+    const t = await merged();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls).toHaveLength(3);
+    expect(t.writer.calls[1].page).toContain("- C1 好用的 MCP server");
+    expect(t.writer.calls[2].page).toContain("目前的主題摘要：介紹一個 MCP server。");
+    expect(t.writer.calls[2].page).toContain("新來源：MCP server 的進階用法");
+    expect(t.writer.calls[2].system).toContain("主題名稱");
+    const [source, section] = t.cards.inserts;
+    expect(source).toMatchObject({ card: "card-1", after: "card-1-src-1" });
+    expect(source.blocks[0].text).toContain("https://example.com/advanced");
+    expect(section.after).toBe("card-1-summary");
+    expect(section.blocks.map((b) => b.type)).toEqual(["heading_3", "paragraph", "bulleted_list_item", "bulleted_list_item"]);
+    expect(section.blocks[0].text).toBe("2027-01-16｜MCP server 的進階用法");
+    expect(t.cards.paragraphs.get("card-1-summary")).toBe("主題摘要：基本與進階用法。");
+    const props = t.cards.props.get("card-1")!;
+    expect(props.title).toBe("Notion MCP server");
+    expect(props.keys).toHaveLength(2);
+    expect(props.urls).toEqual(["https://example.com/tool", "https://example.com/advanced"]);
+    expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
+    expect(t.telegram.edits.at(-1)!.text).toBe("已存入 Notion 收件匣。\n已併入同主題的卡片〈Notion MCP server〉，主題摘要已更新。");
+    expect(t.telegram.edits.at(-1)!.buttons[0].text).toBe("復原");
+  });
+
+  it("第二次併入：標題不改，只重寫主題摘要；小節插在主題摘要下面（新的在上面）", async () => {
+    const t = await merged();
+    t.advance(86400);
+    t.writer.drafts.push(draft({ title: "第三篇", summary: "第三篇。", same_topic: "C1" }));
+    t.writer.drafts.push({ title: "別的名字", summary: "三個來源的主題摘要。" });
+    await t.share("https://example.com/third");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls.at(-1)!.system).toContain("照抄目前的標題");
+    expect(t.cards.props.get("card-1")!.title).toBe("Notion MCP server");
+    expect(t.cards.props.get("card-1")!.keys).toHaveLength(3);
+    // 新來源接在上一次加的來源後面；小節一樣插在主題摘要下面。
+    expect(t.cards.inserts[2].after).toBe("card-1-insert-0-0");
+    expect(t.cards.inserts[3].after).toBe("card-1-summary");
+  });
+
+  it("舊版面的卡片不併入（Q68）：照舊建新卡片，標「可能同主題」，不多呼叫一次模型", async () => {
+    const t = await merged({ before: (t) => t.cards.oldLayout.add("card-1") });
+    expect(t.cards.cards.size).toBe(2);
+    expect(t.writer.calls).toHaveLength(2);
+    expect([...t.cards.cards.values()][1].card.related).toEqual(["card-1"]);
+    expect(t.cards.inserts).toEqual([]);
+  });
+
+  it("模型的編號不在清單裡、或沒把握（空字串）：照常建新卡片", async () => {
+    const t = await setup();
+    t.writer.drafts.push(draft({ same_topic: "C9" }));
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.cards.inserts).toEqual([]);
+  });
+
+  it("插入小節失敗：重試時接著做，不重新起草、不重複插入來源", async () => {
+    const t2 = await setup();
+    await t2.share("https://example.com/tool");
+    await t2.drain();
+    t2.advance(86400);
+    t2.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t2.writer.drafts.push(draft({ title: "進階", same_topic: "C1" }), { title: "Notion MCP server", summary: "主題摘要。" });
+    // 第一次插入（來源）成功，第二次（小節）失敗一次。
+    const insert = t2.cards.insertAfter.bind(t2.cards);
+    let calls = 0;
+    t2.cards.insertAfter = async (card, after, blocks) => {
+      if (++calls === 2) throw new ApiError("notion_error", 503);
+      return insert(card, after, blocks);
+    };
+    await t2.share("https://example.com/advanced");
+    await t2.drain();
+    t2.advance(3600);
+    await t2.drain();
+    expect(t2.writer.calls).toHaveLength(3);
+    expect(t2.cards.inserts).toHaveLength(2);
+    expect(t2.cards.cards.size).toBe(1);
+    expect(t2.cards.props.get("card-1")!.keys).toHaveLength(2);
+    expect(t2.notion.pages.get("page-2")!.trashed).toBe(true);
+  });
+
+  it("併入後同一個網址再分享：找得到主題卡，照舊在那個來源底下加分享紀錄，不呼叫模型", async () => {
+    const t = await merged();
+    t.advance(86400);
+    await t.share("https://example.com/advanced");
+    await t.drain();
+    expect(t.writer.calls).toHaveLength(3);
+    expect(t.cards.cards.get("card-1")!.shares).toHaveLength(1);
+  });
+
+  it("按「復原」：拿掉加的來源與小節，主題摘要、標題、來源 Key 與網址改回去，收件匣頁面還原並標「不自動整理」", async () => {
+    const t = await merged();
+    const before = structuredClone(t.cards.props.get("card-1")!);
+    await t.run((i) => i.pressButton("cb-1", t.telegram.edits.at(-1)!.buttons[0].data));
+    await t.drain();
+    expect(t.cards.deleted).toEqual(["card-1-insert-0-0", "card-1-insert-1-0", "card-1-insert-1-1", "card-1-insert-1-2", "card-1-insert-1-3"]);
+    expect(t.cards.paragraphs.get("card-1-summary")).toBe("介紹一個 MCP server。");
+    expect(t.cards.props.get("card-1")).toEqual({ title: "好用的 MCP server", keys: [before.keys[0]], urls: ["https://example.com/tool"] });
+    expect(t.notion.pages.get("page-2")).toMatchObject({ trashed: false, status: "不自動整理" });
+    expect(t.telegram.edits.at(-1)!.text).toContain("已復原併入〈Notion MCP server〉：拿掉這次併入的來源與小節，主題摘要改回原本的樣子");
   });
 });
 

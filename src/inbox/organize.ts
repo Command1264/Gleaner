@@ -11,8 +11,11 @@ import { OTHER_TAG, shareLine, validateCard } from "../core/cards.ts";
 import type { Card, CardShare, CardTranscript } from "../core/cards.ts";
 import { noteText } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
-import { RECENT_CARDS, RECENT_CARD_SECONDS, SIMILAR_CARDS, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, similarText }
-  from "../core/organize.ts";
+import { MAX_RELATED, RECENT_CARDS, RECENT_CARD_SECONDS, SIMILAR_CARDS, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, sameTopicId,
+  similarText } from "../core/organize.ts";
+import { TOPIC_MAX_SOURCES, buildTopicPrompt, parseTopic, sectionHeading } from "../core/topic.ts";
+import type { TopicRewrite } from "../core/topic.ts";
+import { topicSourceBlocks, topicSectionBlocks } from "../core/card-blocks.ts";
 import type { CardSummary, OrganizeInput } from "../core/organize.ts";
 import { formatLocal, localIso } from "../core/time.ts";
 import { resetAt } from "../core/usage.ts";
@@ -56,7 +59,9 @@ export type OrganizeStatus =
   | { kind: "video_wait" }
   | { kind: "budget_wait"; resume: string }
   | { kind: "credit_wait"; resume: string; auth?: boolean }
-  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean }
+  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
+    /** 併入的是同主題的另一張卡片（ADR 0009），不是同一個來源再分享。 */
+    topic?: boolean }
   | { kind: "site_wait"; text: string }
   | { kind: "needs_info"; reason?: string }
   | { kind: "incomplete" }
@@ -73,7 +78,22 @@ interface OrganizedCard { title?: string; category?: string; tags?: string[]; ke
   /** X 長文或文章只讀到開頭：卡片建好了、收件匣頁面留著等使用者貼上原文（2026-12-06）。 */
   incomplete?: boolean;
   /** 使用者貼的原文（人工補充）已經加進卡片。 */
-  supplemented?: boolean }
+  supplemented?: boolean;
+  /** 主題卡併入（ADR 0009）：併入前的樣子，復原時改回去（Q73）。 */
+  topic?: TopicUndo }
+
+/** 主題卡併入前的卡片：標題、主題摘要（段落區塊 ID 與文字）、來源 Key 與網址；renamed：這次併入改了標題。 */
+interface TopicUndo { title: string; summaryId: string; summary: string; keys: string[]; urls: string[]; renamed: boolean }
+
+/** 主題卡併入的進度（存在 meta，重試時不重做已完成的步驟，架構第 1 節 #5 不盲目重試）。 */
+interface TopicProgress {
+  card: string;
+  draft: Card;
+  old?: { title: string; summaryId: string; summary: string; lastSource: string; sources: number; keys: string[]; urls: string[] };
+  rewrite?: TopicRewrite & { renamed: boolean };
+  source?: string[];
+  section?: string[];
+}
 
 type SourceRow = {
   key: string;
@@ -226,7 +246,11 @@ export class Organize {
         await cards.trashPage(found[0]);
         found = [];
       }
-      if (found.length === 1) {
+      // 主題卡併入做到一半（ADR 0009）：接著做完，不重新起草（來源 Key 可能已經寫進那張卡片，不能當成同一個來源再分享）。
+      const topic = this.topicProgress(row.key);
+      if (topic && await this.topicMerge(row, topic.draft, topic.card, events, (s) => { step = s; })) {
+        // 併入完成，接著刪收件匣頁面。
+      } else if (found.length === 1) {
         await this.merge(row, found[0], events, (s) => { step = s; });
       } else {
         if (!seed) {
@@ -414,6 +438,16 @@ export class Organize {
       log("WARN", "organize_draft_invalid", { state: bad.join(",") });
       throw new ApiError("draft_invalid", 502);
     }
+    // 同一個主題的既有卡片（ADR 0009 Q58）：併入那張卡片，不建新卡片。有圖片的分享照舊建新卡片（圖片要跟著卡片）。
+    const target = sameTopicId(parsed.draft.sameTopic, prompt.refs);
+    if (target && !this.hasImages(row.key) && await this.topicMerge(row, card, target, events, at)) {
+      if (parsed.draft.suggest) {
+        host.taxonomySuggest.record("tag", parsed.draft.suggest, { page: target, sourceKey: row.key, title: card.title, from: card.category });
+      }
+      return;
+    }
+    // 沒有併入（舊版面、來源滿了，Q68）：至少標「可能同主題」。
+    if (target && !card.related?.includes(target)) card.related = [target, ...(card.related ?? [])].slice(0, MAX_RELATED);
     at("images");
     const images = await this.images(row.key);
     at("create");
@@ -433,6 +467,85 @@ export class Organize {
     if (parsed.draft.suggest) {
       host.taxonomySuggest.record("tag", parsed.draft.suggest, { page: cardId, sourceKey: row.key, title: card.title, from: card.category });
     }
+  }
+
+  /** 這個來源有沒有圖片附件（有的話不併入主題卡，圖片要跟著自己的卡片）。 */
+  private hasImages(key: string): boolean {
+    return this.host.sql.exec<ImageRow>(`SELECT attachment_kind, attachment_mime, attachment_state, file_id, attachment_name
+      FROM events WHERE source_key = ? AND state = 'done' AND attachment_kind IS NOT NULL`, key).toArray()
+      .some((e) => readKind(e) === "image");
+  }
+
+  private topicProgress(key: string): TopicProgress | null {
+    return JSON.parse(this.host.store.metaText(`organize_topic:${key}`) || "null") as TopicProgress | null;
+  }
+
+  /**
+   * 主題卡併入（ADR 0009 Q58、Q70、Q71）：卡片是新版面、來源還沒滿時，在「來源」清單最後加一行、主題摘要下面加一個小節，
+   * 重寫主題摘要（第一次併入時標題改成主題名稱），最後才把來源 Key 與網址寫進卡片，並記錄（復原用）。
+   * 卡片是舊版面、來源滿了或卡片不在：回 false，呼叫端照舊建新卡片（Q68）。每一步做完就記進度，重試時接著做。
+   */
+  private async topicMerge(row: SourceRow, card: Card, cardId: string, events: EventRow[], at: (step: string) => void): Promise<boolean> {
+    const { host } = this;
+    const cards = this.cards();
+    const progressKey = `organize_topic:${row.key}`;
+    const saved = this.topicProgress(row.key);
+    const p: TopicProgress = saved?.card === cardId ? saved : { card: cardId, draft: card };
+    const save = (): void => host.store.setMeta(progressKey, JSON.stringify(p));
+    if (!p.old) {
+      at("topic_layout");
+      const layout = await cards.topicLayout(cardId);
+      const props = layout && layout.sources < TOPIC_MAX_SOURCES ? await cards.topicProps(cardId) : null;
+      if (!layout || !props || props.keys.includes(row.key)) {
+        host.store.setMeta(progressKey, "");
+        log("INFO", "organize_topic_skipped", { state: !layout ? "layout" : props ? "same_key" : "full" });
+        return false;
+      }
+      p.old = { title: props.title, summaryId: layout.summaryId, summary: layout.summary, lastSource: layout.lastSource,
+        sources: layout.sources, keys: props.keys, urls: props.urls };
+      save();
+    }
+    const old = p.old;
+    if (!p.rewrite) {
+      at("topic_model");
+      const writer = host.cardWriter;
+      if (!writer) throw new TypeError("card_writer_missing");
+      const first = old.sources === 1;
+      const prompt = buildTopicPrompt({ title: old.title, summary: old.summary, source: p.draft, first });
+      const out = await writer.write(prompt);
+      host.governor.claudeOk();
+      this.spend(out.costUsd, out.cache);
+      const rewrite = parseTopic(out.raw);
+      if (!rewrite) throw new ApiError("topic_invalid", 502);
+      // 第一次併入才改標題（Q71）；太長或空白時保留原標題，不多花一次縮短。
+      const renamed = first && Boolean(rewrite.title) && [...rewrite.title].length <= TITLE_MAX && rewrite.title !== old.title;
+      p.rewrite = { title: renamed ? rewrite.title : old.title, summary: rewrite.summary, renamed };
+      save();
+    }
+    if (!p.source) {
+      at("topic_source");
+      p.source = await cards.insertAfter(cardId, old.lastSource, topicSourceBlocks(p.draft));
+      save();
+    }
+    if (!p.section) {
+      at("topic_section");
+      p.section = await cards.insertAfter(cardId, old.summaryId, topicSectionBlocks(sectionHeading(p.draft), p.draft));
+      save();
+    }
+    at("topic_summary");
+    await cards.setParagraph(old.summaryId, p.rewrite.summary);
+    at("topic_props");
+    const urls = p.draft.sources.map((s) => s.url).filter((u): u is string => Boolean(u));
+    await cards.setTopicProps(cardId, { ...(p.rewrite.renamed ? { title: p.rewrite.title } : {}),
+      keys: [...new Set([...old.keys, row.key])], urls: [...new Set([...old.urls, ...urls])], updated: this.today() });
+    const summary: OrganizedCard = { title: p.rewrite.title, lastSeq: events.at(-1)!.seq, urls,
+      topic: { title: old.title, summaryId: old.summaryId, summary: old.summary, keys: old.keys, urls: old.urls, renamed: p.rewrite.renamed } };
+    host.sql.exec(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks, at, notice_state)
+      VALUES (?, ?, ?, 'merge', ?, ?, ?, NULL)`, row.key, cardId, row.notion_page_id, JSON.stringify(summary),
+    JSON.stringify([...p.source, ...(p.section ?? [])]), host.clock());
+    host.store.setMeta(progressKey, "");
+    log("INFO", "organize_topic_merged", { state: p.rewrite.renamed ? "renamed" : "kept" });
+    return true;
   }
 
   /**
@@ -658,6 +771,7 @@ export class Organize {
         return { kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
           undoable: row.undone_at === null && now - row.at < UNDO_SECONDS,
           ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}),
+          ...((JSON.parse(row.card) as OrganizedCard).topic ? { topic: true } : {}),
           // X 長文或文章：收件匣頁面留著等原文（2026-12-06），回覆提醒貼上原文。
           ...(row.undone_at === null && this.awaitingSupplement(s.key, row.inbox_page_id) ? { incomplete: true } : {}) };
       }
@@ -782,8 +896,9 @@ export class Organize {
   private async runUndo(organizedId: number): Promise<string> {
     const { host } = this;
     const row = host.sql.exec<{ id: number; source_key: string; card_page_id: string; inbox_page_id: string | null; action: string;
-      added_blocks: string; at: number; undone_at: number | null }>(`SELECT id, source_key, card_page_id, inbox_page_id, action,
-      added_blocks, at, undone_at FROM organized WHERE id = ?`, organizedId).toArray()[0];
+      card: string; added_blocks: string; at: number; undone_at: number | null }>(`SELECT id, source_key, card_page_id, inbox_page_id, action,
+      card, added_blocks, at, undone_at FROM organized WHERE id = ?`, organizedId).toArray()[0];
+    const info = JSON.parse(row.card) as OrganizedCard;
     // 新卡片之後又併入過的分享：卡片進垃圾桶時，那些分享的收件匣頁面也要一起還原，否則留在垃圾桶 30 天後消失（審查 ⑦）。
     const later = row.action === "merge" ? [] : host.sql.exec<{ id: number; source_key: string; inbox_page_id: string | null }>(
       `SELECT id, source_key, inbox_page_id FROM organized WHERE card_page_id = ? AND id > ? AND undone_at IS NULL ORDER BY id`,
@@ -792,6 +907,7 @@ export class Organize {
     const cards = this.cards();
     if (row.action === "merge") {
       for (const block of JSON.parse(row.added_blocks) as string[]) await cards.deleteBlock(block);
+      if (info.topic) await this.undoTopic(row, info);
     } else {
       await cards.trashPage(row.card_page_id);
     }
@@ -809,7 +925,27 @@ export class Organize {
         JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, r.source_key);
     }
     log("INFO", "organize_undone", { state: row.action });
+    if (info.topic) return "已復原：拿掉這次併入的來源與小節，主題摘要與標題改回原本的樣子，收件匣頁面已還原。";
     return row.action === "merge" ? "已復原：拿掉這次的分享紀錄，收件匣頁面已還原。" : "已復原：卡片已移到垃圾桶，收件匣頁面已還原。";
+  }
+
+  /**
+   * 復原主題卡併入（Q73）：從來源 Key 與網址拿掉這次的來源；這是那張卡片最近一次還沒復原的主題併入時，
+   * 主題摘要與標題也改回併入前的樣子（之後又併入過，摘要已包含後來的來源，就不改，免得蓋掉）。卡片已不在時不用改。
+   */
+  private async undoTopic(row: { id: number; source_key: string; card_page_id: string }, info: OrganizedCard): Promise<void> {
+    const { host } = this;
+    const topic = info.topic!;
+    const cards = this.cards();
+    const props = await cards.topicProps(row.card_page_id);
+    if (!props) return;
+    const later = host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE card_page_id = ? AND id > ? AND undone_at IS NULL`,
+      row.card_page_id, row.id).toArray().some((r) => Boolean((JSON.parse(r.card) as OrganizedCard).topic));
+    if (!later) await cards.setParagraph(topic.summaryId, topic.summary);
+    const added = new Set(info.urls ?? []);
+    await cards.setTopicProps(row.card_page_id, { ...(!later && topic.renamed ? { title: topic.title } : {}),
+      keys: props.keys.filter((k) => k !== row.source_key),
+      urls: props.urls.filter((u) => !added.has(u) || topic.urls.includes(u)) });
   }
 
   /** 下一個等待整理的來源何時到期。 */
