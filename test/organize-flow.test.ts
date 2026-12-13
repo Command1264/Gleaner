@@ -117,6 +117,11 @@ class FakeCards {
     const n = this.inserts.push({ card: cardId, after, blocks: blocks.map((b) => ({ type: String(b.type), text: text(b) })) }) - 1;
     return blocks.map((_b, i) => `${cardId}-insert-${n}-${i}`);
   }
+  async blocksAfter(cardId: string, after: string, n: number) {
+    const i = this.inserts.findLastIndex((x) => x.card === cardId && x.after === after);
+    if (i < 0) return [];
+    return this.inserts[i]!.blocks.slice(0, n).map((b, j) => ({ id: `${cardId}-insert-${i}-${j}`, type: b.type, text: b.text }));
+  }
   async setParagraph(blockId: string, text: string) { this.paragraphs.set(blockId, text); }
   async setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }) {
     const cur = this.props.get(cardId)!;
@@ -972,6 +977,29 @@ describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
     expect(t2.writer.calls).toHaveLength(3);
     expect(t2.cards.inserts).toHaveLength(2);
     expect(t2.cards.cards.size).toBe(1);
+    expect(t2.cards.props.get("card-1")!.keys).toHaveLength(2);
+    expect(t2.notion.pages.get("page-2")!.trashed).toBe(true);
+  });
+
+  it("插入其實成功、卻回報失敗：重試時讀卡片查證，沿用已插入的來源，不再插一次", async () => {
+    const t2 = await setup();
+    await t2.share("https://example.com/tool");
+    await t2.drain();
+    t2.advance(86400);
+    t2.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t2.writer.drafts.push(draft({ title: "進階", same_topic: "C1" }), { title: "Notion MCP server", summary: "主題摘要。" });
+    const insert = t2.cards.insertAfter.bind(t2.cards);
+    let calls = 0;
+    t2.cards.insertAfter = async (card, after, blocks) => {
+      const ids = await insert(card, after, blocks);
+      if (++calls === 1) throw new ApiError("invalid_response");
+      return ids;
+    };
+    await t2.share("https://example.com/advanced");
+    await t2.drain();
+    t2.advance(3600);
+    await t2.drain();
+    expect(t2.cards.inserts.map((i) => i.blocks[0]!.type)).toEqual(["bulleted_list_item", "heading_3"]);
     expect(t2.cards.props.get("card-1")!.keys).toHaveLength(2);
     expect(t2.notion.pages.get("page-2")!.trashed).toBe(true);
   });

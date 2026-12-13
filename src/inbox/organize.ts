@@ -13,7 +13,8 @@ import { noteText } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
 import { MAX_RELATED, RECENT_CARDS, RECENT_CARD_SECONDS, SIMILAR_CARDS, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, sameTopicId,
   similarText } from "../core/organize.ts";
-import { TOPIC_MAX_SOURCES, buildTopicPrompt, parseTopic, sectionHeading } from "../core/topic.ts";
+import { TOPIC_MAX_SOURCES, buildTopicPrompt, isInserted, parseTopic, sectionHeading } from "../core/topic.ts";
+import type { NotionBlock } from "../core/notion-text.ts";
 import type { TopicRewrite } from "../core/topic.ts";
 import { topicSourceBlocks, topicSectionBlocks } from "../core/card-blocks.ts";
 import type { CardSummary, OrganizeInput } from "../core/organize.ts";
@@ -93,6 +94,8 @@ interface TopicProgress {
   rewrite?: TopicRewrite & { renamed: boolean };
   source?: string[];
   section?: string[];
+  /** 已經送出插入（結果可能不明）：重試前先讀卡片查證，插入過就沿用，不再插一次。 */
+  tried?: { source?: boolean; section?: boolean };
 }
 
 type SourceRow = {
@@ -522,14 +525,23 @@ export class Organize {
       p.rewrite = { title: renamed ? rewrite.title : old.title, summary: rewrite.summary, renamed };
       save();
     }
+    // 插入：先記下「送出過」再呼叫；重試時先查證插入位置後面是不是已經有這次的區塊（不明的寫入結果先查證）。
+    const place = async (step: "source" | "section", afterId: string, blocks: NotionBlock[]): Promise<string[]> => {
+      at(`topic_${step}`);
+      if (p.tried?.[step]) {
+        const found = await cards.blocksAfter(cardId, afterId, blocks.length);
+        if (isInserted(found, blocks)) return found.map((b) => b.id);
+      }
+      p.tried = { ...p.tried, [step]: true };
+      save();
+      return cards.insertAfter(cardId, afterId, blocks);
+    };
     if (!p.source) {
-      at("topic_source");
-      p.source = await cards.insertAfter(cardId, old.lastSource, topicSourceBlocks(p.draft));
+      p.source = await place("source", old.lastSource, topicSourceBlocks(p.draft));
       save();
     }
     if (!p.section) {
-      at("topic_section");
-      p.section = await cards.insertAfter(cardId, old.summaryId, topicSectionBlocks(sectionHeading(p.draft), p.draft));
+      p.section = await place("section", old.summaryId, topicSectionBlocks(sectionHeading(p.draft), p.draft));
       save();
     }
     at("topic_summary");

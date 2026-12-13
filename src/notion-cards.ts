@@ -3,7 +3,7 @@
 import { ApiError } from "./http.ts";
 import { Notion } from "./notion.ts";
 import { cardApiProperties, cardBlocks, inlineRich, paragraphBody } from "./core/card-blocks.ts";
-import { type LayoutBlock, type TopicLayout, topicLayout } from "./core/topic.ts";
+import { type LayoutBlock, type PlacedBlock, type TopicLayout, blockText, topicLayout } from "./core/topic.ts";
 import type { NotionBlock } from "./core/notion-text.ts";
 import { chunk, paragraphs } from "./core/notion-text.ts";
 import type { CardImages } from "./core/card-blocks.ts";
@@ -260,11 +260,24 @@ export class NotionCards extends Notion {
   /** 在卡片第一層的某個區塊後面插入區塊（Notion 的 position: after_block），回傳插入的第一層區塊 ID。 */
   async insertAfter(cardId: string, afterId: string, blocks: NotionBlock[]): Promise<string[]> {
     if (blocks.length > MAX_CHILDREN) throw new ApiError("blocks_too_many");
-    const added = await this.call<{ results?: Array<{ id?: unknown }> }>(`blocks/${cardId}/children`, "PATCH",
+    const added = await this.call<{ results?: Array<{ id?: unknown; type?: unknown }> }>(`blocks/${cardId}/children`, "PATCH",
       { children: blocks, position: { type: "after_block", after_block: { id: afterId } } });
-    const ids = (added?.results ?? []).map((r) => r?.id).filter((id): id is string => typeof id === "string");
-    if (ids.length !== blocks.length) throw new ApiError("invalid_response");
-    return ids;
+    // 回應除了新區塊，還會列出插入位置後面原有的區塊（2026-12-13 實測）：取前面幾個，核對類型。
+    const results = (added?.results ?? []).slice(0, blocks.length);
+    if (results.length !== blocks.length || results.some((r, i) => typeof r?.id !== "string" || r.type !== blocks[i]!.type)) {
+      throw new ApiError("invalid_response");
+    }
+    return results.map((r) => r.id as string);
+  }
+
+  /** 卡片第一層某個區塊後面的 n 個區塊（插入結果不明時查證用）；找不到那個區塊時回空陣列。 */
+  async blocksAfter(cardId: string, afterId: string, n: number): Promise<PlacedBlock[]> {
+    const data = await this.call<ListData<{ id?: unknown; type?: unknown; [field: string]: unknown }>>(`blocks/${cardId}/children?page_size=100`);
+    if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
+    const at = data.results.findIndex((b) => b?.id === afterId);
+    if (at < 0) return [];
+    return data.results.slice(at + 1, at + 1 + n).filter((b) => typeof b?.id === "string")
+      .map((b) => ({ id: b.id as string, type: String(b.type), text: blockText(b) }));
   }
 
   /** 改寫一個段落區塊的文字（主題摘要）。 */

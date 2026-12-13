@@ -4,6 +4,7 @@
 // （第一次併入時順便把標題改成主題名稱）。舊版面卡片不併入，照舊建新卡片並標「可能同主題」。
 import { TITLE_MAX } from "./card-rules.ts";
 import type { Card } from "./cards.ts";
+import type { NotionBlock } from "./notion-text.ts";
 
 /** 一張主題卡最多幾個來源（Q73）：滿了就建新卡片，免得一張卡片無限變長。 */
 export const TOPIC_MAX_SOURCES = 20;
@@ -68,6 +69,8 @@ export function buildTopicPrompt({ title, summary, source, first }: { title: str
     "只輸出 JSON：title、summary。一律用繁體中文；專有名詞、產品名與帳號名照原樣。",
     "summary：寫成一段，涵蓋舊摘要與新來源，最多 10 句。10 句是上限不是目標：先列出所有重點，再刪掉重複、空泛與不重要的句子"
       + "（減法），留下的每一句都要帶出別句沒有的事實。只寫下面讀得到的內容，不補外部知識；不提「新來源」「這張卡片」這類整理過程。",
+    "摘要是整個主題的概述：只說它是什麼、做什麼用、和別的做法有什麼不同。版本號、指令、設定值、環境需求與開發細節"
+      + "已經寫在每個來源自己的小節裡，不寫進摘要。",
     first
       ? `title：主題名稱，也就是這張卡片談的工具、專案、產品、人或團隊（例如「poteto（Lauren Tan）與 pstack」），不寫單篇內容的標題，最多 ${TITLE_MAX} 字元。`
       : "title：照抄目前的標題。",
@@ -81,7 +84,6 @@ export function buildTopicPrompt({ title, summary, source, first }: { title: str
     `摘要：${source.summary}`,
     "重點：",
     ...source.points.map((p) => `- ${p}`),
-    ...(source.details?.length ? ["細節：", ...source.details.map((d) => `- ${d}`)] : []),
   ].join("\n");
   return { system, page, schema: TOPIC_SCHEMA };
 }
@@ -96,4 +98,23 @@ export function parseTopic(raw: unknown): TopicRewrite | null {
   const v = value as Record<string, unknown>;
   if (typeof v.title !== "string" || typeof v.summary !== "string" || !v.summary.trim()) return null;
   return { title: v.title.trim(), summary: v.summary.trim() };
+}
+
+/** 卡片第一層的一個區塊：ID、類型與純文字（插入後找回用）。 */
+export interface PlacedBlock { id: string; type: string; text: string }
+
+type RichBody = { rich_text?: Array<{ plain_text?: string; text?: { content?: string } }> } | undefined;
+
+/** 區塊本身的純文字（不含子區塊）；送出的區塊與讀回的區塊都適用。 */
+export function blockText(block: { type?: unknown; [field: string]: unknown }): string {
+  return plain(block[String(block.type)] as RichBody);
+}
+
+/**
+ * 讀回的區塊是不是這次要插入的那幾個（類型依序相同、第一個的文字相同）。
+ * 插入的結果不明（逾時、回應看不懂）時，重試前先查證，已經插入就沿用，不再插一次。
+ */
+export function isInserted(found: readonly PlacedBlock[], blocks: readonly NotionBlock[]): boolean {
+  return found.length === blocks.length && blocks.every((b, i) => found[i]!.type === b.type)
+    && found[0]!.text.trim() === blockText(blocks[0]!).trim();
 }

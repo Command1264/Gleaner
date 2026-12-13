@@ -1,6 +1,6 @@
 // 主題卡自動併入（ADR 0009，2026-12-13 使用者同意 Q68～Q73）的純函式。
 import { describe, expect, it } from "vitest";
-import { buildTopicPrompt, parseTopic, sectionHeading, topicLayout } from "../src/core/topic.ts";
+import { buildTopicPrompt, isInserted, parseTopic, sectionHeading, topicLayout } from "../src/core/topic.ts";
 import { topicSectionBlocks, topicSourceBlocks } from "../src/core/card-blocks.ts";
 import { parseDraft, sameTopicId } from "../src/core/organize.ts";
 import type { Card } from "../src/core/cards.ts";
@@ -36,13 +36,14 @@ describe("認出新版面的卡片（Q68）", () => {
 });
 
 describe("重寫主題摘要", () => {
-  it("第一次併入要主題名稱；之後照抄標題；提示附舊摘要與新來源的重點與細節", () => {
+  it("第一次併入要主題名稱；之後照抄標題；提示附舊摘要與新來源的重點；細節留在小節，不給模型", () => {
     const first = buildTopicPrompt({ title: "蒸餾 @poteto 經驗", summary: "舊摘要。", source, first: true });
     expect(first.system).toContain("主題名稱");
     expect(first.system).toContain("最多 10 句");
     expect(first.page).toContain("目前的主題摘要：舊摘要。");
     expect(first.page).toContain("- 只留有執行證據的問題");
-    expect(first.page).toContain("- v2 加了 Codex");
+    expect(first.page).not.toContain("- v2 加了 Codex");
+    expect(first.system).toContain("不寫進摘要");
     expect(buildTopicPrompt({ title: "t", summary: "s", source, first: false }).system).toContain("照抄目前的標題");
   });
 
@@ -78,5 +79,15 @@ describe("模型回答的同主題卡片（Q69）", () => {
     expect(sameTopicId("C9", refs)).toBeNull();
     const old = parseDraft({ title: "t", tags: ["Claude"], summary: "s", points: ["p"], author: "", reposter: "" });
     expect(old.ok && old.draft.sameTopic).toBe("");
+  });
+});
+
+describe("插入結果不明時查證", () => {
+  const block = (type: string, text: string) => ({ object: "block" as const, type, [type]: { rich_text: [{ type: "text", text: { content: text } }] } });
+  it("類型依序相同、第一個區塊文字相同才算已經插入", () => {
+    const blocks = [block("heading_3", "2026-12-13｜進階"), block("paragraph", "摘要")];
+    expect(isInserted([{ id: "a", type: "heading_3", text: "2026-12-13｜進階" }, { id: "b", type: "paragraph", text: "摘要" }], blocks)).toBe(true);
+    expect(isInserted([{ id: "a", type: "heading_3", text: "2026-12-12｜別的" }, { id: "b", type: "paragraph", text: "" }], blocks)).toBe(false);
+    expect(isInserted([{ id: "a", type: "heading_2", text: "重點" }], blocks)).toBe(false);
   });
 });

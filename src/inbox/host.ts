@@ -1,7 +1,7 @@
 // InboxDO 拆成模組（issue #53）：各模組只透過 InboxHost 取用 Durable Object 的欄位與其他模組。
 // 欄位一律在呼叫時才讀：測試會在建構之後換掉 notion、telegram、clock、classifier 等欄位。
 // 外部 client（Notion、Telegram、模型、讀附件、VaultDO）只描述這裡實際用到的部分，測試替身照這個形狀就能用。
-import type { TopicLayout } from "../core/topic.ts";
+import type { PlacedBlock, TopicLayout } from "../core/topic.ts";
 import type { NotionBlock } from "../core/notion-text.ts";
 import type { MissingKeys } from "../core/status-text.ts";
 import type { LaneClient, Lanes } from "./lanes.ts";
@@ -96,6 +96,7 @@ export interface CardsClient {
   topicLayout(cardId: string): Promise<TopicLayout | null>;
   topicProps(cardId: string): Promise<{ title: string; keys: string[]; urls: string[] } | null>;
   insertAfter(cardId: string, afterId: string, blocks: NotionBlock[]): Promise<string[]>;
+  blocksAfter(cardId: string, afterId: string, n: number): Promise<PlacedBlock[]>;
   setParagraph(blockId: string, text: string): Promise<void>;
   setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }): Promise<void>;
 }
