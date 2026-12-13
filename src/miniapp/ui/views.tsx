@@ -402,6 +402,7 @@ function AgentsCard({ agents, revoke, rename, pending, disabled }: {
               {agents.connections.map((c) => <AgentRow key={c.id} c={c} revoke={revoke} rename={rename} pending={pending} disabled={disabled} />)}
             </ul>
           ) : <p class="muted">還沒有程式連線。用 Claude Code 連線的方法見 README。</p>}
+      {agents?.enabled ? <p class="muted">剛登入的程式大約 1 分鐘內才會出現在這裡。</p> : null}
     </Card>
   );
 }
