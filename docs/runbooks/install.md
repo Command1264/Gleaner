@@ -259,6 +259,20 @@ computer can read the taxonomy (categories, tags and how many cards use each), l
 and propose changes. A proposal changes nothing until you approve it in Telegram or in the management screen's
 「分類」 tab. The first deployment creates a Workers KV namespace (`OAUTH_KV`) for the sign-in data.
 
+**Recommended: add it as a custom connector (no terminal).** Tested on 2026-12-13 with the Claude desktop App.
+
+1. In the Claude App (desktop or claude.ai), open **Settings** → **Connectors**, and select **Add custom connector**.
+2. Enter the name `Gleaner` and the URL `https://gleaner.<subdomain>.workers.dev/mcp`, then select **Add**.
+3. Find Gleaner in the connector list and select **Connect**. A browser page opens and shows a 4-digit code.
+4. The bot sends you a Telegram message with the same code. If the codes match, select **允許** (Allow).
+   The browser page finishes the sign-in and returns to Claude.
+
+If Claude Code on your computer is signed in with the same claude.ai account, the connector is available there too.
+Limits: the Free plan allows one custom connector, and on a Team or Enterprise plan only an Owner can add one.
+Every conversation where the connector is turned on can call Gleaner's tools; proposals still need your approval.
+
+**Advanced: add it to Claude Code only (terminal).** The sign-in is stored on your computer and only Claude Code uses it.
+
 1. In a terminal, run:
 
    ```sh
@@ -269,7 +283,8 @@ and propose changes. A proposal changes nothing until you approve it in Telegram
 3. The bot sends you a Telegram message with the same code. If the codes match, select **允許** (Allow).
    The browser page finishes the sign-in by itself.
 
-Access refreshes automatically. After 30 days without use, sign in again. To disconnect a program, open the
+Access refreshes automatically. After 30 days without use, sign in again. About 2 minutes after a sign-in, Gleaner checks
+that the sign-in was saved; if it was not, the bot asks you to sign in again. To disconnect a program, open the
 management screen, go to the 「設定」 tab, and select **撤銷** (Revoke) next to it under 「已連線的 Agent」.
 If you connect from more than one computer, every row shows the same program name. Select **改名** (Rename) next to a row,
 type a name such as 「桌機」, and select **儲存** (Save). The newest sign-in is at the top, with its time to the minute.

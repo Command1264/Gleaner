@@ -401,7 +401,10 @@ function AgentsCard({ agents, revoke, rename, pending, disabled }: {
             <ul class="rows">
               {agents.connections.map((c) => <AgentRow key={c.id} c={c} revoke={revoke} rename={rename} pending={pending} disabled={disabled} />)}
             </ul>
-          ) : <p class="muted">還沒有程式連線。用 Claude Code 連線的方法見 README。</p>}
+          ) : (
+            <p class="muted">還沒有程式連線。最簡單的方法：在 Claude App 的「設定」→「連接器」新增自訂連接器，
+              網址填 <code>{`${location.origin}/mcp`}</code>，再按「連線」。其他方法見安裝說明第 10 步。</p>
+          )}
       {agents?.enabled ? <p class="muted">剛登入的程式大約 1 分鐘內才會出現在這裡。</p> : null}
     </Card>
   );
