@@ -216,6 +216,11 @@ describe("log 格式（架構第 1 節 #9）", () => {
     }, new Date("2026-11-24T01:02:03Z"));
     expect(line).toBe("[2026-11-24 01:02:03] [INFO] reply_sent attempt=2"); // chat ID 也不記
   });
+
+  it("遠端 MCP 的診斷欄位：種類與授權 ID 前 4 碼會記下", () => {
+    const line = formatLog("INFO", "oauth_token", { kind: "authorization_code", status: 200, grant: "abcD" }, new Date("2026-12-13T08:02:38Z"));
+    expect(line).toBe("[2026-12-13 08:02:38] [INFO] oauth_token kind=authorization_code status=200 grant=abcD");
+  });
 });
 
 describe("新手模式（#54）：沒設定的選用金鑰在 /status 說明", () => {

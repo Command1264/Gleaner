@@ -401,6 +401,11 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
     expect(refresh).toBeTruthy();
     // 授權保險：換 token 成功後，InboxDO 記下這筆授權約 2 分鐘後檢查。
     const issued = grantIdOf(access)!;
+    // 用 OAuth 套件真正寫進 KV 的 grant 判斷：換過 token 的是正式版本（authCodeId 留著也不能誤判成暫時版本）。
+    const oauthKv = (env as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV;
+    const stored = (await oauthKv.list({ prefix: `grant:owner:${issued}` })).keys[0];
+    expect(checkGrant(await oauthKv.get(`grant:owner:${issued}`), stored?.expiration, Math.floor(Date.now() / 1000)))
+      .toEqual({ state: "ok" });
     const checks = async () => runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) =>
       JSON.parse(i.store.metaText("mcp_grant_checks") || "[]") as Array<{ grant: string }>);
     for (let n = 0; n < 50 && !(await checks()).length; n++) await new Promise((r) => setTimeout(r, 20));
@@ -494,8 +499,9 @@ describe("授權保險（core/mcp-grant.ts，2026-12-13）", () => {
     expect(checkGrant(good, now + 480, now)).toEqual({ state: "fix", expiration: now + 30 * 86400 });
     expect(checkGrant(JSON.stringify({}), now + 480, now)).toEqual({ state: "fix", expiration: null });
     expect(checkGrant(JSON.stringify({}), undefined, now)).toEqual({ state: "ok" });
-    expect(checkGrant(JSON.stringify({ authCodeId: "h", metadata: { client: "Claude Code" } }), now + 480, now))
+    expect(checkGrant(JSON.stringify({ authCodeId: "h", authCodeWrappedKey: "k", metadata: { client: "Claude Code" } }), now + 480, now))
       .toEqual({ state: "lost", client: "Claude Code" });
+    expect(checkGrant(JSON.stringify({ authCodeId: "h", expiresAt: now + 30 * 86400 }), now + 30 * 86400, now)).toEqual({ state: "ok" });
     expect(checkGrant(null, undefined, now)).toEqual({ state: "lost", client: "" });
     expect(checkGrant("{", undefined, now)).toEqual({ state: "lost", client: "" });
   });
@@ -508,7 +514,7 @@ describe("授權保險（core/mcp-grant.ts，2026-12-13）", () => {
     const want = start + 30 * 86400;
     await kv.put("grant:owner:fixMe0000000001", JSON.stringify({ expiresAt: want, metadata: { client: "Claude Code" } }),
       { expirationTtl: 600, metadata: { clientId: "c1" } });
-    await kv.put("grant:owner:lostMe000000001", JSON.stringify({ authCodeId: "h", metadata: { client: "Claude Code" } }), { expirationTtl: 600 });
+    await kv.put("grant:owner:lostMe000000001", JSON.stringify({ authCodeId: "h", authCodeWrappedKey: "k", metadata: { client: "Claude Code" } }), { expirationTtl: 600 });
     await runInDurableObject(env.INBOX.get(env.INBOX.idFromName("grant-check")), async (i: InboxDO) => {
       Object.assign(i, { telegram, owner: OWNER, clock: () => clock.t });
       Object.assign(i.schedule, { scheduleAt: async () => {} });
