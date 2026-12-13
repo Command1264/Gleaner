@@ -3,6 +3,15 @@
 // 「建議」欄的選項名稱必須與 Notion 收件匣的選項完全一致。
 
 import type { ProblemKind } from "./fetch-problem.ts";
+
+/**
+ * 給模型讀的正文、全文與補讀字幕的上限（字）：網頁正文、X 長文與文章、Exa 補讀共用。
+ * 2026-12-13 使用者決定從 3,000 調成 12,000：收件匣 20 則 X 長文與文章中位數 1,249 字、最長 8,167 字，3,000 字截掉 5 則。
+ */
+export const MAX_READ_TEXT = 12_000;
+
+/** 讀到的文字是不是被截在上限（clean 會在截斷處加「…」，Exa 直接切）。 */
+const clipped = (text: string | undefined): boolean => (text ?? "").length >= MAX_READ_TEXT - 1;
 import { DEFAULT_TAXONOMY, type Taxonomy, classifyCategories } from "./taxonomy.ts";
 import { paragraphs, rich } from "./notion-text.ts";
 import type { NotionBlock } from "./notion-text.ts";
@@ -151,6 +160,9 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
     if (meta.videoNotes) parts.push("Gemini 看影片整理的重點");
   }
   let scope = parts.join("＋");
+  if (meta && (clipped(meta.body) || clipped(meta.description) || clipped(meta.transcript))) {
+    scope += `（正文超過 ${MAX_READ_TEXT.toLocaleString("en-US")} 字，只讀前段）`;
+  }
   if (meta?.skipped) scope += `（${meta.skipped}）`;
   return scope;
 }

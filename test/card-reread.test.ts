@@ -74,12 +74,12 @@ describe("完整原文（收件時只取前 3000 字）", () => {
     const asked: Array<number | undefined> = [];
     const long = deps({
       fetchMeta: async () => page({ body: "開".repeat(MAX_ARTICLE_TEXT) }),
-      exa: async (_url, max) => { asked.push(max); return { ok: true, meta: page({ kind: "exa", body: "全".repeat(5000) }) }; },
+      exa: async (_url, max) => { asked.push(max); return { ok: true, meta: page({ kind: "exa", body: "全".repeat(15000) }) }; },
     });
     const got = await rereadLink(long.d, "https://example.com/a");
     expect(asked).toEqual([MAX_REREAD_TEXT]);
     expect(got.extra).toBe("article");
-    expect(got.text).toContain("全".repeat(5000));
+    expect(got.text).toContain("全".repeat(15000));
     const short = deps({ fetchMeta: async () => page({ body: "短文" }) });
     expect((await rereadLink(short.d, "https://example.com/a")).extra).toBeUndefined();
     expect(short.log.exa).toEqual([]);

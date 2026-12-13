@@ -16,7 +16,8 @@ import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
 import { ALERT_INTERVAL_SECONDS, CLASSIFY_MAX_ATTEMPTS, MONTHLY_BUDGET_USD, budgetFromEnv } from "../src/inbox-do.ts";
-import { ModelRouter, WorkersAiModel, classifierFromEnv, modelsFromSpec } from "../src/llm.ts";
+import { ModelRouter, WORKERS_AI_MAX_USER, WorkersAiModel, classifierFromEnv, modelsFromSpec } from "../src/llm.ts";
+import { MAX_READ_TEXT } from "../src/core/classify.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
 import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxTwitter } from "../src/platforms/x.ts";
@@ -78,6 +79,10 @@ describe("分類純函式", () => {
 
   it("閱讀範圍寫明讀到什麼，抓不到時附原因", () => {
     expect(readingScope({ note: "", meta: { kind: null, skipped: "Instagram 不抓" } })).toBe("網址（Instagram 不抓）");
+    // 正文被截在上限時註明只讀前段（2026-12-13）。
+    expect(readingScope({ note: "", meta: { kind: "html", title: "長文", body: `${"字".repeat(MAX_READ_TEXT - 1)}…` } }))
+      .toBe("網址＋網頁標題、簡介與正文（正文超過 12,000 字，只讀前段）");
+    expect(readingScope({ note: "", meta: { kind: "html", title: "短文", body: "字".repeat(100) } })).toBe("網址＋網頁標題、簡介與正文");
     expect(readingScope({ note: "x", meta: { kind: "html", title: "T", skipped: null } })).toBe("網址＋分享備註＋網頁標題與簡介");
     expect(readingScope({ note: "", meta: { kind: "oembed", title: "T", skipped: null } })).toBe("網址＋oEmbed 標題與作者");
     // X 的 oEmbed 沒有標題，讀到的是貼文本身
@@ -529,6 +534,14 @@ describe("模型介面", () => {
     // 一直不回應：逾時轉成暫時性錯誤（#42）。
     const stuck = new WorkersAiModel({ run: () => new Promise(() => {}) }, undefined, { timeoutMs: 20 });
     await expect(stuck.classify({ system: "s", user: "u" })).rejects.toMatchObject({ code: "model_error", status: 503 });
+  });
+
+  it("Workers AI：分享內容超過 10,000 字時只給前段（Llama 3.3 一次最多 24,000 tokens）", async () => {
+    const seen: string[] = [];
+    const model = new WorkersAiModel({ run: async (_name, input) => {
+      seen.push(((input as { messages: Array<{ content: string }> }).messages[1]!).content); return { response: good() }; } });
+    await model.classify({ system: "s", user: "長".repeat(MAX_READ_TEXT) });
+    expect(seen[0]).toBe(`${"長".repeat(WORKERS_AI_MAX_USER)}…（後段省略）`);
   });
 
   it("沒有開啟分類或沒有 binding：不建立模型", () => {

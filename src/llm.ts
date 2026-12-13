@@ -22,6 +22,13 @@ export const ANTHROPIC_PRICES: Readonly<Record<string, readonly [input: number, 
 const CACHE_WRITE_RATE = 2;
 const EPHEMERAL = { type: "ephemeral", ttl: "1h" } as const;
 const MAX_TOKENS = 400;
+/**
+ * Workers AI 的 Llama 3.3 70B 一次最多 24,000 tokens（官方模型頁，2026-12-13 查證）。正文上限調成 12,000 字後，
+ * 中文長文可能放不下，所以這條備援只給模型前 10,000 字的分享內容（分類只需要主旨）。
+ */
+export const WORKERS_AI_MAX_USER = 10_000;
+export const workersAiUser = (user: string): string =>
+  user.length > WORKERS_AI_MAX_USER ? `${user.slice(0, WORKERS_AI_MAX_USER)}…（後段省略）` : user;
 // Claude 5.5 系列的思考不能關，只能調低 effort；max_tokens 要留空間給思考與 JSON。
 const CLAUDE_MAX_TOKENS = 4000;
 const CLAUDE_TIMEOUT_MS = 60_000;
@@ -95,7 +102,7 @@ export class WorkersAiModel implements ClassifierModel {
     try {
       // 一直不回應時逾時（#42），和其他錯誤一樣當成暫時性錯誤。
       result = await withTimeout(this.binding.run(this.model, {
-        messages: [{ role: "system", content: system }, { role: "user", content: user }],
+        messages: [{ role: "system", content: system }, { role: "user", content: workersAiUser(user) }],
         response_format: { type: "json_schema", json_schema: schema },
         max_tokens: MAX_TOKENS,
         temperature: 0.2,
