@@ -295,8 +295,13 @@ const isDomainLike = (token: string): boolean => {
   // 數字開頭的是數量（92.6K、1.9k），不是檔名或網域。
   return last.length >= 2 && /[A-Za-z]/u.test(last) && !/^\d/u.test(token);
 };
+// 檔案路徑（scripts/install-ime.sh、~/.claude/rules/x.md、./docs/a.md）：最後一段要有副檔名。DOTTED 只認得檔名，
+// 又因為前面是 / 而跳過，Notion 會把檔名轉成 http:// 連結（2026-12-14 重整試跑），所以先整段包起來。
+const FILE_PATH = /(?<![\w./@:%~-])(?:~|\.{1,2})?\/?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![\w/-])/gu;
 // 包成行內程式碼；帶路徑時結尾的句點、逗號等留在外面。
-const wrapDotted = (text: string): string => text.replace(DOTTED, (t) => {
+const wrapDotted = (text: string): string => text.split(new RegExp(`(${FILE_PATH.source})`, "u"))
+  .map((part, i) => (i % 2 === 1 && isDomainLike(part.split("/").at(-1)!) ? `\`${part}\`` : wrapNames(part))).join("");
+const wrapNames = (text: string): string => text.replace(DOTTED, (t) => {
   if (!isDomainLike(t)) return t;
   const core = t.includes("/") ? t.replace(/[.,;:!?]+$/u, "") : t;
   return `\`${core}\`${t.slice(core.length)}`;
