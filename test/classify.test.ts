@@ -520,11 +520,13 @@ GitHub 上的整理" />` };
   });
 });
 
+const LLAMA = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
 describe("模型介面", () => {
   it("Workers AI：送出 JSON schema；錯誤不帶內容", async () => {
     const calls: { name: string; input: Record<string, unknown> & { response_format: { type: string }; messages: unknown[] } }[] = [];
     const model = new WorkersAiModel({ run: async (name, input) => {
-      calls.push({ name, input: input as (typeof calls)[number]["input"] }); return { response: good() }; } });
+      calls.push({ name, input: input as (typeof calls)[number]["input"] }); return { response: good() }; } }, LLAMA);
     expect(await model.classify({ system: "s", user: "u" }))
       .toEqual({ raw: good(), costUsd: 0, name: "workers-ai:meta/llama-3.3-70b-instruct-fp8-fast" });
     expect(calls[0].input.response_format.type).toBe("json_schema");
@@ -539,18 +541,38 @@ describe("模型介面", () => {
   it("Workers AI：分享內容超過 10,000 字時只給前段（Llama 3.3 一次最多 24,000 tokens）", async () => {
     const seen: string[] = [];
     const model = new WorkersAiModel({ run: async (_name, input) => {
-      seen.push(((input as { messages: Array<{ content: string }> }).messages[1]!).content); return { response: good() }; } });
+      seen.push(((input as { messages: Array<{ content: string }> }).messages[1]!).content); return { response: good() }; } }, LLAMA);
     await model.classify({ system: "s", user: "長".repeat(MAX_READ_TEXT) });
     expect(seen[0]).toBe(`${"長".repeat(WORKERS_AI_MAX_USER)}…（後段省略）`);
+  });
+
+  it("Workers AI：Gemma 4 關掉思考、Qwen3.8 用 low；讀 OpenAI 相容格式與回應的 Neurons；長文不截（2026-12-13）", async () => {
+    const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const run = async (name: string, input: Record<string, unknown>) => {
+      calls.push({ name, input });
+      return { choices: [{ message: { content: good() } }], usage: { prompt_tokens: 1600, completion_tokens: 140, neurons: 18.3 } };
+    };
+    const gemma = new WorkersAiModel({ run });
+    expect(gemma.name).toBe("workers-ai:google/gemma-4-26b-a4b-it");
+    expect(await gemma.classify({ system: "s", user: "長".repeat(MAX_READ_TEXT) })).toMatchObject({ raw: good(), costUsd: 0 });
+    expect(calls[0]!.input).toMatchObject({ max_completion_tokens: 400, chat_template_kwargs: { enable_thinking: false } });
+    expect((calls[0]!.input.messages as Array<{ content: string }>)[1]!.content).toHaveLength(MAX_READ_TEXT);
+    expect(gemma.takeNeurons()).toBe(18.3);
+    await new WorkersAiModel({ run }, "@cf/qwen/qwen3.8-27b").classify({ system: "s", user: "u" });
+    expect(calls[1]!.input).toMatchObject({ max_completion_tokens: 4000, reasoning_effort: "low" });
+    expect(calls[1]!.input).not.toHaveProperty("max_tokens");
   });
 
   it("沒有開啟分類或沒有 binding：不建立模型", () => {
     expect(classifierFromEnv(fakeEnv({ AI: { run() {} } }))).toBeNull();
     expect(classifierFromEnv({ GLEANER_CLASSIFY: "1" })).toBeNull();
     // 預設順序是 Claude Sonnet 5.5 → Workers AI（2026-12-01 使用者決定）；沒有 API key 時跳過 Claude。
-    expect(classifierFromEnv(fakeEnv({ GLEANER_CLASSIFY: "1", AI: { run() {} } }))?.name).toBe("workers-ai:meta/llama-3.3-70b-instruct-fp8-fast");
+    // Workers AI 是 Gemma 4 → Qwen3.8（2026-12-13 使用者決定）。
+    expect(classifierFromEnv(fakeEnv({ GLEANER_CLASSIFY: "1", AI: { run() {} } }))?.name)
+      .toBe("workers-ai:google/gemma-4-26b-a4b-it");
     const both = classifierFromEnv(fakeEnv({ GLEANER_CLASSIFY: "1", AI: { run() {} }, ANTHROPIC_API_KEY: "test-key" }));
-    expect(both?.models.map((m) => m.name)).toEqual(["anthropic:claude-sonnet-5-5", "workers-ai:meta/llama-3.3-70b-instruct-fp8-fast"]);
+    expect(both?.models.map((m) => m.name)).toEqual(["anthropic:claude-sonnet-5-5", "workers-ai:google/gemma-4-26b-a4b-it",
+      "workers-ai:qwen/qwen3.8-27b"]);
     expect(both?.hasFree).toBe(true);
   });
 });

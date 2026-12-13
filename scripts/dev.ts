@@ -14,7 +14,7 @@
 //   --acceptance              本機驗收模式：關掉 Telegram（不發回覆與通知），Notion 只寫進 --acceptance-data-source，
 //                            不使用憑證檔裡的 NOTION_DATA_SOURCE_ID。合成更新用 src/config.ts 的本機假擁有者與假 webhook secret。
 //   --acceptance-data-source <ID>   驗收模式寫入的測試 data source ID（必填）。
-//   --classify                開啟自動分類。測試預設只用免費的 Workers AI（Llama 3.3），不花 Claude API 額度
+//   --classify                開啟自動分類。測試預設只用免費的 Workers AI（Gemma 4 → Qwen3.8），不花 Claude API 額度
 //                            （2026-11-29 使用者決定）；要測 Claude 時加 --use-claude，照 wrangler.jsonc 的正式順序。
 //   --use-claude              搭配 --classify：呼叫 Claude（花 Claude API 額度）。只在必要時使用。
 //   --auto-organize           驗收模式專用：分類後自動整理成卡片（Claude Opus，花 API 額度），
@@ -75,7 +75,7 @@ async function main(): Promise<number> {
     if (args.useClaude) {
       console.log("自動分類：開啟，照正式順序（會呼叫 Claude，花 Claude API 額度）");
     } else {
-      modeArgs.push("--var", "GLEANER_CLASSIFY_MODELS:workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+      modeArgs.push("--var", "GLEANER_CLASSIFY_MODELS:workers-ai:@cf/google/gemma-4-26b-a4b-it,workers-ai:@cf/qwen/qwen3.8-27b");
       console.log("自動分類：開啟，只用 Workers AI（免費額度內；要測 Claude 加 --use-claude）");
     }
   }

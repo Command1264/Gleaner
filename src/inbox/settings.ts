@@ -4,7 +4,7 @@
 // 兩邊用同一條規則（activeOverrides）算出生效的值。時區維持只能在部署設定改。
 import { autoAuditDays } from "../config.ts";
 import { suggestThreshold } from "../core/suggest.ts";
-import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL, DEFAULT_WORKERS_AI_MODEL } from "../llm.ts";
+import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL } from "../llm.ts";
 import { type AppSetting, SETTING_DEFS, type SettingKey, settingDef, settingOn } from "../miniapp/types.ts";
 import { budgetFromEnv, budgetResetDayFromEnv } from "./governor.ts";
 
@@ -48,7 +48,8 @@ export const modelEntries = (value: string): string[] => value.split(",").map((s
 
 /** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入）。 */
 export function settingOptions(key: SettingKey): string[] | undefined {
-  const workers = `workers-ai:${DEFAULT_WORKERS_AI_MODEL}`;
+  // 舊的 Llama 3.3 留在選單裡，想換回時不用自己打。
+  const workers = "workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
   if (key === "GLEANER_ORGANIZE_MODEL") return Object.keys(ANTHROPIC_PRICES);
   if (key === "GLEANER_CLASSIFY_MODELS") {
     // 畫面一行放一個模型，建議也是一個一個的模型。

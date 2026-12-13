@@ -256,7 +256,8 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     nav、header、footer、aside、form 等，只留標題、段落、清單、引言與表格文字，最多 12,000 字（`MAX_READ_TEXT`，2026-12-13 使用者決定從 3,000 調大）；少於 200 字（多半是只有
     JS 的空殼頁）就不用。提示詞標成「網頁正文（節錄，自動擷取）」，閱讀範圍寫「網頁標題、簡介與正文」。
     正文、X 全文或 Exa 補讀被截在上限時，閱讀範圍加「（正文超過 12,000 字，只讀前段）」。
-    Workers AI 的備援模型（Llama 3.3 70B，一次最多 24,000 tokens）只拿前 10,000 字的分享內容（`WORKERS_AI_MAX_USER`）。
+    改回 Llama 3.3 70B 當備援時（一次最多 24,000 tokens），它只拿前 10,000 字的分享內容（`WORKERS_AI_MAX_USER`）；
+    預設的 Gemma 4 與 Qwen3.8 放得下，不截。
     不用 Browser Rendering。
   - Threads：讀貼文公開頁的 `og:title`（作者）與 `og:description`（貼文開頭，可能被截斷）。讀不到時退回網址裡的貼文文字。
   - Instagram：讀貼文公開頁的 og 標籤，取出 caption 與作者；貼文、Reels、IGTV 網址另外讀嵌入頁 `/embed/captioned/`，
@@ -361,8 +362,18 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     新增前先查證官方管道，經使用者同意寫進查證文件 G8（不登入、不偽造 User-Agent）。
 - **模型**（2026-11-29 使用者決定）：依 `GLEANER_CLASSIFY_MODELS`（`wrangler.jsonc` 的 `vars`）的順序呼叫，
   逗號分隔的「供應者:模型」，前一個失敗（API 錯誤、逾時、拒答、輸出被截斷）就改用下一個。預設
-  `anthropic:claude-sonnet-5-5,workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast`（2026-12-01 使用者決定由 Opus 改為 Sonnet：
+  `anthropic:claude-sonnet-5-5,workers-ai:@cf/google/gemma-4-26b-a4b-it,workers-ai:@cf/qwen/qwen3.8-27b`（2026-12-01 使用者決定由 Opus 改為 Sonnet：
   12 頁兩階段比較中兩者差距小，Sonnet 費用約一半；收件匣摘要之後會被卡片取代。卡片用 Opus，見 ADR 0005）。
+  Workers AI 原本是 Llama 3.3 70B，2026-12-13 使用者決定改成 Gemma 4 26B A4B 為主、Qwen3.8 27B 為後備：
+  公開評比（Artificial Analysis，2026-12-13）照指示做事的 IFBench Llama 3.3 47.1%、Gemma 4 72.4%，讀長文的 AA-LCR
+  15.7%、65.7%、Qwen3.8 82.0%；收件匣 20 則 X 長文用正式提示詞實測（讀全文後分類，和當初 Sonnet 只讀開頭的分類比）：
+
+  | 模型 | 格式正確 | 和 Sonnet 同分類 | 中位數／最慢 | Neurons（20 次） |
+  |---|---|---|---|---|
+  | Llama 3.3 70B | 20／20 | 14 | 5.6 秒／11.3 秒 | 約 1,940 |
+  | Gemma 4 26B A4B（關掉思考） | 20／20 | 15 | 3.8 秒／17.7 秒 | 約 467 |
+  | Qwen3.8 27B（思考 low） | 19／20（1 次 2 分鐘逾時） | 16／19 | 21.7 秒／120 秒 | 約 5,918 |
+
   - `anthropic:`：`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
     用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 系列的思考不能關），
     不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
@@ -370,7 +381,9 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     既有標籤用快照（2026-12-06）：上次 Claude 分類呼叫在 55 分鐘內、而且快照裡的標籤都還在 Notion 上時，沿用上次標成快取的清單，
     之後新增的標籤以「既有標籤（續）」接在快取點之後（不快取）；模型看到的標籤與順序和 Notion 一樣。快照存在 DO 的 `meta` 表（`classify_tag_snapshot`）；
     費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 是 0.05 倍，定價頁 2026-12-01 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
-  - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。
+  - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。Gemma 4 關掉思考（`chat_template_kwargs.enable_thinking: false`），
+    Qwen3.8 思考不能關，用 `reasoning_effort: low`、留 4,000 tokens（`workersAiOptions`）；兩者回 OpenAI 相容格式（`choices`），
+    用量照回應的 `usage.neurons` 記。
   - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。
   - 本機測試（`npm run dev -- --classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `--use-claude`（2026-11-29 使用者決定）。
   - Claude API key 被拒（401 失效或過期、403 沒有權限）時，Bot 另發一則失敗通知，說明改用哪個模型與換 key 的步驟；
@@ -465,7 +478,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **分類**：逐字稿（合計最多 3,000 字）與描述放進提示詞；提示詞提醒逐字稿可能有同音錯字。
   閱讀範圍寫成「影片逐字稿（1 分 05 秒）」「影片畫面（3 張）」「圖片內容（2 張）」，前面接「分享備註」或網址的閱讀範圍；
   沒讀到的附件接在括號裡（「1 支影片超過 10 分鐘未讀」「1 個附件讀取失敗」）。
-  分類模型欄寫實際用到的模型，例如 `workers-ai:meta/llama-3.3-70b-instruct-fp8-fast＋whisper-large-v3-turbo`。
+  分類模型欄寫實際用到的模型，例如 `workers-ai:google/gemma-4-26b-a4b-it＋whisper-large-v3-turbo`。
   只有附件、沒有說明文字，也沒讀到任何內容時，照舊不呼叫模型、寫「待補資料」。
 - **失敗**：讀取結果存在事件上，重試不重讀。Telegram 下載或模型錯誤交給分類重試；同一個附件連續 3 次失敗就記為讀取失敗，
   用其他資料照常分類（讀不到不擋分類）。

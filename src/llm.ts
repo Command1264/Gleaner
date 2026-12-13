@@ -5,9 +5,14 @@ import { ApiError, withTimeout } from "./http.ts";
 import { RESULT_SCHEMA } from "./core/classify.ts";
 import { log } from "./log.ts";
 
-export const DEFAULT_WORKERS_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-// 預設順序：先用 Claude Sonnet 5.5（2026-12-01 由 Opus 改），失敗時由免費的 Workers AI Llama 3.3 頂上（2026-11-29 使用者決定）。
-export const DEFAULT_CLASSIFY_MODELS = `anthropic:claude-sonnet-5-5,workers-ai:${DEFAULT_WORKERS_AI_MODEL}`;
+// Workers AI 的備援模型（2026-12-13 使用者決定由 Llama 3.3 改）：Gemma 4 26B A4B 為主、Qwen3.8 27B 為後備。
+// 20 則 X 長文實測（架構第 3 節「自動分類」）：Gemma 4 與 Sonnet 同分類 15／20、中位數 3.8 秒、約 23 Neurons／次；
+// Qwen3.8 16／19，但中位數 22 秒、1 次超過 2 分鐘、約 300 Neurons／次；Llama 3.3 是 14／20。
+export const DEFAULT_WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+export const BACKUP_WORKERS_AI_MODEL = "@cf/qwen/qwen3.8-27b";
+// 預設順序：先用 Claude Sonnet 5.5（2026-12-01 由 Opus 改），失敗時由免費的 Workers AI 頂上（2026-11-29 使用者決定）。
+export const DEFAULT_CLASSIFY_MODELS =
+  `anthropic:claude-sonnet-5-5,workers-ai:${DEFAULT_WORKERS_AI_MODEL},workers-ai:${BACKUP_WORKERS_AI_MODEL}`;
 // 每百萬 token 的美元單價 [輸入, 輸出, 快取命中]，用來累計每月花費。來源：https://platform.claude.com/docs/en/about-claude/pricing
 // （2026-11-29 查證；快取 2026-12-01 查證：5 分鐘快取寫入是輸入的 1.25 倍，命中 Opus／Sonnet 5.5 是 0.05 倍）。
 // Haiku 5.5 是提示 100,000 tokens 以內的價格；分類的提示遠小於此。
@@ -24,11 +29,22 @@ const EPHEMERAL = { type: "ephemeral", ttl: "1h" } as const;
 const MAX_TOKENS = 400;
 /**
  * Workers AI 的 Llama 3.3 70B 一次最多 24,000 tokens（官方模型頁，2026-12-13 查證）。正文上限調成 12,000 字後，
- * 中文長文可能放不下，所以這條備援只給模型前 10,000 字的分享內容（分類只需要主旨）。
+ * 中文長文可能放不下，所以 Llama 3.3 只拿前 10,000 字的分享內容（分類只需要主旨）。
+ * Gemma 4（256,000）與 Qwen3.8（262,144）放得下，不截。
  */
 export const WORKERS_AI_MAX_USER = 10_000;
-export const workersAiUser = (user: string): string =>
-  user.length > WORKERS_AI_MAX_USER ? `${user.slice(0, WORKERS_AI_MAX_USER)}…（後段省略）` : user;
+export const workersAiUser = (user: string, model = "llama-3.3"): string =>
+  /llama-3\.3/u.test(model) && user.length > WORKERS_AI_MAX_USER ? `${user.slice(0, WORKERS_AI_MAX_USER)}…（後段省略）` : user;
+
+/**
+ * 各模型的產生參數。Gemma 4 與 Qwen3.8 會先思考再回答（官方模型頁）：Gemma 4 關掉思考（和 reader.ts 看畫面相同）；
+ * Qwen3.8 不能關，用 low 並留 4,000 tokens 給思考。其他模型照原本的 max_tokens。
+ */
+export function workersAiOptions(model: string): Record<string, unknown> {
+  if (/gemma-4/u.test(model)) return { max_completion_tokens: MAX_TOKENS, chat_template_kwargs: { enable_thinking: false } };
+  if (/qwen3\.8/u.test(model)) return { max_completion_tokens: 4000, reasoning_effort: "low" };
+  return { max_tokens: MAX_TOKENS };
+}
 // Claude 5.5 系列的思考不能關，只能調低 effort；max_tokens 要留空間給思考與 JSON。
 const CLAUDE_MAX_TOKENS = 4000;
 const CLAUDE_TIMEOUT_MS = 60_000;
@@ -70,7 +86,13 @@ export interface ClassifierModel {
 }
 
 /** Workers AI 文字模型的回應（只列會讀的欄位）。 */
-interface AiTextResult { usage?: { prompt_tokens?: number; completion_tokens?: number }; response?: unknown }
+interface AiTextResult {
+  usage?: { prompt_tokens?: number; completion_tokens?: number; neurons?: number };
+  /** Llama 3.3 等舊格式。 */
+  response?: unknown;
+  /** Gemma 4、Qwen3.8 等 OpenAI 相容格式。 */
+  choices?: Array<{ message?: { content?: unknown } }>;
+}
 
 export class WorkersAiModel implements ClassifierModel {
   paid = false;
@@ -102,9 +124,9 @@ export class WorkersAiModel implements ClassifierModel {
     try {
       // 一直不回應時逾時（#42），和其他錯誤一樣當成暫時性錯誤。
       result = await withTimeout(this.binding.run(this.model, {
-        messages: [{ role: "system", content: system }, { role: "user", content: workersAiUser(user) }],
+        messages: [{ role: "system", content: system }, { role: "user", content: workersAiUser(user, this.model) }],
         response_format: { type: "json_schema", json_schema: schema },
-        max_tokens: MAX_TOKENS,
+        ...workersAiOptions(this.model),
         temperature: 0.2,
       }), this.timeoutMs) as AiTextResult | null | undefined;
     } catch {
@@ -113,12 +135,15 @@ export class WorkersAiModel implements ClassifierModel {
       this.neurons += 150;
       throw new ApiError("model_error", 503);
     }
-    // Llama 3.3 70B：每百萬輸入 26,668、輸出 204,805 Neurons（定價頁，查證文件 B6）；沒有 usage 時估 150。
+    // 回應有 usage.neurons 就照用（Gemma 4、Qwen3.8 會給）；沒有時照 Llama 3.3 70B 的單價估：
+    // 每百萬輸入 26,668、輸出 204,805 Neurons（定價頁，查證文件 B6）；連 usage 都沒有時估 150。
     const u = result?.usage;
-    this.neurons += u ? (u.prompt_tokens ?? 0) * 0.026668 + (u.completion_tokens ?? 0) * 0.204805 : 150;
-    if (result?.response === undefined || result.response === null) throw new ApiError("model_empty_response", 502);
+    this.neurons += typeof u?.neurons === "number" ? u.neurons
+      : u ? (u.prompt_tokens ?? 0) * 0.026668 + (u.completion_tokens ?? 0) * 0.204805 : 150;
+    const raw = result?.choices?.[0]?.message?.content ?? result?.response;
+    if (raw === undefined || raw === null) throw new ApiError("model_empty_response", 502);
     // Workers AI 每日免費額度內不計費；Workers Free 方案超過額度要升級 Paid 才能繼續用（查證文件 B6），所以記 0。
-    return { raw: result.response, costUsd: 0, name: this.name };
+    return { raw, costUsd: 0, name: this.name };
   }
 }
 
