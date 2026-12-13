@@ -221,9 +221,10 @@ export class NotionCards extends Notion {
    * X 長文或文章只讀到開頭、使用者在收件匣補了「人工補充」（原文）之後：把原文加在卡片最後（「人工補充」標題加段落，
    * 會匯出到 Obsidian），回傳加上的區塊 ID（復原用）。超過一次請求的上限（100 個區塊）時不截斷也不寫入，丟 supplement_too_long：
    * 收件匣頁面留著（原文不會跟著頁面被刪），重試用完後留給 /gleaner-organize。
+   * heading：預設「人工補充」；重讀到的全文用「全文」（#169）。
    */
-  async appendSupplement(cardId: string, text: string): Promise<string[]> {
-    const blocks = [{ object: "block", type: "heading_2", heading_2: { rich_text: inlineRich("人工補充") } },
+  async appendSupplement(cardId: string, text: string, heading = "人工補充"): Promise<string[]> {
+    const blocks = [{ object: "block", type: "heading_2", heading_2: { rich_text: inlineRich(heading) } },
       ...paragraphs(text.trim())];
     if (blocks.length > MAX_CHILDREN) throw new ApiError("supplement_too_long");
     const added = await this.call<{ results?: Array<{ id?: unknown }> }>(`blocks/${cardId}/children`, "PATCH", { children: blocks });
