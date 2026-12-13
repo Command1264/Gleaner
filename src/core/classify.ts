@@ -142,7 +142,7 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
     // X 的 oEmbed 沒有標題，讀到的是貼文本身（description）。
     const oembed = !meta.title && meta.description ? "oEmbed 貼文內容與作者" : "oEmbed 標題與作者";
     const html = meta.body ? (meta.title || meta.description ? "網頁標題、簡介與正文" : "網頁正文") : "網頁標題與簡介";
-    const scopes: Record<string, string> = { oembed, url_text: "網址內的貼文文字", x_post: meta.incomplete ? `X 貼文與作者（${meta.incomplete}）` : "X 貼文全文與作者",
+    const scopes: Record<string, string> = { oembed, url_text: "網址內的貼文文字", x_post: meta.incomplete ? `X 貼文與作者（${meta.incomplete}）` : meta.body ? "X 文章全文與作者" : "X 貼文全文與作者",
       threads: meta.fullText ? "Threads 貼文全文與作者" : "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
       facebook: "Facebook 影片標題、說明與發佈者" };
     parts.push(scopes[meta.kind ?? ""] ?? html);
@@ -251,7 +251,7 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
   if (meta.quoted) lines.push(`引用的貼文：${meta.quoted}`);
   if (meta.chapters?.length) lines.push(`章節：${meta.chapters.join("；")}`);
   if (meta.comments?.length) lines.push(`熱門留言：${meta.comments.map((c) => `「${c}」`).join("、")}`);
-  if (meta.body) lines.push(`網頁正文（節錄，自動擷取）：${meta.body}`);
+  if (meta.body) lines.push(`${meta.kind === "x_post" ? "X 文章正文（節錄，經 fxtwitter 取得）" : "網頁正文（節錄，自動擷取）"}：${meta.body}`);
   if (meta.transcript) lines.push(`影片字幕（節錄，經 Exa 取得）：${meta.transcript}`);
   if (meta.videoNotes) lines.push(`${VIDEO_NOTES_LABEL}：\n${meta.videoNotes}`);
   return lines;

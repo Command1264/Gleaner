@@ -19,7 +19,7 @@ import { ALERT_INTERVAL_SECONDS, CLASSIFY_MAX_ATTEMPTS, MONTHLY_BUDGET_USD, budg
 import { ModelRouter, WorkersAiModel, classifierFromEnv, modelsFromSpec } from "../src/llm.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
-import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE } from "../src/platforms/x.ts";
+import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxTwitter } from "../src/platforms/x.ts";
 import { CLASSIFY_FIELDS, Notion } from "../src/notion.ts";
 
 const OWNER = 42;
@@ -349,6 +349,51 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
     const user = buildPrompt({ url: "https://x.com/r/status/1", notes: "", meta, tags: [] }).user;
     expect(user).toContain("標題：文章標題");
     expect(user).toContain(`原文不完整：${X_ARTICLE_INCOMPLETE}`);
+  });
+
+  it("fxtwitter：長文回全文，文章正文轉成文字（清單加符號、圖片與分隔線略過），其他回 null", () => {
+    // 2026-12-13 實測：長文 is_note_tweet 為 true、text 是全文；文章的 article.content.blocks 是 Draft.js 段落。
+    expect(parseFxTwitter({ tweet: { is_note_tweet: true, text: "長文全文" } })).toEqual({ text: "長文全文" });
+    expect(parseFxTwitter({ tweet: { is_note_tweet: false, text: "短貼文" } })).toBeNull();
+    expect(articleText([{ type: "header-one", text: "小標" }, { type: "unstyled", text: "第一段" }, { type: "atomic", text: " " },
+      { type: "unordered-list-item", text: "甲" }, { type: "ordered-list-item", text: "一" }, { type: "ordered-list-item", text: "二" },
+      { type: "unstyled", text: "" }, null, { type: "ordered-list-item", text: "重新編號" }]))
+      .toBe("小標\n第一段\n・甲\n1. 一\n2. 二\n1. 重新編號");
+    expect(parseFxTwitter({ tweet: { article: { title: "文章標題", content: { blocks: [{ type: "unstyled", text: "正文" }] } } } }))
+      .toEqual({ title: "文章標題", body: "正文" });
+    expect(parseFxTwitter({ tweet: { article: { title: "只有圖", content: { blocks: [{ type: "atomic", text: " " }] } } } })).toBeNull();
+    expect(parseFxTwitter({ code: 404 })).toBeNull();
+    expect(parseFxTwitter(null)).toBeNull();
+  });
+
+  it("fetchMeta：長文只讀到開頭時向 fxtwitter 補讀全文，補到就不算不完整（#169）", async () => {
+    const urls: { url: string; ua: string }[] = [];
+    const fetcher: typeof fetch = async (url, options) => {
+      urls.push({ url: String(url), ua: (options?.headers as Record<string, string>)["User-Agent"] });
+      return String(url).startsWith("https://api.fxtwitter.com/") ? new Response(JSON.stringify({ code: 200, tweet: { is_note_tweet: true, text: "長文的全文" } }))
+        : new Response(JSON.stringify({ text: "長文的", note_tweet: { id: "1" }, user: { name: "P", screen_name: "p" } }));
+    };
+    const meta = await fetchMeta("https://x.com/p/status/2131383369913274398", { fetcher });
+    expect(meta).toMatchObject({ kind: "x_post", description: "長文的全文" });
+    expect(meta).not.toHaveProperty("incomplete");
+    expect(urls.map((u) => u.url)[1]).toBe("https://api.fxtwitter.com/status/2131383369913274398");
+    expect(urls[1]!.ua).toBe("Mozilla/5.0 (compatible; GleanerBot/1.0)");
+    expect(readingScope({ note: "", meta })).toBe("網址＋X 貼文全文與作者");
+  });
+
+  it("fetchMeta：X 文章向 fxtwitter 補讀正文，閱讀範圍寫文章全文、提示詞有正文；fxtwitter 失敗時照原本標不完整", async () => {
+    const synd = JSON.stringify({ text: "https://t.co/art", article: { title: "文章標題", preview_text: "文章開頭" }, user: { name: "R", screen_name: "r" } });
+    const ok: typeof fetch = async (url) => String(url).startsWith("https://api.fxtwitter.com/")
+      ? new Response(JSON.stringify({ tweet: { article: { title: "文章標題", content: { blocks: [{ type: "unstyled", text: "完整的正文" }] } } } }))
+      : new Response(synd);
+    const meta = await fetchMeta("https://x.com/r/status/2124586834072330269", { fetcher: ok });
+    expect(meta).toMatchObject({ kind: "x_post", title: "文章標題", description: "文章開頭", body: "完整的正文" });
+    expect(meta).not.toHaveProperty("incomplete");
+    expect(readingScope({ note: "", meta })).toBe("網址＋X 文章全文與作者");
+    expect(buildPrompt({ url: "https://x.com/r/status/1", notes: "", meta, tags: [] }).user).toContain("X 文章正文（節錄，經 fxtwitter 取得）：完整的正文");
+    const down: typeof fetch = async (url) => String(url).startsWith("https://api.fxtwitter.com/") ? new Response("busy", { status: 503 }) : new Response(synd);
+    expect(await fetchMeta("https://x.com/r/status/2124586834072330269", { fetcher: down }))
+      .toMatchObject({ kind: "x_post", incomplete: X_ARTICLE_INCOMPLETE });
   });
 
   it("fetchMeta：讀到貼文時寫成 X 貼文全文，提示詞標成貼文內容", async () => {

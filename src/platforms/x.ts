@@ -1,4 +1,5 @@
-// X：syndication 讀全文與影片（#53 從 metadata.ts 拆出）。
+// X：syndication 讀全文與影片（#53 從 metadata.ts 拆出）；長文與文章的全文向 fxtwitter 補讀（#169）。
+import { MAX_ARTICLE_TEXT } from "./html.ts";
 import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_TITLE, MAX_X_TEXT, type FetchOptions, type Fetcher, clean, readText } from "./text.ts";
 import { type VideoRef, X_VIDEO_HOST } from "./video.ts";
 
@@ -33,8 +34,10 @@ export function xStatusId(url: string): string | null {
 export const X_LONG_INCOMPLETE = "X 長文只讀到開頭";
 export const X_ARTICLE_INCOMPLETE = "X 文章只讀到標題與開頭";
 
-/** parseXPost 的結果。title 只有 X 文章有；incomplete：讀到的不是全文時的原因。 */
-export interface XPost { text: string; author: string; video: VideoRef | null; quoted: string; title?: string; incomplete?: string }
+/**
+ * parseXPost 的結果。title 只有 X 文章有；body 是向 fxtwitter 補讀到的文章正文；incomplete：讀到的不是全文時的原因。
+ */
+export interface XPost { text: string; author: string; video: VideoRef | null; quoted: string; title?: string; body?: string; incomplete?: string }
 
 /**
  * 解析 syndication 的貼文 JSON：作者、全文（去掉結尾的媒體短網址，t.co 換回原網址）、第一支影片。
@@ -86,7 +89,67 @@ export function xSyndicationToken(id: string | number): string {
   return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/gu, "");
 }
 
-/** 讀一則 X 貼文的 syndication；失敗或沒有內容時回 null（呼叫端改用 oEmbed）。 */
+/** fxtwitter 的貼文 JSON（只列會讀的欄位，2026-12-13 實測）。 */
+interface FxBlock { type?: string; text?: string }
+interface FxJson {
+  tweet?: { text?: string; is_note_tweet?: boolean; article?: { title?: string; content?: { blocks?: Array<FxBlock | null> } } | null };
+}
+
+/** fxtwitter 補讀到的全文：長文的 text，或文章的標題與正文。 */
+export interface XFullText { text?: string; title?: string; body?: string }
+
+/**
+ * X 文章的正文（Draft.js 段落）轉成純文字：標題、段落、引用照抄，清單前面加「・」或序號，
+ * `atomic`（圖片、分隔線、嵌入貼文）略過。
+ */
+export function articleText(blocks: Array<FxBlock | null> | undefined): string {
+  const lines: string[] = [];
+  let n = 0;
+  for (const block of blocks ?? []) {
+    const text = typeof block?.text === "string" ? block.text.trim() : "";
+    if (block?.type !== "ordered-list-item") n = 0;
+    if (!text || block?.type === "atomic") continue;
+    if (block?.type === "unordered-list-item") lines.push(`・${text}`);
+    else if (block?.type === "ordered-list-item") lines.push(`${++n}. ${text}`);
+    else lines.push(text);
+  }
+  return lines.join("\n");
+}
+
+/** 解析 fxtwitter 的回應：長文回全文、文章回標題與正文；兩者都不是或沒有內容時回 null。 */
+export function parseFxTwitter(raw: unknown): XFullText | null {
+  const tweet = (raw as FxJson | null | undefined)?.tweet;
+  if (!tweet || typeof tweet !== "object") return null;
+  const article = tweet.article && typeof tweet.article === "object" ? tweet.article : null;
+  if (article) {
+    const body = clean(articleText(article.content?.blocks), MAX_ARTICLE_TEXT);
+    return body ? { title: clean(article.title ?? "", MAX_TITLE), body } : null;
+  }
+  const text = tweet.is_note_tweet && typeof tweet.text === "string" ? clean(tweet.text, MAX_ARTICLE_TEXT) : "";
+  return text ? { text } : null;
+}
+
+/**
+ * 向 fxtwitter 補讀長文全文或文章正文（2026-12-13 使用者同意，平台查證 G8、G9a，#169）。
+ * 第三方轉抓的公開端點：用呼叫端的 User-Agent，只在 syndication 讀到長文或文章時問一次，失敗不重試。
+ */
+export async function fetchXFullText(id: string, fetcher: Fetcher, options: FetchOptions): Promise<XFullText | null> {
+  const response = await fetcher(`https://api.fxtwitter.com/status/${id}`, { ...options, redirect: "follow" });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
+  try {
+    return parseFxTwitter(JSON.parse(await readText(response, MAX_HTML_BYTES)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 讀一則 X 貼文的 syndication；失敗或沒有內容時回 null（呼叫端改用 oEmbed）。
+ * 長文或文章只讀到開頭時，向 fxtwitter 補讀全文；補讀到就拿掉「只讀到開頭」，失敗就照原本處理。
+ */
 export async function fetchXPost(id: string, fetcher: Fetcher, options: FetchOptions): Promise<XPost | null> {
   const response = await fetcher(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${xSyndicationToken(id)}`,
     { ...options, redirect: "follow" });
@@ -94,9 +157,16 @@ export async function fetchXPost(id: string, fetcher: Fetcher, options: FetchOpt
     await response.body?.cancel();
     return null;
   }
+  let post: XPost | null;
   try {
-    return parseXPost(JSON.parse(await readText(response, MAX_HTML_BYTES)));
+    post = parseXPost(JSON.parse(await readText(response, MAX_HTML_BYTES)));
   } catch {
     return null;
   }
+  if (!post?.incomplete) return post;
+  const full = await fetchXFullText(id, fetcher, options).catch(() => null);
+  const { incomplete, ...rest } = post;
+  if (full?.body) return { ...rest, title: full.title || post.title, body: full.body };
+  if (full?.text && post.incomplete === X_LONG_INCOMPLETE) return { ...rest, text: full.text };
+  return { ...rest, incomplete };
 }
