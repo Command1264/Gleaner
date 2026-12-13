@@ -10,6 +10,7 @@ import { AuthorizationError, CimdFetchError, type GrantSummary, OAuthProvider, t
   from "@cloudflare/workers-oauth-provider";
 import { type AgentBackend, agentServer } from "../core/agent-tools.ts";
 import { handleMcp } from "../core/mcp.ts";
+import { OWNER, grantIdOf, grantKey, grantTag } from "../core/mcp-grant.ts";
 import { changelogSections } from "../core/release-notes.ts";
 import { log } from "../log.ts";
 import { CHANGELOG } from "../release-notes.ts";
@@ -19,8 +20,8 @@ import type { AgentConnection } from "../miniapp/types.ts";
 export const MCP_PATH = "/mcp";
 const AUTHORIZE_PATH = "/authorize";
 const STATUS_PATH = "/authorize/status";
-/** grant 的 userId：Gleaner 只有一位使用者。 */
-export const OWNER = "owner";
+export { OWNER };
+const TOKEN_PATH = "/oauth/token";
 const HOUR = 3600;
 const DAYS_30 = 30 * 24 * HOUR;
 
@@ -156,7 +157,7 @@ async function submitLogin(request: Request, env: McpEnv, oauth: ReturnType<type
     props: { client } satisfies AuthProps,
   });
   approved.headers.set("location", redirectTo);
-  log("INFO", "mcp_login_completed", {});
+  log("INFO", "mcp_login_completed", { grant: grantTag(grantIdOf(new URL(redirectTo).searchParams.get("code"))) });
   return new Response(null, { status: 302, headers: approved.headers });
 }
 
@@ -199,7 +200,7 @@ function options(origin: string): OAuthProviderOptions<McpEnv> {
     apiHandler: mcpHandler as never,
     defaultHandler: defaultHandler as never,
     authorizeEndpoint: AUTHORIZE_PATH,
-    tokenEndpoint: "/oauth/token",
+    tokenEndpoint: TOKEN_PATH,
     clientRegistrationEndpoint: "/oauth/register",
     resourceMetadata: { resource: `${origin}${MCP_PATH}`, authorization_servers: [origin] },
     accessTokenTTL: HOUR,
@@ -212,7 +213,50 @@ function options(origin: string): OAuthProviderOptions<McpEnv> {
 export async function handleMcpRoutes(request: Request, env: McpEnv, ctx: ExecutionContext, url: URL): Promise<Response | null> {
   if (!isMcpPath(url.pathname)) return null;
   if (!env.OAUTH_KV) return new Response("Gleaner MCP is not set up (no OAUTH_KV binding).", { status: 503 });
-  return new OAuthProvider<McpEnv>(options(url.origin)).fetch(request, env, ctx);
+  const provider = new OAuthProvider<McpEnv>(options(url.origin));
+  if (url.pathname === TOKEN_PATH && request.method === "POST") return tokenRequest(request, env, ctx, provider);
+  return provider.fetch(request, env, ctx);
+}
+
+/** token 端點的欄位（表單或 JSON）；只取字串，讀不懂時是空的。 */
+async function tokenFields(request: Request): Promise<Record<string, string>> {
+  const text = await request.text().catch(() => "");
+  const out: Record<string, string> = {};
+  if ((request.headers.get("content-type") ?? "").includes("json")) {
+    try {
+      for (const [k, v] of Object.entries(JSON.parse(text) as Record<string, unknown>)) if (typeof v === "string") out[k] = v;
+    } catch { /* 讀不懂就當成沒有欄位，交給 OAuth 套件回錯誤 */ }
+    return out;
+  }
+  for (const [k, v] of new URLSearchParams(text)) out[k] = v;
+  return out;
+}
+
+/**
+ * POST /oauth/token：交給 OAuth 套件，另外記診斷 log（種類、結果、授權代號；不記 token），
+ * 換 token 成功時請 InboxDO 約 2 分鐘後檢查這筆授權有沒有存好（core/mcp-grant.ts）。
+ */
+async function tokenRequest(request: Request, env: McpEnv, ctx: ExecutionContext, provider: OAuthProvider<McpEnv>): Promise<Response> {
+  const fields = await tokenFields(request.clone());
+  const response = await provider.fetch(request, env, ctx);
+  // 沒有 grant_type、帶 token 的是撤銷（RFC 7009，OAuth 套件用同一個端點）。
+  const kind = fields.grant_type ? fields.grant_type.slice(0, 40) : fields.token ? "revocation" : "unknown";
+  let grant = grantIdOf(fields.code ?? fields.refresh_token ?? fields.token);
+  const warn = (error: unknown): void =>
+    log("WARN", "mcp_grant_check_schedule_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+  if (kind === "revocation" && response.status === 200 && grant) {
+    ctx.waitUntil(inbox(env).mcpGrantRevoked(grant).then(() => undefined, warn));
+  }
+  if (kind === "authorization_code" && response.status === 200) {
+    const body = await response.clone().json().catch(() => null) as { access_token?: unknown } | null;
+    grant = grantIdOf(body?.access_token) ?? grant;
+    if (grant) {
+      const id = grant;
+      ctx.waitUntil(inbox(env).mcpGrantIssued(id).then(() => undefined, warn));
+    }
+  }
+  log("INFO", "oauth_token", { kind, status: response.status, grant: grantTag(grant) });
+  return response;
 }
 
 // ── 管理畫面「已連線的 Agent」（Q49） ─────────────────────────────
@@ -261,6 +305,9 @@ export async function revokeConnection(env: McpEnv, origin: string, id: string):
   if (!env.OAUTH_KV) return false;
   await getOAuthApi(options(origin), env).revokeGrant(id, OWNER);
   await env.OAUTH_KV.delete(nameKey(id));
+  // 撤銷已經完成；拿掉待檢查的那筆失敗時只記 log（最壞是 2 分鐘後多一則請重新登入的通知）。
+  await inbox(env).mcpGrantRevoked(id).catch((error: unknown) =>
+    log("WARN", "mcp_grant_check_drop_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) }));
   log("INFO", "mcp_connection_revoked", {});
   return true;
 }
@@ -268,7 +315,8 @@ export async function revokeConnection(env: McpEnv, origin: string, id: string):
 /** 替連線取名；名稱是空的時拿掉，改回顯示程式自己報的名稱。找不到這個連線時回 false。 */
 export async function renameConnection(env: McpEnv, origin: string, id: string, name: string): Promise<boolean> {
   if (!env.OAUTH_KV) return false;
-  if (!(await listGrants(env, origin)).some((g) => g.id === id)) return false;
+  // 直接讀這筆授權：清單（KV list）剛登入時可能還沒列出來（最多約 1 分鐘）。
+  if (!/^[A-Za-z0-9_-]{1,64}$/u.test(id) || (await env.OAUTH_KV.get(grantKey(id))) === null) return false;
   const cleaned = cleanConnectionName(name);
   if (cleaned) await env.OAUTH_KV.put(nameKey(id), cleaned);
   else await env.OAUTH_KV.delete(nameKey(id));

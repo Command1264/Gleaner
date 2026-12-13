@@ -9,6 +9,7 @@ import { parseCommandPress } from "../src/core/command-buttons.ts";
 import { type McpHttpRequest, MODERN_VERSION, RPC, ToolError, handleMcp } from "../src/core/mcp.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { LOGIN_SECONDS } from "../src/inbox/agent-access.ts";
+import { GRANT_CHECK_DELAY, checkGrant, grantIdOf, grantTag } from "../src/core/mcp-grant.ts";
 
 const OWNER = 42;
 const ORIGIN = "http://localhost";
@@ -398,6 +399,12 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
       { access_token: string; refresh_token: string; expires_in: number };
     expect(expiresIn).toBe(3600);
     expect(refresh).toBeTruthy();
+    // 授權保險：換 token 成功後，InboxDO 記下這筆授權約 2 分鐘後檢查。
+    const issued = grantIdOf(access)!;
+    const checks = async () => runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) =>
+      JSON.parse(i.store.metaText("mcp_grant_checks") || "[]") as Array<{ grant: string }>);
+    for (let n = 0; n < 50 && !(await checks()).length; n++) await new Promise((r) => setTimeout(r, 20));
+    expect((await checks()).map((c) => c.grant)).toEqual([issued]);
 
     const rpc = async (method: string, params: Record<string, unknown> = {}) => {
       const res = await fetchW("/mcp", { method: "POST", headers: { authorization: `Bearer ${access}`, "content-type": "application/json",
@@ -437,6 +444,8 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
     await renameConnection(env, ORIGIN, grantId, "筆電");
     await revokeConnection(env, ORIGIN, grantId);
     expect(await kv.get(`gleaner-agent-name:${grantId}`)).toBeNull();
+    // 撤銷後不再檢查（不見是正常的，不能請使用者重新登入）。
+    expect(await checks()).toEqual([]);
     expect((await listConnections(env, ORIGIN)).connections).toEqual([]);
     expect((await rpc("tools/list")).status).toBe(401);
   });
@@ -465,5 +474,60 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
     const back = new URL(res.headers.get("location")!);
     expect(back.searchParams.get("error")).toBe("access_denied");
     expect(back.searchParams.get("state")).toBe("s2");
+  });
+});
+
+describe("授權保險（core/mcp-grant.ts，2026-12-13）", () => {
+  it("token 取出授權 ID；log 只記前 4 碼", () => {
+    expect(grantIdOf("owner:abcDEF123456789x:secret")).toBe("abcDEF123456789x");
+    expect(grantIdOf("other:abc:secret")).toBeNull();
+    expect(grantIdOf("owner:abc")).toBeNull();
+    expect(grantIdOf(42)).toBeNull();
+    expect(grantTag("abcDEF123456789x")).toBe("abcD");
+    expect(grantTag(null)).toBe("");
+  });
+
+  it("判斷：正式版本期限對就不動、太短就改回；暫時版本或不見了就請使用者重新登入", () => {
+    const now = 1_800_000_000;
+    const good = JSON.stringify({ expiresAt: now + 30 * 86400, metadata: { client: "Claude Code" } });
+    expect(checkGrant(good, now + 30 * 86400, now)).toEqual({ state: "ok" });
+    expect(checkGrant(good, now + 480, now)).toEqual({ state: "fix", expiration: now + 30 * 86400 });
+    expect(checkGrant(JSON.stringify({}), now + 480, now)).toEqual({ state: "fix", expiration: null });
+    expect(checkGrant(JSON.stringify({}), undefined, now)).toEqual({ state: "ok" });
+    expect(checkGrant(JSON.stringify({ authCodeId: "h", metadata: { client: "Claude Code" } }), now + 480, now))
+      .toEqual({ state: "lost", client: "Claude Code" });
+    expect(checkGrant(null, undefined, now)).toEqual({ state: "lost", client: "" });
+    expect(checkGrant("{", undefined, now)).toEqual({ state: "lost", client: "" });
+  });
+
+  it("InboxDO 到時間才檢查：期限太短改回 30 天；暫時版本通知重新登入；撤銷過的不通知", async () => {
+    const kv = (env as unknown as { OAUTH_KV: KVNamespace }).OAUTH_KV;
+    const telegram = new FakeTelegram();
+    const start = Math.floor(Date.now() / 1000);
+    const clock = { t: start };
+    const want = start + 30 * 86400;
+    await kv.put("grant:owner:fixMe0000000001", JSON.stringify({ expiresAt: want, metadata: { client: "Claude Code" } }),
+      { expirationTtl: 600, metadata: { clientId: "c1" } });
+    await kv.put("grant:owner:lostMe000000001", JSON.stringify({ authCodeId: "h", metadata: { client: "Claude Code" } }), { expirationTtl: 600 });
+    await runInDurableObject(env.INBOX.get(env.INBOX.idFromName("grant-check")), async (i: InboxDO) => {
+      Object.assign(i, { telegram, owner: OWNER, clock: () => clock.t });
+      Object.assign(i.schedule, { scheduleAt: async () => {} });
+      await i.mcpGrantIssued("fixMe0000000001");
+      await i.mcpGrantIssued("lostMe000000001");
+      await i.mcpGrantIssued("revoked00000001");
+      i.mcpGrantRevoked("revoked00000001");
+      // 還沒到時間：不檢查。
+      await i.agentAccess.checkGrants();
+      expect(telegram.sent).toHaveLength(0);
+      expect(i.agentAccess.wakeAt(clock.t)).toContain(start + GRANT_CHECK_DELAY);
+      clock.t = start + GRANT_CHECK_DELAY;
+      await i.agentAccess.checkGrants();
+      expect(telegram.sent.map((m) => m.text)).toEqual([expect.stringContaining("「Claude Code」連線 Gleaner 的登入沒有存好")]);
+      expect(telegram.sent[0].text).toContain("重新登入");
+      expect(JSON.parse(i.store.metaText("mcp_grant_checks") || "[]")).toEqual([]);
+    });
+    const fixed = (await kv.list({ prefix: "grant:owner:fixMe0000000001" })).keys[0];
+    expect(fixed.expiration).toBe(want);
+    expect(fixed.metadata).toEqual({ clientId: "c1" });
   });
 });

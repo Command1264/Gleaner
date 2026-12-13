@@ -7,6 +7,7 @@
 import { type AgentTaxonomy, type AgentCards, type ProposalState, type ProposalStatus, PROPOSAL_STATE_TEXT, changeText }
   from "../core/agent-tools.ts";
 import { type CommandButton, type CommandPress, commandData } from "../core/command-buttons.ts";
+import { GRANT_CHECK_DELAY, MAX_GRANT_CHECKS, checkGrant, grantKey, grantTag } from "../core/mcp-grant.ts";
 import { type TaxonomyEdit, applyTaxonomyEdit, taxonomyView } from "../core/taxonomy.ts";
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
@@ -39,6 +40,10 @@ type ProposalRow = {
 };
 
 export type LoginState = "pending" | "allowed" | "denied" | "expired" | "used" | "failed";
+
+/** 換 token 後待檢查的授權（meta，JSON 陣列）。 */
+const GRANT_CHECKS_KEY = "mcp_grant_checks";
+type GrantCheck = { grant: string; due: number };
 
 /** 套用一項修改（InboxDO.taxonomyAction）。 */
 export type ApplyEdit = (edit: TaxonomyEdit, source: string) => Promise<{ done: boolean; message: string }>;
@@ -73,12 +78,16 @@ export class AgentAccess {
   private readonly store: TaxonomyStore;
   private readonly jobs: TaxonomyJobs;
   private readonly apply: ApplyEdit;
+  /** OAuth 的 KV（OAUTH_KV）；沒有綁定時 undefined。 */
+  private readonly oauthKv: () => KVNamespace | undefined;
 
-  constructor(host: InboxHost, store: TaxonomyStore, jobs: TaxonomyJobs, apply: ApplyEdit) {
+  constructor(host: InboxHost, store: TaxonomyStore, jobs: TaxonomyJobs, apply: ApplyEdit,
+    oauthKv: () => KVNamespace | undefined = () => undefined) {
     this.host = host;
     this.store = store;
     this.jobs = jobs;
     this.apply = apply;
+    this.oauthKv = oauthKv;
   }
 
   // ── 登入 ─────────────────────────────────────────────
@@ -269,11 +278,90 @@ export class AgentAccess {
     return { done: true, message: this.jobs.active() ? "上一個修改做完就套用…" : "正在套用…" };
   }
 
+  // ── 授權保險（core/mcp-grant.ts） ──────────────────────────
+
+  private grantChecks(): GrantCheck[] {
+    try {
+      const list = JSON.parse(this.host.store.metaText(GRANT_CHECKS_KEY) || "[]") as GrantCheck[];
+      return Array.isArray(list) ? list.filter((c) => typeof c?.grant === "string" && typeof c.due === "number") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveGrantChecks(list: GrantCheck[]): void {
+    this.host.store.setMeta(GRANT_CHECKS_KEY, JSON.stringify(list.slice(-MAX_GRANT_CHECKS)));
+  }
+
+  /** Worker 換 token 成功後呼叫：記下這筆授權，回傳該檢查的時間（秒）。 */
+  grantIssued(grant: string): number {
+    const due = this.host.clock() + GRANT_CHECK_DELAY;
+    this.saveGrantChecks([...this.grantChecks().filter((c) => c.grant !== grant), { grant, due }]);
+    return due;
+  }
+
+  /** 使用者或程式撤銷了這筆授權：不用再檢查（不見是正常的，不能請使用者重新登入）。 */
+  grantRevoked(grant: string): void {
+    const list = this.grantChecks();
+    if (list.some((c) => c.grant === grant)) this.saveGrantChecks(list.filter((c) => c.grant !== grant));
+  }
+
+  /**
+   * 檢查到期的授權：期限錯就改回來；還是暫時版本或已經不見時，傳 Telegram 請使用者重新登入。
+   * 通知遇到 Telegram 限流時留著下次再送，其他失敗只記 log。
+   */
+  async checkGrants(): Promise<void> {
+    const { host } = this;
+    const now = host.clock();
+    const list = this.grantChecks();
+    const due = list.filter((c) => c.due <= now);
+    if (!due.length) return;
+    const kv = this.oauthKv();
+    const keep = list.filter((c) => c.due > now);
+    for (const check of due) {
+      if (!kv) break;
+      const key = grantKey(check.grant);
+      const listed = (await kv.list({ prefix: key })).keys.find((k) => k.name === key);
+      const raw = await kv.get(key);
+      const verdict = checkGrant(raw, listed?.expiration, now);
+      log(verdict.state === "ok" ? "INFO" : "WARN", "mcp_grant_checked", { state: verdict.state, grant: grantTag(check.grant) });
+      if (verdict.state === "fix" && raw !== null) {
+        await kv.put(key, raw, { ...(verdict.expiration === null ? {} : { expiration: verdict.expiration }),
+          ...(listed?.metadata === undefined ? {} : { metadata: listed.metadata }) });
+      } else if (verdict.state === "lost" && !(await this.notifyLostGrant(verdict.client))) {
+        keep.push({ grant: check.grant, due: Math.max(now + 1, host.store.pausedUntil("telegram_pause")) });
+      }
+    }
+    this.saveGrantChecks(keep);
+  }
+
+  /** 請使用者重新登入。送出或確定送不出去時回 true，Telegram 限流（等一下再送）時回 false。 */
+  private async notifyLostGrant(client: string): Promise<boolean> {
+    const { host } = this;
+    const owner = host.owner;
+    if (!owner || !host.telegram.token) return true;
+    if (host.store.pausedUntil("telegram_pause") > host.clock()) return false;
+    try {
+      await host.telegram.notify(owner, `⚠️ 剛才${client ? `「${client}」` : "本機 Agent"}連線 Gleaner 的登入沒有存好，`
+        + "大約 1 小時後就會斷線。請在那個程式重新登入一次（Claude Code：執行 /mcp，選 gleaner，再選重新登入）。");
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 429) {
+        host.store.setMeta("telegram_pause", host.clock() + (error.retryAfter ?? retryDelay(1)));
+        return false;
+      }
+      log("WARN", "mcp_grant_notice_failed", { status: statusOf(error) });
+      return true;
+    }
+  }
+
   // ── 背景 ─────────────────────────────────────────────
 
-  /** 什麼時候要醒來：有同意了等套用的、有通知要送或要改。 */
+  /** 什麼時候要醒來：有同意了等套用的、有通知要送或要改、有授權要檢查。 */
   wakeAt(now: number): number[] {
     const out: number[] = [];
+    const checks = this.grantChecks();
+    if (checks.length) out.push(Math.max(now, Math.min(...checks.map((c) => c.due))));
     if (this.host.sql.exec("SELECT 1 FROM agent_proposals WHERE state = 'approved' LIMIT 1").toArray().length) out.push(now + 1);
     if (this.host.sql.exec(`SELECT 1 FROM agent_proposals WHERE notice = 'pending' UNION ALL
       SELECT 1 FROM mcp_logins WHERE notice = 'pending' LIMIT 1`).toArray().length) {

@@ -1093,7 +1093,19 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   管理畫面「設定」分頁的「已連線的 Agent」列出 grant（`GET /app/api/agents`），可以撤銷或取名（`POST /app/api/agents`
   的 `{action: "revoke", id}`、`{action: "rename", id, name}`）。程式自己報的名稱常常一樣（例如兩台電腦都是「Claude Code」），
   使用者取的名稱（最多 40 字，空的就拿掉）存在 `OAUTH_KV` 的 `gleaner-agent-name:<grant id>`，和 OAuth 套件的
-  `client:`、`grant:`、`token:` 前綴分開；只能替目前存在的 grant 取名，撤銷時一起刪。
+  `client:`、`grant:`、`token:` 前綴分開；只能替目前存在的 grant 取名（直接讀 `grant:owner:<id>`，不靠清單），撤銷時一起刪。
+  清單用 KV 的 list，剛登入的 grant 大約 1 分鐘內才列得出來，畫面上有說明。
+- 授權保險與診斷（`src/core/mcp-grant.ts`，2026-12-13 使用者同意）：2026-12-11 有一次登入後 grant 從 KV 消失，
+  Workers Logs 顯示期間沒有撤銷，也沒有第二次換 token。最可能的原因：OAuth 套件登入時先寫一筆 10 分鐘的暫時 grant，
+  1～2 秒後換 token 再寫 30 天的版本，KV 卻留下前一筆（推論，沒有重現；同期另外 3 次登入都正常）。
+  - 診斷：每次 `POST /oauth/token` 記 `oauth_token`（種類 `authorization_code`／`refresh_token`／`revocation`、狀態碼、
+    grant ID 前 4 碼，不記 token）；`mcp_login_completed` 也記 grant ID 前 4 碼。OAuth 套件自己的錯誤 log（`OAuth error response`）照舊。
+  - 保險：換 token 成功後，Worker 請 InboxDO 在 2 分鐘後檢查（等 KV 讀取快取過去；記在 meta `mcp_grant_checks`，最多 20 筆）。
+    alarm 讀那筆 grant 與 KV 列出的到期時間：
+    - 資料是正式版本、期限比應有的短 1 小時以上：用應有的期限（同 OAuth 套件：`max(expiresAt, now + 65)`）連同 metadata 重寫。
+    - 還是暫時版本（留著授權碼）或已經不見：救不回來（換 token 的結果只在那次回應裡，Gleaner 不另存 refresh token），
+      Bot 傳一則請使用者重新登入。
+    - 這段期間撤銷的（管理畫面或程式用撤銷端點）不檢查。
 - 提案（`src/inbox/agent-access.ts`，Q48）：`propose_change` 先用目前的分類樹檢查一次，套不上就直接回錯誤；可以的記成
   `agent_proposals` 的「等同意」（最多 20 個），alarm 送一則通知附「同意」「拒絕」與打開「分類」分頁的按鈕。管理畫面的
   「待處理的建議」也列出（`POST /app/api/taxonomy` 的 `{kind: "proposal", id, action}`）。按「同意」同步認領，alarm 再用

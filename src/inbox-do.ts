@@ -179,7 +179,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.taxonomySuggest = new TaxonomySuggest(this, this.taxonomy, this.taxonomyJobs,
       () => suggestThreshold((this.effectiveEnv() as unknown as Record<string, string | undefined>).GLEANER_SUGGEST_THRESHOLD));
     // Agent 的提案同意後照使用者自己修改的流程套用（Q48）。
-    this.agentAccess = new AgentAccess(this, this.taxonomy, this.taxonomyJobs, (edit, source) => this.taxonomyAction(edit, source));
+    this.agentAccess = new AgentAccess(this, this.taxonomy, this.taxonomyJobs, (edit, source) => this.taxonomyAction(edit, source),
+      () => (this.env as InboxEnv & { OAUTH_KV?: KVNamespace }).OAUTH_KV);
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
@@ -362,6 +363,17 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   mcpFinishLogin(secret: string): string | null {
     return this.agentAccess.finishLogin(secret);
+  }
+
+  /** Worker 換 token 成功：約 2 分鐘後檢查這筆授權有沒有存好（core/mcp-grant.ts）。 */
+  async mcpGrantIssued(grant: string): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(grant)) return;
+    await this.schedule.scheduleAt(this.agentAccess.grantIssued(grant));
+  }
+
+  /** 授權被撤銷（管理畫面或程式自己）：拿掉待檢查的那筆。 */
+  mcpGrantRevoked(grant: string): void {
+    this.agentAccess.grantRevoked(grant);
   }
 
   async agentTaxonomy(): Promise<AgentTaxonomy> {
@@ -606,6 +618,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
       if (!slots) await this.taxonomySuggest.step();
       // 本機 Agent 的提案（#133 第 4 步）：套用同意了的，送或改登入與提案的通知。
       if (!slots) await this.agentAccess.step();
+      // 遠端 MCP 的授權保險：每次只讀寫幾個 KV 鍵，不受寫事件影響。
+      await this.agentAccess.checkGrants();
       await this.alerts.alert();
     } catch (error) {
       // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。
