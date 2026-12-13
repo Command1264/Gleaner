@@ -19,10 +19,12 @@ export function embedText(title: string, body: string): string {
   const sections = body.split(/\n(?=## )/u);
   // 摘要是第一個標題之前的段落；ADR 0009 起來源在最上面，摘要接在「來源」清單之後（清單與連結狀態那行不算）。
   const paragraphs = (section: string): string[] => section.split("\n").filter((l) => l.trim() && !/^\s*-\s/u.test(l))
-    .map((l) => l.trim()).filter((l) => !l.startsWith("!") && !l.startsWith("## ") && !/^(?:連結失效|這次沒讀到連結|（)/u.test(l));
+    .map((l) => l.trim()).filter((l) => !l.startsWith("!") && !l.startsWith("#") && !/^(?:連結失效|這次沒讀到連結|（)/u.test(l));
   const sourceSection = sections.find((s) => s.startsWith("## 來源"));
-  const summary = [...(sections[0].startsWith("## ") ? [] : paragraphs(sections[0])),
-    ...(sourceSection ? paragraphs(sourceSection) : [])].join("\n");
+  // 主題卡（ADR 0009）的來源小節（### 標題）在主題摘要之後：只取小節前的主題摘要。
+  const topOnly = (section: string): string => section.split(/\n(?=### )/u)[0];
+  const summary = [...(sections[0].startsWith("## ") ? [] : paragraphs(topOnly(sections[0]))),
+    ...(sourceSection ? paragraphs(topOnly(sourceSection)) : [])].join("\n");
   const points = (sections.find((s) => s.startsWith("## 重點")) ?? "").split("\n")
     .map((l) => l.trim()).filter((l) => l.startsWith("- ")).map((l) => l.slice(2).trim());
   return [title.trim(), summary, ...points].filter(Boolean).join("\n").slice(0, EMBED_TEXT_MAX);

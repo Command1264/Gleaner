@@ -2,8 +2,10 @@
 // 自動整理（ADR 0005，階段 (e) 第 4 步）建立卡片頁、讀回確認、依來源 Key 找卡片。
 import { ApiError } from "./http.ts";
 import { Notion } from "./notion.ts";
-import { cardApiProperties, cardBlocks, inlineRich } from "./core/card-blocks.ts";
-import { paragraphs } from "./core/notion-text.ts";
+import { cardApiProperties, cardBlocks, inlineRich, paragraphBody } from "./core/card-blocks.ts";
+import { type LayoutBlock, type PlacedBlock, type TopicLayout, blockText, topicLayout } from "./core/topic.ts";
+import type { NotionBlock } from "./core/notion-text.ts";
+import { chunk, paragraphs } from "./core/notion-text.ts";
 import type { CardImages } from "./core/card-blocks.ts";
 import type { Card } from "./core/cards.ts";
 import type { Labels } from "./core/audit.ts";
@@ -238,6 +240,73 @@ export class NotionCards extends Notion {
       if (error instanceof ApiError && error.status === 404) return;
       throw error;
     }
+  }
+
+  /**
+   * 主題卡併入（ADR 0009 Q68）：讀卡片第一層區塊，認出新版面（來源在最上面）。舊版面或卡片不在時回 null。
+   * 新版面的來源清單、摘要都在前 100 個區塊裡，讀一次就夠。
+   */
+  async topicLayout(cardId: string): Promise<TopicLayout | null> {
+    try {
+      const data = await this.call<ListData<LayoutBlock>>(`blocks/${cardId}/children?page_size=100`);
+      if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
+      return topicLayout(data.results);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  /** 在卡片第一層的某個區塊後面插入區塊（Notion 的 position: after_block），回傳插入的第一層區塊 ID。 */
+  async insertAfter(cardId: string, afterId: string, blocks: NotionBlock[]): Promise<string[]> {
+    if (blocks.length > MAX_CHILDREN) throw new ApiError("blocks_too_many");
+    const added = await this.call<{ results?: Array<{ id?: unknown; type?: unknown }> }>(`blocks/${cardId}/children`, "PATCH",
+      { children: blocks, position: { type: "after_block", after_block: { id: afterId } } });
+    // 回應除了新區塊，還會列出插入位置後面原有的區塊（2026-12-13 實測）：取前面幾個，核對類型。
+    const results = (added?.results ?? []).slice(0, blocks.length);
+    if (results.length !== blocks.length || results.some((r, i) => typeof r?.id !== "string" || r.type !== blocks[i]!.type)) {
+      throw new ApiError("invalid_response");
+    }
+    return results.map((r) => r.id as string);
+  }
+
+  /** 卡片第一層某個區塊後面的 n 個區塊（插入結果不明時查證用）；找不到那個區塊時回空陣列。 */
+  async blocksAfter(cardId: string, afterId: string, n: number): Promise<PlacedBlock[]> {
+    const data = await this.call<ListData<{ id?: unknown; type?: unknown; [field: string]: unknown }>>(`blocks/${cardId}/children?page_size=100`);
+    if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
+    const at = data.results.findIndex((b) => b?.id === afterId);
+    if (at < 0) return [];
+    return data.results.slice(at + 1, at + 1 + n).filter((b) => typeof b?.id === "string")
+      .map((b) => ({ id: b.id as string, type: String(b.type), text: blockText(b) }));
+  }
+
+  /** 改寫一個段落區塊的文字（主題摘要）。 */
+  async setParagraph(blockId: string, text: string): Promise<void> {
+    await this.call(`blocks/${blockId}`, "PATCH", paragraphBody(text));
+  }
+
+  /** 卡片的標題、來源 Key 與來源網址（主題卡併入與復原用）；卡片不存在或在垃圾桶時為 null。 */
+  async topicProps(cardId: string): Promise<{ title: string; keys: string[]; urls: string[] } | null> {
+    const page = await this.page(cardId);
+    if (!page) return null;
+    const text = (prop: { rich_text?: RichPart[]; title?: RichPart[] } | undefined): string =>
+      (prop?.rich_text ?? prop?.title ?? []).map((r) => r.plain_text ?? r.text?.content ?? "").join("");
+    const lines = (value: string): string[] => value.split("\n").map((l) => l.trim()).filter(Boolean);
+    const p = page.properties;
+    return { title: text(p?.Name as never).trim(), keys: lines(text(p?.來源Key as never)), urls: lines(text(p?.來源網址 as never)) };
+  }
+
+  /** 改卡片的標題（有給時）、來源 Key、來源網址與更新日期（主題卡併入與復原）。 */
+  async setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }): Promise<void> {
+    // 和建立卡片時一樣寫純文字（cardApiProperties），不轉連結。
+    const parts = (value: string) => chunk(value).map((content) => ({ type: "text", text: { content } }));
+    const rich = (value: string) => ({ rich_text: parts(value) });
+    await this.call(`pages/${cardId}`, "PATCH", { properties: {
+      ...(props.title ? { Name: { title: parts(props.title) } } : {}),
+      來源Key: rich(props.keys.join("\n")),
+      來源網址: rich(props.urls.join("\n")),
+      ...(props.updated ? { 更新日期: { date: { start: props.updated } } } : {}),
+    } });
   }
 
   /** 更新卡片的「更新日期」（YYYY-MM-DD）。 */

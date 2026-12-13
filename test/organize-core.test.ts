@@ -64,7 +64,7 @@ describe("整理提示", () => {
   it("結構化輸出的標籤只能從清單選", () => {
     const tags = ORGANIZE_SCHEMA.properties.tags.items.enum;
     expect(new Set(tags)).toEqual(new Set(CARD_TAGS));
-    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "details", "author", "reposter", "related", "suggest"]);
+    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"]);
   });
 });
 
@@ -328,5 +328,16 @@ describe("ADR 0009：來源連結在最上面、摘要用減法、長內容另�
     expect(rules).toMatch(/不寫進標題、摘要與重點/u);
     expect(rules).toMatch(/留言裡的猜測、推測與玩笑不寫進卡片/u);
     expect(rules).toMatch(/作者的內容沒讀到時，不用留言補內容/u);
+  });
+});
+
+describe("縮短標題的指示", () => {
+  it("寫出目前字數與至少要刪掉的字數（只說上限時模型會照抄原標題）", async () => {
+    const { shortenPrompt } = await import("../src/llm.ts");
+    const title = "Cloudflare workers-oauth-provider：為 Workers 與 MCP 加 OAuth 2.1";
+    const text = shortenPrompt(title, TITLE_MAX);
+    expect(text).toContain(`縮短到 ${TITLE_MAX} 個字元以內`);
+    expect(text).toContain("目前是 61 個字元，至少要刪掉 11 個");
+    expect(shortenPrompt("短", 10)).toContain("至少要刪掉 1 個");
   });
 });

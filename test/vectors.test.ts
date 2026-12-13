@@ -43,6 +43,28 @@ describe("要轉成向量的文字", () => {
     expect(embedText("卡片標題", body)).toBe("卡片標題\n這是摘要。\n第一點\n細節\n花了 20 小時");
   });
 
+  it("主題卡（ADR 0009）：摘要只取主題摘要，不含後面的來源小節", () => {
+    const body = [
+      "## 來源",
+      "",
+      "- [A：https://a.example](https://a.example)",
+      "- [B：https://b.example](https://b.example)",
+      "",
+      "主題摘要。",
+      "",
+      "### 2026-12-13｜第二篇",
+      "",
+      "第二篇的摘要。",
+      "",
+      "- 第二篇重點",
+      "",
+      "## 重點",
+      "",
+      "- 第一點",
+    ].join("\n");
+    expect(embedText("主題", body)).toBe("主題\n主題摘要。\n第一點");
+  });
+
   it("沒有重點段落時只用標題與摘要；太長時截斷", () => {
     expect(embedText("標題", "只有摘要。")).toBe("標題\n只有摘要。");
     expect(embedText("標題", "長".repeat(10_000)).length).toBe(4000);
