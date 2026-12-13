@@ -320,4 +320,13 @@ describe("ADR 0009：來源連結在最上面、摘要用減法、長內容另�
     expect(rules).toMatch(/章節標題只說明影片談了什麼/u);
     expect(rules).toMatch(/熱門留言是觀眾意見/u);
   });
+
+  // 2026-12-13 驗收：只讀到標題的 Shorts，標題與細節都用了留言的猜測。
+  it("只讀到標題時細節給空陣列；留言不進標題，猜測不寫進卡片，作者內容沒讀到時不用留言補", () => {
+    const rules = cardRulesText();
+    expect(rules).toMatch(/只讀到標題（或標題加頻道資訊）時細節給空陣列/u);
+    expect(rules).toMatch(/不寫進標題、摘要與重點/u);
+    expect(rules).toMatch(/留言裡的猜測、推測與玩笑不寫進卡片/u);
+    expect(rules).toMatch(/作者的內容沒讀到時，不用留言補內容/u);
+  });
 });
