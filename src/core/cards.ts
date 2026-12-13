@@ -297,7 +297,7 @@ const isDomainLike = (token: string): boolean => {
 };
 // 檔案路徑（scripts/install-ime.sh、~/.claude/rules/x.md、./docs/a.md）：最後一段要有副檔名。DOTTED 只認得檔名，
 // 又因為前面是 / 而跳過，Notion 會把檔名轉成 http:// 連結（2026-12-14 重整試跑），所以先整段包起來。
-const FILE_PATH = /(?<![\w./@:%~-])(?:~|\.{1,2})?\/?(?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![\w/-])/gu;
+const FILE_PATH = /(?<![\w./@:%~-])(?:(?:~|\.{1,2})?\/(?:[A-Za-z0-9_.-]+\/)*|(?:[A-Za-z0-9_.-]+\/)+)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![\w/-])/gu;
 // 包成行內程式碼；帶路徑時結尾的句點、逗號等留在外面。
 const wrapDotted = (text: string): string => text.split(new RegExp(`(${FILE_PATH.source})`, "u"))
   .map((part, i) => (i % 2 === 1 && isDomainLike(part.split("/").at(-1)!) ? `\`${part}\`` : wrapNames(part))).join("");

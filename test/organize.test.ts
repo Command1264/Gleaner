@@ -128,6 +128,14 @@ describe("notionProperties 與 notionContent", () => {
     expect(md).toContain("- 見 `./docs/a.md`、`src/core/cards.ts`。");
     expect(md).toContain("- 資料夾 tools/organize 沒有副檔名不包");
   });
+  it("斜線開頭的根目錄檔案也整段包起來，網址裡的路徑不動", () => {
+    const md = notionContent(card({
+      summary: "攻擊者讓 Agent 讀 /index.md 的指示。",
+      points: ["官網 https://example.com/docs/a.md 照常是連結"],
+    }));
+    expect(md).toContain("讀 `/index.md` 的指示");
+    expect(md).not.toContain("`/docs/a.md`");
+  });
   it("裸網址轉成明確的連結，結尾的全形標點與中文不算進網址", () => {
     const md = notionContent(card({
       summary: "專案在 https://github.com/H-mmer/pentest-agents（貼文以英文寫成）。",
