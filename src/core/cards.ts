@@ -346,6 +346,46 @@ export function notionContent(card: Card, imageMarkdown: string[] = []): string 
   return lines.join("\n");
 }
 
+/** 主題卡的一個來源小節（重整既有卡片用，ADR 0009 第 5 步）。sharedAt 是本地時間加時差，或只有日期。 */
+export interface TopicSection { title: string; sharedAt: string; summary: string; points: string[]; details?: string[] }
+/** 重整後的主題卡：summary 是主題摘要，每個來源一個小節；points 不用（各小節有自己的重點）。 */
+export type TopicCard = Card & { sections: TopicSection[] };
+
+/** 主題卡的檢查：基本欄位照 validateCard（重點換成各小節的重點），另外至少兩個小節、每個小節都有標題、日期、摘要與重點。 */
+export function validateTopicCard(card: Partial<TopicCard> | null | undefined, taxonomy: Taxonomy = DEFAULT_TAXONOMY): string[] {
+  const sections = Array.isArray(card?.sections) ? card.sections as Array<Partial<TopicSection> | null> : [];
+  const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+  const okSection = (s: Partial<TopicSection> | null): boolean => Boolean(s) && text(s!.title) && DATE.test(String(s!.sharedAt ?? ""))
+    && text(s!.summary) && Array.isArray(s!.points) && s!.points.length > 0 && s!.points.every(text)
+    && (s!.details === undefined || (Array.isArray(s!.details) && s!.details.every(text)));
+  const bad = validateCard({ ...card, points: ["（各小節的重點）"] } as RawCard, taxonomy);
+  if (sections.length < 2 || !sections.every(okSection)) bad.push("sections");
+  return bad;
+}
+
+/**
+ * 主題卡的 Notion 內文：來源在最上面、主題摘要，接著每個來源一個小節（新的在上面，和 Worker 自動併入的
+ * topicSectionBlocks 同一種寫法：「分享日期｜標題」、摘要、重點、細節），最後是連結狀態、圖片與逐字稿。
+ * 這個版面 topicLayout 認得，之後的分享可以由 Worker 自動併入。
+ */
+export function topicNotionContent(card: TopicCard, imageMarkdown: string[] = []): string {
+  const item = (p: string): string => notionText(noAutoLink(oneLine(p)));
+  const lines = ["## 來源", "", ...sourceLines(card.sources, noAutoLink).map(notionText), "", item(card.summary)];
+  const newest = [...card.sections].sort((a, b) => b.sharedAt.localeCompare(a.sharedAt));
+  for (const s of newest) {
+    lines.push("", `### ${item(`${s.sharedAt.slice(0, 10)}｜${s.title}`)}`, "", item(s.summary), "",
+      ...s.points.map((p) => `- ${item(p)}`),
+      ...(s.details?.length ? ["- 細節", ...s.details.map((d) => `  - ${item(d)}`)] : []));
+  }
+  const status = linkLine(card);
+  if (status) lines.push("", status);
+  for (const image of imageMarkdown) lines.push("", image);
+  for (const t of card.transcripts ?? []) {
+    lines.push("", `<toggle>${notionText(oneLine(t.label))}\n\n${notionText(noAutoLink(String(t.text).trim()))}\n</toggle>`);
+  }
+  return lines.join("\n");
+}
+
 /** HTTP 狀態對應連結狀態：只有 404、410 算失效；403、登入、逾時（null）都只是這次沒讀到。 */
 export function linkStatus(status: number | null | undefined): string {
   if (status === 404 || status === 410) return "失效";
@@ -406,8 +446,12 @@ function scrub(text: string | null | undefined): string | null | undefined {
 }
 
 /** 卡片寫進 Notion 前去掉網址裡的憑證：來源網址、備註、摘要與重點。 */
-export function cleanCard(card: Card): Card {
+export function cleanCard<T extends Card>(card: T): T {
+  const list = (v: unknown): unknown => (Array.isArray(v) ? v.map((p) => scrub(p)) : v);
+  // 主題卡（重整用）的每個小節也一樣。
+  const sections = (card as Partial<TopicCard>).sections;
   return { ...card, summary: scrub(card.summary), points: Array.isArray(card.points) ? card.points.map((p) => scrub(p)) : card.points,
+    ...(Array.isArray(sections) ? { sections: sections.map((s) => ({ ...s, summary: scrub(s.summary), points: list(s.points), details: list(s.details) })) } : {}),
     sources: Array.isArray(card.sources) ? card.sources.map((s) => ({ ...s, url: scrub(s.url), note: scrub(s.note),
       ...(Array.isArray(s.shares) ? { shares: s.shares.map((sh) => ({ ...sh, note: scrub(sh.note) })) } : {}) })) : card.sources };
 }

@@ -6,6 +6,7 @@
 //   node tools/organize/cli.ts check-links  <url> [<url> ...]
 //   node tools/organize/cli.ts proposal     --file proposal.json
 //   node tools/organize/cli.ts notion-card  --card card.json [--taxonomy options.json]
+//   node tools/organize/cli.ts topic-card   --card topic.json [--taxonomy options.json]（重整既有卡片：多個來源合成一張主題卡，ADR 0009 第 5 步）
 //   node tools/organize/cli.ts rules        [--taxonomy options.json]（卡片寫法：標題、標籤、摘要、重點、來源；和 Worker 自動整理共用）
 //
 // --taxonomy：目前的分類樹。兩種格式（#133 第 4 步）：Gleaner MCP 的 get_taxonomy 結果（{"categories": [{name, hint}],
@@ -19,8 +20,8 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { USER_AGENT } from "../../src/http.ts";
-import { cleanCard, linkStatus, notionContent, notionProperties, renderProposal, validateCard } from "../../src/core/cards.ts";
-import type { Card, Proposal } from "../../src/core/cards.ts";
+import { cleanCard, linkStatus, notionContent, notionProperties, renderProposal, topicNotionContent, validateCard, validateTopicCard } from "../../src/core/cards.ts";
+import type { Card, Proposal, TopicCard } from "../../src/core/cards.ts";
 import { cardRulesText } from "../../src/core/card-rules.ts";
 import { DEFAULT_TAXONOMY, type Taxonomy, parseTaxonomy, taxonomyFromOptions } from "../../src/core/taxonomy.ts";
 
@@ -122,6 +123,13 @@ export async function run(argv: string[]): Promise<{ results: LinkResult[] } | {
       const bad = validateCard(card, await taxonomyOption(opts));
       if (bad.length) throw new CliError(`invalid card: ${bad.join(", ")}`);
       return { properties: notionProperties(card), content: notionContent(card, card.notionImages ?? []) };
+    }
+    case "topic-card": {
+      // 重整既有卡片（ADR 0009 第 5 步）：同一個主題的幾張舊卡片合成一張，每個來源一個小節。
+      const card = cleanCard(await readJson(need(opts, "card")) as TopicCard & CardFile);
+      const bad = validateTopicCard(card, await taxonomyOption(opts));
+      if (bad.length) throw new CliError(`invalid topic card: ${bad.join(", ")}`);
+      return { properties: notionProperties(card), content: topicNotionContent(card, card.notionImages ?? []) };
     }
     default: throw new CliError(`unknown command: ${command ?? "(none)"}`);
   }
