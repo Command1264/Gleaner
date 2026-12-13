@@ -58,7 +58,7 @@ export async function rereadLink(deps: RereadDeps, url: string): Promise<RereadS
     }
   }
   // 補讀：YouTube 字幕、Threads 全文（和收件時相同的判斷），以及網頁正文被截在 MAX_ARTICLE_TEXT 的長文章。
-  // 收件時這些只取前 3000 字給分類模型；這裡要的是完整原文，所以向 Exa 要 MAX_REREAD_TEXT 字。
+  // 收件時這些只取前 12,000 字（MAX_READ_TEXT）給分類模型；這裡要的是完整原文，所以向 Exa 要 MAX_REREAD_TEXT 字。
   let extra: RereadSource["extra"];
   const target = !problem && canExa() ? exaExtraTarget(url, meta) : null;
   const longArticle = !target && !problem && via === "site" && String(meta?.body ?? "").length >= MAX_ARTICLE_TEXT - 100 && canExa();

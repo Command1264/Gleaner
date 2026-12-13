@@ -253,8 +253,10 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **平台內容**（2026-11-29，階段 (c) 第 1、4、5、6 步與其他平台；實測見查證文件 G10）：一律用 Gleaner 的 User-Agent、
   不登入、不帶 cookie。
   - 文章正文：一般網頁從同一份 HTML 擷取正文。優先取最長的 `<article>`，其次 `<main>`、`<body>`；去掉 script、style、
-    nav、header、footer、aside、form 等，只留標題、段落、清單、引言與表格文字，最多 3,000 字；少於 200 字（多半是只有
+    nav、header、footer、aside、form 等，只留標題、段落、清單、引言與表格文字，最多 12,000 字（`MAX_READ_TEXT`，2026-12-13 使用者決定從 3,000 調大）；少於 200 字（多半是只有
     JS 的空殼頁）就不用。提示詞標成「網頁正文（節錄，自動擷取）」，閱讀範圍寫「網頁標題、簡介與正文」。
+    正文、X 全文或 Exa 補讀被截在上限時，閱讀範圍加「（正文超過 12,000 字，只讀前段）」。
+    Workers AI 的備援模型（Llama 3.3 70B，一次最多 24,000 tokens）只拿前 10,000 字的分享內容（`WORKERS_AI_MAX_USER`）。
     不用 Browser Rendering。
   - Threads：讀貼文公開頁的 `og:title`（作者）與 `og:description`（貼文開頭，可能被截斷）。讀不到時退回網址裡的貼文文字。
   - Instagram：讀貼文公開頁的 og 標籤，取出 caption 與作者；貼文、Reels、IGTV 網址另外讀嵌入頁 `/embed/captioned/`，
@@ -287,7 +289,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   - **向 fxtwitter 補讀全文**（2026-12-13 使用者同意，#169，查證文件 G8、G9a）：syndication 讀到長文或文章時，
     再問一次 `api.fxtwitter.com/status/<ID>`（Gleaner 的 User-Agent，失敗不重試）。長文用回應的 `text` 當貼文內容；
     文章把 `article.content.blocks`（Draft.js 段落）轉成文字放進 `body`（清單加「・」或序號，圖片、分隔線等 `atomic` 段落略過），
-    兩者都和網頁正文一樣最多 3,000 字（`MAX_ARTICLE_TEXT`）。補讀到就不算不完整，閱讀範圍寫「X 貼文全文與作者」或「X 文章全文與作者」，
+    兩者都和網頁正文一樣最多 12,000 字（`MAX_READ_TEXT`）。補讀到就不算不完整，閱讀範圍寫「X 貼文全文與作者」或「X 文章全文與作者」，
     提示詞的正文標成「X 文章正文（節錄，經 fxtwitter 取得）」；補讀失敗照上面的「原文不完整」處理。`reread_card` 走同一條讀取流程。
 - **跳轉**：Gleaner 自己一站一站跟 HTTP 跳轉（最多 5 次，只跟 http／https），每一站都重新套用「不抓」與 oEmbed
   規則，所以 share.google 這類短網址跳到 Threads、Instagram 時不會讀那些網頁。Threads 貼文網址的最後一段是
@@ -326,7 +328,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     還有重試次數時不問 Exa。
   - 讀得到但不完整的平台向 Exa 補讀（2026-12-07 使用者同意，查證文件 G8、G13）：讀取成功（沒有 problem）後，
     YouTube 影片（Data API 或 oEmbed）用標準的 watch 網址問 Exa，回來的字幕放進 `transcript`；Threads 貼文（og 標籤、網址文字或沒讀到）
-    用去掉查詢字串的貼文網址問 Exa，比原本長才換成全文並標 `fullText`（`exaExtraTarget`、`withExaText`）。字幕與全文最多 3,000 字，
+    用去掉查詢字串的貼文網址問 Exa，比原本長才換成全文並標 `fullText`（`exaExtraTarget`、`withExaText`）。字幕與全文最多 12,000 字，
     交給分類模型、寫進收件匣頁面的「網址讀到的內容」，閱讀範圍寫「字幕」或「Threads 貼文全文」。影片沒有字幕時 Exa 回的是完整說明欄，
     含 Data API 說明開頭 60 字就不當成字幕。Threads 依 Exa 的格式（開頭、`# Thread`、帳號、日期、內文）取比較長的一段，
     帳號當作者（`parseExaThreads`）。補讀失敗照原本讀到的內容分類，不轉人工；key 失效或額度用完時同樣暫停 6 小時。
@@ -1086,7 +1088,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   讓模型看得到原因。
 - `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），
   並照收件時的路重抓「來源網址」（網站或專門處理器；拒絕或在黑名單時改問 Exa；YouTube 字幕、Threads 全文向 Exa 補讀）。
-  收件時給模型的內容截在 3000 字，這裡要完整原文：向 Exa 要最多 3 萬字，網頁正文被截斷的長文章也向 Exa 要全文。
+  收件時給模型的內容截在 12,000 字，這裡要完整原文：向 Exa 要最多 3 萬字，網頁正文被截斷的長文章也向 Exa 要全文。
   Exa 金鑰留在 Worker，每次一樣記進 `/usage` 的 `exa_pages`，金鑰失效或額度用完時照常暫停；不改卡片、不記網域的拒絕次數。
   一次最多抓 4 個網址（Workers 的 subrequest 上限），其餘回 `nextFrom` 讓 Agent 再呼叫。
 - 登入（`src/mcp/routes.ts`、`src/inbox/agent-access.ts`，Q46、Q47、Q49）：OAuth 用 `@cloudflare/workers-oauth-provider` 1.4.0
