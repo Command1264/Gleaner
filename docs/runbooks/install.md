@@ -295,3 +295,26 @@ that the sign-in was saved; if it was not, the bot asks you to sign in again. To
 management screen, go to the 「設定」 tab, and select **撤銷** (Revoke) next to it under 「已連線的 Agent」.
 If you connect from more than one computer, every row shows the same program name. Select **改名** (Rename) next to a row,
 type a name such as 「桌機」, and select **儲存** (Save). The newest sign-in is at the top, with its time to the minute.
+
+## Change the Telegram bot
+
+A bot's username (`@xxx_bot`) cannot be changed after it is created (checked 2026-12-14). To change only how the bot
+looks in your chat list, in @BotFather send `/mybots`, choose the bot, and select **Edit Bot**: you can change its name,
+about text, description and picture at any time. This does not touch the token or the webhook.
+
+To move Gleaner to a new bot (for example, for a better username):
+
+1. In @BotFather, send `/newbot` and copy the new token.
+2. Stop the old bot from sending to the Worker. Do this first, while the old token is still in the credentials file:
+   with `npm run deploy`, run `node scripts/telegram-webhook.ts --remove`. With the Deploy to Cloudflare button, skip this
+   step: the webhook secret comes from the token, so the Worker rejects the old bot's messages after the change.
+3. Put in the new token:
+   - With `npm run deploy`: run `npm run setup`, paste the new token, press Enter to keep the other values, and let it
+     deploy and set the webhook.
+   - With the button: in the Cloudflare dashboard, open the Worker, go to **Settings** → **Variables and Secrets**, edit
+     `TELEGRAM_BOT_TOKEN`, then open the Worker's home page. It sets the new bot's webhook.
+4. Send `/status` to the new bot. `TELEGRAM_ALLOWED_USER_ID`, Notion and the other settings stay the same.
+5. If you use the management screen, set the menu button on the new bot again (step 9).
+
+Buttons in messages from the old bot (for example **復原** (Undo)) no longer work after the change. To get the old
+username back for later use, delete the old bot with `/deletebot`.

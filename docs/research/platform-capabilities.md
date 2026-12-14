@@ -52,6 +52,14 @@
 - 來源：<https://core.telegram.org/bots/api#sendmessage>。
 - `sendMessage` 的 `disable_notification`（Boolean，選填）：訊息照常送達，使用者收到沒有聲音的通知。部署通知用（#124）。
 
+### A7. Bot 的帳號名稱不能改（2026-12-14 查證）
+- Bot 的帳號名稱（`@xxx_bot`）建立後不能改；顯示名稱、簡介、說明與頭像可以在 @BotFather 的 `/mybots` → Edit Bot 隨時改，
+  不影響 token 與 webhook。要換帳號名稱只能 `/newbot` 建新 Bot（`/deletebot` 會釋出舊名稱）。
+  來源：https://core.telegram.org/bots/features
+- 有第三方文章說可以向 @BotSupport 申請，官方文件沒寫，未確認。
+- 設計含意：換 Bot 等於換 token 與 webhook，步驟見安裝文件的「更換 Telegram Bot」。私人聊天的 chat ID 就是使用者 ID，
+  換 Bot 後 `TELEGRAM_ALLOWED_USER_ID` 不必改。
+
 ## B. Cloudflare Workers Free
 
 ### B1. Workers Free 限制
