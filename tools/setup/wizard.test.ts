@@ -312,6 +312,29 @@ test("建在工作區最上層（#72）：用一次短期 PAT 建立，不存檔
   for (const text of t.store.values()) assert.ok(!text.includes(PAT), "PAT 不能寫進任何檔案");
 });
 
+test("建在工作區最上層：收件匣與卡片都選最上層時，同一次執行只問一次 PAT", async () => {
+  const PAT = "ntn_pat_short_lived";
+  const t = setup({
+    answers: ["2", "1", "n", "y", "n", "new", "", "1", "y", "", "new", "", "1", "y", "", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, PAT, ANTHROPIC, YOUTUBE, ""],
+  });
+  const auths: string[] = [];
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
+      auths.push((init.headers as Record<string, string>).Authorization);
+      return new Response(JSON.stringify({ id: "db", data_sources: [{ id: auths.length === 1 ? INBOX : CARDS }] }), { status: 200 });
+    }
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.deepEqual(auths, [`Bearer ${PAT}`, `Bearer ${PAT}`], "卡片資料庫要沿用同一個 PAT");
+  assert.equal(t.said.filter((s) => s.includes("個人存取權杖」（PAT）")).length, 1, "PAT 的說明只出現一次");
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  assert.equal(configOf(t).cardsDataSource, CARDS);
+  for (const text of t.store.values()) assert.ok(!text.includes(PAT), "PAT 不能寫進任何檔案");
+});
+
 test("建在工作區最上層：PAT 被拒絕時說明並重問；PAT 留空回到選位置", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
