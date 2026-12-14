@@ -123,8 +123,8 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 
 1. 選擇 Cloudflare 帳戶並連結 GitHub。Cloudflare 會在妳的 GitHub 建立一份 Gleaner 的複本（可以設成私人），
    用 Workers Builds 建置並部署。之後每次推送到這份複本都會重新部署。
-2. 填寫欄位，每個欄位都有簡短說明。需要第 1 步表格裡標「必要」的項目，以及第 3 步建立的 Notion 收件匣。
-   設定值（`GLEANER_*`）不確定就保留預設值。
+2. 填寫欄位，每個欄位都有一句說明，細節見下面的「按鈕頁的欄位」。需要第 1 步表格裡標「必要」的項目，以及第 3 步建立的
+   Notion 收件匣（貼資料庫網址即可）。設定值（`GLEANER_*`）不確定就保留預設值。
 3. 按 **部署**。
 4. 建置完成後打開 Worker 的網址（例如 `https://gleaner.<妳的子網域>.workers.dev`）。首頁會顯示哪些設定已經填了
    （不顯示值）；Bot 還沒有 webhook 時，首頁會把它設成這個 Worker。接著在 Telegram 傳 `/status` 給 Bot。
@@ -140,6 +140,82 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 按鈕不會問選用的 key（Anthropic、YouTube、Exa、Gemini）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 或 `GEMINI_API_KEY`。
 在 Telegram 傳 `/status` 可以看到還缺哪些 key。
+
+### 按鈕頁的欄位
+
+按鈕頁的每個欄位都有一句說明，按「詳細步驟」會連到這裡。欄位不能留空：用不到的設定填 `-`，Gleaner 會當成沒設定。
+
+#### TELEGRAM_BOT_TOKEN
+
+在 Telegram 打開 [@BotFather](https://t.me/BotFather)，傳 `/newbot`，照指示取名，最後收到的那串 token 就是。
+同一個 Bot 不能同時給其他程式輪詢（例如舊的 Bot 程式），否則 Gleaner 收不到訊息。
+
+#### TELEGRAM_ALLOWED_USER_ID
+
+妳自己的 Telegram 使用者 ID，是一串數字，不是 `@` 開頭的帳號名稱。Bot 只處理這個帳號傳來的訊息。
+可以在 Telegram 傳任意訊息給 [@userinfobot](https://t.me/userinfobot) 這類查詢 ID 的 Bot，它回覆的 `Id` 就是。
+
+#### NOTION_TOKEN
+
+1. 打開 [My integrations](https://www.notion.so/profile/integrations)，建立一個內部 integration。
+2. 權限只開「讀取內容」（**Read content**）、「更新內容」（**Update content**）與「插入內容」（**Insert content**）；
+   使用者資訊選 **No user information**，留言權限不要開。
+3. 複製 **Internal Integration Secret**，填進這個欄位。
+4. 到 integration 的「**Content access**」分頁按「Edit access」，勾選收件匣，或收件匣所在的頁面。權限只往下繼承。
+
+#### NOTION_DATA_SOURCE_ID
+
+用瀏覽器打開第 3 步建立的收件匣資料庫，從網址列複製整個網址貼上。網址後面的 `?v=…` 留著也沒關係。
+也可以填 data source ID（資料庫設定的 **Manage data sources** → **Copy data source ID**）。
+填錯時，在 Telegram 傳 `/status` 會看到「找不到收件匣」。
+
+#### GLEANER_CLASSIFY
+
+`1` 開啟自動分類：收到的連結會自動填「分類」「建議」「摘要」與「標籤」。收件匣要先有第 3 步表格裡「開啟自動分類」的欄位，
+缺欄位時 `/status` 會列出來。沒有 Anthropic API key 也能用，會改用免費的 Workers AI。
+
+#### GLEANER_AUTO_ORGANIZE
+
+`1` 開啟自動整理：分類好的頁面由 Claude 寫成卡片資料庫裡的卡片，再刪除收件匣頁面。
+需要 Anthropic API key、`GLEANER_CLASSIFY` 是 `1`，以及卡片資料庫；目前的按鈕還不能填卡片資料庫，所以保持 `0`。
+
+#### GLEANER_AUTO_AUDIT
+
+`1` 開啟自動稽核：定期檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有卡片被改時靜音通知，附「全部復原」。
+需要 Anthropic API key 與 Obsidian 同步；目前的按鈕還不能開 Obsidian 同步，所以保持 `0`。
+
+#### GLEANER_AUTO_AUDIT_DAYS
+
+自動稽核每幾天跑一次，`1` 到 `90`，預設 `7`。
+
+#### GLEANER_CLASSIFY_MODELS
+
+分類模型的嘗試順序，用逗號分隔的「供應者:模型」，前一個失敗就換下一個。`anthropic:` 開頭的要 Anthropic API key，
+沒有 key 時自動略過，只用 `workers-ai:` 開頭的免費模型。保持預設即可。
+
+#### GLEANER_MONTHLY_BUDGET_USD
+
+每月 Claude 花費上限（美元，分類與自動整理合計）。到上限後分類只用免費模型，自動整理暫停，下個月自動恢復。
+
+#### GLEANER_BUDGET_RESET_DAY
+
+每月哪一天重新計算 Claude 預算（`1` 到 `28`，UTC 00:00）。設成 API 額度入帳的日子，預算週期就和實際能用的額度一致。
+
+#### GLEANER_TIMEZONE
+
+Bot 顯示時間（例如額度重置時間、媒體頁面的名稱）用的時區，填 IANA 名稱，例如 `Asia/Taipei`、`Asia/Tokyo`。
+
+#### GLEANER_LANES
+
+同時分類與整理幾則分享，`0` 到 `3`。`0` 是一則一則處理。保持預設即可。
+
+#### GLEANER_AUTO_WEBHOOK
+
+`1`：打開 Worker 首頁時，如果 Bot 還沒有 webhook，就自動設成這個 Worker。保持 `1`，部署完打開首頁就能用。
+
+#### GLEANER_UPDATE_CHECK
+
+`1`：每天查一次 GitHub 上有沒有新的正式版本，有就在 Telegram 提醒妳更新。`0` 關掉提醒。
 
 ## 4. 填寫憑證檔
 
