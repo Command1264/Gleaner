@@ -101,10 +101,15 @@ in the CHANGELOG. To release:
      (with 「### 重點」, 「### 新功能」 and 「### 修正」). Trim 「重點」 (highlights) of the new version to at most 5 lines,
      most important first: the deploy notice lists only the highlights and links to GitHub for the rest (#80).
    - Set the version in `package.json` and `package-lock.json` to X.Y.Z (`npm version X.Y.Z --no-git-tag-version`).
-   - If the deploy settings changed since the last release (`wrangler.jsonc`, `.env.example`, `cloudflare` in
-     `package.json`), first run the Deploy to Cloudflare button with
-     `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/develop` on a test account:
-     the deploy succeeds, the Worker home page sets the webhook, and `/status` answers. Use a different bot for the test.
+   - If the deploy settings (`wrangler.jsonc`, `.env.example`, `cloudflare` in `package.json`) or `tools/variants/` changed
+     since the last release, first run the button for the full version on a test account (#194: only the version with the
+     most fields is tested by hand; tests check the others):
+     1. From `develop`, create a temporary branch `agent/release-test-full`, run `node scripts/variant.ts --variant full --to .`,
+        commit and push.
+     2. Deploy with `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/agent/release-test-full`
+        on the test account: every field shows its description, the deploy succeeds, the Worker home page sets the webhook,
+        and `/status` answers. Use the existing test bot.
+     3. Afterwards, delete the test Worker, the copy that the button created, and the temporary branch.
 2. After it is merged, open a PR that merges `develop` into `main`.
 3. Tag the merge commit on `main` and create a GitHub Release with that CHANGELOG section as the notes:
 
@@ -114,8 +119,11 @@ in the CHANGELOG. To release:
    gh release create vX.Y.Z --title "Gleaner X.Y.Z" --notes-file <file with that CHANGELOG section>
    ```
 
-4. Deploy to your own environment and check that the bot's notice title says 「已更新到 X.Y.Z」 (updated to X.Y.Z).
-5. If you have the button test copy from step 1, add 「更新 Gleaner」 as in "Upgrade (users)" and run it: the push
+4. In the **Actions** tab, check that 「更新部署按鈕分支」 (update the deploy button branches) succeeded: `deploy/basic` and
+   `deploy/full` each have a new commit 「Gleaner vX.Y.Z（version）」. If it failed, fix it and select **Run workflow** on that
+   workflow with the same tag.
+5. Deploy to your own environment and check that the bot's notice title says 「已更新到 X.Y.Z」 (updated to X.Y.Z).
+6. If you have the button test copy from step 1, add 「更新 Gleaner」 as in "Upgrade (users)" and run it: the push
    succeeds, Workers Builds deploys again, and the Worker name and settings do not change (tested from 1.1.0, #54).
 
 Updating `main`, tagging and creating a Release are L4 actions: an AI agent must get the owner's approval

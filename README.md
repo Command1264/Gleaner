@@ -61,9 +61,13 @@ With automatic organizing off, no card is written; the page is marked and the re
 
 ## Install and upgrade
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner)
+| Version | Features | You need | Deploy |
+|---|---|---|---|
+| Basic | Shares go into Notion; automatic classification (free Workers AI) | Telegram bot, Notion integration, inbox | [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/basic) |
+| Full | Basic plus automatic organizing into cards; Claude classification with a Claude API key | Also a cards database; Claude, YouTube, Exa and Gemini keys are optional (type `-`) | [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/full) |
+| Full with Obsidian | Full plus sync to Obsidian | No button yet; use `npm run deploy` (see [install](docs/runbooks/install.md)) | — |
 
-- No terminal: the button above deploys Gleaner from your browser. Create the Notion inbox first and read
+- No terminal: a button in the table deploys Gleaner from your browser; you can switch versions later with 「更新 Gleaner」. Create the Notion inbox first and read
   [the button section](docs/runbooks/install.md#other-way-the-deploy-to-cloudflare-button) before you press it.
   Obsidian sync is off on this path, and you upgrade from the Actions tab of your copy.
 - Button copies only, once before the first upgrade: open this README **in your copy on GitHub** and click
