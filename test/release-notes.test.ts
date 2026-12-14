@@ -277,6 +277,21 @@ async function setup(telegram = new FakeTelegram()) {
   };
 }
 
+describe("InboxDO 還是舊程式時不通知（1.3.0 部署時發生）", () => {
+  it("傳進來的版本不是 InboxDO 自己的程式版本：回 stale，不通知也不記下；換成新程式後照常通知", async () => {
+    const t = await setup();
+    const call = (id: string) => runInDurableObject(t.stub, (instance) => {
+      instance.codeVersion = () => "v-new";
+      return instance.announceVersion({ id, timestamp: "2026-12-03T00:00:00.000Z" }, true);
+    });
+    expect(await call("v-newer")).toBe("stale");
+    expect(t.telegram.alerts).toHaveLength(0);
+    expect(await t.seen()).toBe("");
+    expect(await call("v-new")).toBe("sent");
+    expect(t.telegram.alerts).toHaveLength(1);
+  });
+});
+
 describe("排程發現新版本時通知擁有者", () => {
   it("新版本靜音通知一次，同一版不再通知", async () => {
     const t = await setup();
@@ -464,12 +479,12 @@ describe("Worker 排程", () => {
 describe("部署腳本通知 Worker（POST /deployed）", () => {
   const SECRET = "deploy-test-secret";
   const setupWorker = (version: unknown = { id: "v-9", tag: "", timestamp: "2026-12-03T00:00:00.000Z" },
-    { secret = SECRET as string | undefined, fails = false } = {}) => {
+    { secret = SECRET as string | undefined, fails = false, result = "sent" } = {}) => {
     const calls: unknown[] = [];
     const inbox = { idFromName: (name: string) => name, get: () => ({ announceVersion: async (v: unknown, fromDeploy?: boolean) => {
       if (fails) throw new Error("boom");
       calls.push({ ...(v as object), fromDeploy });
-      return "sent";
+      return result;
     } }) };
     const testEnv = { INBOX: inbox, CF_VERSION_METADATA: version, TELEGRAM_WEBHOOK_SECRET: secret } as unknown as Env;
     const post = (key: string | null, method = "POST", expected: string | null = null) =>
@@ -500,6 +515,13 @@ describe("部署腳本通知 Worker（POST /deployed）", () => {
     const t = setupWorker(undefined, { secret: "" });
     expect((await t.post("")).status).toBe(401);
     expect(t.calls).toHaveLength(0);
+  });
+
+  it("InboxDO 還是舊程式（stale）：409，讓部署腳本再試", async () => {
+    const t = setupWorker(undefined, { result: "stale" });
+    const response = await t.post(SECRET);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ ok: false, error: "inbox_stale", version: "v-9" });
   });
 
   it("InboxDO 出錯：502，不讓例外變成未處理的 500（#137）", async () => {

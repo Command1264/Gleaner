@@ -53,6 +53,8 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
   try {
     const result = await env.INBOX.get(env.INBOX.idFromName("inbox"))
       .announceVersion({ id: version.id, timestamp: version.timestamp }, true, new URL(request.url).origin);
+    // InboxDO 還在跑舊程式：和「舊版本先回應」一樣回 409，部署腳本會再試。
+    if (result === "stale") return json({ ok: false, error: "inbox_stale", version: version.id }, 409);
     return json({ ok: true, version: version.id, result });
   } catch (error) {
     log("ERROR", "deployed_announce_failed", { state: String(errorField(error, "name") ?? "error").slice(0, 60) });

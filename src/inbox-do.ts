@@ -783,8 +783,18 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async announceVersion(version: VersionInfo, fromDeploy = false, origin: string | null = null): Promise<AnnounceResult> {
     if (origin) this.rememberOrigin(origin);
+    // 部署後 InboxDO 可能還在跑舊程式：用它打包的舊 CHANGELOG 比對，會把新版本誤判成「只更新設定」（1.3.0 部署時發生）。
+    // 傳進來的是 Worker（新程式）的版本；和自己的程式版本不同就先不比對，由部署腳本再試或排程 15 分鐘內補送。
+    const own = this.codeVersion();
+    if (own && own !== version.id) {
+      log("INFO", "deploy_notice_stale", { state: fromDeploy ? "deploy" : "schedule" });
+      return "stale";
+    }
     return this.releases.announce(version, CHANGELOG, { fromDeploy });
   }
+
+  /** 這個 InboxDO 執行中的程式版本（Version metadata binding；沒有時回空字串，不檢查）。測試可以換掉。 */
+  codeVersion: () => string = () => (this.env as unknown as { CF_VERSION_METADATA?: { id?: string } }).CF_VERSION_METADATA?.id ?? "";
 
   /** 排程（每 15 分鐘）呼叫：跟上使用者在 Notion 畫面裡改的分類、標籤名稱（#133 第 2d 步）；排了背景工作時排 alarm。 */
   async syncTaxonomy(): Promise<SyncResult> {

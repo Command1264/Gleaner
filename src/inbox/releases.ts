@@ -37,9 +37,10 @@ export type VersionInfo = { id: string; timestamp: string };
 
 /**
  * announce 做了什麼：sent 已送出；same 版本沒變；ignored 排程看到較舊的版本（不判斷回退）；
- * unconfigured 沒有 Telegram 或擁有者；paused Telegram 限流或等重送；rejected 被 Telegram 拒絕（之後重送）；unknown 結果不明。
+ * unconfigured 沒有 Telegram 或擁有者；paused Telegram 限流或等重送；rejected 被 Telegram 拒絕（之後重送）；unknown 結果不明；
+ * stale InboxDO 還在跑舊程式（它打包的 CHANGELOG 是舊的），什麼都不做，等它換成新程式再比對。
  */
-export type AnnounceResult = "sent" | "same" | "ignored" | "unconfigured" | "paused" | "rejected" | "unknown";
+export type AnnounceResult = "sent" | "same" | "ignored" | "unconfigured" | "paused" | "rejected" | "unknown" | "stale";
 
 export class Releases {
   private readonly host: InboxHost;
