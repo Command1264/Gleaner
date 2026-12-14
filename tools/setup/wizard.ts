@@ -168,8 +168,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   // 3. Notion
   io.say(L("\n== Notion ==\n在 https://www.notion.so/profile/integrations 建立內部整合，複製它的 token。權限只開「讀取內容」「更新內容」「插入內容」（Read／Update／Insert content），使用者資訊選 No user information，留言不要開。\n在整合的「Content access」分頁按「Edit access」，只勾選資料庫或放資料庫的頁面（也可以在頁面的「連線」加入整合）。",
     "\n== Notion ==\nCreate an internal integration at https://www.notion.so/profile/integrations and copy its token. Turn on only Read, Update and Insert content, choose No user information, and leave comments off.\nIn the integration's Content access tab, choose Edit access and select only the databases or the page that holds them (or add the integration to the page under Connections)."));
-  io.say(L("還沒有資料庫的話，精靈可以幫妳建立：先在整合的「Content access」分頁勾選要放資料庫的頁面。",
-    "No databases yet? The wizard can create them: first select the parent page in the integration's Content access tab."));
+  io.say(L("還沒有資料庫的話，精靈可以幫妳建立：建在工作區最上層（要一個 7 天的個人存取權杖，精靈會說明），或某個頁面底下（先在整合的「Content access」分頁勾選那個頁面）。",
+    "No databases yet? The wizard can create them at the top level of the workspace (needs a 7-day personal access token; the wizard explains) or under a page (first select that page in the integration's Content access tab)."));
   env.NOTION_TOKEN = await secret("Notion token", env.NOTION_TOKEN ?? "", true);
 
   const NOTION_ERRORS: Record<string, string> = {
@@ -192,6 +192,10 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
       return `- ${name}（${fields[name]}）${options.length ? `：${options.join("、")}` : ""}`;
     });
   }
+
+  // 內部整合不能建在工作區最上層（Notion 限制），所以最上層改用使用者給的短期 PAT 建立（#72，2026-12-14 實測）。
+  // PAT 只放在記憶體、這次執行內重複使用（收件匣與卡片都選最上層時不必貼兩次），不寫進任何檔案，也不給 Worker。
+  let topLevelToken = "";
 
   /** 問名稱，在使用者指定的位置建立資料庫（列出內容、同意才建立）。回傳 data source ID；不建立或失敗時回 null。 */
   async function createSource(kind: DatabaseKind, defaultTitle: string): Promise<string | null> {
@@ -216,10 +220,23 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
           `This creates "${title}" at the top level of the workspace with these fields (you can add more later; do not rename these):`));
       for (const line of describeFields(kind, Object.keys(allFields(kind)))) io.say(line);
       if (!await yesNo(L("建立嗎？", "Create it?"), false)) return null;
-      const result = await createDatabase(env.NOTION_TOKEN, parent, kind, title, deps.fetch);
-      if (!result.ok && !parent && !["network", "unauthorized"].includes(result.detail)) {
-        io.say(L(`Notion 不讓這個整合建在工作區最上層（${result.detail}；內部整合一定要有父頁面）。請改選 2，建在某個頁面底下。`,
-          `Notion did not let this integration create it at the top level of the workspace (${result.detail}; internal integrations need a parent page). Choose 2 and pick a page instead.`));
+      if (!parent && !topLevelToken) {
+        io.say(L("Notion 不讓內部整合建在工作區最上層，所以這一步要用一個短期的「個人存取權杖」（PAT）："
+          + "\n1. 在 https://www.notion.so/profile/integrations 打開「個人存取權杖」，建立新權杖。"
+          + "\n2. 失效日期選最短的 7 天；功能只勾「Notion API」，取消「Workers」。"
+          + "\n3. 複製權杖貼到下面。PAT 的權限等於妳本人，所以精靈只在這次建立資料庫時使用，不會存檔，也不會交給 Worker。",
+          "Notion does not let an internal integration create at the top level, so this step uses a short-lived personal access token (PAT):"
+          + "\n1. At https://www.notion.so/profile/integrations, open Personal access tokens and create a new token."
+          + "\n2. Set it to expire in 7 days (the shortest); keep only Notion API and turn off Workers."
+          + "\n3. Paste it below. A PAT has all of your own access, so the wizard uses it only to create the database now; it is never saved or given to the Worker."));
+        topLevelToken = (await io.secret(L("PAT（輸入不會顯示；留空回到選位置）", "PAT (hidden; leave empty to choose the place again)"))).trim();
+        if (!topLevelToken) continue;
+      }
+      const result = await createDatabase(parent ? env.NOTION_TOKEN : topLevelToken, parent, kind, title, deps.fetch);
+      if (!result.ok && !parent && result.detail === "unauthorized") {
+        io.say(L("Notion 不接受這個 PAT（可能貼錯、過期或已撤銷）。請重新建立一個，或改選 2 建在某個頁面底下。",
+          "Notion rejected this PAT (wrong, expired or revoked). Create a new one, or choose 2 and pick a page instead."));
+        topLevelToken = "";
         continue;
       }
       if (!result.ok) {
@@ -229,6 +246,13 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
         return null;
       }
       io.say(L(`已建立「${title}」。`, `Created "${title}".`));
+      if (!parent) {
+        io.say(L(`它在妳 Notion 側邊欄的「私人」區塊最上層。Gleaner 用內部整合讀寫它：到整合的「內容存取權限」（Content access）分頁按「編輯權限」，在「私人 → 頂層頁面」勾選「${title}」。`
+          + "\n資料庫都建好後，到「個人存取權杖」撤銷剛才的 PAT。",
+          `It is at the top of the Private section in your Notion sidebar. Gleaner reads and writes it with the internal integration: in the integration's Content access tab, choose Edit access and select "${title}" under Private → top-level pages.`
+          + "\nWhen all databases are created, revoke the PAT under Personal access tokens."));
+        await value(L("勾選好後按 Enter 繼續", "Press Enter after you select it"), "", () => null);
+      }
       if (result.warnings.length) {
         io.say(L(`沒有加上選用欄位：${result.warnings.join("、")}（Relation，連到這個資料庫自己）。要的話自己在 Notion 加上；之後其他欄位缺少時輸入 a 也會一起補。`,
           `Optional fields not added: ${result.warnings.join(", ")} (a relation to this database itself). Add it yourself in Notion if you want it; choosing a for other missing fields later adds it too.`));

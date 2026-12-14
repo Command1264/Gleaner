@@ -285,29 +285,55 @@ test("setEnvValue：原地換值、保留註解、順序與換行；重複的行
   assert.equal(setEnvValue("A=1\n", "C", "y"), "A=1\nC=y\n");
 });
 
-test("建在工作區最上層（#53）：選 1 不問頁面；Notion 拒絕時說明並改選頁面", async () => {
+test("建在工作區最上層（#72）：用一次短期 PAT 建立，不存檔；之後請使用者在 Content access 勾選並撤銷 PAT", async () => {
+  const PAT = "ntn_pat_short_lived";
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", "new", "", "1", "y", "", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, PAT, ANTHROPIC, YOUTUBE, ""],
+  });
+  const posts: Array<{ auth: string; parent: any }> = [];
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
+      posts.push({ auth: (init.headers as Record<string, string>).Authorization, parent: JSON.parse(String(init.body)).parent });
+      return new Response(JSON.stringify({ id: "db", data_sources: [{ id: INBOX }] }), { status: 200 });
+    }
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].parent.type, "workspace");
+  assert.equal(posts[0].auth, `Bearer ${PAT}`, "最上層要用 PAT 建立，不是內部整合的 token");
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  const screen = t.said.join("\n");
+  assert.ok(screen.includes("7 天") && screen.includes("Workers"), "要說明 PAT 的期限與只勾 Notion API");
+  assert.ok(screen.includes("內容存取權限") && screen.includes("撤銷"), "建好後要請使用者勾選資料庫並撤銷 PAT");
+  assert.ok(!screen.includes(PAT), "畫面上出現了 PAT");
+  for (const text of t.store.values()) assert.ok(!text.includes(PAT), "PAT 不能寫進任何檔案");
+});
+
+test("建在工作區最上層：PAT 被拒絕時說明並重問；PAT 留空回到選位置", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
-    answers: ["2", "1", "n", "n", "n", "new", "", "1", "y", "2", page, "y", "1", "100", "Asia/Taipei", "3", "n"],
-    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+    answers: ["2", "1", "n", "n", "n", "new", "", "1", "y", "1", "y", "2", page, "y", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, "ntn_bad", "", ANTHROPIC, YOUTUBE, ""],
   });
   const parents: any[] = [];
   const inner = t.deps.fetch;
   t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
-      const body = JSON.parse(String(init.body));
-      const parent = body.parent;
+      const parent = JSON.parse(String(init.body)).parent;
       parents.push(parent);
-      assert.equal(body.title[0].text.content, "Gleaner 收件匣", "名稱按 Enter 時用預設名稱，重選位置不再問名稱");
-      return new Response(JSON.stringify(parent.type === "workspace" ? { code: "validation_error" } : { id: "db", data_sources: [{ id: INBOX }] }),
-        { status: parent.type === "workspace" ? 400 : 200 });
+      return parent.type === "workspace"
+        ? new Response(JSON.stringify({ code: "unauthorized" }), { status: 401 })
+        : new Response(JSON.stringify({ id: "db", data_sources: [{ id: INBOX }] }), { status: 200 });
     }
     return inner(input, init);
   }) as typeof fetch;
   assert.equal(await runWizard(t.io, t.deps), 0);
   assert.deepEqual(parents.map((p) => p.type), ["workspace", "page_id"]);
   assert.equal(configOf(t).notionDataSource, INBOX);
-  assert.ok(t.said.join("\n").includes("工作區最上層"));
+  assert.ok(t.said.join("\n").includes("PAT"));
 });
 
 test("YouTube key 無效時說明並重問，可以留空略過；Exa key 先問要不要花約 US$0.001 驗證", async () => {
