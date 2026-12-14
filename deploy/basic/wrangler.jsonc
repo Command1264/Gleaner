@@ -1,0 +1,9 @@
+{
+  // 實測用（#194）：子資料夾版本能不能引用上層的 src/。
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "gleaner-basic-probe",
+  "main": "../../src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "secrets": { "required": ["TELEGRAM_BOT_TOKEN"] },
+  "vars": { "GLEANER_PROBE_SUBDIR": "subdir" }
+}

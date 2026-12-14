@@ -1,0 +1,31 @@
+{
+  "name": "gleaner-basic-probe",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.12.0",
+    "@cloudflare/workers-oauth-provider": "1.4.0",
+    "@fyears/rclone-crypt": "0.0.7",
+    "preact": "11.2.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.9.1",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "4.1.12",
+    "wrangler": "4.167.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "TELEGRAM_BOT_TOKEN": {
+        "description": "PROBE-SUBDIR bot token field from deploy/basic."
+      },
+      "GLEANER_PROBE_SUBDIR": {
+        "description": "PROBE-SUBDIR var from deploy/basic."
+      }
+    }
+  }
+}
