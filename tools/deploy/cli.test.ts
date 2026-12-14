@@ -71,9 +71,9 @@ test("部署 secret 檢查：缺少的名稱、webhook secret 與擁有者 ID �
   const ok = { TELEGRAM_BOT_TOKEN: "t", TELEGRAM_ALLOWED_USER_ID: "42", TELEGRAM_WEBHOOK_SECRET: "a_b-C", NOTION_TOKEN: "n" };
   // 新手模式（#54）：Anthropic 與 YouTube 的 key 也是選用的。
   assert.deepEqual(checkDeploySecrets(ok),
-    { optionalSent: [], optionalMissing: ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY"] });
-  assert.deepEqual(checkDeploySecrets({ ...ok, ANTHROPIC_API_KEY: "k", YOUTUBE_API_KEY: "y", EXA_API_KEY: "e" }).optionalSent,
-    ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY"]);
+    { optionalSent: [], optionalMissing: ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY"] });
+  assert.deepEqual(checkDeploySecrets({ ...ok, ANTHROPIC_API_KEY: "k", YOUTUBE_API_KEY: "y", EXA_API_KEY: "e", GEMINI_API_KEY: "g" })
+    .optionalSent, ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY"]);
   assert.throws(() => checkDeploySecrets({ ...ok, NOTION_TOKEN: "", TELEGRAM_BOT_TOKEN: "" }), /憑證檔缺少：TELEGRAM_BOT_TOKEN, NOTION_TOKEN/u);
   assert.throws(() => checkDeploySecrets({ ...ok, TELEGRAM_WEBHOOK_SECRET: "a b" }), /格式不符 Telegram 規格/u);
   assert.throws(() => checkDeploySecrets({ ...ok, TELEGRAM_ALLOWED_USER_ID: "0" }), /不是正整數/u);

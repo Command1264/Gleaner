@@ -1,11 +1,13 @@
 // 網域黑名單（#115）：同一個網域連續 REFUSAL_LIMIT 次明確拒絕（401、403、451、Cloudflare 驗證頁）就列入，
-// 30 天內不讀這個網域的網頁、直接轉人工；30 天後下一次分享時試讀一次，成功就移出。
+// 30 天內不直接讀這個網域的網頁、改向 Exa 拿內容（#140；沒設定 Exa 或 Exa 也讀不到才轉人工）；30 天後下一次分享時試讀一次，成功就移出。
 // 使用者用 /block 管理：沒有參數時列出清單，每個網站一個「移除」按鈕；「/block 網域」手動加入、「/block 移除 網域」手動移除。
 // Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出（官方文件 2026-12-03 查證），所以常用的動作做成按鈕。
 // 白名單（#143）：白名單上的網域（含子網域）被拒絕幾次都不列入黑名單；預設是有專門讀法的平台，使用者用
 // 「/block allow 網域」「/block unallow 網域」增減。「/block 網域」遇到白名單上的網域時先不封鎖，附「確定封鎖」按鈕。
+import type { DomainAction } from "../miniapp/types.ts";
 import type { InboxHost } from "./host.ts";
 import { BLOCK_SECONDS, REFUSAL_LIMIT, type ProblemKind, domainHost, isDomainName } from "../core/fetch-problem.ts";
+import { BLOCK_LIST_HEAD, BLOCK_LIST_NOTE } from "../core/status-text.ts";
 import { formatLocal } from "../core/time.ts";
 import { type DomainRow, type DomainRule, domainRule } from "../platforms/domains.ts";
 import { log } from "../log.ts";
@@ -23,7 +25,9 @@ export type BlockedDomain = {
  * 附列入時間：SQLite 會重用刪掉的 rowid，舊按鈕不能刪到後來加入的別的網域（#136）。
  */
 export const UNBLOCK_PREFIX = "unblock:";
-export const BLOCK_LIST_HEAD = "讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）";
+/** 以前的清單標題：已送出的舊 /block 清單仍以它們開頭，按鈕更新清單時也要認得（2026-12-08 兩度改寫標題）。 */
+const LEGACY_LIST_HEADS = ["讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）",
+  "讀不到的網站（分享時不直接讀，改用 Exa 讀；沒設定 Exa 或 Exa 也讀不到才標「待人工補充」；30 天後自動再試）"];
 const ADD_HINT = "要手動加入：/block 網域";
 const EMPTY_LIST = `讀不到的網站清單是空的。${ADD_HINT}`;
 /** 「/block remove 網域」的 remove 與別名。 */
@@ -111,7 +115,7 @@ export class Domains {
   /** /block 沒有參數時的回覆：黑名單與白名單（按鈕見 buttons）。 */
   listText(): string {
     const lines = this.lines();
-    const blocked = lines.length ? [BLOCK_LIST_HEAD, ...lines, `按下面的按鈕移除。${ADD_HINT}`].join("\n") : EMPTY_LIST;
+    const blocked = lines.length ? [BLOCK_LIST_HEAD, ...lines, BLOCK_LIST_NOTE, `按下面的按鈕移除。${ADD_HINT}`].join("\n") : EMPTY_LIST;
     const allow = this.allowList();
     return [blocked, "",
       `白名單（不論被拒絕幾次都不會列入讀不到的網站）：${allow.length ? ` ${allow.join(" 、 ")}` : "（空的）"}`,
@@ -165,7 +169,42 @@ export class Domains {
     // 白名單上的網域：先不封鎖，附「確定封鎖」按鈕（#143，使用者 2026-12-03 決定要二次確認）。
     if (this.allowed(domain)) return allowedPrompt(domain);
     this.blockNow(domain, now);
-    return `已把 ${domain} 加入讀不到的網站：之後分享不讀網頁，直接標「待人工補充」，30 天後自動再試。`;
+    return `已把 ${domain} 加入讀不到的網站：之後分享改用 Exa 讀（Exa 也讀不到才標「待人工補充」），30 天後自動再試。`;
+  }
+
+  /**
+   * 管理畫面（#52 第二版）的名單動作。input 是網域或網址；改到名單時同時更新還顯示清單的 /block 回覆。
+   * 移除類（unblock、unallow）由畫面先跳確認；block 遇到白名單上的網域時不封鎖，回 confirm 讓畫面確認後送 forceblock。
+   */
+  appAction(action: DomainAction, input: string, now: number): { done: boolean; confirm: boolean; host: string | null; message: string } {
+    const raw = input.trim();
+    const domain = raw ? domainHost(/^https?:\/\//iu.test(raw) ? raw : `https://${raw}`) : null;
+    if (!domain || !isDomainName(domain)) {
+      return { done: false, confirm: false, host: null, message: `看不懂「${raw.slice(0, 100)}」，請輸入網域或網址，例如 hkepc.com。` };
+    }
+    const result = (done: boolean, message: string, confirm = false) => {
+      if (done) this.refreshLists();
+      return { done, confirm, host: domain, message };
+    };
+    switch (action) {
+      case "block":
+        if (this.allowed(domain)) {
+          return result(false, `${domain} 在白名單上，被拒絕也不會列入讀不到的網站。確定要移出白名單並封鎖嗎？`, true);
+        }
+        this.blockNow(domain, now);
+        return result(true, `已把 ${domain} 加入讀不到的網站。`);
+      case "forceblock":
+        this.forceBlock(domain, now);
+        return result(true, `已封鎖 ${domain}：移出白名單並加入讀不到的網站。`);
+      case "unblock":
+        return this.unblock(domain) ? result(true, `已把 ${domain} 移出讀不到的網站，之後分享會先直接讀網頁。`)
+          : result(false, `讀不到的網站裡沒有 ${domain}。`);
+      case "allow":
+        this.allow(domain, now);
+        return result(true, `已把 ${domain} 加入白名單。`);
+      case "unallow":
+        return this.unallow(domain, now) ? result(true, `已把 ${domain} 移出白名單。`) : result(false, `白名單裡沒有 ${domain}。`);
+    }
   }
 
   /** 手動加入黑名單。 */
@@ -219,11 +258,12 @@ export class Domains {
   /** 把還顯示清單（黑名單或空清單開頭）的 /block 回覆改成目前的清單（排入編輯）。 */
   private refreshLists(): void {
     const text = this.listText();
+    const heads = [BLOCK_LIST_HEAD, ...LEGACY_LIST_HEADS, EMPTY_LIST];
     this.host.sql.exec(`UPDATE replies SET text = ?, state = 'pending', next_at = 0, attempts = 0
       WHERE telegram_id IS NOT NULL AND state IN ('sent', 'done') AND text != ?
-        AND (substr(text, 1, length(?)) = ? OR substr(text, 1, length(?)) = ?)
+        AND (${heads.map(() => "substr(text, 1, length(?)) = ?").join(" OR ")})
         AND message_id IN (SELECT id FROM messages WHERE kind = 'block')`,
-    text, text, BLOCK_LIST_HEAD, BLOCK_LIST_HEAD, EMPTY_LIST, EMPTY_LIST);
+    text, text, ...heads.flatMap((h) => [h, h]));
   }
 
   /** 手動移出黑名單，回傳有沒有這個網域。 */

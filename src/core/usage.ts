@@ -56,6 +56,8 @@ export interface ClassifyUsage {
   resetLabel?: string;
   /** 本月向 Exa 讀了幾頁（被擋的網站 #140、YouTube 字幕與 Threads 全文 2026-12-07）；沒有設定 Exa 時沒有這個欄位。 */
   exaPages?: number;
+  /** 本月 Gemini 看了幾支沒有字幕的 YouTube 影片（ADR 0009 Q53，只算成功的）；沒有設定 Gemini 時沒有這個欄位。 */
+  geminiVideos?: number;
   cacheByKind?: Record<ClaudeKind, CacheKindStats>;
 }
 
@@ -421,7 +423,11 @@ export function usageClaudeText({ classify = null }: UsageInput): string {
   // Exa（#140）：每頁 US$0.001，免費方案每月 US$10（官方價目，查證文件 G8）。
   const exa = classify.exaPages === undefined ? []
     : [`Exa（讀不到的網站、YouTube 字幕、Threads 全文）：本月 ${classify.exaPages} 篇，約 US$${(classify.exaPages * 0.001).toFixed(3)}（免費方案每月 US$10）`];
-  return ["Claude 用量明細", claudeBudgetLine(classify, (usd) => usd.toFixed(2)), ...classifyLines(classify), ...exa].join("\n");
+  // Gemini（ADR 0009 Q53）：用免費層，不花錢；每天的次數上限依模型而定（查證文件 G14）。
+  const gemini = classify.geminiVideos === undefined ? []
+    : [`Gemini 看影片（沒有字幕的 YouTube）：本月 ${classify.geminiVideos} 支（免費層）`];
+  return ["Claude 用量明細", claudeBudgetLine(classify, (usd) => usd.toFixed(2)), ...classifyLines(classify), ...exa, ...gemini]
+    .join("\n");
 }
 
 /**
@@ -528,6 +534,35 @@ function claudeParts(s: PeriodSummary, withSaved: boolean): string[] {
     parts.push(`快取命中 ${c.hits}／${c.calls} 次${saved ? `、${saved}` : ""}`);
   }
   return parts;
+}
+
+/** 管理畫面（#52）圖表的一點：一天（YYYY-MM-DD）或一個月（YYYY-MM）。top 是占每日免費額度最高的一項（月份看最高單日）。 */
+export interface UsagePoint {
+  period: string;
+  top: { label: string; pct: number } | null;
+  /** 這段期間各項每日上限項目的百分比（月份是最高單日）。 */
+  daily: Record<string, number>;
+  claudeUsd: Record<ClaudeKind, number>;
+  cacheCalls: number;
+  cacheHits: number;
+}
+
+/** 管理畫面（#52）的用量歷史：最近 days 天（舊到新）與最近 12 個月（舊到新），算法和 /usage history 相同。 */
+export function usageSeries(rows: UsageHistoryRow[], nowSeconds: number, days = 30): { days: UsagePoint[]; months: UsagePoint[] } {
+  const point = (period: string): UsagePoint => {
+    const s = summarize(rows, period);
+    const top = topDaily(s);
+    const c = claudeOf(s.totals);
+    return { period, top: top ? { label: top.label, pct: top.pct } : null,
+      daily: Object.fromEntries(DAILY_METRICS.filter((m) => s.peaks[m.key]).map((m) => [m.key, percent(s.peaks[m.key].amount, m.limit)])),
+      claudeUsd: c.spend, cacheCalls: c.calls, cacheHits: c.hits };
+  };
+  const d = new Date(nowSeconds * 1000);
+  return {
+    days: Array.from({ length: days }, (_, i) => point(periodId("day", nowSeconds - (days - 1 - i) * DAY))),
+    months: Array.from({ length: 12 }, (_, i) =>
+      point(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - (11 - i), 1)).toISOString().slice(0, 7))),
+  };
 }
 
 /**

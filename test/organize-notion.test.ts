@@ -130,6 +130,38 @@ describe("第 2 段：併入與內容太少", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("主題卡併入（ADR 0009）：讀版面、插在指定區塊後面（position: after_block）、改摘要段落、改標題與來源欄位", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), ({ method, path }) =>
+      method === "GET" && path.startsWith("blocks/") ? { results: [
+        { id: "h", type: "heading_2", heading_2: { rich_text: rt("來源") } }, { id: "s1", type: "bulleted_list_item" },
+        { id: "p", type: "paragraph", paragraph: { rich_text: rt("摘要") } }], has_more: false }
+        : method === "GET" ? { properties: { Name: { title: rt("舊標題") }, 來源Key: { rich_text: rt("k1\nk2") },
+          來源網址: { rich_text: rt("https://a.example") } } }
+          // 回應除了新區塊，還列出插入位置後面原有的區塊（2026-12-13 實測）。
+          : { results: [{ id: "n1", type: "paragraph" }, { id: "n2", type: "paragraph" }, { id: "p", type: "paragraph" }] });
+    expect(await client.topicLayout("card-1")).toEqual({ lastSource: "s1", sources: 1, summaryId: "p", summary: "摘要" });
+    expect(await client.topicProps("card-1")).toEqual({ title: "舊標題", keys: ["k1", "k2"], urls: ["https://a.example"] });
+    const blocks = [{ object: "block" as const, type: "paragraph", paragraph: { rich_text: [] } }];
+    expect(await client.insertAfter("card-1", "s1", [...blocks, ...blocks])).toEqual(["n1", "n2"]);
+    expect(calls.at(-1)).toMatchObject({ path: "blocks/card-1/children", method: "PATCH",
+      body: { position: { type: "after_block", after_block: { id: "s1" } } } });
+    await expect(client.insertAfter("card-1", "s1", [{ object: "block" as const, type: "heading_3", heading_3: { rich_text: [] } }]))
+      .rejects.toMatchObject({ code: "invalid_response" });
+    expect(await client.blocksAfter("card-1", "h", 2)).toEqual([{ id: "s1", type: "bulleted_list_item", text: "" },
+      { id: "p", type: "paragraph", text: "摘要" }]);
+    expect(await client.blocksAfter("card-1", "missing", 1)).toEqual([]);
+    await client.setParagraph("p", "新摘要");
+    expect(calls.at(-1)).toMatchObject({ path: "blocks/p", method: "PATCH",
+      body: { paragraph: { rich_text: [{ text: { content: "新摘要" } }] } } });
+    await client.setTopicProps("card-1", { title: "新標題", keys: ["k1", "k3"], urls: ["https://a.example", "https://b.example"],
+      updated: "2026-12-13T10:00:00+08:00" });
+    expect(calls.at(-1)).toEqual({ path: "pages/card-1", method: "PATCH", body: { properties: {
+      Name: { title: [{ type: "text", text: { content: "新標題" } }] },
+      來源Key: { rich_text: [{ type: "text", text: { content: "k1\nk3" } }] },
+      來源網址: { rich_text: [{ type: "text", text: { content: "https://a.example\nhttps://b.example" } }] },
+      更新日期: { date: { start: "2026-12-13T10:00:00+08:00" } } } } });
+  });
+
   it("更新日期與標「待人工補充」（寫 Status，#114）", async () => {
     const cards = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({}));
     await cards.client.touchCard("card-1", "2026-12-02");
@@ -199,5 +231,32 @@ describe("第 4 段：欄位檢查", () => {
     expect(await yes.client.columns()).toEqual({ related: true, confidence: true });
     const no = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ properties: { Name: { type: "title" }, 分類信心: { type: "rich_text" } } }));
     expect(await no.client.columns()).toEqual({ related: false, confidence: false });
+  });
+});
+
+describe("NotionCards.content（reread_card，ADR 0009）", () => {
+  it("讀欄位、內文與收合區塊的文字；卡片在垃圾桶時 null", async () => {
+    const props = {
+      Name: { title: rt("Mia 的遊戲") }, 分類: { select: { name: "AI 工具" } }, 標籤: { multi_select: [{ name: "Claude" }] },
+      來源網址: { rich_text: rt("https://youtu.be/x\nhttps://example.com") },
+    };
+    const { client } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), ({ path }) => {
+      if (path === "pages/card-1") return { properties: props };
+      if (path.startsWith("blocks/card-1/children")) {
+        return { results: [
+          { id: "b1", type: "paragraph", paragraph: { rich_text: rt("摘要") } },
+          { id: "t1", type: "toggle", has_children: true, toggle: { rich_text: rt("逐字稿（影片）") } },
+        ] };
+      }
+      if (path.startsWith("blocks/t1/children")) {
+        return { results: [{ type: "paragraph", paragraph: { rich_text: rt("第一段") } },
+          { type: "paragraph", paragraph: { rich_text: rt("第二段") } }] };
+      }
+      return new ApiError("not_found", 404);
+    });
+    expect(await client.content("card-1")).toEqual({ title: "Mia 的遊戲", category: "AI 工具", tags: ["Claude"],
+      urls: ["https://youtu.be/x", "https://example.com"], body: "摘要", toggles: [{ label: "逐字稿（影片）", text: "第一段\n第二段" }] });
+    const trashed = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ properties: props, in_trash: true }));
+    expect(await trashed.client.content("card-1")).toBeNull();
   });
 });

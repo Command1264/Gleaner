@@ -206,6 +206,136 @@ export const MIGRATIONS: readonly string[] = [
   // v18（2026-12-08 使用者回報）：首次發送結果不明（review）的回覆，整批完成後自動另發一則最終結果，只補發一次；
   // recovered = 1 表示已經補發過（或 /retry 重送過），再不明就留給人工檢查。
   "ALTER TABLE replies ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0;",
+  // v19（ADR 0007 補充，2026-12-09 使用者同意）：自動稽核。auto = 1 的稽核不發聊天訊息，判斷好直接套用；
+  // 跑完時 notice 記通知的狀態（pending、sending、sent、failed；沒有改任何卡片是 none），notice_id 是通知的訊息；
+  // 按「全部復原」後 undo 是 pending，做完是 done（有失敗時回到 NULL，可以再按一次），undo_results 是每張的結果。
+  `ALTER TABLE audit_runs ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE audit_runs ADD COLUMN notice TEXT;
+   ALTER TABLE audit_runs ADD COLUMN notice_id INTEGER;
+   ALTER TABLE audit_runs ADD COLUMN undo TEXT;
+   ALTER TABLE audit_runs ADD COLUMN undo_results TEXT NOT NULL DEFAULT '[]';`,
+  // v20（#52，2026-12-09 使用者決定）：管理畫面改的設定（不用部署）。key 是部署設定的變數名稱，value 是在畫面上改的值，
+  // env 是改的時候部署設定的值：部署設定之後改了（和 env 不同）就用部署設定（最後改的生效）。
+  "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, env TEXT NOT NULL, at REAL NOT NULL);",
+  // v21（#133 第 2 步，2026-12-10 使用者決定）：分類樹的版本。每改一次存一份完整的分類樹（data 是 JSON），最新的就是目前使用的；
+  // 沒有任何一筆時用程式裡的預設值。source 是誰改的（admin、agent 等），at 是時間（毫秒）。
+  `CREATE TABLE taxonomy_versions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     data TEXT NOT NULL,
+     source TEXT NOT NULL,
+     at REAL NOT NULL);`,
+  // v22（#133 第 2c 步，2026-12-10 使用者同意）：分類樹的改名、合併、刪除在背景逐頁改 Notion（src/inbox/taxonomy-jobs.ts）。
+  // taxonomy_jobs 一次修改一列：edit、relabel、undo 是 JSON；added 是這次在 Notion 新增的選項（復原時移除）；phase 是階段；
+  // cursor 是找頁面查到哪裡；rounds 是改了幾輪；notice 是通知的狀態，notice_id 是通知的訊息；undo_saved 是復原時分類樹改回去了沒；
+  // message 是不能復原的原因。taxonomy_job_pages 是要改的頁面：before、after 是改之前與之後的分類與標籤（JSON），
+  // state 是改的結果，undo_state 是復原的結果。時間（at、finished_at）是秒。
+  `CREATE TABLE taxonomy_jobs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     edit TEXT NOT NULL,
+     relabel TEXT NOT NULL,
+     undo TEXT NOT NULL,
+     added TEXT NOT NULL DEFAULT '[]',
+     phase TEXT NOT NULL,
+     cursor TEXT,
+     rounds INTEGER NOT NULL DEFAULT 0,
+     source TEXT NOT NULL,
+     at REAL NOT NULL,
+     finished_at REAL,
+     notice TEXT,
+     notice_id INTEGER,
+     undo_saved INTEGER NOT NULL DEFAULT 0,
+     message TEXT);
+   CREATE INDEX taxonomy_jobs_phase ON taxonomy_jobs(phase);
+   CREATE TABLE taxonomy_job_pages (
+     job INTEGER NOT NULL,
+     db TEXT NOT NULL,
+     page_id TEXT NOT NULL,
+     before TEXT,
+     after TEXT,
+     state TEXT NOT NULL,
+     undo_state TEXT,
+     PRIMARY KEY (job, page_id));`,
+  // v23（#133 第 2d 步，2026-12-10 使用者同意 Q24～Q30）：跟上使用者在 Notion 畫面裡改的選項名稱（src/inbox/taxonomy-sync.ts）。
+  // taxonomy_options 是上次檢查時各欄位的選項（db 是 inbox 或 cards，property 是「分類」或「標籤」）：改名時選項 ID 不變，
+  // 用 ID 對出新名稱。taxonomy_jobs.scope 是跟上改名的工作只改哪一個資料庫（使用者自己的修改是 NULL＝兩個都改）。
+  `CREATE TABLE taxonomy_options (
+     db TEXT NOT NULL,
+     property TEXT NOT NULL,
+     option_id TEXT NOT NULL,
+     name TEXT NOT NULL,
+     PRIMARY KEY (db, property, option_id));
+   ALTER TABLE taxonomy_jobs ADD COLUMN scope TEXT;`,
+  // v24（#133 第 5 步，2026-12-11 使用者同意 Q38～Q44）：線上分類與整理時模型建議新增的分類或標籤（src/inbox/taxonomy-suggest.ts）。
+  // taxonomy_suggestions 一筆是一個建議（field 是 category 或 tag，key 是比對用的名稱）；state：open 累積中（到門檻後等通知）、
+  // notified 已通知、adopting／merging 按了按鈕等背景處理、added 已新增、cancelled 已取消。同一個名稱同時只有一筆還沒結束的。
+  // merge 是門檻到時挑的合併候選（JSON {name, into}，'none' 是找不到）；view 是通知目前顯示的畫面（main 或 confirm 合併確認）；
+  // notice 是通知要不要送或改（pending、sending、sent、failed）。taxonomy_suggestion_items 是累積到的頁面
+  // （分類是收件匣頁面與來源，標籤是卡片），from_label 是當時的分類。taxonomy_job_pages.expect 是採用建議時那一頁原本的分類
+  // （還是這個分類才改，之後被改過的不動）。
+  `CREATE TABLE taxonomy_suggestions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     field TEXT NOT NULL,
+     key TEXT NOT NULL,
+     name TEXT NOT NULL,
+     hint TEXT NOT NULL DEFAULT '',
+     reason TEXT NOT NULL DEFAULT '',
+     state TEXT NOT NULL DEFAULT 'open',
+     merge TEXT,
+     view TEXT NOT NULL DEFAULT 'main',
+     notice TEXT,
+     notice_id INTEGER,
+     job INTEGER,
+     message TEXT,
+     at REAL NOT NULL,
+     notified_at REAL,
+     closed_at REAL);
+   CREATE UNIQUE INDEX taxonomy_suggestions_live ON taxonomy_suggestions (field, key) WHERE state NOT IN ('added', 'cancelled');
+   CREATE TABLE taxonomy_suggestion_items (
+     suggestion INTEGER NOT NULL,
+     page_id TEXT NOT NULL,
+     source_key TEXT,
+     title TEXT NOT NULL,
+     from_label TEXT NOT NULL,
+     at REAL NOT NULL,
+     PRIMARY KEY (suggestion, page_id));
+   ALTER TABLE taxonomy_job_pages ADD COLUMN expect TEXT;`,
+  // v25（#133 第 4 步）：本機 Agent 經遠端 MCP 連線與提出修改。
+  // mcp_logins：OAuth 登入頁等使用者在 Telegram 按「允許」（secret 是登入頁查狀態用的隨機字串，id 放在按鈕上）。
+  //   state：pending 等按、allowed 已允許、denied 已拒絕、used 已完成登入、failed 通知送不出；過期由程式依 at 判斷。
+//   notice：按下之後要把通知改成結果（pending、sending、sent、failed）。
+  // agent_proposals：Agent 提出的分類樹修改（edit 是 TaxonomyEdit 的 JSON），使用者同意才套用。
+  //   state：pending 等同意、approved 按了同意等背景套用、applied 已套用、rejected 已拒絕、failed 套用失敗（message 是原因）。
+  //   notice 同 taxonomy_suggestions：pending 要送或改通知、sending、sent、failed。
+  `CREATE TABLE mcp_logins (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     secret TEXT NOT NULL UNIQUE,
+     code TEXT NOT NULL,
+     client TEXT NOT NULL,
+     host TEXT NOT NULL,
+     loopback INTEGER NOT NULL DEFAULT 0,
+     state TEXT NOT NULL DEFAULT 'pending',
+     notice TEXT,
+     notice_id INTEGER,
+     at REAL NOT NULL,
+     closed_at REAL);
+   CREATE TABLE agent_proposals (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     edit TEXT NOT NULL,
+     reason TEXT NOT NULL DEFAULT '',
+     client TEXT NOT NULL DEFAULT '',
+     state TEXT NOT NULL DEFAULT 'pending',
+     message TEXT,
+     notice TEXT,
+     notice_id INTEGER,
+     at REAL NOT NULL,
+     closed_at REAL);`,
+  // 看影片的獨立佇列（ADR 0009 Q53）：沒有字幕的 YouTube 影片先請 Gemini 看完，才交給分類（Claude 的通道）。
+  // video_state：NULL 不用看、pending 排隊中、done 看完（video_notes 為 NULL 表示沒拿到重點，照說明與章節分類）。
+  `ALTER TABLE sources ADD COLUMN video_state TEXT;
+   ALTER TABLE sources ADD COLUMN video_url TEXT;
+   ALTER TABLE sources ADD COLUMN video_next_at REAL NOT NULL DEFAULT 0;
+   ALTER TABLE sources ADD COLUMN video_attempts INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE sources ADD COLUMN video_notes TEXT;`,
 ];
 
 /**

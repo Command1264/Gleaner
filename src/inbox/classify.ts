@@ -15,6 +15,7 @@ import { STATUS_NEEDS_INFO } from "../notion.ts";
 import type { Classifier, ClassifyResult, FailureOutcome, InboxHost, LinkMeta, ReadingItem } from "./host.ts";
 import { transcriptsOf } from "./organize.ts";
 import { type AtRow, retryDelay } from "./store.ts";
+import { NOT_WAITING_VIDEO, VIDEO_WAIT_REASON } from "./video.ts";
 
 export const CLASSIFY_MAX_ATTEMPTS = 5;
 /** 既有標籤快照（meta 表）：上次 Claude 分類呼叫的時間與當時標成快取的標籤清單。 */
@@ -84,7 +85,7 @@ export class Classify {
   /** 有沒有已到期、等著分類的來源（alarm 用來決定這次要不要補讀舊頁）。 */
   classifyDue(now: number): boolean {
     return this.host.sql.exec(`SELECT 1 FROM sources WHERE classify_state = 'pending' AND classify_next_at <= ?
-        AND notion_page_id IS NOT NULL LIMIT 1`, now).toArray().length > 0;
+        AND notion_page_id IS NOT NULL AND ${NOT_WAITING_VIDEO} LIMIT 1`, now).toArray().length > 0;
   }
 
   /** 分類開啟時才用：拆分前直接用 this.classifier（classifyReady 已確認存在）。 */
@@ -105,6 +106,7 @@ export class Classify {
     if (!this.classifyReady() || store.pausedUntil("notion_pause") > now) return;
     const source = host.sql.exec<SourceRow>(`SELECT key, notion_page_id, classify_attempts, media, classify_force, fetch_retries FROM sources
       WHERE classify_state = 'pending' AND classify_next_at <= ? AND notion_page_id IS NOT NULL AND (? IS NULL OR key = ?)
+        AND ${NOT_WAITING_VIDEO}
       ORDER BY classify_next_at LIMIT 1`, now, only, only).toArray()[0];
     if (!source) return;
     // 讀附件要多十幾個請求：這次 alarm 已經寫過事件時先不讀，留到下一次 alarm（維持在 50 個 subrequest 以內）。
@@ -160,7 +162,7 @@ export class Classify {
         : { items: [] as ReadingItem[], skipped: 0 };
       if (!source.media) {
         step = "meta";
-        // 網域的處理方式（#115）：黑名單 30 天內不讀，直接轉人工；有專門處理器的網域改用處理器。
+        // 網域的處理方式（#115）：黑名單 30 天內不直接讀，改向 Exa 拿內容（下面）；有專門處理器的網域改用處理器。
         const site = domainHost(sourceUrl);
         const rule = site ? host.domains.rule(site, now) : { kind: "fetch" as const };
         if (site && rule.kind === "blocked") {
@@ -200,8 +202,10 @@ export class Classify {
         }
         // 讀得到但不完整的平台向 Exa 補讀（2026-12-07 使用者同意）：YouTube 的字幕、Threads 的全文。
         // 補讀失敗只是少了這段，照原本讀到的內容分類；key 失效或額度用完時跟上面一樣暫停。
+        // 看過影片（Gemini）的來源不再向 Exa 補讀字幕：上次就沒有字幕才去看影片。
+        const watched = host.video.state(source.key);
         const extra = host.exa && !problem && !host.services.paused("exa", now) ? exaExtraTarget(sourceUrl, meta) : null;
-        if (extra && meta && host.exa) {
+        if (extra && meta && host.exa && !(extra.kind === "youtube" && watched.state)) {
           step = "exa_extra";
           const exa = await host.exa(extra.url);
           host.meter.add("exa_pages", 1);
@@ -212,6 +216,21 @@ export class Classify {
           } else {
             host.services.record("exa", exa.status, { pause: true });
           }
+        }
+        // YouTube 影片還是沒有字幕（Exa 只拿到說明欄或沒設定）：請 Gemini 看影片整理重點（ADR 0009 Q53，2026-12-12 使用者同意）。
+        // 看影片要 1 分鐘以上，排進獨立的佇列（src/inbox/video.ts），看完才回來分類；這次不算一次分類嘗試。
+        // 看完但沒拿到重點（影片不能讀、重試用完、key 失效）時照原本讀到的說明與章節分類。
+        const video = !problem && meta && !meta.transcript
+          && (watched.state === "done" || (host.gemini && !host.services.paused("gemini", now)))
+          ? exaExtraTarget(sourceUrl, meta) : null;
+        if (video?.kind === "youtube" && meta) {
+          if (watched.state !== "done") {
+            step = "video_wait";
+            host.video.queue(source.key, video.url, now);
+            host.sql.exec("UPDATE sources SET classify_attempts = ? WHERE key = ?", attempt - 1, source.key);
+            return finish("pending", VIDEO_WAIT_REASON, now);
+          }
+          if (watched.notes) meta = { ...meta, videoNotes: watched.notes };
         }
         // YouTube Data API 失敗（已改用 oEmbed）：記下狀態給失效通知；成功讀到就解除（#140）。
         if (meta?.youtubeStatus !== undefined) host.services.record("youtube", meta.youtubeStatus);
@@ -271,6 +290,11 @@ export class Classify {
       host.sql.exec("UPDATE sources SET fetch_retries = 0, fetch_problem = ? WHERE key = ?",
         problem ? JSON.stringify(problem) : null, source.key);
       finish("done");
+      // 模型建議新增的分類（#133 第 5 步）：寫進 Notion 之後才記，累積到門檻時通知。
+      if (result.suggest) {
+        host.taxonomySuggest.record("category", result.suggest, { page: source.notion_page_id, sourceKey: source.key,
+          title: meta?.title || result.summary.slice(0, 60) || sourceUrl, from: result.category });
+      }
       host.organize.noteIncomplete(source.key, incomplete !== null);
       // 自動整理（ADR 0005，開關打開才排）：記下分類當下的素材，下一次 alarm 寫成卡片，不必重新抓網頁。
       host.organize.enqueue(source.key, {
@@ -313,8 +337,10 @@ export class Classify {
     const classifier = this.classifier();
     const now = host.clock();
     const { cached } = splitTags(schema.tags, this.tagSnapshot(now));
+    const taxonomy = host.taxonomy.current();
     const { raw, costUsd, name, cache, failedCaches } = await classifier.classify(
-      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items) }),
+      buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items), taxonomy,
+        pending: host.taxonomySuggest.pending("category") }),
       { allowPaid: host.governor.paidAllowed() });
     // Claude 有收到請求（有快取用量）才算寫入或刷新了快取；只有 Workers AI 回答時不更新快照的時間。
     if (cache || failedCaches?.length) host.store.setMeta(TAG_SNAPSHOT_KEY, JSON.stringify({ at: now, tags: cached }));
@@ -326,7 +352,7 @@ export class Classify {
       items.some((i) => i.visual) ? host.reader?.visionName : null].filter(Boolean).join("＋");
     // 有沒有讀到內容（分享備註、人工補充、網頁或貼文、逐字稿與畫面）：決定低信心是「資料不足」還是「不確定歸類」（#107）。
     const hasContent = Boolean(notes.trim() || meta?.title || meta?.description || meta?.body || readingParts(items));
-    return { result: parseResult(raw, schema.tags, { hasContent }), model };
+    return { result: parseResult(raw, schema.tags, { hasContent, taxonomy }), model };
   }
 
   /** 把分類結果寫回 Notion 頁面；網址轉址到別處時一併寫「實際網址」。status：同時改 Status（沒給時不動）。 */
@@ -371,7 +397,7 @@ export class Classify {
   wakeAt(_now: number): number[] {
     const { host } = this;
     const classify = host.sql.exec<AtRow>(`SELECT min(classify_next_at) AS at FROM sources
-        WHERE classify_state = 'pending' AND notion_page_id IS NOT NULL`).one().at;
+        WHERE classify_state = 'pending' AND notion_page_id IS NOT NULL AND ${NOT_WAITING_VIDEO}`).one().at;
     return classify === null ? [] : [Math.max(classify, host.store.pausedUntil("notion_pause"))];
   }
 }

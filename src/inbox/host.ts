@@ -1,6 +1,8 @@
 // InboxDO 拆成模組（issue #53）：各模組只透過 InboxHost 取用 Durable Object 的欄位與其他模組。
 // 欄位一律在呼叫時才讀：測試會在建構之後換掉 notion、telegram、clock、classifier 等欄位。
 // 外部 client（Notion、Telegram、模型、讀附件、VaultDO）只描述這裡實際用到的部分，測試替身照這個形狀就能用。
+import type { PlacedBlock, TopicLayout } from "../core/topic.ts";
+import type { NotionBlock } from "../core/notion-text.ts";
 import type { MissingKeys } from "../core/status-text.ts";
 import type { LaneClient, Lanes } from "./lanes.ts";
 import type { Domains } from "./domains.ts";
@@ -11,8 +13,14 @@ import type { R2Usage, UsageHistoryRow, VectorStats } from "../core/usage.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import type { Card } from "../core/cards.ts";
 import type { Labels } from "../core/audit.ts";
+import type { LabelCounts } from "../core/taxonomy.ts";
 import type { AuditCandidate, SimilarCard } from "../core/vectors.ts";
 import type { Audit } from "./audit.ts";
+import type { TaxonomyStore } from "./taxonomy.ts";
+import type { TaxonomyDb, TaxonomyJobs } from "./taxonomy-jobs.ts";
+import type { TaxonomySuggest } from "./taxonomy-suggest.ts";
+import type { AgentAccess } from "./agent-access.ts";
+import type { AppSetting } from "../miniapp/types.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
 import type { PageFields } from "../notion.ts";
@@ -20,8 +28,10 @@ import type { ReplyButton } from "../telegram.ts";
 import type { Alerts } from "./alerts.ts";
 import type { Services } from "./services.ts";
 import type { ExaOutcome } from "../platforms/exa.ts";
+import type { GeminiVideoOutcome } from "../platforms/gemini.ts";
 import type { Backfill } from "./backfill.ts";
 import type { Classify } from "./classify.ts";
+import type { Video } from "./video.ts";
 import type { Governor } from "./governor.ts";
 import type { Intake } from "./ingest.ts";
 import type { Organize } from "./organize.ts";
@@ -46,7 +56,7 @@ export interface Meter {
   history(from: string, to: string, nowSeconds: number): UsageHistoryRow[];
 }
 
-export interface NotionClient {
+export interface NotionClient extends TaxonomyDb {
   token: string;
   source: string;
   classificationSchema(): Promise<{ tags: string[]; missing: string[] }>;
@@ -67,6 +77,8 @@ export interface NotionClient {
   restorePage(page: string): Promise<void>;
   markNeedsInfo(page: string): Promise<void>;
   markOptOut(page: string): Promise<void>;
+  /** 在單選或多選欄位加選項（分類樹新增分類時，#133）；回傳真的加上的名稱。 */
+  addOptions(property: string, names: readonly string[]): Promise<string[]>;
 }
 
 /** 卡片資料庫（src/notion-cards.ts 的 NotionCards，自動整理用到的部分）。 */
@@ -75,23 +87,33 @@ export interface CardsClient {
   findCardsByKey(key: string): Promise<string[]>;
   verifyCard(id: string, card: Card, options?: { images?: number }): Promise<string[]>;
   appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
-  appendSupplement(cardId: string, text: string): Promise<string[]>;
+  appendSupplement(cardId: string, text: string, heading?: string): Promise<string[]>;
   touchCard(cardId: string, date: string): Promise<void>;
   trashPage(page: string): Promise<void>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;
   deleteBlock(id: string): Promise<void>;
+  /** 主題卡併入與復原（ADR 0009）。 */
+  topicLayout(cardId: string): Promise<TopicLayout | null>;
+  topicProps(cardId: string): Promise<{ title: string; keys: string[]; urls: string[] } | null>;
+  insertAfter(cardId: string, afterId: string, blocks: NotionBlock[]): Promise<string[]>;
+  blocksAfter(cardId: string, afterId: string, n: number): Promise<PlacedBlock[]>;
+  setParagraph(blockId: string, text: string): Promise<void>;
+  setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }): Promise<void>;
 }
 
 /** /audit 改卡片標籤與分類（src/notion-cards.ts 的 NotionCards，#14）。labels：卡片不存在或在垃圾桶時為 null。 */
-export interface AuditCardsClient {
+export interface AuditCardsClient extends TaxonomyDb {
   labels(id: string): Promise<Labels | null>;
   setLabels(id: string, labels: Labels): Promise<void>;
+  /** 在單選或多選欄位加選項（分類樹新增分類或標籤時，#133）。 */
+  addOptions(property: string, names: readonly string[]): Promise<string[]>;
 }
 
 /** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
 export interface CardWriterClient {
   name: string;
-  write(prompt: { system: string; page: string }): Promise<DraftOutput>;
+  /** schema：這次要的 JSON 結構（分類樹變了，標籤清單也跟著變）；沒給時用建立時的 schema。 */
+  write(prompt: { system: string; page: string; schema?: Record<string, unknown> }): Promise<DraftOutput>;
   shorten(title: string, max: number): Promise<DraftOutput>;
 }
 
@@ -99,8 +121,8 @@ export interface TelegramClient {
   token: string;
   send(chat: number, text: string, replyTo: number, buttons?: ReplyButton[]): Promise<number>;
   edit(chat: number, text: string, messageId: number, buttons?: ReplyButton[]): Promise<number>;
-  /** silent：靜音送出（Telegram 的 disable_notification，部署通知用，#124）。 */
-  notify(chat: number, text: string, options?: { silent?: boolean }): Promise<number>;
+  /** silent：靜音送出（Telegram 的 disable_notification，部署通知用，#124）；buttons：訊息下方的按鈕（自動稽核的「全部復原」）。 */
+  notify(chat: number, text: string, options?: { silent?: boolean; buttons?: ReplyButton[] }): Promise<number>;
   /** 回應按鈕（自動整理的「復原」）；沒有按鈕的測試替身可以不實作。 */
   answer?(callbackId: string, text: string): Promise<void>;
 }
@@ -196,6 +218,13 @@ export interface VaultClient {
   markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
   /** 找相似卡片（自動整理 #26、/find）；keywords：/find 混入關鍵字比對。Workers AI 沒開或用量到 95% 時為 null。 */
   similarCards(text: string, limit: number, options?: { keywords?: boolean }): Promise<{ cards: SimilarCard[] } | null>;
+  /** 每個分類與標籤用了幾張卡片（#133 第 3 步）。測試用的假 client 可以沒有。 */
+  labelCounts?(): Promise<LabelCounts>;
+  /** 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP）。測試用的假 client 可以沒有。 */
+  labelCards?(field: "category" | "tag", name: string, limit: number, offset: number):
+    Promise<{ total: number; cards: Array<{ id: string; title: string; category: string; tags: string[] }>; at: number | null }>;
+  /** 管理畫面改了 VaultDO 也讀的設定（自動分類，#52）：同步紀錄過去。測試用的假 client 可以沒有。 */
+  applySettings?(rows: Record<string, { value: string; env: string }>): Promise<void>;
 }
 
 /** READY_SQL 的一列：到期、輪得到的事件，連同訊息與來源。 */
@@ -281,8 +310,12 @@ export interface InboxHost {
   /** /audit（#14）：判斷標籤的模型（Claude Sonnet）與改卡片標籤的 client。 */
   auditor: CardWriterClient | null;
   auditCards: AuditCardsClient | null;
+  /** 自動稽核（ADR 0007 補充）：每幾天跑一次；關閉時為 null（GLEANER_AUTO_AUDIT，config.ts 的 autoAuditDays）。 */
+  autoAudit: number | null;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
+  /** 看影片專用的通道（ADR 0009 Q53）；沒有通道或沒有設定 GEMINI_API_KEY 時為 null，改在 alarm 裡看。 */
+  videoClient: LaneClient | null;
   /** 沒有設定的選用金鑰（新手模式，#54）：/status 說明少了什麼功能。 */
   missingKeys: MissingKeys;
   /** 這個 InboxDO 的 ID（字串），通道回呼時用。 */
@@ -293,6 +326,7 @@ export interface InboxHost {
   readonly writer: Writer;
   readonly reading: Reading;
   readonly classify: Classify;
+  readonly video: Video;
   readonly organize: Organize;
   readonly backfill: Backfill;
   readonly replies: Replies;
@@ -303,6 +337,18 @@ export interface InboxHost {
   readonly domains: Domains;
   readonly services: Services;
   readonly audit: Audit;
+  /** 分類樹（#133 第 2 步）：目前使用的分類與標籤。 */
+  readonly taxonomy: Pick<TaxonomyStore, "current">;
+  /** 分類樹的改名、合併、刪除（#133 第 2c 步）：背景逐頁改 Notion 與「全部復原」。 */
+  readonly taxonomyJobs: TaxonomyJobs;
+  /** 線上分類與整理時模型建議新增的分類或標籤（#133 第 5 步）。 */
+  readonly taxonomySuggest: TaxonomySuggest;
+  /** 本機 Agent 經遠端 MCP 的登入與提案（#133 第 4 步）。 */
+  readonly agentAccess: AgentAccess;
+  /** 管理畫面的可改設定（目前的值與來源，#52）。 */
+  editableSettings(): AppSetting[];
   /** 讀不到的網站改向 Exa 拿內容（#140）；沒有設定 EXA_API_KEY 時為 null。 */
-  exa: ((url: string) => Promise<ExaOutcome>) | null;
+  exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
+  /** YouTube 影片沒有字幕時請 Gemini 看影片整理重點（ADR 0009 Q53）；沒有設定 GEMINI_API_KEY 時為 null。 */
+  gemini: ((videoUrl: string, model: string) => Promise<GeminiVideoOutcome>) | null;
 }

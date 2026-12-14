@@ -3,6 +3,8 @@
   "notionDataSource": "<Notion 收件匣的 data source ID>",
   "classify": true,
   "autoOrganize": false,
+  "autoAudit": false,
+  "autoAuditDays": 7,
   "cardsDataSource": "",
   "obsidianSync": false,
   "vaultBase": "Gleaner",

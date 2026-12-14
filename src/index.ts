@@ -8,6 +8,9 @@ import { fetchMeta } from "./metadata.ts";
 import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
 import { released } from "./rpc.ts";
 import { handleHome } from "./home.ts";
+import { handleMiniApp } from "./miniapp/routes.ts";
+import { handleMcpRoutes } from "./mcp/routes.ts";
+import { parseTaxonomyEdit } from "./core/taxonomy.ts";
 
 export { InboxDO } from "./inbox-do.ts";
 export { VaultDO } from "./vault-do.ts";
@@ -49,7 +52,7 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
   if (wanted && wanted !== version.id) return json({ ok: false, error: "version_mismatch", version: version.id }, 409);
   try {
     const result = await env.INBOX.get(env.INBOX.idFromName("inbox"))
-      .announceVersion({ id: version.id, timestamp: version.timestamp }, true);
+      .announceVersion({ id: version.id, timestamp: version.timestamp }, true, new URL(request.url).origin);
     return json({ ok: true, version: version.id, result });
   } catch (error) {
     log("ERROR", "deployed_announce_failed", { state: String(errorField(error, "name") ?? "error").slice(0, 60) });
@@ -58,7 +61,7 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === WEBHOOK_PATH) {
@@ -70,12 +73,40 @@ export default {
       return handleHome(env, url.origin);
     }
 
+    // 遠端 MCP 與它的 OAuth 登入（#133 第 4 步）：本機 Agent 讀分類樹、提出修改。
+    const mcp = await handleMcpRoutes(request, env, ctx, url);
+    if (mcp) return mcp;
+
+    // 管理畫面（Telegram Mini App，#52）：畫面本身與擁有者才拿得到的資料。
+    const miniApp = await handleMiniApp(request, env, url);
+    if (miniApp) return miniApp;
+
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ ok: true });
     }
 
     if (request.method === "POST" && url.pathname === DEPLOYED_PATH) {
       return announceDeployed(request, env);
+    }
+
+    // 本機驗收模式專用（#133 第 2c 步 Q23）：分類樹的改名、合併、刪除與全部復原。管理 API 要 Telegram 的簽章，
+    // 驗收模式關掉了 Telegram，所以另開這個入口；寫入目標是驗收模式固定的測試資料庫（runtimeEnv）。
+    if (env.GLEANER_DEV_ROUTES === "1" && env.GLEANER_ACCEPTANCE === "1" && url.pathname === "/__dev/taxonomy") {
+      const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
+      if (request.method === "GET") {
+        return json({ view: released(await inbox.taxonomyView()), jobs: released(await inbox.taxonomyJobList()) });
+      }
+      if (request.method !== "POST") return json({ ok: false, error: "method_not_allowed" }, 405);
+      const body = await request.json().catch(() => null) as { kind?: unknown; job?: unknown } | null;
+      // 跟上 Notion 畫面裡的改名（第 2d 步）：平常由排程每 15 分鐘做，驗收時可以手動跑一次。
+      if (body?.kind === "sync") return json({ ok: true, result: released(await inbox.syncTaxonomy()) });
+      if (body?.kind === "undo") {
+        if (!Number.isSafeInteger(body.job)) return json({ ok: false, error: "bad_request" }, 400);
+        return json({ ok: true, result: released(await inbox.taxonomyUndo(body.job as number)) });
+      }
+      const edit = parseTaxonomyEdit(body);
+      if (!edit) return json({ ok: false, error: "bad_request" }, 400);
+      return json({ ok: true, result: released(await inbox.taxonomyAction(edit, "acceptance")) });
     }
 
     // 只在本機啟動腳本加上 --var GLEANER_DEV_ROUTES:1 時開放；部署的 Worker 沒有這個變數。
@@ -125,7 +156,7 @@ export default {
 
   // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
   // 並把目前的版本交給 InboxDO，部署了新版本或回退時通知擁有者（#124；平常由部署腳本呼叫 /deployed 立刻通知，這裡是備援）。
-// 也讓 InboxDO 每天查一次 GitHub 上有沒有更新的正式版本（#54；GLEANER_UPDATE_CHECK=0 時不查）。
+// 也讓 InboxDO 跟上使用者在 Notion 畫面裡改的選項名稱（#133 第 2d 步），每天查一次 GitHub 上有沒有更新的正式版本（#54；GLEANER_UPDATE_CHECK=0 時不查）。
   async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     const version = env.CF_VERSION_METADATA;
     if (env.INBOX && version?.id) {
@@ -136,6 +167,11 @@ export default {
     if (env.INBOX) {
       ctx.waitUntil(env.INBOX.get(env.INBOX.idFromName("inbox")).checkUpdate(env.GLEANER_UPDATE_CHECK !== "0")
         .then(() => undefined, () => log("ERROR", "update_check_error")));
+    }
+    if (env.INBOX) {
+      // 跟上使用者在 Notion 畫面裡改的分類、標籤名稱（#133 第 2d 步，Q24）。
+      ctx.waitUntil(env.INBOX.get(env.INBOX.idFromName("inbox")).syncTaxonomy()
+        .then(() => undefined, () => log("ERROR", "taxonomy_sync_error")));
     }
     if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
     const cipher = vaultCipher(env.GLEANER_VAULT_KEY);

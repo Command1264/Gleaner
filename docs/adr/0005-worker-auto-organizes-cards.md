@@ -4,6 +4,8 @@ status: accepted
 
 # 0005：收件後由 Worker 自動整理成卡片，Claude Code 做備援
 
+「併入」一點與卡片寫法的摘要長度、「可能同主題從嚴」兩條規則已由 [ADR 0009](0009-topic-cards.md) 取代（2026-12-12）。
+
 取代 [ADR 0002](0002-worker-writes-inbox-agent-writes-cards.md) 裡「卡片由 Claude Code 寫入」與「收件匣頁面經使用者逐批同意才刪除」兩點。
 Worker 先寫收件匣、Notion 卡片資料庫是唯一來源（ADR 0004）不變。
 

@@ -19,5 +19,7 @@
     // Workers 執行環境與 binding 的型別來自 worker-configuration.d.ts（npm run types 產生）；不載入 Node 的全域型別。
     "types": ["@cloudflare/vitest-plugin/types"]
   },
-  "include": ["worker-configuration.d.ts", "src/**/*", "test/**/*", "tools/**/*", "scripts/**/*.ts"]
+  "include": ["worker-configuration.d.ts", "src/**/*", "test/**/*", "tools/**/*", "scripts/**/*.ts"],
+  // 管理畫面（#52）的前端在瀏覽器執行，用自己的 tsconfig（src/miniapp/ui/tsconfig.json）。
+  "exclude": ["src/miniapp/ui/**"]
 }

@@ -2,8 +2,9 @@
 // 設計見 docs/ARCHITECTURE.md 3.5；格式由這裡固定產生，模型只負責內容（標題、摘要、重點、同主題判斷）。
 // 不用 Node 專屬 API：Worker 的匯出（vault-export）與本機 CLI（tools/organize/cli.ts）共用。
 
-import { CARD_TAGS, MAX_CARD_TAGS, OTHER_TAG, TITLE_MAX } from "./card-rules.ts";
-import { ADOPTIONS, CATEGORIES, UNKNOWN_CATEGORY } from "./classify.ts";
+import { MAX_CARD_TAGS, OTHER_TAG, TITLE_MAX } from "./card-rules.ts";
+import { ADOPTIONS, UNKNOWN_CATEGORY } from "./classify.ts";
+import { DEFAULT_TAXONOMY, type Taxonomy, cardCategoryNames, cardTagNames } from "./taxonomy.ts";
 
 /** 同一個來源的一次分享（重新分享併入時每次一筆）。 */
 export interface CardShare { note?: string | null; sharedAt?: string | null }
@@ -29,6 +30,8 @@ export interface Card {
   adoption: string;
   summary: string;
   points: string[];
+  /** 長內容的具體細節（ADR 0009）；沒有時不寫「細節」。 */
+  details?: string[];
   sources: CardSource[];
   tags?: string[];
   images?: CardImage[];
@@ -50,6 +53,7 @@ interface RawCard {
   adoption?: unknown;
   summary?: unknown;
   points?: unknown;
+  details?: unknown;
   sources?: unknown;
   tags?: unknown;
   images?: unknown;
@@ -96,7 +100,6 @@ const MAX_NAME = 80;
 // 收件匣的人工補充欄位（Notion 欄位名稱）。
 const SUPPLEMENT = "人工補充（工具／Skill）";
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-const CARD_CATEGORIES = new Set(CATEGORIES.map(([name]) => name).filter((name) => name !== UNKNOWN_CATEGORY));
 const ADOPTION_NAMES = new Set(ADOPTIONS.map(([name]) => name));
 
 /** 卡片標題轉成檔名：替換 Windows／Obsidian 不允許的字元，限制長度，避開 Windows 保留名稱。 */
@@ -132,8 +135,8 @@ const hasTime = (value: string): boolean => value.includes("T");
 /** 日期時間字串本身的本地時間「YYYY-MM-DD HH:mm:ss」（localIso 已是設定時區的時間）；只有日期的照舊。 */
 const shareTime = (value: string): string => (hasTime(value) ? value.slice(0, 19).replace("T", " ") : value);
 
-/** 卡片資料不完整時回傳出問題的欄位名稱；空陣列代表可以寫入。 */
-export function validateCard(card: RawCard | null | undefined): string[] {
+/** 卡片資料不完整時回傳出問題的欄位名稱；空陣列代表可以寫入。分類與標籤要在分類樹裡（Worker 傳 InboxDO 存的分類樹）。 */
+export function validateCard(card: RawCard | null | undefined, taxonomy: Taxonomy = DEFAULT_TAXONOMY): string[] {
   const bad: string[] = [];
   const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
   const isDate = (v: unknown): boolean => typeof v === "string" && DATE.test(v);
@@ -141,10 +144,11 @@ export function validateCard(card: RawCard | null | undefined): string[] {
   const c: RawCard = card ?? {};
   // 標題上限與標籤清單是共用規則（card-rules.ts，ADR 0005）。
   if (!text(c.title) || [...c.title].length > TITLE_MAX) bad.push("title");
-  if (!inSet(CARD_CATEGORIES, c.category)) bad.push("category");
+  if (!inSet(cardCategoryNames(taxonomy), c.category)) bad.push("category");
   if (!inSet(ADOPTION_NAMES, c.adoption)) bad.push("adoption");
   if (!text(c.summary)) bad.push("summary");
   if (!Array.isArray(c.points) || c.points.length === 0 || !c.points.every(text)) bad.push("points");
+  if (c.details !== undefined && (!Array.isArray(c.details) || !c.details.every(text))) bad.push("details");
   const validSource = (s: RawSource | null | undefined): boolean => text(s?.key)
     && (!s?.url || (typeof s.url === "string" && /^https?:\/\//u.test(s.url)))
     && (s?.shares === undefined || (Array.isArray(s?.shares)
@@ -155,7 +159,7 @@ export function validateCard(card: RawCard | null | undefined): string[] {
   }
   const tags = c.tags ?? [];
   if (!Array.isArray(tags) || tags.length === 0 || tags.length > MAX_CARD_TAGS
-    || !tags.every((t) => typeof t === "string" && CARD_TAGS.has(t))
+    || !tags.every((t) => typeof t === "string" && cardTagNames(taxonomy).has(t))
     || (tags.length > 1 && tags.includes(OTHER_TAG))) bad.push("tags");
   if (!((c.images ?? []) as Array<RawImage | null | undefined>).every((i) => typeof i?.file === "string"
     && i.file.startsWith(`${ATTACHMENT_DIR}/`) && !i.file.includes(".."))) bad.push("images");
@@ -291,8 +295,13 @@ const isDomainLike = (token: string): boolean => {
   // 數字開頭的是數量（92.6K、1.9k），不是檔名或網域。
   return last.length >= 2 && /[A-Za-z]/u.test(last) && !/^\d/u.test(token);
 };
+// 檔案路徑（scripts/install-ime.sh、~/.claude/rules/x.md、./docs/a.md）：最後一段要有副檔名。DOTTED 只認得檔名，
+// 又因為前面是 / 而跳過，Notion 會把檔名轉成 http:// 連結（2026-12-14 重整試跑），所以先整段包起來。
+const FILE_PATH = /(?<![\w./@:%~-])(?:(?:~|\.{1,2})?\/(?:[A-Za-z0-9_.-]+\/)*|(?:[A-Za-z0-9_.-]+\/)+)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?![\w/-])/gu;
 // 包成行內程式碼；帶路徑時結尾的句點、逗號等留在外面。
-const wrapDotted = (text: string): string => text.replace(DOTTED, (t) => {
+const wrapDotted = (text: string): string => text.split(new RegExp(`(${FILE_PATH.source})`, "u"))
+  .map((part, i) => (i % 2 === 1 && isDomainLike(part.split("/").at(-1)!) ? `\`${part}\`` : wrapNames(part))).join("");
+const wrapNames = (text: string): string => text.replace(DOTTED, (t) => {
   if (!isDomainLike(t)) return t;
   const core = t.includes("/") ? t.replace(/[.,;:!?]+$/u, "") : t;
   return `\`${core}\`${t.slice(core.length)}`;
@@ -319,17 +328,60 @@ export function noAutoLink(text: string): string {
  * 逐字稿與畫面描述放在收合區塊。
  */
 export function notionContent(card: Card, imageMarkdown: string[] = []): string {
+  const item = (p: string): string => notionText(noAutoLink(oneLine(p)));
+  // ADR 0009：來源連結放最上面，不用捲到最下面找；接著摘要、重點，長內容的細節收在「細節」底下。
   const lines = [
-    notionText(noAutoLink(oneLine(card.summary))),
-    "",
-    "## 重點",
-    "",
-    ...card.points.map((p) => `- ${notionText(noAutoLink(oneLine(p)))}`),
-    "",
     "## 來源",
     "",
     ...sourceLines(card.sources, noAutoLink).map(notionText),
+    "",
+    item(card.summary),
+    "",
+    "## 重點",
+    "",
+    ...card.points.map((p) => `- ${item(p)}`),
+    ...(card.details?.length ? ["- 細節", ...card.details.map((d) => `  - ${item(d)}`)] : []),
   ];
+  const status = linkLine(card);
+  if (status) lines.push("", status);
+  for (const image of imageMarkdown) lines.push("", image);
+  for (const t of card.transcripts ?? []) {
+    lines.push("", `<toggle>${notionText(oneLine(t.label))}\n\n${notionText(noAutoLink(String(t.text).trim()))}\n</toggle>`);
+  }
+  return lines.join("\n");
+}
+
+/** 主題卡的一個來源小節（重整既有卡片用，ADR 0009 第 5 步）。sharedAt 是本地時間加時差，或只有日期。 */
+export interface TopicSection { title: string; sharedAt: string; summary: string; points: string[]; details?: string[] }
+/** 重整後的主題卡：summary 是主題摘要，每個來源一個小節；points 不用（各小節有自己的重點）。 */
+export type TopicCard = Card & { sections: TopicSection[] };
+
+/** 主題卡的檢查：基本欄位照 validateCard（重點換成各小節的重點），另外至少兩個小節、每個小節都有標題、日期、摘要與重點。 */
+export function validateTopicCard(card: Partial<TopicCard> | null | undefined, taxonomy: Taxonomy = DEFAULT_TAXONOMY): string[] {
+  const sections = Array.isArray(card?.sections) ? card.sections as Array<Partial<TopicSection> | null> : [];
+  const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+  const okSection = (s: Partial<TopicSection> | null): boolean => Boolean(s) && text(s!.title) && DATE.test(String(s!.sharedAt ?? ""))
+    && text(s!.summary) && Array.isArray(s!.points) && s!.points.length > 0 && s!.points.every(text)
+    && (s!.details === undefined || (Array.isArray(s!.details) && s!.details.every(text)));
+  const bad = validateCard({ ...card, points: ["（各小節的重點）"] } as RawCard, taxonomy);
+  if (sections.length < 2 || !sections.every(okSection)) bad.push("sections");
+  return bad;
+}
+
+/**
+ * 主題卡的 Notion 內文：來源在最上面、主題摘要，接著每個來源一個小節（新的在上面，和 Worker 自動併入的
+ * topicSectionBlocks 同一種寫法：「分享日期｜標題」、摘要、重點、細節），最後是連結狀態、圖片與逐字稿。
+ * 這個版面 topicLayout 認得，之後的分享可以由 Worker 自動併入。
+ */
+export function topicNotionContent(card: TopicCard, imageMarkdown: string[] = []): string {
+  const item = (p: string): string => notionText(noAutoLink(oneLine(p)));
+  const lines = ["## 來源", "", ...sourceLines(card.sources, noAutoLink).map(notionText), "", item(card.summary)];
+  const newest = [...card.sections].sort((a, b) => b.sharedAt.localeCompare(a.sharedAt));
+  for (const s of newest) {
+    lines.push("", `### ${item(`${s.sharedAt.slice(0, 10)}｜${s.title}`)}`, "", item(s.summary), "",
+      ...s.points.map((p) => `- ${item(p)}`),
+      ...(s.details?.length ? ["- 細節", ...s.details.map((d) => `  - ${item(d)}`)] : []));
+  }
   const status = linkLine(card);
   if (status) lines.push("", status);
   for (const image of imageMarkdown) lines.push("", image);
@@ -399,8 +451,12 @@ function scrub(text: string | null | undefined): string | null | undefined {
 }
 
 /** 卡片寫進 Notion 前去掉網址裡的憑證：來源網址、備註、摘要與重點。 */
-export function cleanCard(card: Card): Card {
+export function cleanCard<T extends Card>(card: T): T {
+  const list = (v: unknown): unknown => (Array.isArray(v) ? v.map((p) => scrub(p)) : v);
+  // 主題卡（重整用）的每個小節也一樣。
+  const sections = (card as Partial<TopicCard>).sections;
   return { ...card, summary: scrub(card.summary), points: Array.isArray(card.points) ? card.points.map((p) => scrub(p)) : card.points,
+    ...(Array.isArray(sections) ? { sections: sections.map((s) => ({ ...s, summary: scrub(s.summary), points: list(s.points), details: list(s.details) })) } : {}),
     sources: Array.isArray(card.sources) ? card.sources.map((s) => ({ ...s, url: scrub(s.url), note: scrub(s.note),
       ...(Array.isArray(s.shares) ? { shares: s.shares.map((sh) => ({ ...sh, note: scrub(sh.note) })) } : {}) })) : card.sources };
 }

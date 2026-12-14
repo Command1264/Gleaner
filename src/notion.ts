@@ -23,6 +23,13 @@ interface PageProperty {
   multi_select?: { options?: Array<{ name?: unknown }> };
 }
 
+/** data source 的單選或多選欄位定義（只用到選項的 ID 與名稱）。 */
+interface OptionProperty {
+  type?: string;
+  select?: { options?: Array<{ id?: unknown; name?: unknown } | null> };
+  multi_select?: { options?: Array<{ id?: unknown; name?: unknown } | null> };
+}
+
 /** 頁面物件（pages/{id} 的回應）。 */
 interface PageData {
   properties?: Record<string, PageProperty | undefined>;
@@ -113,6 +120,119 @@ export class Notion {
     const missing = Object.entries(CLASSIFY_FIELDS).filter(([name, type]) => props[name]?.type !== type).map(([name]) => name);
     const tags = (props[TAGS]?.multi_select?.options ?? []).map((o) => o.name).filter((n): n is string => typeof n === "string");
     return { tags, missing };
+  }
+
+  /**
+   * 在單選或多選欄位加上選項（分類樹新增分類或標籤時，#133 第 2b 步）；已有的（不分大小寫）不重複加。
+   * Notion 更新欄位時 options 是「要保留的完整清單」，沒列到的選項會被移除，所以既有選項全部用 ID 列回去
+   * （docs/research/taxonomy-editing-limits.md）。改完讀回確認每個名稱都在；回傳這次真的加上的名稱。
+   */
+  async addOptions(property: string, names: readonly string[]): Promise<string[]> {
+    const read = async () => {
+      const data = await this.call<{ properties?: Record<string, OptionProperty | undefined> }>(`data_sources/${this.source}`);
+      const prop = data?.properties?.[property];
+      const type = prop?.type;
+      if (type !== "select" && type !== "multi_select") throw new ApiError("notion_option_property_missing");
+      const options = (prop?.[type]?.options ?? []).filter((o): o is { id: string; name: string } =>
+        typeof o?.id === "string" && typeof o?.name === "string");
+      return { type, options };
+    };
+    const has = (options: Array<{ name: string }>, name: string) => options.some((o) => o.name.toLowerCase() === name.toLowerCase());
+    const { type, options } = await read();
+    const missing = [...new Set(names)].filter((name) => !has(options, name));
+    if (!missing.length) return [];
+    await this.call(`data_sources/${this.source}`, "PATCH", { properties: { [property]: { [type]: {
+      options: [...options.map(({ id, name }) => ({ id, name })), ...missing.map((name) => ({ name }))] } } } });
+    const after = await read();
+    const kept = new Set(after.options.map((o) => o.id));
+    if (!missing.every((name) => has(after.options, name)) || !options.every((o) => kept.has(o.id))) {
+      throw new ApiError("notion_options_unverified");
+    }
+    return missing;
+  }
+
+  /**
+   * 改名、合併、刪除時移除舊選項（#133 第 2c 步）：只在每一頁都改好之後才移除，因為移除只會把頁面上的值藏起來，
+   * 同名的選項加回來值又會出現（2026-12-10 實測，docs/research/taxonomy-editing-limits.md）。
+   * 其他選項全部用 ID 列回去；改完讀回確認。沒有這個選項時回 false、不動 Notion。
+   */
+  async removeOption(property: string, name: string): Promise<boolean> {
+    const read = async () => {
+      const data = await this.call<{ properties?: Record<string, OptionProperty | undefined> }>(`data_sources/${this.source}`);
+      const prop = data?.properties?.[property];
+      const type = prop?.type;
+      if (type !== "select" && type !== "multi_select") throw new ApiError("notion_option_property_missing");
+      const options = (prop?.[type]?.options ?? []).filter((o): o is { id: string; name: string } =>
+        typeof o?.id === "string" && typeof o?.name === "string");
+      return { type, options };
+    };
+    const { type, options } = await read();
+    const kept = options.filter((o) => o.name !== name);
+    if (kept.length === options.length) return false;
+    await this.call(`data_sources/${this.source}`, "PATCH", { properties: { [property]: { [type]: {
+      options: kept.map(({ id, name }) => ({ id, name })) } } } });
+    const after = await read();
+    const ids = new Set(after.options.map((o) => o.id));
+    if (after.options.some((o) => o.name === name) || !kept.every((o) => ids.has(o.id))) throw new ApiError("notion_options_unverified");
+    return true;
+  }
+
+  /**
+   * 幾個單選或多選欄位目前的選項（ID 與名稱，#133 第 2d 步）：一次讀 data source，跟上使用者在 Notion 畫面裡改的名稱。
+   * 沒有這個欄位（或不是單選、多選）時那個欄位不放進結果。
+   */
+  async optionList(properties: readonly string[]): Promise<Record<string, Array<{ id: string; name: string }>>> {
+    const data = await this.call<{ properties?: Record<string, OptionProperty | undefined> }>(`data_sources/${this.source}`);
+    if (!data?.properties || typeof data.properties !== "object") throw new ApiError("invalid_response");
+    const out: Record<string, Array<{ id: string; name: string }>> = {};
+    for (const property of properties) {
+      const prop = data.properties[property];
+      const type = prop?.type;
+      if (type !== "select" && type !== "multi_select") continue;
+      out[property] = (prop?.[type]?.options ?? []).filter((o): o is { id: string; name: string } =>
+        typeof o?.id === "string" && typeof o?.name === "string").map(({ id, name }) => ({ id, name }));
+    }
+    return out;
+  }
+
+  /**
+   * 用到某個選項的頁面（#133 第 2c 步），一次最多 100 頁；不含垃圾桶。type 是欄位種類（分類是 select、標籤是 multi_select）。
+   * @returns next 是下一頁的 cursor，沒有下一頁時為 null
+   */
+  async pagesWithOption(property: string, type: "select" | "multi_select", name: string, cursor: string | null = null):
+    Promise<{ ids: string[]; next: string | null }> {
+    const filter = type === "select" ? { property, select: { equals: name } } : { property, multi_select: { contains: name } };
+    const data = await this.call<ListData<{ id?: unknown } | null>>(`data_sources/${this.source}/query?filter_properties[]=title`,
+      "POST", { filter, page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) });
+    if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
+    const next = data.has_more && typeof data.next_cursor === "string" ? data.next_cursor : null;
+    return { ids: data.results.map((r) => r?.id).filter((id): id is string => typeof id === "string"), next };
+  }
+
+  /** 頁面目前的「分類」與「標籤」（#133 第 2c 步）；頁面在垃圾桶或讀不到（404）時為 null。 */
+  async pageLabels(page: string): Promise<{ category: string; tags: string[] } | null> {
+    let data: PageData;
+    try {
+      data = await this.call<PageData>(`pages/${page}`);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+    if (data?.in_trash || data?.archived) return null;
+    const props = data?.properties;
+    if (!props || typeof props !== "object") throw new ApiError("invalid_response");
+    return { category: props[CATEGORY]?.select?.name ?? "",
+      // 頁面上的多選值是選項陣列（PageProperty 的 multi_select 是欄位定義的形狀）。
+      tags: ((props[TAGS] as { multi_select?: Array<{ name?: unknown } | null> } | undefined)?.multi_select ?? [])
+        .map((o) => o?.name).filter((n): n is string => typeof n === "string") };
+  }
+
+  /** 改頁面的「分類」，withTags 時連「標籤」一起改（收件匣的標籤不是分類樹的標籤，只改分類，#133 Q19）。 */
+  async setPageLabels(page: string, labels: { category: string; tags: string[] }, { withTags }: { withTags: boolean }): Promise<void> {
+    await this.call(`pages/${page}`, "PATCH", { properties: {
+      [CATEGORY]: { select: labels.category ? { name: labels.category } : null },
+      ...(withTags ? { [TAGS]: { multi_select: labels.tags.map((name) => ({ name })) } } : {}),
+    } });
   }
 
   /**

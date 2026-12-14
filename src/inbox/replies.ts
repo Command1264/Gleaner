@@ -2,7 +2,7 @@
 import { FIND_LIMIT, type FindOutcome, findQuery, findText } from "../core/find.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
-import { type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
+import { type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
 import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, backfillConfirmButton,
   exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
@@ -310,6 +310,11 @@ export class Replies {
     const { host } = this;
     // /audit 的按鈕帶的是批次編號（#30 之後），由 Audit 處理。
     if (press.kind === "audit") return host.audit.press(press);
+    // 分類樹改名、合併、刪除的「全部復原」（#133 第 2c 步）帶的是那次修改的編號。
+    if (press.kind === "taxonomy") return host.taxonomyJobs.press(press);
+    if (press.kind === "suggest") return host.taxonomySuggest.press(press);
+    // 遠端 MCP（#133 第 4 步）的登入與 Agent 提案按鈕要先改訊息再回應，由 InboxDO.pressButton 直接交給 AgentAccess。
+    if (press.kind === "mcp" || press.kind === "proposal") return "";
     const id = `${host.owner ?? 0}:${press.messageNumber}`;
     const row = host.sql.exec<{ kind: string; text: string; state: string; telegram_id: number | null }>(`SELECT m.kind,
         r.text, r.state, r.telegram_id FROM messages m JOIN replies r ON r.message_id = m.id WHERE m.id = ?`, id).toArray()[0];
@@ -401,15 +406,31 @@ export class Replies {
     const usage = usageRows(await host.governor.usageTotals());
     const at = { now: host.clock(), timeZone: host.timeZone };
     const texts: Record<string, string> = {};
-    if (rows.some((r) => r.kind === "status")) {
-      texts.status = statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
-        usageLine: usageSummaryLine(usage, at),
-        blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
-    }
+    if (rows.some((r) => r.kind === "status")) texts.status = await this.statusFor(usage, vault, at);
     for (const row of rows) {
       const text = row.kind === "usage" ? await this.usageReply(row.raw_text, usage, vault, at, vaultMissing) : texts[row.kind];
       host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", text, row.message_id);
     }
+  }
+
+  /** /status 的文字（管理畫面 #52 也用）：實際檢查一次 Notion。 */
+  async statusFor(usage: UsageRow[], vault: VaultStats | null, at: TimeContext): Promise<string> {
+    const { host } = this;
+    return statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
+      usageLine: usageSummaryLine(usage, at), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
+  }
+
+  /** /usage 摘要與明細的輸入（管理畫面 #52 也用）。 */
+  usageInput(usage: UsageRow[], vault: VaultStats | null, at: TimeContext, vaultMissing = false): UsageInput {
+    const { host } = this;
+    return { rows: usage, vault, vaultMissing, at, classify: host.classifier
+      ? { spendUsd: host.governor.monthSpend(), budgetUsd: host.budgetUsd, hasFree: Boolean(host.classifier.hasFree),
+        resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
+        ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),
+        ...(host.gemini ? { geminiVideos: host.governor.geminiVideos() } : {}),
+        cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
+        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
+        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };
   }
 
   /** /usage 的回覆：沒有參數是摘要；cloudflare／claude 看本期明細；history 看歷史；年月或日期看那段期間的明細。 */
@@ -427,13 +448,7 @@ export class Replies {
       const to = period.length === 10 ? period : `${period}-99`;
       return usageDetailText({ ...(await host.governor.usageHistory(period, to)), period });
     }
-    const input = { rows: usage, vault, vaultMissing, at, classify: host.classifier
-      ? { spendUsd: host.governor.monthSpend(), budgetUsd: host.budgetUsd, hasFree: Boolean(host.classifier.hasFree),
-        resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
-        ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),
-        cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
-        ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
-        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };
+    const input = this.usageInput(usage, vault, at, vaultMissing);
     // 第一頁是摘要，明細放在回覆下方的按鈕（#116）。
     if (query.kind === "cloudflare") return usageCloudflareText(input);
     if (query.kind === "claude") return usageClaudeText(input);
@@ -578,8 +593,13 @@ export class Replies {
 
   /** /export 的進度；VaultDO 讀不到時回 null（這次不更新）。 */
   async exportReplyText(now: number): Promise<{ text: string; final: boolean } | null> {
+    const { store } = this.host;
+    return this.exportProgressFor(store.meta("export_started_at"), store.metaText("export_extra"), now);
+  }
+
+  /** 從 started（秒）開始的這次匯出的進度文字；/export 的回覆與管理畫面（#52）共用。VaultDO 讀不到時回 null。 */
+  async exportProgressFor(started: number, extra: string, now: number): Promise<{ text: string; final: boolean } | null> {
     const { host } = this;
-    const started = host.store.meta("export_started_at");
     const timedOut = now - started >= EXPORT_PROGRESS_SECONDS;
     const p = await host.vault?.exportProgress(started).then(released, (error: unknown) => {
       log("WARN", "vault_progress_failed", { status: statusOf(error) });
@@ -589,8 +609,7 @@ export class Replies {
     if (!p) return timedOut ? { text: "讀不到匯出進度，匯出會在背景繼續；可以傳 /status 查看。", final: true } : null;
     const finished = p.scanned && !p.pendingCards && !p.pendingImages;
     const last = p.lastExport ? { ...p.lastExport, at: formatLocal(p.lastExport.at, host.timeZone).slice(5).replace("-", "/") } : null;
-    const text = exportProgressText({ ...p, lastExport: last, timedOut: timedOut && !finished,
-      extra: host.store.metaText("export_extra") });
+    const text = exportProgressText({ ...p, lastExport: last, timedOut: timedOut && !finished, extra });
     return { text, final: finished || Boolean(p.paused) || Boolean(p.stalled) || timedOut || !p.ready };
   }
 

@@ -12,13 +12,15 @@ import { statusText } from "../src/core/status-text.ts";
 import { resetAt } from "../src/core/usage.ts";
 import { ApiError } from "../src/http.ts";
 import type { ClassifyResult } from "../src/core/classify.ts";
+import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
 import { ALERT_INTERVAL_SECONDS, CLASSIFY_MAX_ATTEMPTS, MONTHLY_BUDGET_USD, budgetFromEnv } from "../src/inbox-do.ts";
-import { ModelRouter, WorkersAiModel, classifierFromEnv, modelsFromSpec } from "../src/llm.ts";
+import { ModelRouter, WORKERS_AI_MAX_USER, WorkersAiModel, classifierFromEnv, modelsFromSpec } from "../src/llm.ts";
+import { MAX_READ_TEXT } from "../src/core/classify.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
-import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE } from "../src/platforms/x.ts";
+import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxTwitter } from "../src/platforms/x.ts";
 import { CLASSIFY_FIELDS, Notion } from "../src/notion.ts";
 
 const OWNER = 42;
@@ -77,6 +79,10 @@ describe("分類純函式", () => {
 
   it("閱讀範圍寫明讀到什麼，抓不到時附原因", () => {
     expect(readingScope({ note: "", meta: { kind: null, skipped: "Instagram 不抓" } })).toBe("網址（Instagram 不抓）");
+    // 正文被截在上限時註明只讀前段（2026-12-13）。
+    expect(readingScope({ note: "", meta: { kind: "html", title: "長文", body: `${"字".repeat(MAX_READ_TEXT - 1)}…` } }))
+      .toBe("網址＋網頁標題、簡介與正文（正文超過 12,000 字，只讀前段）");
+    expect(readingScope({ note: "", meta: { kind: "html", title: "短文", body: "字".repeat(100) } })).toBe("網址＋網頁標題、簡介與正文");
     expect(readingScope({ note: "x", meta: { kind: "html", title: "T", skipped: null } })).toBe("網址＋分享備註＋網頁標題與簡介");
     expect(readingScope({ note: "", meta: { kind: "oembed", title: "T", skipped: null } })).toBe("網址＋oEmbed 標題與作者");
     // X 的 oEmbed 沒有標題，讀到的是貼文本身
@@ -350,6 +356,51 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
     expect(user).toContain(`原文不完整：${X_ARTICLE_INCOMPLETE}`);
   });
 
+  it("fxtwitter：長文回全文，文章正文轉成文字（清單加符號、圖片與分隔線略過），其他回 null", () => {
+    // 2026-12-13 實測：長文 is_note_tweet 為 true、text 是全文；文章的 article.content.blocks 是 Draft.js 段落。
+    expect(parseFxTwitter({ tweet: { is_note_tweet: true, text: "長文全文" } })).toEqual({ text: "長文全文" });
+    expect(parseFxTwitter({ tweet: { is_note_tweet: false, text: "短貼文" } })).toBeNull();
+    expect(articleText([{ type: "header-one", text: "小標" }, { type: "unstyled", text: "第一段" }, { type: "atomic", text: " " },
+      { type: "unordered-list-item", text: "甲" }, { type: "ordered-list-item", text: "一" }, { type: "ordered-list-item", text: "二" },
+      { type: "unstyled", text: "" }, null, { type: "ordered-list-item", text: "重新編號" }]))
+      .toBe("小標\n第一段\n・甲\n1. 一\n2. 二\n1. 重新編號");
+    expect(parseFxTwitter({ tweet: { article: { title: "文章標題", content: { blocks: [{ type: "unstyled", text: "正文" }] } } } }))
+      .toEqual({ title: "文章標題", body: "正文" });
+    expect(parseFxTwitter({ tweet: { article: { title: "只有圖", content: { blocks: [{ type: "atomic", text: " " }] } } } })).toBeNull();
+    expect(parseFxTwitter({ code: 404 })).toBeNull();
+    expect(parseFxTwitter(null)).toBeNull();
+  });
+
+  it("fetchMeta：長文只讀到開頭時向 fxtwitter 補讀全文，補到就不算不完整（#169）", async () => {
+    const urls: { url: string; ua: string }[] = [];
+    const fetcher: typeof fetch = async (url, options) => {
+      urls.push({ url: String(url), ua: (options?.headers as Record<string, string>)["User-Agent"] });
+      return String(url).startsWith("https://api.fxtwitter.com/") ? new Response(JSON.stringify({ code: 200, tweet: { is_note_tweet: true, text: "長文的全文" } }))
+        : new Response(JSON.stringify({ text: "長文的", note_tweet: { id: "1" }, user: { name: "P", screen_name: "p" } }));
+    };
+    const meta = await fetchMeta("https://x.com/p/status/2131383369913274398", { fetcher });
+    expect(meta).toMatchObject({ kind: "x_post", description: "長文的全文" });
+    expect(meta).not.toHaveProperty("incomplete");
+    expect(urls.map((u) => u.url)[1]).toBe("https://api.fxtwitter.com/status/2131383369913274398");
+    expect(urls[1]!.ua).toBe("Mozilla/5.0 (compatible; GleanerBot/1.0)");
+    expect(readingScope({ note: "", meta })).toBe("網址＋X 貼文全文與作者");
+  });
+
+  it("fetchMeta：X 文章向 fxtwitter 補讀正文，閱讀範圍寫文章全文、提示詞有正文；fxtwitter 失敗時照原本標不完整", async () => {
+    const synd = JSON.stringify({ text: "https://t.co/art", article: { title: "文章標題", preview_text: "文章開頭" }, user: { name: "R", screen_name: "r" } });
+    const ok: typeof fetch = async (url) => String(url).startsWith("https://api.fxtwitter.com/")
+      ? new Response(JSON.stringify({ tweet: { article: { title: "文章標題", content: { blocks: [{ type: "unstyled", text: "完整的正文" }] } } } }))
+      : new Response(synd);
+    const meta = await fetchMeta("https://x.com/r/status/2124586834072330269", { fetcher: ok });
+    expect(meta).toMatchObject({ kind: "x_post", title: "文章標題", description: "文章開頭", body: "完整的正文" });
+    expect(meta).not.toHaveProperty("incomplete");
+    expect(readingScope({ note: "", meta })).toBe("網址＋X 文章全文與作者");
+    expect(buildPrompt({ url: "https://x.com/r/status/1", notes: "", meta, tags: [] }).user).toContain("X 文章正文（節錄，經 fxtwitter 取得）：完整的正文");
+    const down: typeof fetch = async (url) => String(url).startsWith("https://api.fxtwitter.com/") ? new Response("busy", { status: 503 }) : new Response(synd);
+    expect(await fetchMeta("https://x.com/r/status/2124586834072330269", { fetcher: down }))
+      .toMatchObject({ kind: "x_post", incomplete: X_ARTICLE_INCOMPLETE });
+  });
+
   it("fetchMeta：讀到貼文時寫成 X 貼文全文，提示詞標成貼文內容", async () => {
     const urls: { url: string; ua: string }[] = [];
     const fetcher: typeof fetch = async (url, options) => { urls.push({ url: String(url), ua: (options?.headers as Record<string, string>)["User-Agent"] });
@@ -469,11 +520,13 @@ GitHub 上的整理" />` };
   });
 });
 
+const LLAMA = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
 describe("模型介面", () => {
   it("Workers AI：送出 JSON schema；錯誤不帶內容", async () => {
     const calls: { name: string; input: Record<string, unknown> & { response_format: { type: string }; messages: unknown[] } }[] = [];
     const model = new WorkersAiModel({ run: async (name, input) => {
-      calls.push({ name, input: input as (typeof calls)[number]["input"] }); return { response: good() }; } });
+      calls.push({ name, input: input as (typeof calls)[number]["input"] }); return { response: good() }; } }, LLAMA);
     expect(await model.classify({ system: "s", user: "u" }))
       .toEqual({ raw: good(), costUsd: 0, name: "workers-ai:meta/llama-3.3-70b-instruct-fp8-fast" });
     expect(calls[0].input.response_format.type).toBe("json_schema");
@@ -485,13 +538,41 @@ describe("模型介面", () => {
     await expect(stuck.classify({ system: "s", user: "u" })).rejects.toMatchObject({ code: "model_error", status: 503 });
   });
 
+  it("Workers AI：分享內容超過 10,000 字時只給前段（Llama 3.3 一次最多 24,000 tokens）", async () => {
+    const seen: string[] = [];
+    const model = new WorkersAiModel({ run: async (_name, input) => {
+      seen.push(((input as { messages: Array<{ content: string }> }).messages[1]!).content); return { response: good() }; } }, LLAMA);
+    await model.classify({ system: "s", user: "長".repeat(MAX_READ_TEXT) });
+    expect(seen[0]).toBe(`${"長".repeat(WORKERS_AI_MAX_USER)}…（後段省略）`);
+  });
+
+  it("Workers AI：Gemma 4 關掉思考、Qwen3.8 用 low；讀 OpenAI 相容格式與回應的 Neurons；長文不截（2026-12-13）", async () => {
+    const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const run = async (name: string, input: Record<string, unknown>) => {
+      calls.push({ name, input });
+      return { choices: [{ message: { content: good() } }], usage: { prompt_tokens: 1600, completion_tokens: 140, neurons: 18.3 } };
+    };
+    const gemma = new WorkersAiModel({ run });
+    expect(gemma.name).toBe("workers-ai:google/gemma-4-26b-a4b-it");
+    expect(await gemma.classify({ system: "s", user: "長".repeat(MAX_READ_TEXT) })).toMatchObject({ raw: good(), costUsd: 0 });
+    expect(calls[0]!.input).toMatchObject({ max_completion_tokens: 400, chat_template_kwargs: { enable_thinking: false } });
+    expect((calls[0]!.input.messages as Array<{ content: string }>)[1]!.content).toHaveLength(MAX_READ_TEXT);
+    expect(gemma.takeNeurons()).toBe(18.3);
+    await new WorkersAiModel({ run }, "@cf/qwen/qwen3.8-27b").classify({ system: "s", user: "u" });
+    expect(calls[1]!.input).toMatchObject({ max_completion_tokens: 4000, reasoning_effort: "low" });
+    expect(calls[1]!.input).not.toHaveProperty("max_tokens");
+  });
+
   it("沒有開啟分類或沒有 binding：不建立模型", () => {
     expect(classifierFromEnv(fakeEnv({ AI: { run() {} } }))).toBeNull();
     expect(classifierFromEnv({ GLEANER_CLASSIFY: "1" })).toBeNull();
     // 預設順序是 Claude Sonnet 5.5 → Workers AI（2026-12-01 使用者決定）；沒有 API key 時跳過 Claude。
-    expect(classifierFromEnv(fakeEnv({ GLEANER_CLASSIFY: "1", AI: { run() {} } }))?.name).toBe("workers-ai:meta/llama-3.3-70b-instruct-fp8-fast");
+    // Workers AI 是 Gemma 4 → Qwen3.8（2026-12-13 使用者決定）。
+    expect(classifierFromEnv(fakeEnv({ GLEANER_CLASSIFY: "1", AI: { run() {} } }))?.name)
+      .toBe("workers-ai:google/gemma-4-26b-a4b-it");
     const both = classifierFromEnv(fakeEnv({ GLEANER_CLASSIFY: "1", AI: { run() {} }, ANTHROPIC_API_KEY: "test-key" }));
-    expect(both?.models.map((m) => m.name)).toEqual(["anthropic:claude-sonnet-5-5", "workers-ai:meta/llama-3.3-70b-instruct-fp8-fast"]);
+    expect(both?.models.map((m) => m.name)).toEqual(["anthropic:claude-sonnet-5-5", "workers-ai:google/gemma-4-26b-a4b-it",
+      "workers-ai:qwen/qwen3.8-27b"]);
     expect(both?.hasFree).toBe(true);
   });
 });
@@ -1163,5 +1244,36 @@ describe("/retry 也重試分類", () => {
     await t.share("https://example.com/x");
     await t.drain();
     expect((await t.sources())[0]).toMatchObject({ state: "pending", reason: "notion_write:remote_error" });
+  });
+});
+
+describe("分類樹（#133 第 2 步）：分類模型用 InboxDO 存的分類樹", () => {
+  it("存了新的分類後，提示詞、schema 與輸出檢查都用新的清單；預設清單沒有的分類也能寫回", async () => {
+    const t = await setup();
+    const saved = await runInDurableObject(t.stub, (instance) => instance.taxonomy.save({
+      ...DEFAULT_TAXONOMY, categories: [...DEFAULT_TAXONOMY.categories, { name: "測試新分類", hint: "只在測試裡用的分類" }],
+    }, "test"));
+    expect(saved.ok).toBe(true);
+    t.model.replies.push(good({ category: "測試新分類" }));
+    await t.share("https://example.com/tool");
+    await t.drain();
+    const prompt = t.model.calls[0];
+    expect(prompt.system).toContain("- 測試新分類：只在測試裡用的分類");
+    expect((prompt.schema as { properties: { category: { enum: string[] } } }).properties.category.enum.at(-2)).toBe("測試新分類");
+    expect(t.notion.writes[0].result.category).toBe("測試新分類");
+  });
+
+  it("沒存過分類樹時用預設值：預設清單沒有的分類當成模型輸出錯誤", async () => {
+    const t = await setup();
+    expect(await runInDurableObject(t.stub, (instance) => instance.taxonomy.currentVersion())).toBeNull();
+    t.model.replies.push(good({ category: "測試新分類" }), good());
+    await t.share("https://example.com/tool");
+    await t.drain();
+    // 第一次的分類不在清單裡：不寫回，等下次重試。
+    expect(t.notion.writes).toHaveLength(0);
+    expect((await t.sources())[0]).toMatchObject({ state: "pending", attempts: 1 });
+    t.advance(86_400);
+    await t.drain();
+    expect(t.notion.writes[0].result.category).toBe("自動化與MCP");
   });
 });

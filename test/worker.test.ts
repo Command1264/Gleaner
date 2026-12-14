@@ -19,7 +19,7 @@ describe("Worker 路由", () => {
 
   it("沒有 GLEANER_DEV_ROUTES 時不開放開發路由", async () => {
     expect((env as AcceptanceVars).GLEANER_DEV_ROUTES).toBeUndefined();
-    for (const path of ["/__dev/config", "/__dev/inbox"]) {
+    for (const path of ["/__dev/config", "/__dev/inbox", "/__dev/taxonomy"]) {
       const res = await exports.default.fetch(`http://local${path}`);
       expect(res.status).toBe(404);
     }

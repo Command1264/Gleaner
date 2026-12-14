@@ -20,6 +20,9 @@ const SERVICE_TEXT: Record<ServiceName, (status: number) => string> = {
     + (status === 402 ? "到 https://dashboard.exa.ai 確認額度。" : "請到 https://dashboard.exa.ai 建立新 key，更新 secrets\\gleaner.env 的 EXA_API_KEY 後重新部署。"),
   youtube: (status) => `Gleaner 的 YouTube Data API 無法使用（HTTP ${status}：key 失效、沒有權限或今天的額度用完）：`
     + "YouTube 影片暫時改用 oEmbed，只讀得到標題與作者。key 失效時請更新 secrets\\gleaner.env 的 YOUTUBE_API_KEY 後重新部署。",
+  gemini: (status) => `Gleaner 的 Gemini API key 失效或沒有權限（${status}）：`
+    + "沒有字幕的 YouTube 影片暫時只用說明與章節整理，每 6 小時自動再試一次。"
+    + "請到 https://aistudio.google.com 建立新 key，更新 secrets\\gleaner.env 的 GEMINI_API_KEY 後重新部署。",
 };
 const CLAUDE_AUTH_TEXT: Record<number, string> = {
   402: "Gleaner 的 Claude API 額度用完了（自動整理暫停）",

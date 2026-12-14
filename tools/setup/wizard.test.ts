@@ -96,6 +96,20 @@ test("第一次安裝：問完寫入憑證檔與設定檔，驗證過的值才�
   assert.ok(screen.includes("@GleanerBot"));
 });
 
+test("自動稽核（ADR 0007 補充）：開了 Obsidian 同步才問，開啟後問間隔，Anthropic key 變成必填", async () => {
+  const t = setup({
+    // 語言、使用者 ID、自動分類、自動整理、Obsidian、自動稽核、間隔、收件匣、卡片資料庫、vault 資料夾、bucket、換月日、預算、時區、同時處理數、不部署
+    answers: ["2", "987654321", "y", "n", "y", "y", "0", "1", INBOX, CARDS, "", "", "20", "50", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+  });
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  const config = configOf(t);
+  assert.equal(config.autoAudit, true);
+  assert.equal(config.autoAuditDays, 1);
+  assert.ok(t.asked.some((q) => q.includes("自動稽核")));
+  assert.ok(t.asked.some((q) => q.includes("開了自動整理或自動稽核，所以必填")));
+});
+
 test("重跑：直接按 Enter 保留原本的值（憑證不重問內容，只說已設定）；不部署時列出之後的指令", async () => {
   const env = TEMPLATE.replace("TELEGRAM_BOT_TOKEN=", `TELEGRAM_BOT_TOKEN=${TOKEN}`)
     .replace("TELEGRAM_ALLOWED_USER_ID=", "TELEGRAM_ALLOWED_USER_ID=42")
@@ -182,7 +196,7 @@ test("自動建立：不同意就不建立，改問既有的資料庫；建立�
   assert.equal(await runWizard(t.io, t.deps), 0);
   assert.equal(posts, 1, "不同意的那一次不能呼叫 API");
   assert.equal(configOf(t).notionDataSource, INBOX);
-  assert.ok(t.said.join("\n").includes("連線"));
+  assert.ok(t.said.join("\n").includes("找不到這個頁面") && t.said.join("\n").includes("Content access"), "要說明在 Content access 分頁勾選頁面");
 });
 
 test("補欄位（#53）：直接按 Enter 不寫入；輸入 a 補上缺少的欄位（含選用欄位）再檢查一次；型別不同的欄位不動，只說明", async () => {
@@ -271,29 +285,78 @@ test("setEnvValue：原地換值、保留註解、順序與換行；重複的行
   assert.equal(setEnvValue("A=1\n", "C", "y"), "A=1\nC=y\n");
 });
 
-test("建在工作區最上層（#53）：選 1 不問頁面；Notion 拒絕時說明並改選頁面", async () => {
+test("建在工作區最上層（#72）：用一次短期 PAT 建立，不存檔；之後請使用者在 Content access 勾選並撤銷 PAT", async () => {
+  const PAT = "ntn_pat_short_lived";
+  const t = setup({
+    answers: ["2", "1", "n", "n", "n", "new", "", "1", "y", "", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, PAT, ANTHROPIC, YOUTUBE, ""],
+  });
+  const posts: Array<{ auth: string; parent: any }> = [];
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
+      posts.push({ auth: (init.headers as Record<string, string>).Authorization, parent: JSON.parse(String(init.body)).parent });
+      return new Response(JSON.stringify({ id: "db", data_sources: [{ id: INBOX }] }), { status: 200 });
+    }
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].parent.type, "workspace");
+  assert.equal(posts[0].auth, `Bearer ${PAT}`, "最上層要用 PAT 建立，不是內部整合的 token");
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  const screen = t.said.join("\n");
+  assert.ok(screen.includes("7 天") && screen.includes("Workers"), "要說明 PAT 的期限與只勾 Notion API");
+  assert.ok(screen.includes("內容存取權限") && screen.includes("撤銷"), "建好後要請使用者勾選資料庫並撤銷 PAT");
+  assert.ok(!screen.includes(PAT), "畫面上出現了 PAT");
+  for (const text of t.store.values()) assert.ok(!text.includes(PAT), "PAT 不能寫進任何檔案");
+});
+
+test("建在工作區最上層：收件匣與卡片都選最上層時，同一次執行只問一次 PAT", async () => {
+  const PAT = "ntn_pat_short_lived";
+  const t = setup({
+    answers: ["2", "1", "n", "y", "n", "new", "", "1", "y", "", "new", "", "1", "y", "", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, PAT, ANTHROPIC, YOUTUBE, ""],
+  });
+  const auths: string[] = [];
+  const inner = t.deps.fetch;
+  t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
+      auths.push((init.headers as Record<string, string>).Authorization);
+      return new Response(JSON.stringify({ id: "db", data_sources: [{ id: auths.length === 1 ? INBOX : CARDS }] }), { status: 200 });
+    }
+    return inner(input, init);
+  }) as typeof fetch;
+  assert.equal(await runWizard(t.io, t.deps), 0);
+  assert.deepEqual(auths, [`Bearer ${PAT}`, `Bearer ${PAT}`], "卡片資料庫要沿用同一個 PAT");
+  assert.equal(t.said.filter((s) => s.includes("個人存取權杖」（PAT）")).length, 1, "PAT 的說明只出現一次");
+  assert.equal(configOf(t).notionDataSource, INBOX);
+  assert.equal(configOf(t).cardsDataSource, CARDS);
+  for (const text of t.store.values()) assert.ok(!text.includes(PAT), "PAT 不能寫進任何檔案");
+});
+
+test("建在工作區最上層：PAT 被拒絕時說明並重問；PAT 留空回到選位置", async () => {
   const page = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
   const t = setup({
-    answers: ["2", "1", "n", "n", "n", "new", "", "1", "y", "2", page, "y", "1", "100", "Asia/Taipei", "3", "n"],
-    secrets: [TOKEN, NOTION, ANTHROPIC, YOUTUBE, ""],
+    answers: ["2", "1", "n", "n", "n", "new", "", "1", "y", "1", "y", "2", page, "y", "1", "100", "Asia/Taipei", "3", "n"],
+    secrets: [TOKEN, NOTION, "ntn_bad", "", ANTHROPIC, YOUTUBE, ""],
   });
   const parents: any[] = [];
   const inner = t.deps.fetch;
   t.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     if (init?.method === "POST" && String(input).startsWith("https://api.notion.com/v1/databases")) {
-      const body = JSON.parse(String(init.body));
-      const parent = body.parent;
+      const parent = JSON.parse(String(init.body)).parent;
       parents.push(parent);
-      assert.equal(body.title[0].text.content, "Gleaner 收件匣", "名稱按 Enter 時用預設名稱，重選位置不再問名稱");
-      return new Response(JSON.stringify(parent.type === "workspace" ? { code: "validation_error" } : { id: "db", data_sources: [{ id: INBOX }] }),
-        { status: parent.type === "workspace" ? 400 : 200 });
+      return parent.type === "workspace"
+        ? new Response(JSON.stringify({ code: "unauthorized" }), { status: 401 })
+        : new Response(JSON.stringify({ id: "db", data_sources: [{ id: INBOX }] }), { status: 200 });
     }
     return inner(input, init);
   }) as typeof fetch;
   assert.equal(await runWizard(t.io, t.deps), 0);
   assert.deepEqual(parents.map((p) => p.type), ["workspace", "page_id"]);
   assert.equal(configOf(t).notionDataSource, INBOX);
-  assert.ok(t.said.join("\n").includes("工作區最上層"));
+  assert.ok(t.said.join("\n").includes("PAT"));
 });
 
 test("YouTube key 無效時說明並重問，可以留空略過；Exa key 先問要不要花約 US$0.001 驗證", async () => {

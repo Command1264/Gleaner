@@ -26,6 +26,23 @@ export function autoOrganizeEnabled(env: { GLEANER_AUTO_ORGANIZE?: string } | nu
   return env?.GLEANER_AUTO_ORGANIZE === "1";
 }
 
+/** 自動稽核預設每幾天跑一次（2026-12-09 使用者決定：每週一次）。 */
+export const AUTO_AUDIT_DEFAULT_DAYS = 7;
+/** 自動稽核的間隔上限（天）；下限是 1（每天一次）。 */
+export const AUTO_AUDIT_MAX_DAYS = 90;
+
+/**
+ * 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：開啟時回傳每幾天跑一次，關閉時回 null。
+ * 預設關閉：GLEANER_AUTO_AUDIT 是 "1" 才開。GLEANER_AUTO_AUDIT_DAYS 是間隔（1～90 天，預設 7），超出範圍時取最接近的值。
+ * 目前是部署設定；之後要和其他設定一起改成在管理畫面改、不用重新部署（Telegram 管理畫面之後的版本，#52）。
+ */
+export function autoAuditDays(env: { GLEANER_AUTO_AUDIT?: string; GLEANER_AUTO_AUDIT_DAYS?: string } | null | undefined): number | null {
+  if (env?.GLEANER_AUTO_AUDIT !== "1") return null;
+  const raw = env.GLEANER_AUTO_AUDIT_DAYS;
+  const days = raw ? Math.floor(Number(raw)) : AUTO_AUDIT_DEFAULT_DAYS;
+  return Number.isFinite(days) ? Math.min(Math.max(days, 1), AUTO_AUDIT_MAX_DAYS) : AUTO_AUDIT_DEFAULT_DAYS;
+}
+
 /**
  * 新手模式（#54）：Anthropic 與 YouTube 的 key 是選用的。回傳哪些沒有設定，給 /status 說明少了什麼功能。
  * autoOrganize 是自動整理的開關：開著卻沒有 Claude key 時另外提醒。

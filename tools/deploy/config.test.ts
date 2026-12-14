@@ -76,10 +76,23 @@ test("開啟 Obsidian 同步：用設定的 bucket，帶上卡片資料庫與 va
   assert.ok(wrangler.secrets.required.includes("GLEANER_VAULT_KEY"));
   assert.deepEqual(plan.vars, {
     GLEANER_TIMEZONE: "Asia/Tokyo", URL: "https://a.example//b", GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1",
-    GLEANER_LANES: "3", GLEANER_BUDGET_RESET_DAY: "20", GLEANER_MONTHLY_BUDGET_USD: "100",
+    GLEANER_AUTO_AUDIT: "0", GLEANER_AUTO_AUDIT_DAYS: "7", GLEANER_LANES: "3", GLEANER_BUDGET_RESET_DAY: "20", GLEANER_MONTHLY_BUDGET_USD: "100",
     GLEANER_CARDS_DATA_SOURCE_ID: CARDS, GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0", GLEANER_UPDATE_CHECK: "1",
   });
   assert.equal((plan.wrangler as { vars: unknown }).vars, plan.vars);
+});
+
+test("自動稽核：預設關閉；開啟要 Obsidian 同步，間隔 1～90 天", () => {
+  assert.equal(resolveConfig({ notionDataSource: ID }, {}).autoAudit, false);
+  assert.throws(() => resolveConfig({ notionDataSource: ID, autoAudit: true }, {}), /autoAudit.*obsidianSync/u);
+  const sync = { notionDataSource: ID, cardsDataSource: CARDS, obsidianSync: true, vaultBase: "Gleaner" };
+  for (const days of [0, 91, 1.5]) {
+    assert.throws(() => resolveConfig({ ...sync, autoAudit: true, autoAuditDays: days }, {}), /autoAuditDays/u);
+  }
+  const plan = deployPlan(resolveConfig({ ...sync, autoAudit: true, autoAuditDays: 1 }, {}), WRANGLER);
+  assert.equal(plan.vars.GLEANER_AUTO_AUDIT, "1");
+  assert.equal(plan.vars.GLEANER_AUTO_AUDIT_DAYS, "1");
+  assert.ok(plan.lines.some((line) => line.includes("自動稽核：開啟（每 1 天")));
 });
 
 test("只開自動整理、不同步：仍帶卡片資料庫（整理寫進這個資料庫）", () => {

@@ -40,3 +40,5 @@ AFFiNE、AppFlowy（沒有穩定的寫入 API，AppFlowy 開源版已封存）�
    Anytype 只在使用者找回或重設恢復碼、並接受自架 VPS 之後才做小範圍試用。
 
 每一步都要改程式或建立雲端資源，開始前先問使用者。
+
+各平台在編輯分類與標籤上的限制見 [編輯分類與標籤的限制](taxonomy-editing-limits.md)（2026-12-09）。

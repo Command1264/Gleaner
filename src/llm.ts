@@ -5,9 +5,14 @@ import { ApiError, withTimeout } from "./http.ts";
 import { RESULT_SCHEMA } from "./core/classify.ts";
 import { log } from "./log.ts";
 
-export const DEFAULT_WORKERS_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-// 預設順序：先用 Claude Sonnet 5.5（2026-12-01 由 Opus 改），失敗時由免費的 Workers AI Llama 3.3 頂上（2026-11-29 使用者決定）。
-export const DEFAULT_CLASSIFY_MODELS = `anthropic:claude-sonnet-5-5,workers-ai:${DEFAULT_WORKERS_AI_MODEL}`;
+// Workers AI 的備援模型（2026-12-13 使用者決定由 Llama 3.3 改）：Gemma 4 26B A4B 為主、Qwen3.8 27B 為後備。
+// 20 則 X 長文實測（架構第 3 節「自動分類」）：Gemma 4 與 Sonnet 同分類 15／20、中位數 3.8 秒、約 23 Neurons／次；
+// Qwen3.8 16／19，但中位數 22 秒、1 次超過 2 分鐘、約 300 Neurons／次；Llama 3.3 是 14／20。
+export const DEFAULT_WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+export const BACKUP_WORKERS_AI_MODEL = "@cf/qwen/qwen3.8-27b";
+// 預設順序：先用 Claude Sonnet 5.5（2026-12-01 由 Opus 改），失敗時由免費的 Workers AI 頂上（2026-11-29 使用者決定）。
+export const DEFAULT_CLASSIFY_MODELS =
+  `anthropic:claude-sonnet-5-5,workers-ai:${DEFAULT_WORKERS_AI_MODEL},workers-ai:${BACKUP_WORKERS_AI_MODEL}`;
 // 每百萬 token 的美元單價 [輸入, 輸出, 快取命中]，用來累計每月花費。來源：https://platform.claude.com/docs/en/about-claude/pricing
 // （2026-11-29 查證；快取 2026-12-01 查證：5 分鐘快取寫入是輸入的 1.25 倍，命中 Opus／Sonnet 5.5 是 0.05 倍）。
 // Haiku 5.5 是提示 100,000 tokens 以內的價格；分類的提示遠小於此。
@@ -22,11 +27,29 @@ export const ANTHROPIC_PRICES: Readonly<Record<string, readonly [input: number, 
 const CACHE_WRITE_RATE = 2;
 const EPHEMERAL = { type: "ephemeral", ttl: "1h" } as const;
 const MAX_TOKENS = 400;
+/**
+ * Workers AI 的 Llama 3.3 70B 一次最多 24,000 tokens（官方模型頁，2026-12-13 查證）。正文上限調成 12,000 字後，
+ * 中文長文可能放不下，所以 Llama 3.3 只拿前 10,000 字的分享內容（分類只需要主旨）。
+ * Gemma 4（256,000）與 Qwen3.8（262,144）放得下，不截。
+ */
+export const WORKERS_AI_MAX_USER = 10_000;
+export const workersAiUser = (user: string, model = "llama-3.3"): string =>
+  /llama-3\.3/u.test(model) && user.length > WORKERS_AI_MAX_USER ? `${user.slice(0, WORKERS_AI_MAX_USER)}…（後段省略）` : user;
+
+/**
+ * 各模型的產生參數。Gemma 4 與 Qwen3.8 會先思考再回答（官方模型頁）：Gemma 4 關掉思考（和 reader.ts 看畫面相同）；
+ * Qwen3.8 不能關，用 low 並留 4,000 tokens 給思考。其他模型照原本的 max_tokens。
+ */
+export function workersAiOptions(model: string): Record<string, unknown> {
+  if (/gemma-4/u.test(model)) return { max_completion_tokens: MAX_TOKENS, chat_template_kwargs: { enable_thinking: false } };
+  if (/qwen3\.8/u.test(model)) return { max_completion_tokens: 4000, reasoning_effort: "low" };
+  return { max_tokens: MAX_TOKENS };
+}
 // Claude 5.5 系列的思考不能關，只能調低 effort；max_tokens 要留空間給思考與 JSON。
 const CLAUDE_MAX_TOKENS = 4000;
 const CLAUDE_TIMEOUT_MS = 60_000;
 // 結構化輸出要求每個物件都寫 additionalProperties: false。
-const CLAUDE_SCHEMA = { ...RESULT_SCHEMA, additionalProperties: false };
+const claudeSchema = (schema: Record<string, unknown>) => ({ ...schema, additionalProperties: false });
 
 /** Workers AI binding（env.AI）：只用到 run。 */
 export interface AiBinding {
@@ -37,7 +60,11 @@ export interface AiBinding {
  * 給分類模型的提示詞。user 是完整文字；userParts 是 Claude 用的分段：shared（既有標籤的快照，可快取）在前，
  * added（快照之後新增的標籤，不快取）接著，page（這筆素材）在最後。
  */
-export interface ClassifyPrompt { system: string; user: string; userParts?: { shared: string; added?: string; page: string } }
+export interface ClassifyPrompt {
+  system: string; user: string; userParts?: { shared: string; added?: string; page: string };
+  /** 回傳的 JSON 結構（分類只能從分類樹選，core/classify.ts 的 buildPrompt 產生）；沒給時用預設分類樹的 RESULT_SCHEMA。 */
+  schema?: Record<string, unknown>;
+}
 
 /**
  * Claude 呼叫的快取用量（tokens）：read 是命中讀取，write 是這次寫入。Workers AI 沒有。
@@ -59,7 +86,13 @@ export interface ClassifierModel {
 }
 
 /** Workers AI 文字模型的回應（只列會讀的欄位）。 */
-interface AiTextResult { usage?: { prompt_tokens?: number; completion_tokens?: number }; response?: unknown }
+interface AiTextResult {
+  usage?: { prompt_tokens?: number; completion_tokens?: number; neurons?: number };
+  /** Llama 3.3 等舊格式。 */
+  response?: unknown;
+  /** Gemma 4、Qwen3.8 等 OpenAI 相容格式。 */
+  choices?: Array<{ message?: { content?: unknown } }>;
+}
 
 export class WorkersAiModel implements ClassifierModel {
   paid = false;
@@ -86,14 +119,14 @@ export class WorkersAiModel implements ClassifierModel {
     return `workers-ai:${this.model.replace(/^@cf\//u, "")}`;
   }
 
-  async classify({ system, user }: ClassifyPrompt): Promise<ClassifyOutput> {
+  async classify({ system, user, schema = RESULT_SCHEMA }: ClassifyPrompt): Promise<ClassifyOutput> {
     let result: AiTextResult | null | undefined;
     try {
       // 一直不回應時逾時（#42），和其他錯誤一樣當成暫時性錯誤。
       result = await withTimeout(this.binding.run(this.model, {
-        messages: [{ role: "system", content: system }, { role: "user", content: user }],
-        response_format: { type: "json_schema", json_schema: RESULT_SCHEMA },
-        max_tokens: MAX_TOKENS,
+        messages: [{ role: "system", content: system }, { role: "user", content: workersAiUser(user, this.model) }],
+        response_format: { type: "json_schema", json_schema: schema },
+        ...workersAiOptions(this.model),
         temperature: 0.2,
       }), this.timeoutMs) as AiTextResult | null | undefined;
     } catch {
@@ -102,12 +135,15 @@ export class WorkersAiModel implements ClassifierModel {
       this.neurons += 150;
       throw new ApiError("model_error", 503);
     }
-    // Llama 3.3 70B：每百萬輸入 26,668、輸出 204,805 Neurons（定價頁，查證文件 B6）；沒有 usage 時估 150。
+    // 回應有 usage.neurons 就照用（Gemma 4、Qwen3.8 會給）；沒有時照 Llama 3.3 70B 的單價估：
+    // 每百萬輸入 26,668、輸出 204,805 Neurons（定價頁，查證文件 B6）；連 usage 都沒有時估 150。
     const u = result?.usage;
-    this.neurons += u ? (u.prompt_tokens ?? 0) * 0.026668 + (u.completion_tokens ?? 0) * 0.204805 : 150;
-    if (result?.response === undefined || result.response === null) throw new ApiError("model_empty_response", 502);
+    this.neurons += typeof u?.neurons === "number" ? u.neurons
+      : u ? (u.prompt_tokens ?? 0) * 0.026668 + (u.completion_tokens ?? 0) * 0.204805 : 150;
+    const raw = result?.choices?.[0]?.message?.content ?? result?.response;
+    if (raw === undefined || raw === null) throw new ApiError("model_empty_response", 502);
     // Workers AI 每日免費額度內不計費；Workers Free 方案超過額度要升級 Paid 才能繼續用（查證文件 B6），所以記 0。
-    return { raw: result.response, costUsd: 0, name: this.name };
+    return { raw, costUsd: 0, name: this.name };
   }
 }
 
@@ -126,7 +162,7 @@ export class ClaudeModel implements ClassifierModel {
     return `anthropic:${this.model}`;
   }
 
-  async classify({ system, user, userParts }: ClassifyPrompt): Promise<ClassifyOutput> {
+  async classify({ system, user, userParts, schema = RESULT_SCHEMA }: ClassifyPrompt): Promise<ClassifyOutput> {
     const response = await callClaude(this.client, {
         model: this.model,
         max_tokens: CLAUDE_MAX_TOKENS,
@@ -139,7 +175,7 @@ export class ClaudeModel implements ClassifierModel {
             { type: "text", text: userParts.page }]
           : user }],
         // 分類是短任務：effort 用 low 省 token；JSON 以結構化輸出保證符合 schema。
-        output_config: { effort: "low", format: { type: "json_schema", schema: CLAUDE_SCHEMA } },
+        output_config: { effort: "low", format: { type: "json_schema", schema: claudeSchema(schema) } },
     });
     return { ...claudeResult(response, this.model), name: this.name };
   }
@@ -218,13 +254,13 @@ export class CardWriter {
   /**
    * 寫一張卡片。system（卡片寫法）標 1 小時快取；page（這筆收件與相似卡片，#26）每次不同，不快取。
    */
-  async write({ system, page }: { system: string; page: string }): Promise<DraftOutput> {
+  async write({ system, page, schema = this.schema }: { system: string; page: string; schema?: Record<string, unknown> }): Promise<DraftOutput> {
     return claudeResult(await callClaude(this.client, {
       model: this.model,
       max_tokens: ORGANIZE_MAX_TOKENS,
       system: [{ type: "text", text: system, cache_control: EPHEMERAL }],
       messages: [{ role: "user", content: page }],
-      output_config: { effort: "low", format: { type: "json_schema", schema: this.schema } },
+      output_config: { effort: "low", format: { type: "json_schema", schema } },
     }), this.model);
   }
 
@@ -233,11 +269,21 @@ export class CardWriter {
     return claudeResult(await callClaude(this.client, {
       model: this.model,
       max_tokens: 2000,
-      system: `把卡片標題縮短到 ${max} 個字元以內：保留主題與產品名，用繁體中文，不加平台名稱。只輸出 JSON：title。`,
+      system: shortenPrompt(title, max),
       messages: [{ role: "user", content: title }],
       output_config: { effort: "low", format: { type: "json_schema", schema: TITLE_SCHEMA } },
     }), this.model);
   }
+}
+
+/**
+ * 縮短標題的指示。只說上限時模型常照抄原標題（2026-12-13 實測：61 字元的標題縮短後仍是 61 字元），
+ * 所以寫出目前字數與至少要刪掉幾個字元，並說明怎麼數。
+ */
+export function shortenPrompt(title: string, max: number): string {
+  const length = [...title].length;
+  return `把卡片標題縮短到 ${max} 個字元以內。目前是 ${length} 個字元，至少要刪掉 ${Math.max(1, length - max)} 個`
+    + `（中文字、英文字母、數字、空白與標點各算 1 個字元）。保留主題與產品名，刪掉說明性的副標或重複的詞；用繁體中文，不加平台名稱。只輸出 JSON：title。`;
 }
 
 /**

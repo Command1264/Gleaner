@@ -1,10 +1,12 @@
 // 自動整理的提示與卡片草稿（階段 (e) 第 4 步，ADR 0005）。不用 Node 專屬 API。
 // 分工：模型只寫內容（標題、標籤、摘要、重點、原作者與轉載者）；分類與建議沿用分類結果，
 // 來源、備註、分享時間與逐字稿由程式從收件資料填入，不讓模型抄寫（階段 (d) 子代理抄寫出錯的教訓）。
-import { CARD_TAGS, cardRulesText } from "./card-rules.ts";
+import { cardRulesText } from "./card-rules.ts";
+import { DEFAULT_TAXONOMY, type Taxonomy, cardTagNames } from "./taxonomy.ts";
 import { cleanCard } from "./cards.ts";
 import type { Card, CardShare, CardTranscript } from "./cards.ts";
 import { EMBED_TEXT_MAX } from "./vectors.ts";
+import { SUGGEST_SCHEMA, type Suggestion, parseSuggestion, pendingLine, suggestRule } from "./suggest.ts";
 
 /** 既有卡片的摘要（VaultDO 匯出時存的欄位，加上剛建立、還沒被匯出的卡片）。 */
 export interface CardSummary { id: string; title: string; category: string; tags: string[]; keys: string[] }
@@ -41,32 +43,49 @@ export interface OrganizeInput {
 
 /** 模型寫的卡片內容。 */
 /** related：可能同主題的既有卡片編號（提示裡的 C1、R1…），由程式換成卡片 ID 並檢查存在。 */
-export interface OrganizeDraft { title: string; tags: string[]; summary: string; points: string[]; author: string; reposter: string; related: string[] }
+export interface OrganizeDraft {
+  title: string; tags: string[]; summary: string; points: string[]; details: string[]; author: string; reposter: string;
+  related: string[];
+  /** 和這筆收件同一個主題的既有卡片編號（ADR 0009 Q58、Q69）；沒把握時是空字串。 */
+  sameTopic: string;
+  /** 模型建議新增的標籤（#133 第 5 步）：標籤清單裡沒有合適的才有。 */
+  suggest?: Suggestion;
+}
 
 /** 每張卡片最多關聯幾張「可能同主題」。 */
 export const MAX_RELATED = 3;
 
-/** 結構化輸出的 schema：標籤只能從清單選。 */
-export const ORGANIZE_SCHEMA = {
+/** 結構化輸出的 schema：標籤只能從分類樹的清單選。 */
+export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
   type: "object",
   properties: {
     title: { type: "string" },
-    tags: { type: "array", items: { type: "string", enum: [...CARD_TAGS] } },
+    tags: { type: "array", items: { type: "string", enum: [...cardTagNames(taxonomy)] } },
     summary: { type: "string" },
     points: { type: "array", items: { type: "string" } },
+    details: { type: "array", items: { type: "string" } },
     author: { type: "string" },
     reposter: { type: "string" },
     related: { type: "array", items: { type: "string" } },
+    same_topic: { type: "string" },
+    suggest: SUGGEST_SCHEMA,
   },
-  required: ["title", "tags", "summary", "points", "author", "reposter", "related"],
+  required: ["title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"],
   additionalProperties: false,
-} as const;
+} as const);
+
+/** 預設分類樹的 schema（建立寫卡片模型、測試模型時用；實際整理時用 buildOrganizePrompt 回傳的 schema）。 */
+export const ORGANIZE_SCHEMA = organizeSchema();
 
 const SYSTEM_HEAD = [
   "你是 Gleaner 的卡片整理員：把使用者分享的一筆收件寫成一張知識卡片。",
-  "只輸出 JSON：title、tags、summary、points、author、reposter、related。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
+  "只輸出 JSON：title、tags、summary、points、details、author、reposter、related、same_topic、suggest。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
   "author、reposter 讀不到就給空字串。",
   `related：「可能同主題」的既有卡片編號（例如 C2、R1），最多 ${MAX_RELATED} 個，依卡片寫法的從嚴規則判斷；沒有或沒有卡片清單時給空陣列。`,
+  // ADR 0009 Q58、Q69（2026-12-13 使用者同意）：同一次呼叫判斷，不多花一次錢；併入可以復原，但沒把握就不併。
+  "same_topic：這筆收件和某張既有卡片談的是同一個主題（同一個有名字的工具、專案、產品、人或團隊；一個人和她自己的作品算同一個主題）"
+    + "時，填那張卡片的編號（例如 C1），程式會把這筆併進那張卡片。只是同一個領域（例如都在談 Agent 工作流）不算；"
+    + "沒把握、沒有卡片清單時給空字串，照常寫一張新卡片。不論有沒有填，title 到 details 都照這筆收件本身寫。",
   "有相似的既有卡片時，參考相似卡片的標籤：同一類內容用一致的標籤（仍只從標籤清單選、依這筆內容判斷，不照抄）。",
 ].join("\n");
 
@@ -87,10 +106,14 @@ export function similarText(input: OrganizeInput): string {
  * 兩者都附分類與標籤，給「可能同主題」與標籤一致用（#26、#29）。similar 沒給時不放卡片清單（欄位還沒建立，或向量找不到）。
  * refs：提示裡的卡片編號 → 卡片 ID（模型的 related 用編號回答，程式換回 ID）。
  */
-export function buildOrganizePrompt({ similar, recent = [], input }: { similar?: CardSummary[]; recent?: CardSummary[]; input: OrganizeInput }): {
-  system: string; page: string; refs: Record<string, string>;
+export function buildOrganizePrompt({ similar, recent = [], input, taxonomy = DEFAULT_TAXONOMY, pending = [] }: {
+  similar?: CardSummary[]; recent?: CardSummary[]; input: OrganizeInput; taxonomy?: Taxonomy;
+  /** 正在累積的建議標籤名稱（#133 第 5 步 Q39：合適時請模型照抄）。 */
+  pending?: readonly string[];
+}): {
+  system: string; page: string; refs: Record<string, string>; schema: Record<string, unknown>;
 } {
-  const system = `${SYSTEM_HEAD}\n\n${cardRulesText()}`;
+  const system = `${SYSTEM_HEAD}\n${suggestRule("tag")}\n\n${cardRulesText(taxonomy)}`;
   const refs: Record<string, string> = {};
   const line = (ref: string, c: CardSummary): string => {
     refs[ref] = c.id;
@@ -118,13 +141,16 @@ export function buildOrganizePrompt({ similar, recent = [], input }: { similar?:
     if (recent.length) lines.push("最近新增、可能還沒算向量的卡片：", ...recent.map((c, i) => line(`R${i + 1}`, c)));
     if (!similar.length && !recent.length) lines.push("（沒有找到相似的卡片）");
   }
-  return { system, page: lines.join("\n"), refs };
+  const waiting = pendingLine("tag", pending);
+  if (waiting) lines.push("", waiting);
+  return { system, page: lines.join("\n"), refs, schema: organizeSchema(taxonomy) };
 }
 
 const isText = (v: unknown): v is string => typeof v === "string";
 
 /** 解析模型輸出；raw 是 JSON 字串或已解析的物件。不符合時回傳出問題的欄位，不丟例外。 */
-export function parseDraft(raw: unknown): { ok: true; draft: OrganizeDraft } | { ok: false; errors: string[] } {
+export function parseDraft(raw: unknown, taxonomy: Taxonomy = DEFAULT_TAXONOMY):
+  { ok: true; draft: OrganizeDraft } | { ok: false; errors: string[] } {
   let value: unknown = raw;
   if (typeof raw === "string") {
     try { value = JSON.parse(raw); } catch { return { ok: false, errors: ["json"] }; }
@@ -138,8 +164,14 @@ export function parseDraft(raw: unknown): { ok: true; draft: OrganizeDraft } | {
   const trim = (s: unknown): string => String(s).trim();
   // related 舊的輸出沒有，缺漏時當成空陣列；不是字串陣列時同樣當成沒有（只是建議，不值得重寫整張卡片）。
   const related = Array.isArray(v.related) && v.related.every(isText) ? (v.related as string[]).map(trim) : [];
+  // details（ADR 0009）：舊的輸出沒有；格式不對時當成沒有，不重寫整張卡片。
+  const details = Array.isArray(v.details) && v.details.every(isText) ? (v.details as string[]).map(trim).filter(Boolean) : [];
+  // same_topic（ADR 0009）：舊的輸出沒有；不是字串時當成沒把握。
+  const sameTopic = isText(v.same_topic) ? v.same_topic.trim() : "";
   return { ok: true, draft: { title: trim(v.title), summary: trim(v.summary), author: trim(v.author), reposter: trim(v.reposter),
-    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), related } };
+    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), details, related, sameTopic,
+    // 建議新增的標籤（#133 第 5 步）：缺漏或不合格時當成沒有建議，不影響卡片。
+    ...(() => { const suggest = parseSuggestion(v.suggest, "tag", taxonomy); return suggest ? { suggest } : {}; })() } };
 }
 
 /**
@@ -150,6 +182,11 @@ export function relatedIds(related: string[], refs: Record<string, string>): str
   return [...new Set(ids)].slice(0, MAX_RELATED);
 }
 
+/** 模型回答的同主題卡片編號 → 卡片 ID；提示裡沒有的編號或空字串回 null。 */
+export function sameTopicId(sameTopic: string, refs: Record<string, string>): string | null {
+  return refs[sameTopic.trim().toUpperCase()] ?? null;
+}
+
 /** 草稿 + 收件資料 → 卡片（去掉網址裡的憑證）。寫入前仍要用 validateCard 檢查。 */
 export function draftToCard(draft: OrganizeDraft, input: OrganizeInput): Card {
   return cleanCard({
@@ -158,6 +195,7 @@ export function draftToCard(draft: OrganizeDraft, input: OrganizeInput): Card {
     adoption: input.adoption,
     summary: draft.summary,
     points: draft.points,
+    ...(draft.details.length ? { details: draft.details } : {}),
     tags: draft.tags,
     sources: [{ key: input.key, url: input.url ?? "", author: draft.author, reposter: draft.reposter,
       ...(input.shares && input.shares.length > 1 ? { shares: input.shares } : { note: input.note, sharedAt: input.sharedAt }) }],

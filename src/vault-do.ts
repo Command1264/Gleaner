@@ -19,7 +19,9 @@ import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
 import { backoff, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
+import { type LabelCounts, countLabels } from "./core/taxonomy.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
+import { type SettingRows, activeOverrides } from "./inbox/settings.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
 import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
@@ -212,7 +214,9 @@ export class VaultDO extends DurableObject<Env> {
   // 卡片的建立、更新時間依部署設定的時區寫進 frontmatter。
   timeZone: string;
   // 算卡片向量的 Workers AI（#14）；自動分類沒開（GLEANER_CLASSIFY 不是 1）或沒有 binding 時為 null，不算向量。
-  ai: AiBinding | null;
+  // 自動分類可以在管理畫面改（#52）：InboxDO 改了就呼叫 applySettings 同步過來。
+  ai!: AiBinding | null;
+  private readonly baseEnv: Env;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
   declare selfBreak: { at: number; until: number } | null | undefined;
@@ -235,9 +239,28 @@ export class VaultDO extends DurableObject<Env> {
     this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "");
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
     this.timeZone = timeZoneFromEnv(env);
-    this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
+    this.baseEnv = env;
+    this.useSettings();
     // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
     this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY ?? ""}`;
+  }
+
+  /** 管理畫面改的設定（InboxDO 同步過來的紀錄），和 InboxDO 用同一條規則（部署設定沒變才生效）。 */
+  private useSettings(): void {
+    let rows: SettingRows = {};
+    try {
+      rows = JSON.parse(this.meta("app_settings") ?? "{}") as SettingRows;
+    } catch {
+      log("WARN", "vault_settings_unreadable", {});
+    }
+    const env = { ...this.baseEnv, ...activeOverrides(rows, this.baseEnv) } as Env;
+    this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
+  }
+
+  /** InboxDO 改了自動分類（#52）：存下紀錄並立刻套用；下一次匯出或算向量時跟著新的開關。 */
+  async applySettings(rows: SettingRows): Promise<void> {
+    this.setMeta("app_settings", JSON.stringify(rows));
+    this.useSettings();
   }
 
   ready(): boolean {
@@ -399,6 +422,31 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /** /status 用的計數。 */
+  /** 每個分類與標籤用了幾張卡片（#133 第 3 步，管理畫面的「分類」分頁）：用已匯出的卡片算，不讀 Notion。 */
+  labelCounts(): LabelCounts {
+    const rows = this.sql.exec<{ card: string }>(
+      "SELECT card FROM vault_cards WHERE state IN ('done', 'incomplete') AND card IS NOT NULL").toArray();
+    return countLabels(rows.map((r) => JSON.parse(r.card) as ExportCard), Number(this.meta("last_scan_at") ?? 0) || null);
+  }
+
+  /**
+   * 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP 的 list_cards）：用已匯出的卡片，標題排序，從 offset 起最多 limit 張。
+   * at 同 labelCounts（還沒掃描過是 null）。
+   */
+  labelCards(field: "category" | "tag", name: string, limit: number, offset: number):
+    { total: number; cards: Array<{ id: string; title: string; category: string; tags: string[] }>; at: number | null } {
+    const rows = this.sql.exec<{ page_id: string; card: string }>(
+      "SELECT page_id, card FROM vault_cards WHERE state IN ('done', 'incomplete') AND card IS NOT NULL").toArray();
+    const match = rows.map((r) => ({ id: r.page_id, card: JSON.parse(r.card) as ExportCard }))
+      .filter(({ card }) => (field === "category" ? card.category === name : card.tags.includes(name)))
+      .sort((a, b) => a.card.title.localeCompare(b.card.title, "zh-Hant"));
+    return {
+      total: match.length,
+      cards: match.slice(offset, offset + limit).map(({ id, card }) => ({ id, title: card.title, category: card.category, tags: card.tags })),
+      at: Number(this.meta("last_scan_at") ?? 0) || null,
+    };
+  }
+
   stats() {
     const count = (sql: string, ...args: unknown[]): number => this.sql.exec<{ n: number }>(sql, ...args).one().n;
     return {

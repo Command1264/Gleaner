@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
-import { backfillProgressText, exportProgressText, progressBar, statusText } from "../src/core/status-text.ts";
+import { backfillProgressText, exportProgressText, progressBar, progressRatio, statusText } from "../src/core/status-text.ts";
 import { ApiError } from "../src/http.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
 import type { ClassifyResult, PageFields, ReadyEvent } from "../src/inbox/host.ts";
@@ -729,5 +729,14 @@ describe("Notion 補讀查詢", () => {
       人工審查: { select: { name: "不自動整理" } } } }));
     expect(await n.pageFields("p1")).toEqual({ url: "https://a.com/x", originalUrl: "https://a.com/x?s=1",
       supplement: "補充", category: "學習資源", adoption: null, model: "", status: "待整理", gone: false });
+  });
+});
+
+describe("progressRatio（管理畫面的圖形進度條）", () => {
+  it("把文字進度條那一行換成數字，比例另外回傳；沒有進度條時比例是 null", () => {
+    const text = `補讀中：一頁一頁重新讀取並分類\n${progressBar(3, 10)}\n已補 3・略過 0・失敗 0`;
+    expect(progressRatio(text)).toEqual({ text: "補讀中：一頁一頁重新讀取並分類\n3/10（30%）\n已補 3・略過 0・失敗 0", ratio: 0.3 });
+    expect(progressRatio(`補讀完成\n${progressBar(0, 0)}`).ratio).toBe(1);
+    expect(progressRatio("正在套用稽核建議到 Notion：還有 3 筆")).toEqual({ text: "正在套用稽核建議到 Notion：還有 3 筆", ratio: null });
   });
 });

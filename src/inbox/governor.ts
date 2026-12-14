@@ -287,10 +287,19 @@ export class Governor {
 
   /** 本月（UTC 日曆月）向 Exa 讀了幾篇（#140，只有 InboxDO 會呼叫 Exa）。 */
   exaPages(): number {
+    return this.monthTotal("exa_pages");
+  }
+
+  /** 本月（UTC 日曆月）Gemini 看了幾支影片（ADR 0009 Q53，只算成功的）。 */
+  geminiVideos(): number {
+    return this.monthTotal("gemini_videos");
+  }
+
+  private monthTotal(metric: string): number {
     const now = this.host.clock();
     const month = periodId("month", now);
     return this.host.meter.history(month, `${month}-99`, now)
-      .filter((r) => r.metric === "exa_pages").reduce((n, r) => n + r.amount, 0);
+      .filter((r) => r.metric === metric).reduce((n, r) => n + r.amount, 0);
   }
 
   /** 兩個 Durable Object 合計的用量歷史（/usage 歷史與明細）；VaultDO 沒回應時只用 InboxDO 的，vaultMissing 為 true。 */

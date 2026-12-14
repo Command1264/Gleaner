@@ -64,7 +64,7 @@ describe("整理提示", () => {
   it("結構化輸出的標籤只能從清單選", () => {
     const tags = ORGANIZE_SCHEMA.properties.tags.items.enum;
     expect(new Set(tags)).toEqual(new Set(CARD_TAGS));
-    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "author", "reposter", "related"]);
+    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"]);
   });
 });
 
@@ -272,5 +272,72 @@ describe("第 4 段：提案顯示可能同主題", () => {
     const text = renderProposal({ date: "2026-12-02", inbox: "測試收件匣",
       items: [{ action: "new", title: "卡片", category: "生活與其他", pages: [{ name: "頁" }], related: 2 }] });
     expect(text).toContain("生活與其他 · 來源 1 · 可能同主題 2");
+  });
+});
+
+describe("ADR 0009：來源連結在最上面、摘要用減法、長內容另寫細節", () => {
+  it("版面由上到下：來源、摘要、重點、細節；連結狀態、圖片與逐字稿照舊在最後", () => {
+    const c = card({ details: ["花了 20 多個小時", "用 Fable 5.2 做的"] });
+    const types = (cardBlocks(c) as unknown as Array<{ type: string }>).map((b) => b.type);
+    expect(types.slice(0, 2)).toEqual(["heading_2", "bulleted_list_item"]);
+    const md = notionContent({ ...c, transcripts: [] });
+    expect(md.indexOf("## 來源")).toBe(0);
+    expect(md.indexOf("## 來源")).toBeLessThan(md.indexOf("介紹 `verify.py`"));
+    expect(md.indexOf("介紹 `verify.py`")).toBeLessThan(md.indexOf("## 重點"));
+    expect(md).toContain("- 細節\n  - 花了 20 多個小時\n  - 用 Fable 5.2 做的");
+    expect(sameLinks(blocksToMarkdown(asRead(cardBlocks(c)))).split("\n<toggle>")[0]).toBe(md);
+  });
+
+  it("沒有細節時不寫「細節」", () => {
+    expect(notionContent({ ...card(), transcripts: [] })).not.toContain("細節");
+  });
+
+  it("草稿的 details：有就照收，缺漏或格式不對時當成沒有；draftToCard 帶進卡片", () => {
+    const parsed = parseDraft(draft({ details: [" 數字 ", ""] }));
+    if (!parsed.ok) throw new Error("parse failed");
+    expect(parsed.draft.details).toEqual(["數字"]);
+    expect(draftToCard(parsed.draft, input()).details).toEqual(["數字"]);
+    const none = parseDraft(draft());
+    if (!none.ok) throw new Error("parse failed");
+    expect(none.draft.details).toEqual([]);
+    expect(ORGANIZE_SCHEMA.required).toContain("details");
+  });
+
+  it("寫法：摘要最多 10 句、用減法；細節保留具體的數字、版本與過程", () => {
+    const rules = cardRulesText();
+    expect(rules).toMatch(/最多 10 句/u);
+    expect(rules).toMatch(/減法/u);
+    expect(rules).toMatch(/細節（details）/u);
+    expect(rules).not.toMatch(/摘要（summary）1～2 句；重點/u);
+  });
+
+  // 2026-12-12 新舊並排比較：4 支 YouTube 都只讀到說明與章節，照片長當長內容寫會把章節標題灌成細節。
+  it("長內容看實際讀到的逐字稿或正文；章節標題不當事實；熱門留言只當參考", () => {
+    const rules = cardRulesText();
+    expect(rules).toMatch(/看實際讀到的逐字稿、影片重點或正文/u);
+    expect(rules).toMatch(/影片內容由 Gemini 看影片整理/u);
+    expect(rules).toMatch(/只讀到影片說明與章節時，照短內容寫/u);
+    expect(rules).toMatch(/章節標題只說明影片談了什麼/u);
+    expect(rules).toMatch(/熱門留言是觀眾意見/u);
+  });
+
+  // 2026-12-13 驗收：只讀到標題的 Shorts，標題與細節都用了留言的猜測。
+  it("只讀到標題時細節給空陣列；留言不進標題，猜測不寫進卡片，作者內容沒讀到時不用留言補", () => {
+    const rules = cardRulesText();
+    expect(rules).toMatch(/只讀到標題（或標題加頻道資訊）時細節給空陣列/u);
+    expect(rules).toMatch(/不寫進標題、摘要與重點/u);
+    expect(rules).toMatch(/留言裡的猜測、推測與玩笑不寫進卡片/u);
+    expect(rules).toMatch(/作者的內容沒讀到時，不用留言補內容/u);
+  });
+});
+
+describe("縮短標題的指示", () => {
+  it("寫出目前字數與至少要刪掉的字數（只說上限時模型會照抄原標題）", async () => {
+    const { shortenPrompt } = await import("../src/llm.ts");
+    const title = "Cloudflare workers-oauth-provider：為 Workers 與 MCP 加 OAuth 2.1";
+    const text = shortenPrompt(title, TITLE_MAX);
+    expect(text).toContain(`縮短到 ${TITLE_MAX} 個字元以內`);
+    expect(text).toContain("目前是 61 個字元，至少要刪掉 11 個");
+    expect(shortenPrompt("短", 10)).toContain("至少要刪掉 1 個");
   });
 });

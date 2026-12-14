@@ -6,6 +6,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import type { Labels } from "../src/core/audit.ts";
+import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { AuditCandidate } from "../src/core/vectors.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { BOT_COMMANDS, HELP_TEXT } from "../src/telegram.ts";
@@ -44,7 +45,12 @@ class FakeTelegram {
     this.log.push({ kind: "edit", id: messageId, text });
     return messageId;
   }
-  async notify() { return 800; }
+  /** 不接在訊息下的通知（自動稽核的靜音通知）。 */
+  notifies: Array<{ text: string; silent?: boolean; buttons?: Buttons }> = [];
+  async notify(_chat: number, text: string, options: { silent?: boolean; buttons?: Buttons } = {}) {
+    this.notifies.push({ text, ...options });
+    return 800;
+  }
   answers: string[] = [];
   async answer(_id: string, text: string) { this.answers.push(text); }
 }
@@ -639,5 +645,289 @@ describe("/audit", () => {
     await t.press(`audit:apply-all:${id}`);
     expect(t.telegram.answers.at(-1)).toContain("重新傳 /audit");
     expect(t.cards.writes).toEqual([]);
+  });
+});
+
+describe("管理畫面第五版：稽核套用", () => {
+  it("畫面上列出每批、標出能不能套用；套用其中一筆時聊天室那批跟著更新，進度在套用中出現、完成後消失", async () => {
+    const t = await setup();
+    await t.share("/audit");
+    await t.drain();
+    const data = await t.stub.dashboard();
+    const batch = data.audits[0].batches[0];
+    expect(batch).toMatchObject({ canApply: true, applying: false });
+    expect(batch.items.map((i) => [i.n, i.title, i.result])).toEqual([[1, "卡片1", "open"], [2, "卡片3", "open"]]);
+    let during: string | null = null;
+    t.cards.before = () => { during ??= t.inbox().audit.progressText(); };
+    const started = await t.stub.auditAction("apply", batch.id, 2);
+    expect(started).toMatchObject({ done: true });
+    expect(started.message).toContain("開始套用 1 筆");
+    expect(started.audits[0].batches[0]).toMatchObject({ canApply: false, applying: true });
+    await t.drain();
+    expect(during).toBe("正在套用稽核建議到 Notion：還有 1 筆");
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p3"]);
+    expect((await t.stub.progress()).audit).toBeNull();
+    const after = (await t.stub.dashboard()).audits[0].batches[0];
+    expect(after).toMatchObject({ canApply: true, applying: false });
+    expect(after.items.map((i) => i.result)).toEqual(["open", "applied"]);
+    expect(t.message(0)!.text).toContain("已處理第 2 筆");
+    // 已經套用的那筆再按不會重複寫入。
+    expect(await t.stub.auditAction("apply", batch.id, 2)).toMatchObject({ done: false });
+    expect(t.cards.writes).toHaveLength(1);
+  });
+
+  it("全部套用與不套用：和聊天室的按鈕共用認領，按過一次之後再按都不寫入", async () => {
+    const t = await setup();
+    await t.share("/audit");
+    await t.drain();
+    const id = (await t.stub.dashboard()).audits[0].batches[0].id;
+    const [first, second] = await Promise.all([t.stub.auditAction("apply", id, null), t.stub.auditAction("apply", id, null)]);
+    expect([first.done, second.done].sort()).toEqual([false, true]);
+    await t.drain();
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p1", "p3"]);
+    expect(t.message(0)!.text).toContain("已更新 2 張");
+    expect(await t.stub.auditAction("cancel", id, null)).toMatchObject({ done: false });
+
+    const u = await setup();
+    await u.share("/audit");
+    await u.drain();
+    const other = (await u.stub.dashboard()).audits[0].batches[0].id;
+    expect(await u.stub.auditAction("cancel", other, null)).toMatchObject({ done: true, message: "已取消這份稽核建議，不套用；Notion 沒有變更。" });
+    await u.drain();
+    expect(u.message(0)!.text).toContain("不套用");
+    expect(await u.stub.auditAction("apply", other, null)).toMatchObject({ done: false });
+    expect(await u.stub.auditAction("apply", 9999, null)).toMatchObject({ done: false });
+    await u.drain();
+    expect(u.cards.writes).toEqual([]);
+  });
+});
+
+describe("管理畫面：稽核的下一批", () => {
+  it("最新那批有「下一批」；按下後和聊天室一樣另發一則，畫面上接著列出下一批", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    t.auditor.changes.set("卡片21", P1_TO);
+    await t.share("/audit");
+    await t.drain();
+    const first = (await t.stub.dashboard()).audits[0].batches;
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ canApply: true, canNext: true, remaining: 25 });
+    const res = await t.stub.auditAction("next", first[0].id, null);
+    expect(res).toMatchObject({ done: true });
+    expect(res.audits[0].batches[0]).toMatchObject({ canNext: false });
+    await t.drain();
+    expect(t.telegram.sent).toHaveLength(2);
+    expect(t.message(1)!.text).toContain("卡片21");
+    const after = (await t.stub.dashboard()).audits[0].batches;
+    expect(after.map((b) => b.items.map((i) => i.result))).toEqual([["skipped", "skipped"], ["open"]]);
+    expect(after[1]).toMatchObject({ canApply: true, canNext: true, remaining: 5 });
+    expect(await t.stub.auditAction("next", first[0].id, null)).toMatchObject({ done: false });
+    expect((await t.stub.progress()).audit).toBeNull();
+  });
+
+  it("每次稽核附聊天室訊息的統計（只一次），每批有編號與候選張數的標題", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(25);
+    t.vault.cards = 30;
+    t.vault.vectors = 28;
+    t.auditor.changes.set("卡片22", P3_TO);
+    await t.share("/audit");
+    await t.drain();
+    let [run] = (await t.stub.dashboard()).audits;
+    expect(run).toMatchObject({ cards: 30, vectors: 28, checked: 20, remaining: 5 });
+    expect(run.batches.map((b) => [b.seq, b.candidates])).toEqual([[1, 20]]);
+    await t.stub.auditAction("next", run.batches[0].id, null);
+    await t.drain();
+    [run] = (await t.stub.dashboard()).audits;
+    expect(run).toMatchObject({ checked: 25, remaining: 0 });
+    expect(run.batches.map((b) => [b.seq, b.candidates])).toEqual([[1, 20], [2, 5]]);
+  });
+
+  it("全部標對的那批也列出來，才能按「下一批」", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(25);
+    t.auditor.changes.clear();
+    await t.share("/audit");
+    await t.drain();
+    const [b] = (await t.stub.dashboard()).audits[0].batches;
+    expect(b).toMatchObject({ items: [], canApply: false, canNext: true, remaining: 5 });
+  });
+});
+
+describe("管理畫面：稽核的背景進度", () => {
+  it("剛傳 /audit、還在檢查時有進度；判斷完就沒有", async () => {
+    const t = await setup();
+    let during: string | null = null;
+    t.auditor.before = () => { during ??= t.inbox().audit.progressText(); };
+    await t.share("/audit");
+    await t.drain();
+    expect(during).toContain("正在檢查標籤與分類");
+    expect(await runInDurableObject(t.stub, (inbox) => inbox.audit.progressText())).toBeNull();
+  });
+});
+
+describe("自動稽核（ADR 0007 補充）", () => {
+  const DAY = 86_400;
+  const ORIGINAL: Labels = { category: "生活與其他", tags: ["娛樂"] };
+  /** 開啟自動稽核（每 days 天）並排一次 alarm。 */
+  async function enable(t: Awaited<ReturnType<typeof setup>>, days = 7) {
+    await runInDurableObject(t.stub, async (inbox) => {
+      Object.assign(inbox, { autoAudit: days });
+      await inbox.schedule.scheduleAt(t.clock.now);
+    });
+  }
+
+  it("預設關閉：不會自己開始稽核", async () => {
+    const t = await setup();
+    await runInDurableObject(t.stub, (inbox) => inbox.schedule.scheduleAt(t.clock.now));
+    await t.drain();
+    expect(t.auditor.calls).toBe(0);
+    expect(t.vault.jobs).toBe(0);
+    expect(t.telegram.notifies).toEqual([]);
+  });
+
+  it("開啟後：判斷所有候選、直接套用，不發聊天訊息；跑完發一則靜音通知，列出改了什麼並附「全部復原」", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    await enable(t);
+    await t.drain();
+    expect(t.auditor.calls).toBe(3);
+    expect(t.cards.writes.map((w) => w.id)).toEqual(["p1", "p3"]);
+    expect(t.cards.labelsOf.get("p1")).toEqual(P1_TO);
+    expect(t.telegram.sent).toEqual([]);
+    expect(t.telegram.notifies).toHaveLength(1);
+    const notice = t.telegram.notifies[0];
+    expect(notice.silent).toBe(true);
+    expect(notice.text).toContain("自動稽核：已更新 2 張");
+    expect(notice.text).toContain("1. 卡片1");
+    expect(notice.text).toContain("2. 卡片3");
+    expect(notice.text).not.toContain("理由");
+    expect(texts(notice.buttons)).toEqual(["全部復原"]);
+    expect((await t.spend()).audit).toBeCloseTo(0.15);
+    // 判斷過的卡片都記到 VaultDO，下次不再列為候選（Claude 代替使用者看過）。
+    expect(t.vault.marked.filter((m) => !m.applied)).toHaveLength(45);
+    // 套用後的新標籤也記下（重送沒關係）。
+    expect([...new Set(t.vault.marked.filter((m) => m.applied).map((m) => m.id))]).toEqual(["p1", "p3"]);
+    const [run] = (await t.stub.dashboard()).audits;
+    expect(run).toMatchObject({ auto: true, undone: false });
+    expect(run.batches.flatMap((b) => b.items.map((i) => [i.title, i.result]))).toEqual([["卡片1", "applied"], ["卡片3", "applied"]]);
+  });
+
+  it("沒有要改的卡片時不發通知", async () => {
+    const t = await setup();
+    t.auditor.changes.clear();
+    await enable(t);
+    await t.drain();
+    expect(t.auditor.calls).toBe(1);
+    expect(t.telegram.notifies).toEqual([]);
+  });
+
+  it("依設定的間隔再跑：每 7 天一次，間隔到之前不會再開始", async () => {
+    const t = await setup();
+    await enable(t);
+    await t.drain();
+    expect(t.vault.jobs).toBe(1);
+    t.clock.now += 6 * DAY;
+    await runInDurableObject(t.stub, (inbox) => inbox.schedule.scheduleAt(t.clock.now));
+    await t.drain();
+    expect(t.vault.jobs).toBe(1);
+    t.clock.now += DAY;
+    await t.drain();
+    expect(t.vault.jobs).toBe(2);
+  });
+
+  it("預算用完就停，通知說明剩下的下次再檢查", async () => {
+    const t = await setup();
+    t.vault.candidates = candidates(45);
+    await runInDurableObject(t.stub, (inbox) => Object.assign(inbox, { budgetUsd: 0.06 }));
+    await enable(t);
+    await t.drain();
+    expect(t.auditor.calls).toBe(2);
+    // 另一則是預算用完的警示（alerts）。
+    const notices = t.telegram.notifies.filter((n) => n.text.startsWith("自動稽核"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].text).toContain("本期 Claude 預算已用完，剩下的卡片下次自動稽核再檢查。");
+  });
+
+  it("使用者的 /audit 還能套用時不換掉它，過期後才開始", async () => {
+    const t = await setup();
+    await t.share("/audit");
+    await t.drain();
+    await enable(t);
+    await t.drain();
+    expect(t.vault.jobs).toBe(1);
+    expect(texts(t.message(0)!.buttons)).toEqual(["全部套用", "不套用"]);
+    t.clock.now += 8 * DAY;
+    await t.drain();
+    expect(t.vault.jobs).toBe(2);
+    expect(t.telegram.notifies).toHaveLength(1);
+  });
+
+  it("「全部復原」：改回原本的標籤與分類，之後又改過的不動；結果加在同一則通知上，再按一次不重做", async () => {
+    const t = await setup();
+    await enable(t);
+    await t.drain();
+    const undo = t.telegram.notifies[0].buttons![0].data;
+    t.cards.labelsOf.set("p3", { category: "生活與其他", tags: ["旅遊"] });
+    await t.press(undo);
+    await t.press(undo);
+    await t.drain();
+    expect(t.telegram.answers[0]).toBe("正在復原…");
+    expect(t.telegram.answers[1]).toMatch(/正在復原，請稍候|已經復原過了/u);
+    expect(t.cards.writes.filter((w) => w.id === "p1")).toHaveLength(2);
+    expect(t.cards.labelsOf.get("p1")).toEqual(ORIGINAL);
+    expect(t.cards.labelsOf.get("p3")).toEqual({ category: "生活與其他", tags: ["旅遊"] });
+    const edit = t.telegram.edits.find((e) => e.messageId === 800)!;
+    expect(edit.text).toContain("已復原 1 張");
+    expect(edit.text).toContain("略過 1 張");
+    expect(edit.buttons ?? []).toEqual([]);
+    await t.press(undo);
+    expect(t.telegram.answers.at(-1)).toBe("已經復原過了。");
+    expect((await t.stub.dashboard()).audits[0]).toMatchObject({ auto: true, undone: true });
+  });
+
+  it("復原失敗時按鈕留著，可以再按一次", async () => {
+    const t = await setup();
+    await enable(t);
+    await t.drain();
+    const undo = t.telegram.notifies[0].buttons![0].data;
+    t.cards.broken.add("p1");
+    await t.press(undo);
+    await t.drain();
+    const failed = t.telegram.edits.filter((e) => e.messageId === 800).at(-1)!;
+    expect(failed.text).toContain("失敗 1 張");
+    expect(texts(failed.buttons)).toEqual(["全部復原"]);
+    t.cards.broken.clear();
+    await t.press(undo);
+    await t.drain();
+    expect(t.cards.labelsOf.get("p1")).toEqual(ORIGINAL);
+    expect(t.telegram.edits.filter((e) => e.messageId === 800).at(-1)!.text).toContain("已復原 2 張");
+  });
+});
+
+describe("分類樹（#133 第 2 步）：稽核用 InboxDO 存的分類樹", () => {
+  const toNew: Labels = { category: "測試新分類", tags: ["多 Agent"] };
+
+  it("存了新的分類後，稽核可以建議改成新分類，提示裡也列出它", async () => {
+    const t = await setup();
+    await runInDurableObject(t.stub, (instance) => instance.taxonomy.save({
+      ...DEFAULT_TAXONOMY, categories: [...DEFAULT_TAXONOMY.categories, { name: "測試新分類", hint: "只在測試裡用的分類" }],
+    }, "test"));
+    let system = "";
+    const write = t.auditor.write.bind(t.auditor);
+    t.auditor.write = async (prompt: { page: string; system?: string }) => { system = prompt.system ?? ""; return write(prompt); };
+    t.auditor.changes = new Map([["卡片1", toNew]]);
+    const id = await t.share("/audit");
+    await t.drain();
+    expect(system).toContain("- 測試新分類：只在測試裡用的分類");
+    expect(t.replyTo(id)!.text).toContain("測試新分類");
+  });
+
+  it("沒存過分類樹時，預設清單沒有的分類不列成建議", async () => {
+    const t = await setup();
+    t.auditor.changes = new Map([["卡片1", toNew]]);
+    const id = await t.share("/audit");
+    await t.drain();
+    expect(t.replyTo(id)!.text).not.toContain("測試新分類");
   });
 });

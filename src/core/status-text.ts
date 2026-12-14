@@ -11,6 +11,11 @@ const NOTION_LINES: Record<string, (seconds: number) => string> = {
   unreachable: () => "Notion：沒有回應，會自動重試；分享都已保存。",
 };
 
+/** 讀不到的網站清單的標題與清單後的註解（/status、/block 共用；管理畫面寫同樣的字）。黑名單上的網域不直接讀，改向 Exa 拿內容（#140）。
+ * 標題保持短（使用者 2026-12-08 要求），細節放在清單最後的「＊」註解。 */
+export const BLOCK_LIST_HEAD = "讀不到的網站（改用 Exa）";
+export const BLOCK_LIST_NOTE = "＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試";
+
 /** 秒數 → 「不到 1 分鐘」「n 分鐘」「n 小時 m 分鐘」「n 天 h 小時」。 */
 export function formatElapsed(seconds: number): string {
   const minutes = Math.floor(Math.max(0, seconds) / 60);
@@ -76,7 +81,7 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   if (classify) sections.push(classifySection(classify, backfill));
   if (vault) sections.push(vaultSection(vault, now));
   if (blockedDomains.length) {
-    sections.push(["讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）", ...blockedDomains, "管理清單：/block"]);
+    sections.push([BLOCK_LIST_HEAD, ...blockedDomains, BLOCK_LIST_NOTE, "管理清單：/block"]);
   }
   const keys = missingKeys ? keyLines(missingKeys) : [];
   if (keys.length) sections.push(["選用的金鑰", ...keys]);
@@ -147,6 +152,17 @@ function vaultSection(v: VaultStatus, now: number | null): string[] {
 export function progressBar(done: number, total: number, width = 10): string {
   const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 1;
   return `${barCells(ratio, width)} ${done}/${total}（${Math.floor(ratio * 100)}%）`;
+}
+
+/**
+ * 管理畫面用（#52）：找出進度文字裡 progressBar() 那一行，換成只有數字（「3/10（30%）」），比例另外回傳給畫面畫圖形進度條；
+ * 沒有進度條時 ratio 是 null（畫面畫無限進度條）。
+ */
+export function progressRatio(text: string): { text: string; ratio: number | null } {
+  const m = /^[█░]+ ((\d+)\/(\d+)（\d+%）)$/mu.exec(text);
+  if (!m) return { text, ratio: null };
+  const total = Number(m[3]);
+  return { text: text.replace(m[0], m[1]), ratio: total > 0 ? Math.min(1, Number(m[2]) / total) : 1 };
 }
 
 /** 進度條的格子（ratio 介於 0 到 1）：fill 為已完成的格子，round 決定不整除時進位或捨去。 */
@@ -235,6 +251,10 @@ function noChangesText(last: { at: string; cards: number; images: number } | nul
 const blockedText = (n: number, button = false): string => `有 ${n} 張卡片從 Notion 卡片資料庫消失，為了安全先沒有從 Obsidian 刪除。` +
   `如果是妳刪的，${button ? `${EXPORT_CONFIRM_HINT}（或傳「/export confirm-delete」）` : "傳 /export 後按「確認刪除」（或傳「/export confirm-delete」）"}；`
   + "如果不是，請檢查 Notion Integration 是否還連著卡片資料庫。";
+
+/** 管理畫面（#52 第三版）匯出被大量刪除保護擋下時的確認問題：按「確定」等於「/export confirm-delete」。 */
+export const deleteConfirmQuestion = (n: number): string => `有 ${n} 張卡片從 Notion 卡片資料庫消失，為了安全先沒有從 Obsidian 刪除。`
+  + "如果是妳刪的，按確定就從 Obsidian 刪除；如果不是，按取消，並檢查 Notion Integration 是否還連著卡片資料庫。";
 
 /** /export 的回覆文字。只列設定名稱，不列值。 */
 export function exportText({ ready, missing = [], retriedImages = 0, deleteBlocked = 0, deleteConfirmed = 0 }: {

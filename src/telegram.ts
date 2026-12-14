@@ -52,12 +52,13 @@ const positive = (n: unknown): n is number => typeof n === "number" && Number.is
  * 回覆下方的按鈕（inline keyboard）：預設每個按鈕一列；sameRow 的按鈕接在前一個按鈕的同一列。
  * callback_data 最多 64 bytes。
  */
-export interface ReplyButton { text: string; data: string; sameRow?: boolean }
+/** 一個按鈕；url 有值時是打開 Mini App 的按鈕（web_app，只能在和 Bot 的私人對話裡用），不送 callback_data。 */
+export interface ReplyButton { text: string; data: string; sameRow?: boolean; url?: string }
 export const CALLBACK_DATA_MAX_BYTES = 64;
 function markup(buttons: ReplyButton[]): Record<string, unknown> {
-  const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+  const rows: Array<Array<{ text: string; callback_data?: string; web_app?: { url: string } }>> = [];
   for (const b of buttons) {
-    const button = { text: b.text, callback_data: b.data };
+    const button = b.url ? { text: b.text, web_app: { url: b.url } } : { text: b.text, callback_data: b.data };
     if (b.sameRow && rows.length) rows[rows.length - 1].push(button);
     else rows.push([button]);
   }
@@ -136,11 +137,15 @@ export class Telegram {
     return checked(result, chat);
   }
 
-  /** 失敗通知：不接在任何訊息下的新訊息，只發給擁有者。silent 時靜音送出（部署通知，#124）。回傳 message_id。 */
-  async notify(chat: number, text: string, { silent = false }: { silent?: boolean } = {}): Promise<number> {
+  /**
+   * 通知：不接在任何訊息下的新訊息，只發給擁有者。silent 時靜音送出（部署通知，#124）；buttons 是訊息下方的按鈕
+   * （自動稽核的「全部復原」）。回傳 message_id。
+   */
+  async notify(chat: number, text: string, { silent = false, buttons = [] }: { silent?: boolean; buttons?: ReplyButton[] } = {}):
+    Promise<number> {
     if (!positive(chat)) throw new ApiError("invalid_reply_target", 400);
     const result = await this.call("sendMessage", { chat_id: chat, text, link_preview_options: { is_disabled: true },
-      ...(silent ? { disable_notification: true } : {}) });
+      ...(silent ? { disable_notification: true } : {}), ...(buttons.length ? markup(buttons) : {}) });
     return checked(result, chat);
   }
 

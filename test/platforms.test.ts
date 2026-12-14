@@ -28,9 +28,9 @@ describe("文章正文（第 1 步）", () => {
     expect(extractArticle(`<body>${paragraph(10)}</body>`)).toContain("這是一段文章正文");
   });
 
-  it("太短（只有 JS 的空殼頁）不算正文；太長截到 3,000 字", () => {
+  it("太短（只有 JS 的空殼頁）不算正文；太長截到 12,000 字（2026-12-13 從 3,000 調大）", () => {
     expect(extractArticle("<body><div id=app></div><p>載入中</p></body>")).toBe("");
-    expect(extractArticle(`<article>${paragraph(200)}</article>`).length).toBe(3000);
+    expect(extractArticle(`<article>${paragraph(1000)}</article>`).length).toBe(12_000);
   });
 
   it("fetchMeta 帶上正文；閱讀範圍與提示詞標示正文", async () => {

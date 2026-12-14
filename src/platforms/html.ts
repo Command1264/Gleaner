@@ -1,8 +1,9 @@
 // 一般網頁：og／twitter／<title> 與文章正文（#53 從 metadata.ts 拆出）。
+import { MAX_READ_TEXT } from "../core/classify.ts";
 import { MAX_DESCRIPTION, MAX_TITLE, clean, htmlMetas } from "./text.ts";
 
-// 文章正文給分類模型的上限（約 2,000～3,000 token）；太短（多半是只有 JS 的空殼頁）就不用。
-export const MAX_ARTICLE_TEXT = 3000;
+// 文章正文給分類模型的上限（core/classify.ts 的 MAX_READ_TEXT，12,000 字）；太短（多半是只有 JS 的空殼頁）就不用。
+export const MAX_ARTICLE_TEXT = MAX_READ_TEXT;
 export const MIN_ARTICLE_TEXT = 200;
 
 /** 從 HTML 取出 og／twitter／一般 meta 與 <title>。屬性順序不固定，所以逐一解析每個 <meta>。 */

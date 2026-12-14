@@ -1,0 +1,163 @@
+// 管理畫面（#52）可以重複使用的元件：卡片、進度條、長條圖、鍵值清單、分頁列。
+import type { ComponentChildren } from "preact";
+import { useState } from "preact/hooks";
+
+export function Card({ title, children }: { title: string; children: ComponentChildren }) {
+  return (
+    <section class="card">
+      <h2>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+export type Level = "ok" | "warn" | "break";
+
+/** 一項用量：名稱、數字與百分比條。pct 為 null 時畫空的條（還沒有資料）。 */
+export function Meter({ label, detail, pct, level = "ok" }: { label: string; detail: string; pct: number | null; level?: Level }) {
+  const width = pct === null ? 0 : Math.max(0, Math.min(100, pct));
+  return (
+    <div class="meter">
+      <div class="meter-head">
+        <span>{label}</span>
+        <span class="muted">{detail}</span>
+      </div>
+      <div class="meter-track" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={pct ?? undefined}>
+        <div class={`meter-fill level-${level}`} style={{ width: `${width}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** 一根長條：label 是橫軸標籤；tipTitle、tipValue 是指到時浮動卡片的兩行（期間、數字）。 */
+export interface ChartBar { label: string; value: number; tipTitle: string; tipValue: string }
+
+/** 縱軸格線：value 是數值，label 是左側顯示的文字。 */
+export interface ChartTick { value: number; label: string }
+
+/**
+ * 長條圖（SVG）：每根長條一個期間，max 是縱軸上限；limit 有給時畫一條參考線（例如 80%）；ticks 畫縱軸格線與數字。
+ * 指到（滑鼠移入）或點到（手機）哪一欄，那一欄立刻加上底色，旁邊浮出「期間／數字」的小卡片
+ * （使用者 2026-12-08 要求：不要等瀏覽器的延遲提示，樣式參考 Claude Console 的每日費用圖）。
+ * 每一欄整欄都能指，不必剛好指在長條上；值很小的長條也指得到。
+ */
+export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLabel }: {
+  bars: ChartBar[]; max: number; limit?: number; ticks?: ChartTick[]; labelEvery?: number; ariaLabel: string;
+}) {
+  const [active, setActive] = useState<number | null>(null);
+  const width = 320;
+  const height = 132;
+  const gutter = ticks.length ? 34 : 0;
+  const bottom = 18;
+  const top = 8;
+  const span = height - bottom - top;
+  const plot = width - gutter;
+  const step = plot / Math.max(bars.length, 1);
+  const barWidth = Math.max(step * 0.7, 1);
+  const y = (v: number) => top + span - (Math.min(Math.max(v, 0), max) / max) * span;
+  const x = (i: number) => gutter + i * step;
+  const shown = active !== null && active < bars.length ? bars[active] : undefined;
+  // 卡片放在該欄右邊；欄位在右半邊時改放左邊，不超出卡片。縱向對齊長條頂端。
+  const right = active !== null && x(active) + step / 2 > gutter + plot / 2;
+  const tipStyle = shown && active !== null ? {
+    left: `${((right ? x(active) : x(active) + step) / width) * 100}%`,
+    // 卡片頂端對齊長條頂端，但底緣不低於 0% 的水平線（減掉 --tip-gap），不遮住橫軸日期（使用者 2026-12-08）。
+    top: `min(${(y(shown.value) / height) * 100}%, calc(${((top + span) / height) * 100}% - var(--tip-height) - var(--tip-gap)))`,
+  } : {};
+  return (
+    <div class="chart-wrap">
+      <svg class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}
+        onPointerLeave={(e) => { if (e.pointerType === "mouse") setActive(null); }}>
+        {ticks.map((t) => (
+          <g key={t.value}>
+            <line class="chart-grid" x1={gutter} x2={width} y1={y(t.value)} y2={y(t.value)} />
+            <text class="chart-label" x={gutter - 4} y={y(t.value) + 3} text-anchor="end">{t.label}</text>
+          </g>
+        ))}
+        {shown && active !== null ? <rect class="chart-band" x={x(active)} y={top} width={step} height={span} /> : null}
+        {limit !== undefined && limit < max
+          ? <line class="chart-limit" x1={gutter} x2={width} y1={y(limit)} y2={y(limit)} /> : null}
+        <line class="chart-axis" x1={gutter} x2={width} y1={top + span} y2={top + span} />
+        {bars.map((b, i) => (
+          <g key={b.label}>
+            <rect class={`chart-bar${limit !== undefined && b.value >= limit ? " over" : ""}`}
+              x={x(i) + (step - barWidth) / 2} y={y(b.value)} width={barWidth} height={top + span - y(b.value)} rx={1} />
+            {(bars.length - 1 - i) % labelEvery === 0
+              ? <text class="chart-label" x={i === bars.length - 1 ? width : x(i) + step / 2} y={height - 4}
+                text-anchor={i === bars.length - 1 ? "end" : "middle"}>{b.label}</text> : null}
+            <rect class="chart-hit" x={x(i)} y={0} width={step} height={height}
+              onPointerEnter={() => setActive(i)} onPointerDown={() => setActive(i)} />
+          </g>
+        ))}
+      </svg>
+      <div class={`chart-tip${right ? " left" : ""}`} role="status" aria-live="polite"
+        style={{ ...tipStyle, visibility: shown ? "visible" : "hidden" }}>
+        <div class="chart-tip-title">{shown?.tipTitle ?? ""}</div>
+        <div class="chart-tip-value">{shown?.tipValue ?? ""}</div>
+      </div>
+    </div>
+  );
+}
+
+/** 一行輸入框加按鈕（加入網域）。onAdd 回傳 true 時清空輸入框。 */
+export function AddForm({ placeholder, button, disabled, busy, onAdd }: {
+  placeholder: string; button: string; disabled: boolean; busy: boolean; onAdd: (value: string) => Promise<boolean>;
+}) {
+  const [value, setValue] = useState("");
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (!value.trim() || disabled) return;
+    if (await onAdd(value.trim())) setValue("");
+  };
+  return (
+    <form class="add-form" onSubmit={(e) => void submit(e)}>
+      <input type="text" inputMode="url" autoCapitalize="off" autoCorrect="off" spellcheck={false} placeholder={placeholder}
+        aria-label={placeholder} value={value} onInput={(e) => setValue((e.target as HTMLInputElement).value)} />
+      <button type="submit" class={busyClass(busy)} aria-busy={busy} disabled={disabled || !value.trim()}>{button}</button>
+    </form>
+  );
+}
+
+/** 按鈕等待中：按鈕裡畫圓形的無限進度（文字隱藏但保留寬度，按鈕不跳動；使用者 2026-12-09 要求）。 */
+export const busyClass = (busy: boolean, base = ""): string => [base, busy ? "busy" : ""].filter(Boolean).join(" ");
+
+/** 直線進度條：ratio 是完成的比例（0～1）；null 時畫來回移動的無限進度條。 */
+export function LinearProgress({ ratio, label }: { ratio: number | null; label: string }) {
+  const pct = ratio === null ? undefined : Math.round(ratio * 100);
+  return (
+    <div class={`linear${ratio === null ? " indeterminate" : ""}`} role="progressbar" aria-label={label} aria-valuemin={0}
+      aria-valuemax={100} aria-valuenow={pct}>
+      <div class="linear-fill" style={ratio === null ? undefined : { width: `${pct}%` }} />
+    </div>
+  );
+}
+
+/** 鍵值清單（設定、統計）。 */
+export function KeyValues({ items }: { items: Array<{ label: string; value: string }> }) {
+  return (
+    <dl class="kv">
+      {items.map((item) => (
+        <div class="kv-row" key={item.label}>
+          <dt>{item.label}</dt>
+          <dd>{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function Tabs<T extends string>({ tabs, current, onSelect }: {
+  tabs: Array<{ id: T; label: string }>; current: T; onSelect: (id: T) => void;
+}) {
+  return (
+    <nav class="tabs" role="tablist">
+      {tabs.map((t) => (
+        <button key={t.id} type="button" role="tab" aria-selected={t.id === current} class={t.id === current ? "active" : ""}
+          onClick={() => onSelect(t.id)}>
+          {t.label}
+        </button>
+      ))}
+    </nav>
+  );
+}

@@ -1,14 +1,27 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
-import { missingKeysFromEnv } from "./config.ts";
+import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
+import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
+import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
+import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
+import { ORIGIN_KEY, TaxonomySuggest } from "./inbox/taxonomy-suggest.ts";
+import { AgentAccess, type LoginState } from "./inbox/agent-access.ts";
+import type { AgentCards, AgentTaxonomy, ProposalStatus } from "./core/agent-tools.ts";
+import { suggestThreshold } from "./core/suggest.ts";
+import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
+import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
+import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
+import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
 import { Alerts } from "./inbox/alerts.ts";
+import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
+import { Video } from "./inbox/video.ts";
 import { Organize } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
 import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
@@ -20,14 +33,15 @@ import { COMMAND_KINDS, Intake, type IngestResult } from "./inbox/ingest.ts";
 import { Reading } from "./inbox/reading.ts";
 import { Services } from "./inbox/services.ts";
 import { type ExaOutcome, fetchExa } from "./platforms/exa.ts";
+import { type GeminiVideoOutcome, fetchGeminiVideoNotes } from "./platforms/gemini.ts";
 import { type AnnounceResult, Releases, type UpdateResult, type VersionInfo } from "./inbox/releases.ts";
 import { CHANGELOG } from "./release-notes.ts";
 import { REPLIES_PER_RUN, Replies } from "./inbox/replies.ts";
 import { Schedule } from "./inbox/schedule.ts";
-import { MetaStore } from "./inbox/store.ts";
+import { MetaStore, statusOf } from "./inbox/store.ts";
 import { EVENTS_PER_RUN, Writer } from "./inbox/writer.ts";
 import { migrate } from "./inbox-schema.ts";
-import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv } from "./llm.ts";
+import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv, modelsFromSpec } from "./llm.ts";
 import { Audit } from "./inbox/audit.ts";
 import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
@@ -35,11 +49,15 @@ import { NotionCards } from "./notion-cards.ts";
 import { vaultClient } from "./vault-client.ts";
 import { log } from "./log.ts";
 import { downloadLinkVideo, fetchMeta } from "./metadata.ts";
+import { rereadCard } from "./inbox/card-reread.ts";
+import type { CardReread } from "./core/card-reread.ts";
 import { Notion } from "./notion.ts";
 import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
 import { UsageMeter } from "./usage-meter.ts";
-import { timeZoneFromEnv } from "./core/time.ts";
+import { auditRuns, dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
+import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult, TaxonomyPage } from "./miniapp/types.ts";
+import { formatLocal, timeZoneFromEnv } from "./core/time.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
 // 測試與其他檔案從這裡 import 的常數與函式（拆分前都定義在這個檔案）。
@@ -74,26 +92,43 @@ export class InboxDO extends DurableObject<InboxEnv> {
   notion: NotionClient;
   telegram: TelegramClient;
   owner: number | null;
-  classifier: Classifier | null;
-  budgetUsd: number;
-  budgetResetDay: number;
+  classifier!: Classifier | null;
+  budgetUsd!: number;
+  budgetResetDay!: number;
   /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
   immediateWrite = true;
-  reader: Reader | null;
+  reader!: Reader | null;
   fetchMeta: (url: string) => Promise<LinkMeta | null>;
-  exa: ((url: string) => Promise<ExaOutcome>) | null;
+  exa: ((url: string, maxCharacters?: number) => Promise<ExaOutcome>) | null;
+  gemini: ((videoUrl: string, model: string) => Promise<GeminiVideoOutcome>) | null;
   downloadVideo: (url: string, maxBytes: number) => Promise<Uint8Array>;
   files: FileSource;
   vault: VaultClient | null;
-  cardWriter: CardWriterClient | null;
-  cards: CardsClient | null;
+  cardWriter!: CardWriterClient | null;
+  cards!: CardsClient | null;
   /** /audit（#14）：判斷標籤的模型與改卡片標籤的 Notion client；沒有設定時為 null。 */
-  auditor: CardWriterClient | null;
-  auditCards: AuditCardsClient | null;
+  auditor!: CardWriterClient | null;
+  auditCards!: AuditCardsClient | null;
+  /** 自動稽核（ADR 0007 補充）：每幾天一次；關閉時為 null。 */
+  autoAudit!: number | null;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
-  laneClients: LaneClient[] | null;
-  missingKeys: MissingKeys;
+  laneClients!: LaneClient[] | null;
+  videoClient!: LaneClient | null;
+  missingKeys!: MissingKeys;
+  /** 檢查新版本（GLEANER_UPDATE_CHECK，管理畫面可以改）。 */
+  updateCheck!: boolean;
   readonly inboxId: string;
+  /** 部署設定（env）；生效的設定是它加上管理畫面改的（settings，#52）。 */
+  private readonly baseEnv: InboxEnv;
+  readonly settings: Settings;
+  /** 分類樹（#133 第 2 步）：分類、整理、稽核與卡片檢查都從這裡讀。 */
+  readonly taxonomy: TaxonomyStore;
+  readonly taxonomyJobs: TaxonomyJobs;
+  readonly taxonomySync: TaxonomySync;
+  /** 線上分類與整理時模型建議新增的分類或標籤（#133 第 5 步）。 */
+  readonly taxonomySuggest: TaxonomySuggest;
+  /** 本機 Agent 經遠端 MCP 的登入與提案（#133 第 4 步）。 */
+  readonly agentAccess: AgentAccess;
   /** 剛收到的指令正在立刻回覆（replyNow）；alarm 先等它送完。 */
   replying: Promise<void> | null = null;
   /** 背景跑的 /audit 工作（測試用來等它做完）。 */
@@ -112,6 +147,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly writer = new Writer(this);
   readonly reading = new Reading(this);
   readonly classify = new Classify(this);
+  readonly video = new Video(this);
   readonly organize = new Organize(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
@@ -132,23 +168,33 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.meter = new UsageMeter(ctx.storage.sql);
     this.sql = this.meter.sql;
     this.clock = () => Date.now() / 1000;
+    migrate(ctx.storage);
+    this.baseEnv = env;
+    this.settings = new Settings(this.sql, () => this.clock());
+    this.taxonomy = new TaxonomyStore(this.sql, () => this.clock());
+    // 每次用的時候才讀 notion、auditCards（建構子後面才設定，測試也會換掉）。
+    this.taxonomyJobs = new TaxonomyJobs(this, this.taxonomy, () => ({ inbox: this.notion, cards: this.auditCards }));
+    this.taxonomySync = new TaxonomySync(this, this.taxonomy, this.taxonomyJobs, () => ({ inbox: this.notion, cards: this.auditCards }));
+    // 門檻（設定「自動建議的門檻」）每次用的時候才讀：管理畫面改了立刻生效。
+    this.taxonomySuggest = new TaxonomySuggest(this, this.taxonomy, this.taxonomyJobs,
+      () => suggestThreshold((this.effectiveEnv() as unknown as Record<string, string | undefined>).GLEANER_SUGGEST_THRESHOLD));
+    // Agent 的提案同意後照使用者自己修改的流程套用（Q48）。
+    this.agentAccess = new AgentAccess(this, this.taxonomy, this.taxonomyJobs, (edit, source) => this.taxonomyAction(edit, source),
+      () => (this.env as InboxEnv & { OAUTH_KV?: KVNamespace }).OAUTH_KV);
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
     this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
     const telegram = new Telegram(env.TELEGRAM_BOT_TOKEN);
     this.telegram = telegram;
     this.owner = ownerId(env);
-    // 自動分類（階段 (b)）：GLEANER_CLASSIFY=1 且 GLEANER_CLASSIFY_MODELS 裡有可用的模型才開啟；沒開時完全不排分類。
-    this.classifier = classifierFromEnv(env);
-    this.budgetUsd = budgetFromEnv(env);
-    this.budgetResetDay = budgetResetDayFromEnv(env);
-    // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
-    this.reader = readerFromEnv(env);
     // YouTube 有 API key 時讀 Data API（階段 (c) 第 5 步），沒有時用 oEmbed。
     this.fetchMeta = (url) => fetchMeta(url, { youtubeKey: env.YOUTUBE_API_KEY || "" });
     // 讀不到的網站改向 Exa 拿內容（#140）：EXA_API_KEY 是選用的 secret，沒設定就照原本標「待人工補充」。
     const exaKey = String((env as { EXA_API_KEY?: unknown }).EXA_API_KEY ?? "");
-    this.exa = exaKey ? (url) => fetchExa(url, exaKey) : null;
+    this.exa = exaKey ? (url, max) => fetchExa(url, exaKey, undefined, max) : null;
+    // YouTube 影片沒有字幕時請 Gemini 看影片（ADR 0009 Q53）：GEMINI_API_KEY 是選用的 secret，沒設定就照原本的說明與章節整理。
+    const geminiKey = String((env as { GEMINI_API_KEY?: unknown }).GEMINI_API_KEY ?? "");
+    this.gemini = geminiKey ? (videoUrl, model) => fetchGeminiVideoNotes(videoUrl, geminiKey, model) : null;
     // 網址分享的影片（X 貼文、IG Reels）：只從平台自己的影片主機下載（platforms/video.ts 的 isVideoHost）。
     this.downloadVideo = (url, maxBytes) => downloadLinkVideo(url, maxBytes);
     // 附件來源：正式環境是 Telegram；本機驗收（Telegram 關掉）改用內建的測試檔。
@@ -156,22 +202,297 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 卡片匯出到 R2（ADR 0004）：/export 與 /status 用。
     // 每個呼叫都有逾時（#53）：VaultDO 卡住時不讓這裡的 alarm 一直等。
     this.vault = env.VAULT ? vaultClient(env.VAULT.get(env.VAULT.idFromName("vault"))) : null;
+    this.inboxId = ctx.id.toString();
+    this.applySettings();
+    this.recoverInterrupted();
+    // 部署後補齊一次：等人工補充的 X 長文或文章重讀全文（#169）。排入了就排 alarm（第一則現在到期）。
+    if (this.organize.sweepIncomplete()) void ctx.blockConcurrencyWhile(() => this.schedule.scheduleAt(this.clock()));
+  }
+
+  /**
+   * 依部署設定加上管理畫面改的設定（#52），重設跟著這些設定的欄位：自動分類與模型、預算、換月日、自動整理、自動稽核、
+   * 通道數、檢查新版本。
+   * 建構時與每次改設定後呼叫，立刻生效。
+   */
+  applySettings(): void {
+    const env = this.effectiveEnv();
+    // 自動分類（階段 (b)）：GLEANER_CLASSIFY=1 且 GLEANER_CLASSIFY_MODELS 裡有可用的模型才開啟；沒開時完全不排分類。
+    this.classifier = classifierFromEnv(env);
+    // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
+    this.reader = readerFromEnv(env);
+    // /audit（#14）：有 Claude 金鑰、自動分類開著才請模型判斷；有卡片資料庫才能套用。
+    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
+    this.budgetUsd = budgetFromEnv(env);
+    this.budgetResetDay = budgetResetDayFromEnv(env);
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
     this.cards = this.cardWriter
       ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
-    // /audit（#14）：有 Claude 金鑰才請模型判斷；有卡片資料庫才能套用。
-    this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.missingKeys = missingKeysFromEnv(env);
+    // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
+    this.autoAudit = autoAuditDays(env);
     this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
-    this.inboxId = ctx.id.toString();
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
       ? Array.from({ length: laneCount }, (_, i) => env.LANE.get(env.LANE.idFromName(`lane-${i}`))) : null;
-    migrate(ctx.storage);
-    this.recoverInterrupted();
+    this.videoClient = env.LANE && laneCount && this.gemini ? env.LANE.get(env.LANE.idFromName("lane-video")) : null;
+    this.updateCheck = env.GLEANER_UPDATE_CHECK !== "0";
+  }
+
+  /** 部署設定加上還生效的管理畫面設定；extra 是準備要改的值（檢查與測試用）。 */
+  private effectiveEnv(extra: Record<string, string> = {}): InboxEnv {
+    return { ...this.baseEnv, ...this.settings.overrides(this.baseEnv), ...extra } as InboxEnv;
+  }
+
+  /** 管理畫面的可改設定（目前的值與來源）。 */
+  editableSettings(): AppSetting[] {
+    return this.settings.list(this.baseEnv);
+  }
+
+  /** 改了這項設定之後還不能運作的原因（缺的部署設定）；可以時為 null。 */
+  private settingProblem(key: SettingKey, value: string): string | null {
+    const env = this.effectiveEnv({ [key]: value });
+    if (key === "GLEANER_CLASSIFY" && value === "1" && !classifierFromEnv(env)) {
+      return "自動分類需要至少一個能用的分類模型（Anthropic API key 或 Workers AI binding）；目前沒有，所以沒有開啟。";
+    }
+    if (key === "GLEANER_CLASSIFY_MODELS") {
+      const unusable = modelEntries(value).filter((entry) => !modelsFromSpec(entry, env).length);
+      if (unusable.length) return `這些模型缺少 API key 或 Workers AI binding，沒有改：${unusable.join("、")}。`;
+    }
+    if (key === "GLEANER_AUTO_ORGANIZE" && value === "1" && !cardWriterFromEnv(env, ORGANIZE_SCHEMA)) {
+      return "自動整理需要自動分類、Anthropic API key 與卡片資料庫，這些要在部署設定開好；目前缺少，所以沒有開啟。";
+    }
+    if (key === "GLEANER_AUTO_AUDIT" && value === "1" && (!this.vault || !this.auditor || !this.classifier)) {
+      return "自動稽核需要 Obsidian 同步（卡片向量）、自動分類與 Anthropic API key，這些要在部署設定開好；目前缺少，所以沒有開啟。";
+    }
+    if (key === "GLEANER_LANES" && value !== "0" && !this.baseEnv.LANE) return "這個部署沒有處理通道，同時處理數只能是 0。";
+    return null;
+  }
+
+  /** 值不合法時給使用者看的說明。 */
+  private static badValue(def: SettingDef): string {
+    switch (def.kind) {
+      case "bool": return `「${def.label}」只能是開或關。`;
+      case "model": return `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-5）。`;
+      case "models": return `「${def.label}」要用逗號分隔 1～5 個模型，每個是 anthropic:<Claude 模型> 或 workers-ai:@cf/<模型>，不能重複。`;
+      default: return `「${def.label}」要是 ${def.min}～${def.max} 的${def.kind === "int" ? "整數" : "數字（最多兩位小數）"}。`;
+    }
+  }
+
+  /** 自動分類這類 VaultDO 也讀的設定：把紀錄同步過去（#52）。沒有 VaultDO 時不用同步。 */
+  private async syncVaultSettings(): Promise<void> {
+    await this.vault?.applySettings?.(this.settings.stored(VAULT_SETTING_KEYS));
+  }
+
+  /** 管理畫面的分類樹（#133 第 2b 步）：目前的版本、清單與 Notion 選項用量。 */
+  taxonomyView(): TaxonomyView {
+    return taxonomyView(this.taxonomy.current(), this.taxonomy.currentVersion());
+  }
+
+  /**
+   * 改分類樹（#133 第 2b 步）：新增分類或標籤（同步在 Notion 加選項）、修改說明。source 是誰改的（admin、agent）。
+   * 只有擁有者能從管理畫面呼叫（Worker 驗證過 initData）；Agent 的修改要先經使用者同意（第 4 步）。
+   */
+  async taxonomyAction(edit: TaxonomyEdit, source: string): Promise<TaxonomyActionResult> {
+    if (!RELABEL_KINDS.has(edit.kind)) return editTaxonomy(this.taxonomy, { inbox: this.notion, cards: this.auditCards }, edit, source);
+    // 改名、合併、刪除（#133 第 2c 步）：分類樹馬上換成新的，頁面在背景逐頁改，排 alarm 開始做。
+    const result = await this.taxonomyJobs.start(edit, source);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { done: result.done, message: result.message, view: this.taxonomyView() };
+  }
+
+  /**
+   * 管理畫面「分類」分頁（#133 第 3 步）：分類樹、卡片張數、進度、最近的修改與 Notion 不一致的事項。
+   * 卡片張數問匯出服務（VaultDO）；讀不到時張數是 null，其他照常顯示。
+   */
+  async taxonomyPage(origin: string | null = null): Promise<TaxonomyPage> {
+    // 記下這個 Worker 的網址：建議通知的「打開分類分頁」按鈕用（部署時也會記）。
+    if (origin) this.rememberOrigin(origin);
+    let counts: TaxonomyPage["counts"] = null;
+    try {
+      const got = await this.vault?.labelCounts?.();
+      if (got && got.at !== null) counts = { categories: got.categories, tags: got.tags };
+    } catch (error) {
+      log("WARN", "taxonomy_counts_failed", { status: statusOf(error) });
+    }
+    const progress = this.taxonomyJobs.progress();
+    return {
+      view: this.taxonomyView(),
+      counts,
+      progress: progress ? { ...progress, final: false } : null,
+      recent: this.taxonomyJobs.recent().map(({ at, ...job }) => ({ ...job, when: formatLocal(at, this.timeZone) })),
+      notes: this.taxonomySync.openNotes(),
+      suggestions: await this.taxonomySuggest.list(),
+      proposals: this.agentAccess.list(),
+    };
+  }
+
+  /** 記下這個 Worker 的網址（https 才記）。 */
+  rememberOrigin(origin: string): void {
+    if (/^https:\/\/[\w.-]+(:\d+)?$/u.test(origin) && this.store.metaText(ORIGIN_KEY) !== origin) this.store.setMeta(ORIGIN_KEY, origin);
+  }
+
+  /**
+   * 管理畫面處理自動建議（#133 第 5 步 Q43、Q44）：新增（可以改名稱與說明）、合併、取消。新增與合併在背景做，排 alarm。
+   */
+  async suggestionAction(id: number, action: "add" | "merge" | "cancel", edits: { name?: string; hint?: string } = {}):
+    Promise<TaxonomyActionResult> {
+    const result = this.taxonomySuggest.act(id, action, edits);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { ...result, view: this.taxonomyView() };
+  }
+
+  /** 管理畫面同意或拒絕 Agent 的提案（#133 第 4 步 Q48）。同意後在背景套用，排 alarm。 */
+  async proposalAction(id: number, action: "approve" | "reject"): Promise<TaxonomyActionResult> {
+    const result = this.agentAccess.act(id, action);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { ...result, view: this.taxonomyView() };
+  }
+
+  // ── 遠端 MCP（#133 第 4 步）：Worker 的 OAuth 登入頁與 MCP 工具呼叫這些 ──
+
+  /** 登入頁要求連線：Bot 傳訊息附「允許」「拒絕」。按下後排 alarm 把訊息改成結果。 */
+  async mcpStartLogin(request: { client: string; host: string; loopback: boolean }):
+    Promise<{ ok: true; secret: string; code: string } | { ok: false; error: string }> {
+    return this.agentAccess.startLogin(request);
+  }
+
+  mcpLoginStatus(secret: string): LoginState {
+    return this.agentAccess.loginStatus(secret);
+  }
+
+  mcpFinishLogin(secret: string): string | null {
+    return this.agentAccess.finishLogin(secret);
+  }
+
+  /** Worker 換 token 成功：約 2 分鐘後檢查這筆授權有沒有存好（core/mcp-grant.ts）。 */
+  async mcpGrantIssued(grant: string): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(grant)) return;
+    await this.schedule.scheduleAt(this.agentAccess.grantIssued(grant));
+  }
+
+  /** 授權被撤銷（管理畫面或程式自己）：拿掉待檢查的那筆。 */
+  mcpGrantRevoked(grant: string): void {
+    this.agentAccess.grantRevoked(grant);
+  }
+
+  async agentTaxonomy(): Promise<AgentTaxonomy> {
+    return this.agentAccess.taxonomy();
+  }
+
+  async agentCards(field: "category" | "tag", name: string, limit: number, offset: number): Promise<AgentCards | null> {
+    return this.agentAccess.cards(field, name, limit, offset);
+  }
+
+  async agentPropose(edit: TaxonomyEdit, reason: string, client: string):
+    Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }> {
+    const result = this.agentAccess.propose(edit, reason, client);
+    if (result.ok) await this.schedule.scheduleAt(this.clock());
+    return result;
+  }
+
+  agentProposal(id: number): ProposalStatus | null {
+    return this.agentAccess.proposal(id);
+  }
+
+  /**
+   * reread_card（ADR 0009）：讀卡片並重抓它的網址，給本機 Claude Code 重新整理舊卡片。只讀；Exa 照常計量與暫停。
+   * 卡片資料庫沒設定時回錯誤說明；卡片不存在時 card 是 null。
+   */
+  async agentReread(page: string, from: number): Promise<{ card: CardReread | null } | { error: string }> {
+    const cards = this.auditCards as NotionCards | null;
+    if (!cards) return { error: "The card database is not set up (GLEANER_CARDS_DATA_SOURCE_ID)." };
+    const card = await rereadCard({
+      card: (id) => cards.content(id),
+      fetchMeta: this.fetchMeta,
+      exa: this.exa,
+      rule: (domain, now) => this.domains.rule(domain, now),
+      exaPaused: (now) => this.services.paused("exa", now),
+      exaStatus: (status) => this.services.record("exa", status, { pause: status !== 0 }),
+      meter: (metric, n) => this.meter.add(metric, n),
+      clock: () => this.clock(),
+    }, page, from);
+    return { card };
+  }
+
+  /** 改名、合併、刪除的進度與最近的紀錄（#133 第 2c 步，管理畫面用）。 */
+  taxonomyJobList(): { progress: string | null; recent: ReturnType<TaxonomyJobs["recent"]> } {
+    return { progress: this.taxonomyJobs.progressText(), recent: this.taxonomyJobs.recent() };
+  }
+
+  /** 復原一次改名、合併或刪除（#133 第 2c 步，管理 API；Telegram 通知的「全部復原」按鈕走同一個認領）。 */
+  async taxonomyUndo(job: number): Promise<TaxonomyActionResult> {
+    const result = this.taxonomyJobs.claimUndo(job);
+    if (result.done) await this.schedule.scheduleAt(this.clock());
+    return { ...result, view: this.taxonomyView() };
+  }
+
+  /**
+   * 管理畫面改設定（#52）：value 是 null 時改回部署設定。檢查值與需要的部署設定，存起來後立刻生效，不用重新部署。
+   * test 為 true 時只照這個值實際呼叫模型一次（會花一點額度），不改設定。
+   * 只有擁有者能呼叫（Worker 驗證過 initData）。
+   */
+  async settingAction(key: string, value: string | null, test = false): Promise<SettingActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      const def = settingDef(key);
+      if (!def) return { done: false, message: "沒有這項設定。", editable: this.editableSettings() };
+      if (test) return await this.testSetting(def, value);
+      const previous = this.settings.stored([def.key]);
+      let message: string;
+      if (value === null) {
+        this.settings.reset(def.key);
+        this.applySettings();
+        const now = this.editableSettings().find((s) => s.key === def.key)!;
+        message = `已把「${def.label}」改回部署設定：${settingText(def.key, now.value)}。`;
+      } else {
+        const parsed = parseSetting(def.key, value);
+        if (!parsed) return { done: false, editable: this.editableSettings(), message: InboxDO.badValue(def) };
+        const problem = this.settingProblem(parsed.key, parsed.value);
+        if (problem) return { done: false, message: problem, editable: this.editableSettings() };
+        this.settings.set(parsed.key, parsed.value, this.baseEnv);
+        this.applySettings();
+        message = `已把「${def.label}」改成 ${settingText(parsed.key, parsed.value)}，立刻生效，不用重新部署。`;
+      }
+      if (VAULT_SETTING_KEYS.includes(def.key)) {
+        try {
+          await this.syncVaultSettings();
+        } catch (error) {
+          // VaultDO 沒回應：改回原本的紀錄，兩邊才不會不一致。
+          this.settings.restore(def.key, previous[def.key] ?? null);
+          this.applySettings();
+          log("WARN", "setting_vault_sync_failed", { key: def.key, state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+          return { done: false, message: `Obsidian 同步那邊暫時沒有回應，「${def.label}」沒有改，請稍後再試。`,
+            editable: this.editableSettings() };
+        }
+      }
+      log("INFO", "setting_changed", { key: def.key, reset: value === null });
+      // 自動稽核、通道等跟著設定排的 alarm 重新計算。
+      await this.schedule.scheduleAt(this.clock());
+      return { done: true, message, editable: this.editableSettings() };
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 照輸入的值測試呼叫模型（不改設定）；花費記進本月預算。 */
+  private async testSetting(def: SettingDef, value: string | null): Promise<SettingActionResult> {
+    if (!settingTestable(def.kind)) return { done: false, message: `「${def.label}」不用測試。`, editable: this.editableSettings() };
+    const current = this.editableSettings().find((s) => s.key === def.key)!.value;
+    const parsed = parseSetting(def.key, value ?? current);
+    if (!parsed) return { done: false, message: InboxDO.badValue(def), editable: this.editableSettings() };
+    const env = this.effectiveEnv({ [parsed.key]: parsed.value });
+    const host = { paidAllowed: () => this.governor.paidAllowed(),
+      addSpend: (cost: number, kind: "classify" | "organize") => this.governor.addSpend(cost, kind) };
+    const lines = def.kind === "models" ? await testClassifyModels(parsed.value, env, host) : await testOrganizeModel(parsed.value, env, host);
+    log("INFO", "setting_tested", { key: def.key, models: lines.length });
+    const ok = lines.every((l) => l.includes("：可以用"));
+    return { done: ok, message: `測試「${def.label}」（沒有改設定）：\n${lines.map((l) => `・${l}`).join("\n")}`,
+      editable: this.editableSettings() };
   }
 
   /**
@@ -276,6 +597,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
         await this.lanes.dispatch();
         if (!slots && !classifyDue) await this.backfill.backfillNext();
       } else if (!this.governor.aiPaused()) {
+        // 沒有通道時看影片也在 alarm 裡做（舊設定與測試）；有通道時由看影片專用的通道做，不卡分類。
+        if (!slots) await this.video.next();
         await this.classify.classifyNext(slots > 0);
         // 自動整理（ADR 0005）排在分類之後、由另一次 alarm 做：這次沒寫事件、也沒有分類要做時才整理一筆
         // （每次 alarm 最多 50 個 subrequest）；整理過就不再補讀。
@@ -291,6 +614,14 @@ export class InboxDO extends DurableObject<InboxEnv> {
       if (!this.governor.paused("core")) await this.replies.refreshProgressReplies();
       if (replyBudget > 0) replyBudget -= await this.replies.flushReplies({ limit: replyBudget });
       await this.organize.retryNotices();
+      // 分類樹的改名、合併、刪除（#133 第 2c 步）：這次 alarm 沒寫事件時才改一小批頁面（subrequest 上限，同補讀）。
+      if (!slots) await this.taxonomyJobs.step();
+      // 自動建議新增分類或標籤（#133 第 5 步）：到門檻時挑合併候選並通知，處理按了新增或合併的（同樣避開寫事件的 alarm）。
+      if (!slots) await this.taxonomySuggest.step();
+      // 本機 Agent 的提案（#133 第 4 步）：套用同意了的，送或改登入與提案的通知。
+      if (!slots) await this.agentAccess.step();
+      // 遠端 MCP 的授權保險：每次只讀寫幾個 KV 鍵，不受寫事件影響。
+      await this.agentAccess.checkGrants();
       await this.alerts.alert();
     } catch (error) {
       // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。
@@ -320,6 +651,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async pressButton(callbackId: string, data: string): Promise<void> {
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
     const command = parseCommandPress(data);
+    // 遠端 MCP 的登入「允許」「拒絕」與 Agent 提案「同意」「拒絕」（#133 第 4 步）：按下的按鈕先變成「⏳ …中」、
+    // 其他按鈕收掉，再回應 Telegram（不跳提示）；結果由 alarm 改進同一則訊息（2026-12-12 使用者要求）。
+    if (command?.kind === "mcp" || command?.kind === "proposal") {
+      const text = command.kind === "mcp" ? await this.agentAccess.pressLogin(command) : await this.agentAccess.pressProposal(command);
+      await this.answerButton(callbackId, text);
+      await this.schedule.scheduleAt(this.clock());
+      this.meter.flush(this.clock());
+      return;
+    }
     if (command) {
       await this.answerButton(callbackId, this.replies.pressCommand(command));
       // 背景執行，不拖住 webhook：Telegram 等這個回應才送下一個按鈕，/audit 套用要等 Notion 好幾秒，
@@ -441,13 +781,90 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 部署腳本（/deployed，fromDeploy = true）或 Worker 的排程（每 15 分鐘）傳入目前的版本；
    * 新版本或回退時靜音通知擁有者（#124）。只有部署腳本判斷回退（#137）。回傳做了什麼。
    */
-  async announceVersion(version: VersionInfo, fromDeploy = false): Promise<AnnounceResult> {
+  async announceVersion(version: VersionInfo, fromDeploy = false, origin: string | null = null): Promise<AnnounceResult> {
+    if (origin) this.rememberOrigin(origin);
     return this.releases.announce(version, CHANGELOG, { fromDeploy });
   }
 
+  /** 排程（每 15 分鐘）呼叫：跟上使用者在 Notion 畫面裡改的分類、標籤名稱（#133 第 2d 步）；排了背景工作時排 alarm。 */
+  async syncTaxonomy(): Promise<SyncResult> {
+    const result = await this.taxonomySync.check();
+    if (result.jobs.length) await this.schedule.scheduleAt(this.clock());
+    return result;
+  }
+
   /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
-  async checkUpdate(enabled: boolean): Promise<UpdateResult> {
-    return this.releases.checkUpdate(CHANGELOG, { enabled });
+  async checkUpdate(_enabled: boolean): Promise<UpdateResult> {
+    // 開關以 InboxDO 生效的設定為準（管理畫面可以改，#52）；Worker 傳來的是部署設定的值，只為了相容保留參數。
+    return this.releases.checkUpdate(CHANGELOG, { enabled: this.updateCheck });
+  }
+
+  /** 管理畫面（Telegram Mini App，#52）的資料；Worker 驗證過擁有者才呼叫。 */
+  async dashboard(): Promise<DashboardData> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      return await dashboardData(this, this.replies);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 管理畫面第二版（#52）的名單動作；Worker 驗證過擁有者才呼叫。改到名單時排 alarm，讓 /block 清單訊息跟著更新。 */
+  async domainAction(action: DomainAction, input: string): Promise<DomainActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      const now = this.clock();
+      const result = this.domains.appAction(action, input, now);
+      if (result.done) await this.schedule.scheduleAt(now);
+      return { ...result, domains: dashboardDomains(this) };
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill；Worker 驗證過擁有者才呼叫。 */
+  async commandAction(action: CommandAction): Promise<CommandActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      return await appCommand(this, action);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /**
+   * 管理畫面第五版（#52）的稽核套用與不套用；Worker 驗證過擁有者才呼叫。成功時在背景套用到 Notion
+   * 並更新聊天室裡那批的訊息（同按下 /audit 的按鈕）。
+   */
+  async auditAction(action: AuditAction, batch: number, n: number | null): Promise<AuditActionResult> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      const result = this.audit.appAction(batch, action, n);
+      if (result.done) this.background(this.replies.replyAudit());
+      return { ...result, audits: auditRuns(this) };
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
+  }
+
+  /** 管理畫面（#52）的匯出與補讀進度；畫面在有進行中的項目時定時呼叫，只讀進度，不檢查 Notion。 */
+  async progress(): Promise<DashboardProgress> {
+    const started = Date.now();
+    this.meter.add("worker_requests", 1);
+    try {
+      return await appProgress(this);
+    } finally {
+      this.meter.request(Date.now() - started);
+      this.meter.flush(this.clock());
+    }
   }
 
   // 本機開發用的健康檢查：寫入一筆再讀回，確認 SQLite 儲存可讀寫。

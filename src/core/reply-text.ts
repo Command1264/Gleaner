@@ -129,12 +129,15 @@ export type OrganizeLine =
   | { kind: "queued"; ahead: number }
   /** 等「影片抽畫面」額度重置後才讀、才整理（#58）；resume 是重置日「MM/DD」。 */
   | { kind: "media_wait"; resume: string }
+  /** 沒有字幕的 YouTube 影片排隊等 Gemini 看（ADR 0009 Q53）；看完才整理成卡片。 */
+  | { kind: "video_wait" }
   /** 本月 Claude 花費到了上限（#138）；resume 是換月日「MM/DD」。 */
   | { kind: "budget_wait"; resume: string }
   /** Claude API 額度用完（#151）；resume 是下一次再試的時間「MM/DD HH:mm」。 */
   | { kind: "credit_wait"; resume: string; auth?: boolean }
   /** incomplete：X 長文或文章只讀到開頭，卡片建好了、收件匣頁面留著等原文（2026-12-06）。 */
-  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean }
+  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
+    topic?: boolean }
   /** 網頁暫時連不上、等重試（#115）：text 說明發生什麼事與什麼時候再讀。 */
   | { kind: "site_wait"; text: string }
   /** reason：網頁讀不到的原因（#115）；沒有時是一般的內容太少。 */
@@ -170,6 +173,9 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     else if (line.kind === "media_wait") {
       out.push(`${many ? "・" : ""}「影片抽畫面」的免費額度這個月用完了，${line.resume} 重置後再整理成卡片。`);
     }
+    else if (line.kind === "video_wait") {
+      out.push(`${many ? "・" : ""}影片沒有字幕，正在請 Gemini 看影片，看完再整理成卡片；免費額度用完時會等額度恢復。`);
+    }
     else if (line.kind === "credit_wait") {
       out.push(`${many ? "・" : ""}${line.auth
         ? `Claude API key 無法使用，自動整理暫停；換好 key 重新部署後會繼續（${line.resume} 再試一次）。`
@@ -192,10 +198,12 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     else {
       const title = line.title ? `〈${line.title}〉` : "";
       if (line.undone) {
-        out.push(`${many ? "・" : ""}${line.kind === "merge" ? `已復原併入${title}：拿掉這次的分享紀錄` : `已復原${title}：卡片已移到垃圾桶`}，`
+        out.push(`${many ? "・" : ""}${line.topic ? `已復原併入${title}：拿掉這次併入的來源與小節，主題摘要改回原本的樣子`
+          : line.kind === "merge" ? `已復原併入${title}：拿掉這次的分享紀錄` : `已復原${title}：卡片已移到垃圾桶`}，`
           + "收件匣頁面已還原並標「不自動整理」。");
       } else {
-        const head = line.kind === "merge" ? `已併入原本的卡片${title}（同一個來源再分享）`
+        const head = line.topic ? `已併入同主題的卡片${title}，主題摘要已更新`
+          : line.kind === "merge" ? `已併入原本的卡片${title}（同一個來源再分享）`
           : `已整理成卡片${title}${line.uncertain ? "（分類沒有把握，可以到 Notion 確認）" : ""}`;
         out.push(`${many ? "・" : ""}${head}${line.incomplete
           ? `，但 ${INCOMPLETE_NOTE}：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片` : ""}。`);
@@ -206,6 +214,6 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
       }
     }
   }
-  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
+  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "video_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
   return { text: [reply.text, ...out].join("\n"), final: reply.final && !waiting, progress: false, buttons };
 }

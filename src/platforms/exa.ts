@@ -2,7 +2,7 @@
 // 改向 Exa 拿這一頁的標題與內文。Exa 先用自己的快取，沒有才即時抓；每頁 US$0.001（官方價目，查證文件 G8）。
 // 官方文件：https://docs.exa.ai/reference/get-contents（2026-12-03 查證）。API key 只放在標頭，不寫進 log 或回傳值。
 // 失敗一律回傳狀態碼、不丟例外：呼叫端依狀態碼降級（key 失效、額度用完時暫停，其他只這一則改標待人工補充）。
-import type { LinkMeta } from "../core/classify.ts";
+import { type LinkMeta, MAX_READ_TEXT } from "../core/classify.ts";
 import type { PageMeta } from "../metadata.ts";
 import { THREADS_HOST } from "./threads.ts";
 import { youtubeVideoId } from "./youtube.ts";
@@ -22,13 +22,15 @@ type ExaResponse = {
 };
 
 /** 用 Exa 讀一個網址。 */
-export async function fetchExa(url: string, key: string, fetcher: typeof fetch = (...args) => fetch(...args)): Promise<ExaOutcome> {
+/** maxCharacters：內文上限；reread_card 要完整的原文時給較大的值（ADR 0009）。Exa 依頁數計費，字數不影響價格。 */
+export async function fetchExa(url: string, key: string, fetcher: typeof fetch = (...args) => fetch(...args),
+  maxCharacters = EXA_MAX_CHARACTERS): Promise<ExaOutcome> {
   let response: Response;
   try {
     response = await fetcher(ENDPOINT, {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": key },
-      body: JSON.stringify({ urls: [url], text: { maxCharacters: EXA_MAX_CHARACTERS } }),
+      body: JSON.stringify({ urls: [url], text: { maxCharacters } }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch {
@@ -44,7 +46,7 @@ export async function fetchExa(url: string, key: string, fetcher: typeof fetch =
   const text = String(result?.text ?? "").trim();
   if (failed || !result || !text) return { ok: false, status: 404 };
   return { ok: true, meta: { kind: "exa", title: String(result.title ?? "").trim().slice(0, MAX_TITLE), description: "",
-    author: String(result.author ?? "").trim().slice(0, MAX_TITLE), body: text.slice(0, EXA_MAX_CHARACTERS), skipped: null,
+    author: String(result.author ?? "").trim().slice(0, MAX_TITLE), body: text.slice(0, maxCharacters), skipped: null,
     finalUrl: url } };
 }
 
@@ -53,8 +55,8 @@ export async function fetchExa(url: string, key: string, fetcher: typeof fetch =
 // - Threads：og 標籤只有開頭；Exa 回的是全文（含附加的長文）。
 // X、Facebook、Instagram 的網址 Exa 一律回 403 SOURCE_NOT_AVAILABLE（2026-12-07 實測），不問。
 
-/** 補讀的字幕或全文最多給模型這麼多字（和網頁正文的上限 MAX_ARTICLE_TEXT 相同）。 */
-export const MAX_EXA_EXTRA = 3000;
+/** 補讀的字幕或全文最多給模型這麼多字（和網頁正文的上限相同，core/classify.ts 的 MAX_READ_TEXT）。 */
+export const MAX_EXA_EXTRA = MAX_READ_TEXT;
 
 /** 要補讀什麼、用哪個網址問 Exa。 */
 export interface ExaExtraTarget {

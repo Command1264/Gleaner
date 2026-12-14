@@ -253,8 +253,11 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **平台內容**（2026-11-29，階段 (c) 第 1、4、5、6 步與其他平台；實測見查證文件 G10）：一律用 Gleaner 的 User-Agent、
   不登入、不帶 cookie。
   - 文章正文：一般網頁從同一份 HTML 擷取正文。優先取最長的 `<article>`，其次 `<main>`、`<body>`；去掉 script、style、
-    nav、header、footer、aside、form 等，只留標題、段落、清單、引言與表格文字，最多 3,000 字；少於 200 字（多半是只有
+    nav、header、footer、aside、form 等，只留標題、段落、清單、引言與表格文字，最多 12,000 字（`MAX_READ_TEXT`，2026-12-13 使用者決定從 3,000 調大）；少於 200 字（多半是只有
     JS 的空殼頁）就不用。提示詞標成「網頁正文（節錄，自動擷取）」，閱讀範圍寫「網頁標題、簡介與正文」。
+    正文、X 全文或 Exa 補讀被截在上限時，閱讀範圍加「（正文超過 12,000 字，只讀前段）」。
+    改回 Llama 3.3 70B 當備援時（一次最多 24,000 tokens），它只拿前 10,000 字的分享內容（`WORKERS_AI_MAX_USER`）；
+    預設的 Gemma 4 與 Qwen3.8 放得下，不截。
     不用 Browser Rendering。
   - Threads：讀貼文公開頁的 `og:title`（作者）與 `og:description`（貼文開頭，可能被截斷）。讀不到時退回網址裡的貼文文字。
   - Instagram：讀貼文公開頁的 og 標籤，取出 caption 與作者；貼文、Reels、IGTV 網址另外讀嵌入頁 `/embed/captioned/`，
@@ -284,6 +287,11 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     文章把 `article.title` 寫成標題、`preview_text` 寫成內容；`LinkMeta.incomplete` 記原因，閱讀範圍寫
     「X 貼文與作者（X 長文只讀到開頭）」或「（X 文章只讀到標題與開頭）」，提示詞加一行「原文不完整」。只針對 X，Threads 等不算。
     已經有人工補充時不算不完整（模型與卡片已讀到補充）。後續處理見第 4 節 (e) 的「原文不完整」。
+  - **向 fxtwitter 補讀全文**（2026-12-13 使用者同意，#169，查證文件 G8、G9a）：syndication 讀到長文或文章時，
+    再問一次 `api.fxtwitter.com/status/<ID>`（Gleaner 的 User-Agent，失敗不重試）。長文用回應的 `text` 當貼文內容；
+    文章把 `article.content.blocks`（Draft.js 段落）轉成文字放進 `body`（清單加「・」或序號，圖片、分隔線等 `atomic` 段落略過），
+    兩者都和網頁正文一樣最多 12,000 字（`MAX_READ_TEXT`）。補讀到就不算不完整，閱讀範圍寫「X 貼文全文與作者」或「X 文章全文與作者」，
+    提示詞的正文標成「X 文章正文（節錄，經 fxtwitter 取得）」；補讀失敗照上面的「原文不完整」處理。`reread_card` 走同一條讀取流程。
 - **跳轉**：Gleaner 自己一站一站跟 HTTP 跳轉（最多 5 次，只跟 http／https），每一站都重新套用「不抓」與 oEmbed
   規則，所以 share.google 這類短網址跳到 Threads、Instagram 時不會讀那些網頁。Threads 貼文網址的最後一段是
   貼文開頭的文字，Gleaner 只取這段（不讀 Threads 網頁），閱讀範圍標成「網址內的貼文文字」。
@@ -321,11 +329,24 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     還有重試次數時不問 Exa。
   - 讀得到但不完整的平台向 Exa 補讀（2026-12-07 使用者同意，查證文件 G8、G13）：讀取成功（沒有 problem）後，
     YouTube 影片（Data API 或 oEmbed）用標準的 watch 網址問 Exa，回來的字幕放進 `transcript`；Threads 貼文（og 標籤、網址文字或沒讀到）
-    用去掉查詢字串的貼文網址問 Exa，比原本長才換成全文並標 `fullText`（`exaExtraTarget`、`withExaText`）。字幕與全文最多 3,000 字，
+    用去掉查詢字串的貼文網址問 Exa，比原本長才換成全文並標 `fullText`（`exaExtraTarget`、`withExaText`）。字幕與全文最多 12,000 字，
     交給分類模型、寫進收件匣頁面的「網址讀到的內容」，閱讀範圍寫「字幕」或「Threads 貼文全文」。影片沒有字幕時 Exa 回的是完整說明欄，
     含 Data API 說明開頭 60 字就不當成字幕。Threads 依 Exa 的格式（開頭、`# Thread`、帳號、日期、內文）取比較長的一段，
     帳號當作者（`parseExaThreads`）。補讀失敗照原本讀到的內容分類，不轉人工；key 失效或額度用完時同樣暫停 6 小時。
     `/backfill` 重讀不補讀。X、Facebook、Instagram 的網址 Exa 一律回 403，不問。
+  - 沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53，2026-12-12 使用者同意，查證文件 G14，`src/platforms/gemini.ts`、`src/inbox/video.ts`）：
+    Exa 補讀之後還是沒有字幕時，分類先不呼叫 Claude，把影片排進獨立的「看影片」佇列（`sources.video_state = 'pending'`，
+    這次不算一次分類嘗試），由專用的通道（`LaneDO` 的 `lane-video`，meta `lane:-1`）一次看一支；Claude 的 3 條通道照常處理其他分享。
+    `GLEANER_LANES=0` 時改在 alarm 裡看。看完把重點存進 `video_notes`、讓分類接著做；排隊期間回覆寫「正在請 Gemini 看影片」。
+    呼叫 Gemini API 時 `file_data` 帶 watch 網址、低解析度，只送影片網址與固定提示詞，不送分享備註。
+    換模型（2026-12-12 隨機 5 支影片比較 4 個模型，使用者選品質優先）：先用 `gemini-3.8-flash`（約 1 分鐘，免費層每天 20 次）；
+    每分鐘額度用完時 1 分鐘後再試；當天額度用完或出錯時改用 `gemini-4-hydrogen`（每天 20 次，常回 503）。
+    兩個都沒拿到時：3.8 Flash 是當天額度用完就每 30 分鐘再試、不算重試次數，等額度恢復（不改用 Lite，使用者決定）；
+    3.8 Flash 是出錯就隔 10、30 分鐘重試，第 3 次再加上 `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`，都沒拿到就照說明與章節分類。
+    重點最多 8,000 字，交給分類模型、寫進收件匣頁面的「網址讀到的內容」，標題寫明是 Gemini 的筆記、不是逐字稿；閱讀範圍寫「Gemini 看影片整理的重點」。
+    看過的來源再分類（例如再分享帶新備註）時沿用存下的重點，不再看、也不再向 Exa 補讀字幕。
+    成功時記用量歷史 `gemini_videos`，`/usage` 的 Claude 明細列出本月支數。沒設定 `GEMINI_API_KEY` 時不排；
+    排隊中拿掉 key 時直接照說明與章節分類。401／403 暫停 6 小時並通知一次；400（影片不能讀）不重試。`/backfill` 與 `reread_card` 不呼叫 Gemini。
   - 讀一般網頁的 `Accept` 用瀏覽器常見的值（`PAGE_ACCEPT`），平台 API 與 oEmbed 才用含 `application/json` 的 Accept：
     techapple.com（SiteGround CDN）對 `text/html,application/json` 固定回 502，換成瀏覽器的值就是 200（2026-12-06 用 Gleaner 的 User-Agent 實測，
     與連線來源無關，本機也一樣）。Threads 公開頁兩種 Accept 都讀得到 og 標籤。
@@ -341,8 +362,18 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     新增前先查證官方管道，經使用者同意寫進查證文件 G8（不登入、不偽造 User-Agent）。
 - **模型**（2026-11-29 使用者決定）：依 `GLEANER_CLASSIFY_MODELS`（`wrangler.jsonc` 的 `vars`）的順序呼叫，
   逗號分隔的「供應者:模型」，前一個失敗（API 錯誤、逾時、拒答、輸出被截斷）就改用下一個。預設
-  `anthropic:claude-sonnet-5-5,workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast`（2026-12-01 使用者決定由 Opus 改為 Sonnet：
+  `anthropic:claude-sonnet-5-5,workers-ai:@cf/google/gemma-4-26b-a4b-it,workers-ai:@cf/qwen/qwen3.8-27b`（2026-12-01 使用者決定由 Opus 改為 Sonnet：
   12 頁兩階段比較中兩者差距小，Sonnet 費用約一半；收件匣摘要之後會被卡片取代。卡片用 Opus，見 ADR 0005）。
+  Workers AI 原本是 Llama 3.3 70B，2026-12-13 使用者決定改成 Gemma 4 26B A4B 為主、Qwen3.8 27B 為後備：
+  公開評比（Artificial Analysis，2026-12-13）照指示做事的 IFBench Llama 3.3 47.1%、Gemma 4 72.4%，讀長文的 AA-LCR
+  15.7%、65.7%、Qwen3.8 82.0%；收件匣 20 則 X 長文用正式提示詞實測（讀全文後分類，和當初 Sonnet 只讀開頭的分類比）：
+
+  | 模型 | 格式正確 | 和 Sonnet 同分類 | 中位數／最慢 | Neurons（20 次） |
+  |---|---|---|---|---|
+  | Llama 3.3 70B | 20／20 | 14 | 5.6 秒／11.3 秒 | 約 1,940 |
+  | Gemma 4 26B A4B（關掉思考） | 20／20 | 15 | 3.8 秒／17.7 秒 | 約 467 |
+  | Qwen3.8 27B（思考 low） | 19／20（1 次 2 分鐘逾時） | 16／19 | 21.7 秒／120 秒 | 約 5,918 |
+
   - `anthropic:`：`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
     用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 系列的思考不能關），
     不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
@@ -350,7 +381,9 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     既有標籤用快照（2026-12-06）：上次 Claude 分類呼叫在 55 分鐘內、而且快照裡的標籤都還在 Notion 上時，沿用上次標成快取的清單，
     之後新增的標籤以「既有標籤（續）」接在快取點之後（不快取）；模型看到的標籤與順序和 Notion 一樣。快照存在 DO 的 `meta` 表（`classify_tag_snapshot`）；
     費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 是 0.05 倍，定價頁 2026-12-01 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
-  - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。
+  - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。Gemma 4 關掉思考（`chat_template_kwargs.enable_thinking: false`），
+    Qwen3.8 思考不能關，用 `reasoning_effort: low`、留 4,000 tokens（`workersAiOptions`）；兩者回 OpenAI 相容格式（`choices`），
+    用量照回應的 `usage.neurons` 記。
   - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。
   - 本機測試（`npm run dev -- --classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `--use-claude`（2026-11-29 使用者決定）。
   - Claude API key 被拒（401 失效或過期、403 沒有權限）時，Bot 另發一則失敗通知，說明改用哪個模型與換 key 的步驟；
@@ -445,7 +478,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **分類**：逐字稿（合計最多 3,000 字）與描述放進提示詞；提示詞提醒逐字稿可能有同音錯字。
   閱讀範圍寫成「影片逐字稿（1 分 05 秒）」「影片畫面（3 張）」「圖片內容（2 張）」，前面接「分享備註」或網址的閱讀範圍；
   沒讀到的附件接在括號裡（「1 支影片超過 10 分鐘未讀」「1 個附件讀取失敗」）。
-  分類模型欄寫實際用到的模型，例如 `workers-ai:meta/llama-3.3-70b-instruct-fp8-fast＋whisper-large-v3-turbo`。
+  分類模型欄寫實際用到的模型，例如 `workers-ai:google/gemma-4-26b-a4b-it＋whisper-large-v3-turbo`。
   只有附件、沒有說明文字，也沒讀到任何內容時，照舊不呼叫模型、寫「待補資料」。
 - **失敗**：讀取結果存在事件上，重試不重讀。Telegram 下載或模型錯誤交給分類重試；同一個附件連續 3 次失敗就記為讀取失敗，
   用其他資料照常分類（讀不到不擋分類）。
@@ -533,6 +566,19 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   找同一批的查詢不寫 `last_at > 0`：SQLite 會拿它當索引範圍，變成掃過所有回覆（issue #38）。
 - VaultDO 的資料表用 `CREATE INDEX IF NOT EXISTS` 補上 `vault_images(page_id)`、`vault_images(state)`、`vault_cards(state, next_at)`；
   已存大小最多每 10 分鐘加總一次、中間的寫入直接累加；新卡片決定路徑時只查同一個檔名開頭的路徑（issue #37）。
+- schema v21（#133 第 2 步，2026-12-10 使用者決定）：`taxonomy_versions` 表，每改一次分類樹存一份完整的 JSON（`data`）、
+  誰改的（`source`）與時間（`at`）；最新一筆就是目前使用的分類樹，沒有任何一筆時用程式裡的預設值（`src/core/taxonomy.ts`）。
+  自動分類、自動整理、稽核與卡片檢查都從 `src/inbox/taxonomy.ts` 讀；模型的結構化輸出 schema 也每次依分類樹產生。
+  回退到沒有分類樹的版本時，程式改回寫死的清單：分類樹改過的分類與標籤，在回退期間會被分類與稽核當成不認得。
+- schema v22（#133 第 2c 步，2026-12-10 使用者同意）：`taxonomy_jobs`（每次改名、合併、刪除一列：修改內容、每頁怎麼改、怎麼復原、
+  階段、找頁面的 cursor、輪數、通知與復原的狀態）與 `taxonomy_job_pages`（要改的頁面與改之前、之後的值、結果、復原的結果）。
+  回退到沒有這兩個表的版本時，正在跑的改名、合併、刪除會停下來（舊選項還在，Notion 上一部分頁面已經是新名稱）。
+- schema v23（#133 第 2d 步，2026-12-10 使用者同意）：`taxonomy_options`（上次檢查時收件匣「分類」、卡片資料庫「分類」「標籤」
+  每個選項的 ID 與名稱）與 `taxonomy_jobs.scope`（跟上 Notion 改名的工作只改哪一個資料庫）。回退到沒有它們的版本時不再跟上
+  Notion 畫面裡的改名；再升級時用記住的 ID 補上這段期間的改名。
+- schema v25（#133 第 4 步，2026-12-11 使用者同意）：`mcp_logins`（遠端 MCP 的登入：登入頁查狀態用的隨機字串、代碼、程式名稱、
+  存取權送到哪裡、狀態與 Telegram 訊息）與 `agent_proposals`（本機 Agent 提出的分類樹修改、理由、狀態、結果與通知）。
+  回退到沒有它們的版本時遠端 MCP 不能用（`/mcp` 等路徑不存在），等同意的提案留著，再升級時照常處理。
 - **回滾與 schema**：2026-11-30 夜間重構之前的程式（含目前回退點 7266e3f4 之前的版本）看到比自己新的 schema 版本會停止（`unsupported_schema_version`），
   整個收件匣會無法使用，所以不能回到比資料庫 schema 舊的那些版本。之後的版本遇到較新的 schema 只記警告、照常運作（migration 必須只增不改），
   可以用 [回退](runbooks/rollback.zh-TW.md) 回到上一版。
@@ -782,6 +828,18 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     `applied_marked`，schema v17）；失敗 1 分鐘後重試，沒有進行中的稽核時也會補記。
   - 快取：每張卡片的 Claude 判斷存在 InboxDO `audit_judged`（文字雜湊加分類標籤為鍵），重新 `/audit` 時內容沒變就不再問 Claude。
   - 費用記在每月預算的「稽核」（`claude_audit_usd`），`/usage` 的 Claude 明細分開列；Cloudflare 明細列已算向量的張數與今天的 Neurons。
+  - 自動稽核（ADR 0007 補充，2026-12-09 使用者同意，預設關閉）：部署設定 `GLEANER_AUTO_AUDIT=1` 開啟，每
+    `GLEANER_AUTO_AUDIT_DAYS` 天（1～90，預設 7；`config.ts` 的 `autoAuditDays`）由 alarm 開始一次 `audit_runs.auto = 1` 的稽核
+    （schema v19）。不發聊天訊息（批次的 `message_id` 是 NULL），依序判斷全部候選（沒有 `AUDIT_LEAD` 的限制），判斷好直接套用
+    （同一套 `applyOne`：和稽核時不同就略過、寫入後讀回）；判斷過的批次也記到 VaultDO（Claude 代替使用者看過）。
+    Claude 不能用（預算用完、暫停、判斷失敗）時這次停下，判斷過的卡片有 `audit_judged` 快取，下次接著做不重複花錢。
+    使用者的 `/audit` 還在進行（排名、判斷、套用中，或 7 天內還能套用或按「下一批」）時不換掉它，一小時後再看；
+    到期時沒有 Claude 或卡片向量就略過這次。新的 `/audit` 可以取代進行中的自動稽核：已套用與套用中的批次留著。
+    跑完有改卡片時發一則靜音通知（`notify` 的 `disable_notification`，最多列 20 張，不附理由），附「全部復原」
+    （`audit:auto-undo:<run>`）；`audit_runs.notice` 記通知狀態（429 等限流後再送，其他失敗不重送）。「全部復原」認領 `undo`
+    後在背景逐張讀 Notion：還是自動稽核改的值才改回原本的值並讀回，已經是原本的值算已復原，之後又改過的不動；
+    結果改在同一則通知上，有失敗時按鈕留著可以再按。管理畫面的稽核紀錄列出自動稽核（「自動」「已全部復原」），只看不操作。
+    開關與間隔也可以在管理畫面改、不用部署（管理畫面第六版，#52）。
   - 自動整理寫卡片前也用卡片向量找相似卡片（#26、#29，見「自動整理」的可能同主題）；查詢文字的 Neurons 一樣記在卡片向量。
   - `/find 一句話`（2026-12-06 使用者同意，ADR 0008）：InboxDO 把指令後面的文字（最多 500 字）交給 VaultDO `similarCards`，
     列出最像的 8 張卡片（標題、分類、相似度、Notion 連結），不呼叫 Claude。沒有文字時立刻回用法；最像的一張低於 0.52 時加註
@@ -823,13 +881,25 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   Worker 再匯出到 R2 給 Obsidian（ADR 0004）；每份提案（寫卡片與刪除收件匣頁面）都要使用者同意。刪除只用可復原的垃圾桶，刪除前讀回確認卡片、分類連結與圖片仍可開啟。
   2026-12-01 起改為備援（ADR 0005）。
 - **(e) 收件後自動整理**（ADR 0005，已上線，見 ROADMAP 階段 (e)）：分類成功後 Worker 立刻用 Claude API（開 prompt caching）把分享寫成卡片、
-  讀回後刪除收件匣頁面，不逐則同意；Bot 回覆附「復原」按鈕。只有同一個來源 Key 自動併入，主題相同只標「可能同主題」。
+  讀回後刪除收件匣頁面，不逐則同意；Bot 回覆附「復原」按鈕。同一個來源 Key 由程式併入；同一個主題由模型判斷併入主題卡（ADR 0009，見下面「主題卡併入」）。
   失敗、內容太少或到每月上限時頁面留在收件匣，由 Claude Code 的 `/gleaner-organize` 備援。開關 `GLEANER_AUTO_ORGANIZE`。
   流程（2026-12-02 第 2 段，`src/inbox/organize.ts`）：
   - 分類成功後記下整理素材（網址讀到的內容、逐字稿、分類結果）到 `sources.organize_input`，下一次 alarm 整理；
     這次 alarm 有寫事件或還有分類要做時不整理（每次 alarm 最多 50 個 subrequest），整理過就不補讀舊頁。
   - 依來源 Key 查卡片資料庫：已有卡片就併入（不呼叫模型，在原卡片的來源底下加分享紀錄、更新日期）；
     沒有就寫新卡片。單純轉傳不會重新分類，所以收件寫進新的收件匣頁面時也會排入併入。
+  - **主題卡併入**（ADR 0009，2026-12-13 使用者同意 Q68～Q73，`src/core/topic.ts`）：寫卡片那一次呼叫多回答 `same_topic`
+    （相似卡片清單裡同一個主題的編號，沒把握給空字串）。有答、那張卡片是新版面（第一個區塊是「來源」標題，接著來源清單與摘要段落）、
+    來源還不到 20 個、而且這則分享沒有圖片時，不建新卡片：在「來源」清單最後加一行、主題摘要下面插入一個小節
+    （`### 分享日期｜這個來源的標題`，接著摘要、重點與細節；Notion 的 `position: after_block`），再呼叫一次模型重寫主題摘要
+    （最多 10 句；第一次併入時順便把標題改成主題名稱），最後才把來源 Key 與網址加進卡片欄位，記一筆 `organized`（`action = merge`，
+    `card.topic` 存併入前的標題、摘要、來源 Key 與網址）。分類與標籤不變。舊版面或來源滿了：照舊建新卡片並把那張標「可能同主題」。
+    每一步做完就把進度記在 meta `organize_topic:<key>`，失敗重試時接著做，不重新起草（來源 Key 可能已寫進那張卡片）。
+    插入區塊前先在進度記下「送出過」；重試時先讀插入位置後面的區塊，已經是這次的區塊（類型依序相同、第一個的文字相同）就沿用，不再插一次。
+    Notion 插入的回應除了新區塊，還列出插入位置後面原有的區塊，所以只取前面幾個並核對類型（2026-12-13 用測試卡片資料庫實測，
+    `position: after_block` 在 API 版本 `2026-03-11` 可用）。重寫主題摘要時不給新來源的細節，摘要只寫主題是什麼、做什麼用、有什麼不同。
+    復原：刪掉加的區塊、從欄位拿掉這次的來源 Key 與網址；這是那張卡片最近一次還沒復原的主題併入時，主題摘要與標題也改回去。
+    Obsidian 的檔名在第一次匯出時就固定，改標題不會改檔名。
   - 分類是「待補資料」時不呼叫模型，收件匣頁面的 `Status` 標「待人工補充」。
   - **原文不完整**（X 長文或文章只讀到開頭，2026-12-06 使用者決定）：照常用讀得到的部分寫新卡片（`organized.card.incomplete`），
     但不刪收件匣頁面，改標「待人工補充」（`sources.organize_state = skipped`、`organize_reason = incomplete`），
@@ -840,7 +910,12 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     2. 自動整理：Worker 不定期掃描 Notion（ADR 0005），所以只在同一個網址再分享時整理這個來源（`enqueueReshare` 也接受
        `skipped／incomplete`）。先把新的分享紀錄併進卡片；有人工補充就在卡片最後加「人工補充」段落（原文，`appendSupplement`，
        區塊 ID 先記在 meta 避免重試重複加），記一筆 `organized`（`supplemented`，復原時拿掉這段），再刪收件匣頁面。
-       還沒有人工補充時只加分享紀錄，頁面繼續保留。
+       還沒有人工補充時先重讀一次網址（#169，2026-12-13 使用者決定）：和收件時同一條路（syndication，不完整時向 fxtwitter 補讀），
+       讀到全文就在卡片最後加「全文」段落（文章用正文、長文用貼文全文），之後和人工補充相同（`organized.card` 記
+       `supplemented` 與 `reread`，復原時拿掉這段），再刪收件匣頁面；還是只讀到開頭時只加分享紀錄，頁面繼續保留。
+       剛建好的卡片不重讀（分類時才讀過）；重讀只在卡片是這次之前建的時候做（再分享，或下面的部署後補齊）。
+       部署後補齊一次（`sweepIncomplete`，InboxDO 建立時呼叫，做過記在 meta `organize_reread_sweep`）：把 `skipped／incomplete`
+       的來源排回整理，每則間隔 60 秒（不在短時間內連續問 fxtwitter），整理時走上面的重讀；自動整理關閉時不做、也不記。
     自動整理關閉時：不建卡片，分類寫回時同一次 PATCH 把 `Status` 標「待人工補充」，`sources` 同樣記 `skipped／incomplete`；
     X 貼文還在分類時回覆先不收尾，分類後只讀到開頭就加一行提醒貼上原文。
   - 新卡片：Opus 5.5 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。
@@ -890,6 +965,182 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     剛建立、還沒算向量的卡片從 `organized` 表補上。2026-12-04 起取代全部卡片清單的快照（#26）。
   - InboxDO schema v12：`sources` 加整理狀態（意義同分類狀態；既有來源是 NULL，舊頁不自動整理），`organized` 表記每次整理（復原用）。
 
+### 管理畫面（Telegram Mini App，#52，2026-12-08～09 第一到六版範圍經使用者決定）
+
+第一版只能看：狀態（同 `/status`）、用量與費用圖表（同 `/usage` 的數字）、目前設定、網域黑白名單與 `/audit` 稽核紀錄。
+第二版加上網域名單的增刪（同 `/block` 的加入、移除、`allow`、`unallow` 與「確定封鎖」）。第三版在「狀態」分頁加上動作按鈕
+（`/retry`、`/export`、`/backfill`），第四版讓匯出與補讀的進度在畫面上自動更新，第五版在稽核紀錄上套用或不套用建議，第六版在「設定」分頁直接改不用部署的設定。
+
+- 路由（`src/miniapp/routes.ts`）：`GET /app` 是畫面本身，不含任何資料，誰都能打開；`/app/app.js`、`/app/app.css` 是前端；
+  `GET /app/api/dashboard` 回資料，標頭 `X-Telegram-Init-Data` 帶 `Telegram.WebApp.initData`。回應一律 `no-store`。
+  第二版的 `POST /app/api/domains` 收 JSON `{action, host}`（`block`、`unblock`、`allow`、`unallow`、`forceblock`），
+  同樣驗證擁有者；只收 `application/json`、身分放在自訂標頭、不回 CORS 標頭，其他網站的表單或腳本送不出這種請求。
+- 名單動作（InboxDO `domainAction()` → `Domains.appAction`）：和 `/block` 同一套規則，改到名單時也更新還顯示清單的 `/block` 訊息。
+  移除類（移出讀不到的網站、移出白名單）由畫面先跳 Telegram 的確認視窗（使用者 2026-12-08 決定：只有刪除類要確認）；
+  白名單上的網域要封鎖時，後端回 `confirm`，畫面確認後改送 `forceblock`，和 `/block` 的「確定封鎖」按鈕一樣。
+- 動作按鈕（第三版，`POST /app/api/commands` 收 JSON `{action}`：`retry`、`export`、`export-delete`、`backfill`；
+  InboxDO `commandAction()` → `src/inbox/app-commands.ts`）：和打字的指令呼叫同一段程式（`Intake.retryAll`、
+  `Backfill.startBackfill`、VaultDO `exportNow`），但結果文字回給畫面、不在聊天室回覆：聊天室的回覆一定要回覆使用者的某則訊息，
+  從畫面觸發時沒有那則訊息（使用者 2026-12-09 決定結果顯示在畫面）。所以補讀不綁進度訊息（`backfill_reply` 留空），
+  匯出也不追蹤進度回覆；兩者的進度看「狀態」分頁。補讀會花模型費用，畫面先確認才送出（和聊天室的「確認補讀」一致）；
+  匯出被大量刪除保護擋下時後端回 `confirm`，畫面確認後送 `export-delete`（等於 `/export confirm-delete`）。
+- 進度（第四版，2026-12-09 使用者要求）：`GET /app/api/progress`（InboxDO `progress()` → `appProgress`）回
+  `{export, backfill}`，dashboard 也帶著同一份。`export` 是從畫面按「匯出」後 30 分鐘內的這次匯出
+  （開始時間記在 `app_export_started_at`，和 `/export` 回覆的 `export_started_at` 分開；文字由 `Replies.exportProgressFor` 產生，
+  和聊天室的進度條相同），`backfill` 是正在進行的補讀（不論從哪裡開始）。畫面把進度放在「匯出到 Obsidian」「自動分類」卡片裡，
+  按鈕下方的結果附「看下方…的進度」連結；有沒結束的項目時每 5 秒（只有補讀時 10 秒）只讀進度、不重抓整個畫面也不檢查 Notion，
+  全部結束時重新整理一次；畫面在背景時不讀，最多自動更新 30 分鐘。
+- 等待與訊息（2026-12-09 使用者要求）：按下的按鈕在等待時，按鈕裡會轉圈（文字隱藏但保留寬度）。進度區塊與等待中的對話框用直線進度條：
+  進度文字裡有 `progressBar()` 那一行時，`appProgress` 用 `progressRatio()` 換成只有數字，另外回 `ratio` 讓畫面畫有限進度條；
+  不知道總數時 `ratio` 是 `null`，畫無限進度條。背景自動更新與動作後的自動重新整理保持安靜（不轉圈、不寫「自動更新中」，
+  失敗也不跳訊息）。卡片上方不預留訊息的位置：做成時畫面上的名單、稽核紀錄或設定值就是結果；沒做成的原因、手動重新整理讀不到資料，
+  以及模型測試的結果，用疊在畫面上的對話框顯示。動作按鈕每列只有一句標題，不另外寫說明。
+- 稽核套用（第五版，`POST /app/api/audit` 收 JSON `{action, batch, n?}`：`apply` 整批或其中一筆 `n`、`cancel` 整批、
+  `next` 下一批（2026-12-09 使用者回報畫面上沒有「下一批」後補上，和聊天室一樣另發一則新訊息）；
+  InboxDO `auditAction()` → `Audit.appAction`）：和 `/audit` 的「全部套用」「不套用」按鈕同一套認領（條件式 UPDATE，
+  連按或聊天室與畫面同時按只有一次成功），成功時重排聊天室裡那批的訊息，並在背景跑 `replyAudit`（套用到 Notion、讀回確認、
+  編輯訊息）。dashboard 的稽核紀錄依批次分組（`batches`，只列已經給使用者看過的批次），每批帶 `canApply`、`applying`、`canNext`、
+  `remaining`、`note`（`Audit.appState`，條件和按鈕相同），以及批次編號 `seq` 與候選張數 `candidates`（畫面上每批的標題列）；
+  每次稽核另帶 `vectors`、`checked`、`remaining`，展開後先顯示一次和聊天室 `/audit` 訊息相同的統計；全部標對的那批在還能按「下一批」時也列出。套用中、剛傳 `/audit` 還在檢查，
+  或正在準備下一批時，進度（`progress.audit`，`Audit.progressText`）讓畫面自動更新，結束後重新整理。
+  每筆建議只列有變的分類與標籤（刪掉的劃線、加上的標色），「套用」和標題同一列，窄螢幕也好按。套用與不套用都不刪資料，不先確認（使用者 2026-12-08 決定只有刪除類要確認）。
+- 不用部署就能改的設定（第六版，`POST /app/api/settings` 收 JSON `{key, value, test?}`，`value` 是 `null` 時改回部署設定；
+  InboxDO `settingAction()` → `src/inbox/settings.ts`）：可改的項目列在 `SETTING_DEFS`（`src/miniapp/types.ts`），2026-12-09 使用者
+  決定第一批只放只有 InboxDO 用到的設定：`GLEANER_AUTO_ORGANIZE`、`GLEANER_AUTO_AUDIT`、`GLEANER_AUTO_AUDIT_DAYS`、
+  `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`（自動分類、時區、模型 VaultDO
+  或 Worker 也會讀，要同步到其他 DO，之後再做）。改的值存在 InboxDO 的 `settings` 表（schema v20），每筆同時記下改的時候部署設定的值；
+  InboxDO 以「部署設定 + 還生效的管理畫面設定」重算跟著設定的欄位（`applySettings()`，建構時與每次改設定後），立刻生效。
+  最後改的生效（使用者決定）：重新部署後部署設定的值和記下的不同，那筆就不再生效，改用部署設定。檢查新版本的開關也以 InboxDO
+  生效的值為準（`checkUpdate` 不再用 Worker 傳來的部署值）。值不合法、或開啟後缺少需要的部署設定（自動整理要自動分類、
+  Anthropic API key 與卡片資料庫；自動稽核要 Obsidian 同步、自動分類與 API key；沒有 `LANE` binding 時同時處理數只能是 0）時不改，
+  回傳原因。改完重排一次 alarm（自動稽核、通道跟著新設定）。改設定不刪資料，不先確認。
+- 第二批（2026-12-09 使用者決定）：加上 `GLEANER_CLASSIFY`、`GLEANER_CLASSIFY_MODELS`、`GLEANER_ORGANIZE_MODEL`。`applySettings()`
+  也重建分類模型、讀附件與 `/audit` 的模型。自動分類 VaultDO 也讀（算卡片向量）：InboxDO 改了這類設定（`VAULT_SETTING_KEYS`）
+  就把紀錄送給 VaultDO `applySettings()`，存在 `vault_meta` 的 `app_settings`，VaultDO 用同一條規則（`activeOverrides`）算出生效的值；
+  VaultDO 沒回應時 InboxDO 把紀錄改回原本的，兩邊不會不一致。時區維持只能在部署設定改（使用者決定：額度用完、資料庫不能用時
+  Worker 也要用對的時區回覆）。開啟自動分類要有能用的模型；分類模型清單是 1～5 個 `anthropic:<價目表裡的模型>` 或
+  `workers-ai:@cf/<模型>`，缺 API key 或 binding 的不收；整理模型要是價目表裡的 Claude 模型。畫面上模型是可以自己輸入、
+  也可以從建議選單挑的輸入框（自製下拉選單，按箭頭列出全部建議；不用 `<datalist>`，它在 Telegram 裡是彈出視窗，又只列出和輸入框相符的項目）；分類模型清單一行一個模型（使用者要求），可以上下移動、拿掉、加一行，存的時候用逗號接起來，另有「測試」：`{key, value, test: true}` 照輸入的值實際呼叫每個模型一次
+  （`src/inbox/model-test.ts`，分類用很短的提示，整理請它縮短一個標題），只回報結果、不改設定；Claude 的花費記進本月預算，
+  預算用完時不測付費模型。測試前畫面先提醒會花一點額度（使用者要求）。畫面不寫來源小標，也不在卡片上方放訊息（使用者驗收回饋）：管理畫面改過的設定在標題列右邊有「↺」改回部署設定，改成功時畫面上的值就是結果，沒改成與測試結果用對話框顯示。
+- 分類樹（#133 第 2b 步，2026-12-10）：`GET /app/api/taxonomy` 回目前的分類樹、版本與 Notion 選項用量（分類欄多算一個
+  「待補資料」，上限是 Notion 每欄 100 個）；`POST /app/api/taxonomy` 收 JSON `{kind, name, hint|guide, group?, before?}`，
+  `kind` 是 `addCategory`、`addTag`、`editCategory`、`editTag`（InboxDO `taxonomyAction()` → `src/inbox/taxonomy.ts` 的 `editTaxonomy`）。
+  新增時先在 Notion 加選項（`Notion.addOptions`：既有選項全部用 ID 列回去，讀回確認既有的都還在、新的有加上），成功才存成
+  分類樹的新版本；Notion 失敗時分類樹不變。分類加在收件匣與卡片資料庫的「分類」欄，標籤只加在卡片資料庫的「標籤」欄；
+  改說明不動 Notion。畫面是「分類」分頁（第 3 步，見下）。
+- 分類樹的改名、合併、刪除（#133 第 2c 步，2026-12-10 使用者同意 Q17～Q23）：同一個 `POST /app/api/taxonomy` 收
+  `{kind, name, to}`（`renameCategory`、`renameTag`）、`{kind, name, into}`（`mergeCategory`、`mergeTag`；刪除分類就是合併到指定的分類）、
+  `{kind: "deleteTag", name}`，以及 `{kind: "undo", job}`（全部復原）；`GET` 另外回 `jobs`（進度與最近的紀錄）。
+  InboxDO `taxonomyAction()` 交給 `src/inbox/taxonomy-jobs.ts` 的 `TaxonomyJobs`：
+  - 送出時（同步）：同時只能有一個在跑，正在跑時回進度、不接受新的改名、合併、刪除（新增與改說明照常）。先在 Notion 加新名稱的選項
+    （讀回確認），成功才把分類樹存成新版本，之後新進來的分享就用新名稱分類；再記一筆 `taxonomy_jobs`（schema v22）。
+  - 背景（alarm 沒寫事件時呼叫 `step()` 一次，每次最多改 `PAGES_PER_STEP`（5）頁，維持在 Workers Free 50 個 subrequest 以內，約每秒 1 頁）：
+    `collect` 用 `Notion.pagesWithOption` 找用到舊名稱的頁面 → `apply` 逐頁讀、照 `relabelValues` 改、讀回確認，記下改之前與之後的值
+    （`taxonomy_job_pages`）→ 再 `collect` 一次（改到一半新進來的、改失敗的都會再找到）→ 一個都找不到才 `remove` 用
+    `Notion.removeOption` 移除舊選項（移除只會把值藏起來，見 [限制](research/taxonomy-editing-limits.md)）。重來 `MAX_ROUNDS` 輪
+    還有就停在 `incomplete`，舊選項留著。一步失敗（Notion 暫時失敗）時停在同一步，`RETRY_SECONDS`（60 秒）後再做（每一步都可以重做）。卡片資料庫改「分類」「標籤」，收件匣只改「分類」（收件匣的「標籤」是模型自由填的，不屬於分類樹）。
+    標籤刪除後一個都不剩的卡片改成「其他」，「其他」和別的標籤並列時拿掉「其他」。
+  - 做完發一則靜音通知（改了幾頁、舊選項有沒有移除），附「全部復原」（`taxonomy:undo:<編號>`，管理 API 的 `undo` 走同一個認領）。
+    復原：加回舊名稱的選項、把分類樹改回去（`applyTaxonomyUndo`：改名改回原名，合併或刪除把拿掉的分類或標籤放回原位）、
+    Notion 上還是這次改的值的頁面改回原本的值（之後又改過的不動）、改名新增的選項沒有頁面在用時移除，再把通知改成復原的結果。
+    7 天內才能復原；之後又有修改動到同一個名稱、或同名的分類或標籤已經存在時不能復原，回傳原因。
+- 跟上使用者在 Notion 畫面裡改的選項名稱（#133 第 2d 步，2026-12-10 使用者同意 Q24～Q30）：Notion 畫面改名時選項 ID 不變，
+  頁面用 ID 指向選項，所以那個資料庫的頁面自動顯示新名稱；但「分類」在收件匣與卡片資料庫各有一份選項（ID 不同），而 Gleaner 寫入時用名稱，
+  分類樹沒跟上的話 Notion 會自動建一個舊名稱的新選項。Worker 的排程每 15 分鐘呼叫 InboxDO `syncTaxonomy()`
+  （`src/inbox/taxonomy-sync.ts`）：用 `Notion.optionList` 讀選項（每個資料庫 1 個請求），`planOptionSync`（`src/core/taxonomy-sync.ts`）
+  用記住的 ID（`taxonomy_options`）對出改過名稱的選項 → 分類樹跟著改名、說明不變（存成新版本，source `notion`）→ 另一個資料庫還是
+  舊名稱的排 `TaxonomyJobs.queueSync` 工作（只改那個資料庫，步驟同上：逐頁改、再找一次、最後移除舊選項；做完不通知，沒改完才通知；
+  不能從這裡復原，要改回去就在 Notion 再改一次名稱）→ 發一則靜音通知。兩邊改成不同名稱時以卡片資料庫為準。
+  不跟著改、只通知的情況：改成分類樹已經有的名稱、改了固定的「其他」或「待補資料」、只差大小寫（Notion 加不了），
+  記得的選項在 Notion 不見了（刪掉了，Q26）、Notion 有分類樹沒有的選項（Q27）。同樣的待處理事項只通知一次（meta `taxonomy_sync_notes`）。
+  有改名、合併、刪除的工作在跑時不檢查（Q29）；第一次檢查時用名稱對上選項、記下 ID（Q30）。
+  每次檢查都把還沒解決的事項存在 meta `taxonomy_sync_open`（不論通知有沒有送出），管理畫面的「分類」分頁列出來。
+- 「分類」分頁（#133 第 3 步，2026-12-11 使用者同意 Q31～Q37，`src/miniapp/ui/taxonomy.tsx`）：切到這個分頁時才讀
+  `GET /app/api/taxonomy`，回 `page`（InboxDO `taxonomyPage()`）：分類樹與用量、每個分類與標籤用了幾張卡片（VaultDO `labelCounts()`
+  用已匯出的卡片算，不讀 Notion，最多晚 15 分鐘；還沒掃描過或讀不到時是 `null`，畫面顯示「—」，Q31）、正在跑的工作的進度
+  （`TaxonomyJobs.progress()`，有完成比例）、最近 10 筆改名合併刪除（`notion` 的是跟著 Notion 改名排的，不放復原按鈕，Q35）、
+  Notion 不一致的事項（Q37）。由上到下：用量（主分類數＝「主分類／子分類」的主分類去重）、不一致的事項（有才顯示）、正在修改
+  （有才顯示，每 5 秒安靜重讀，最多 30 分鐘）、分類、標籤（依分組）、最近的修改。點一項展開說明與「改名、改說明、合併到…、刪除」；
+  刪除分類就是合併到選的分類（Q34），合併與刪除先確認並寫出卡片張數。「其他」只能改說明，「待補資料」不列（Q36）。
+  用量下面是「待處理的建議」（第 5 步，見下）。
+- 自動建議新增分類或標籤（#133 第 5 步，2026-12-11 使用者同意 Q38～Q44，`src/core/suggest.ts`、`src/inbox/taxonomy-suggest.ts`）：
+  分類模型與整理模型的結構化輸出多一個必填的 `suggest {name, hint, reason}`，清單裡沒有合適的才填（沒有時三個空字串）；提示寫明
+  寬度原則，並列出正在累積的建議名稱請模型照抄（Q39）。資料不足（待補資料）時不採用分類的建議。分類寫進 Notion、卡片建好讀回之後才記
+  （`taxonomy_suggestions`、`taxonomy_suggestion_items`，schema v24）；名稱只差空白、全半形、大小寫的算同一個（`suggestKey`），
+  分類算分享（收件匣頁面），標籤算卡片。門檻是設定 `GLEANER_SUGGEST_THRESHOLD`（2～100，預設 10，分類與標籤共用，Q40）。
+  到門檻時 alarm（沒寫事件的那次）請分類模型挑一對合併候選（給分類樹與每項的卡片張數，找不到可以不挑，Q41），送一則靜音通知：
+  名稱、說明、理由、累積的標題、原本的分類、用量與合併候選；按鈕第一列「建議新增、建議合併、取消」，建議按的加「👉」（用量 80% 起
+  改建議合併，100% 時「建議新增（已滿）」只說明原因），第二列是打開管理畫面「分類」分頁的 Mini App 按鈕（網址在部署通知或打開
+  管理畫面時記下，meta `worker_origin`；還不知道時不放，Q42）。按鈕同步認領、背景處理（Q43）：新增走
+  `TaxonomyJobs.startAdopt`（分類樹加上它、Notion 加選項，工作直接從「改頁面」開始：分類是累積到的收件匣頁面與 `organized`
+  裡由它們建的卡片，還是建議時的分類才改；標籤是累積到的卡片，加上新標籤、只有「其他」時拿掉「其他」；新標籤放在「自動建議」分組；
+  全部復原時拿掉它並把頁面改回去）；合併先顯示確認（張數），確認後走既有的合併工作，建議留著、重新挑候選；取消後同一個名稱從 0 開始。
+  同時只跑一個修改，前一個沒做完時按下的新增或合併等它做完。管理畫面的「待處理的建議」列出到門檻的（可以改名稱與說明再新增）
+  與收合的「累積中」（只能看，Q44）；`POST /app/api/taxonomy` 的 `{kind: "suggestion", id, action, name?, hint?}`。
+- 身分（`src/miniapp/auth.ts`）：依 Telegram 官方文件驗證 initData 的 HMAC 簽章（金鑰由 Bot token 推導），`auth_date`
+  在 24 小時內、`user.id` 是 `TELEGRAM_ALLOWED_USER_ID` 才回資料；其他一律 401，log 只記原因（`miniapp_denied`）。
+  官方文件沒寫清楚 `signature` 欄位要不要放進簽章內容，兩種都接受（都要 Bot token 才算得出來）。
+- 資料（`src/inbox/dashboard.ts`，InboxDO `dashboard()`）：狀態與用量沿用 `/status`、`/usage` 的計算（`Replies.statusFor`、
+  `usageInput`），畫面和指令看到的數字一樣；每次打開會檢查一次 Notion（同 `/status`）。用量圖表是最近 30 天與 12 個月
+  （`usageSeries`，算法同 `/usage history`）。唯讀的設定由 Worker 從環境變數整理（`settingGroups`），只放開關、數字與「有沒有設定」，
+  不放金鑰、token 或資料庫 ID 的值；可以改的設定由 InboxDO 回傳（`editable`：目前的值、部署設定的值與來源）。
+- 前端（`src/miniapp/ui`）：Preact（2026-12-08 使用者同意新增前端依賴），顏色跟著 Telegram 主題。`npm run build:miniapp`
+  用 esbuild 打包成 `src/miniapp/bundle.generated.ts` 並提交：Worker 直接 import，部署與部署按鈕都不需要另外的建置步驟；
+  CI 檢查產物和原始碼一致（`npm run build:miniapp -- --check`）。
+- 入口：擁有者在 @BotFather 把 Bot 的選單按鈕設成 `https://<Worker 網址>/app`（安裝文件第 9 步）。Worker 不呼叫
+  `setChatMenuButton`，不動正式 Bot 的設定。
+
+### 遠端 MCP（#133 第 4 步，2026-12-11 使用者同意 Q45～Q50）
+
+本機的 Claude Code 經 Gleaner 自己的遠端 MCP 讀分類樹、提出修改。這也是
+[Notion 替代品](research/storage-alternatives.md) 驗證順序的第一步：之後換儲存平台時，Agent 的用法不用變。
+
+- 協定（`src/core/mcp.ts`）：自己寫的精簡版，只有工具；無狀態，`POST /mcp` 回 `application/json`，GET 與 DELETE 回 405。
+  同時支援 2026-07-28（每個請求帶 `_meta` 與 `MCP-Protocol-Version`、`Mcp-Method`、`Mcp-Name` 標頭，檢查不一致回 400／-32020，
+  `server/discover`）與舊版的 `initialize`（2025-11-25、2025-06-18、2025-03-26），因為官方文件沒寫 Claude Code 先用哪一版。
+  瀏覽器送來的 `Origin` 不是 Worker 自己時回 403。沒有加 `agents` 套件（Q47）。
+- 工具（`src/core/agent-tools.ts`，Q45）：`get_taxonomy`（分類樹、說明、分組、卡片張數、Notion 選項用量、等同意的提案數）、
+  `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，最多晚 15 分鐘，沒有 Obsidian
+  同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`。用法錯誤回 `isError` 的結果，
+  讓模型看得到原因。
+- `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），
+  並照收件時的路重抓「來源網址」（網站或專門處理器；拒絕或在黑名單時改問 Exa；YouTube 字幕、Threads 全文向 Exa 補讀）。
+  收件時給模型的內容截在 12,000 字，這裡要完整原文：向 Exa 要最多 3 萬字，網頁正文被截斷的長文章也向 Exa 要全文。
+  Exa 金鑰留在 Worker，每次一樣記進 `/usage` 的 `exa_pages`，金鑰失效或額度用完時照常暫停；不改卡片、不記網域的拒絕次數。
+  一次最多抓 4 個網址（Workers 的 subrequest 上限），其餘回 `nextFrom` 讓 Agent 再呼叫。
+- 登入（`src/mcp/routes.ts`、`src/inbox/agent-access.ts`，Q46、Q47、Q49）：OAuth 用 `@cloudflare/workers-oauth-provider` 1.4.0
+  （2026-12-11 使用者同意新增依賴），資料（client、grant、token 的雜湊，props 加密）存在 KV `OAUTH_KV`（第一次部署時 Wrangler 自動建立；
+  沒有綁定時這些路徑回 503）。程式自己註冊（DCR）、PKCE S256。`/authorize` 是 Gleaner 自己的頁面：顯示程式名稱（程式自己填的）、
+  存取權送到哪個主機（送到本機時加警告）與 4 位數代碼，Bot 同時傳一則附「允許」「拒絕」的訊息；頁面每 2 秒查一次狀態，
+  允許後完成登入、拒絕時轉回程式並帶 `access_denied`。10 分鐘內沒按就過期；同時等按的最多 3 個、24 小時內最多 20 次，避免有人
+  一直開登入頁洗訊息。使用者只有一位，grant 的 userId 固定是 `owner`。存取權 1 小時，refresh token 連續 30 天沒用就失效。
+  管理畫面「設定」分頁的「已連線的 Agent」列出 grant（`GET /app/api/agents`），可以撤銷或取名（`POST /app/api/agents`
+  的 `{action: "revoke", id}`、`{action: "rename", id, name}`）。程式自己報的名稱常常一樣（例如兩台電腦都是「Claude Code」），
+  使用者取的名稱（最多 40 字，空的就拿掉）存在 `OAUTH_KV` 的 `gleaner-agent-name:<grant id>`，和 OAuth 套件的
+  `client:`、`grant:`、`token:` 前綴分開；只能替目前存在的 grant 取名（直接讀 `grant:owner:<id>`，不靠清單），撤銷時一起刪。
+  清單用 KV 的 list，剛登入的 grant 大約 1 分鐘內才列得出來，畫面上有說明。
+- 授權保險與診斷（`src/core/mcp-grant.ts`，2026-12-13 使用者同意）：2026-12-11 有一次登入後 grant 從 KV 消失，
+  Workers Logs 顯示期間沒有撤銷，也沒有第二次換 token。最可能的原因：OAuth 套件登入時先寫一筆 10 分鐘的暫時 grant，
+  1～2 秒後換 token 再寫 30 天的版本，KV 卻留下前一筆（推論，沒有重現；同期另外 3 次登入都正常）。
+  - 診斷：每次 `POST /oauth/token` 記 `oauth_token`（種類 `authorization_code`／`refresh_token`／`revocation`、狀態碼、
+    grant ID 前 4 碼，不記 token）；`mcp_login_completed` 也記 grant ID 前 4 碼。OAuth 套件自己的錯誤 log（`OAuth error response`）照舊。
+  - 保險：換 token 成功後，Worker 請 InboxDO 在 2 分鐘後檢查（等 KV 讀取快取過去；記在 meta `mcp_grant_checks`，最多 20 筆）。
+    alarm 讀那筆 grant 與 KV 列出的到期時間：
+    - 資料是正式版本、期限比應有的短 1 小時以上：用應有的期限（同 OAuth 套件：`max(expiresAt, now + 65)`）連同 metadata 重寫。
+    - 還是暫時版本（留著授權碼的 `authCodeWrappedKey`；換 token 後 OAuth 套件會刪掉它，但 `authCodeId` 會留著）或已經不見：救不回來（換 token 的結果只在那次回應裡，Gleaner 不另存 refresh token），
+      Bot 傳一則請使用者重新登入。
+    - 這段期間撤銷的（管理畫面或程式用撤銷端點）不檢查。
+- 提案（`src/inbox/agent-access.ts`，Q48）：`propose_change` 先用目前的分類樹檢查一次，套不上就直接回錯誤；可以的記成
+  `agent_proposals` 的「等同意」（最多 20 個），alarm 送一則通知附「同意」「拒絕」與打開「分類」分頁的按鈕。管理畫面的
+  「待處理的建議」也列出（`POST /app/api/taxonomy` 的 `{kind: "proposal", id, action}`）。按「同意」同步認領，alarm 再用
+  `InboxDO.taxonomyAction(edit, "agent:<編號>")` 套用（和使用者自己在管理畫面改的流程相同，改名、合併、刪除可以全部復原；
+  前一個修改還在跑時等它做完）；套用時分類樹已經改了、套不上就記「套用失敗」與原因。結果寫回同一則通知。
+- Telegram 的「允許」「拒絕」「同意」（2026-12-12 使用者要求）：按下時同步認領（連按只有一次成功），通知的 `notice` 先記
+  `pressing`，立刻把同一則訊息的按鈕換成一顆「⏳ 允許中…」「⏳ 拒絕中…」「⏳ 套用中…」（其他按鈕收掉、文字不變），
+  再回應 Telegram，不顯示提示；改完（或改不了）才把 `notice` 改成 `pending` 排 alarm 送結果，所以結果不會被「處理中」蓋回去。
+  「處理中」按鈕（`<mcp|proposal>:busy:<編號>`）按下沒有作用；同意後套用期間通知也保留這顆按鈕。
+
 ## 5. 決定紀錄與待確認事項
 
 2026-11-24 使用者的決定：
@@ -922,7 +1173,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
 - `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 4 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
-  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
+  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
   `TELEGRAM_WEBHOOK_SECRET`（沒設定時由 Bot token 以 HMAC-SHA256 推導，`src/config.ts` 的 `webhookSecret`）不列。
   依 Wrangler 原始碼，有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
   `wrangler.dev.json`，把憑證檔裡有填的 `TELEGRAM_WEBHOOK_SECRET` 與選用 secret 加進清單，並把 `GLEANER_AUTO_WEBHOOK`
@@ -942,6 +1193,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   使用本機專用的假擁有者 ID 與假 webhook secret；`--snapshot` 讀 `/__dev/config` 與 `/__dev/inbox` 的狀態。
   在 Git Bash 送 `/status` 這類以 `/` 開頭的文字時要設 `MSYS_NO_PATHCONV=1`，否則會被轉成 Windows 路徑。
 - 部署的 Worker 沒有 `GLEANER_DEV_ROUTES` 與 `GLEANER_ACCEPTANCE`，所以不會進入這個模式。
+- 分類樹的改名、合併、刪除（#133 第 2c 步 Q23）：加 `--acceptance-cards-data-source <測試卡片>`（不加 `--auto-organize`
+  時只接測試卡片資料庫，不自動整理、不花 Claude 額度），用 `/__dev/taxonomy` 操作：`GET` 讀分類樹與工作紀錄，`POST` 收和管理 API
+  相同的 JSON（`{kind, name, to|into}`、`{kind: "undo", job}`）。這個入口只在驗收模式開放（管理 API 要 Telegram 簽章，驗收模式關掉了
+  Telegram）；驗收模式不發 Telegram 通知，結果看 `GET` 的 `jobs`。`POST {"kind": "sync"}` 馬上跑一次第 2d 步的檢查（平常由排程每 15 分鐘做），
+  回傳改名數、排的工作與待處理事項。
 
 部署時設定 Cloudflare secret：`wrangler deploy --secrets-file <外部檔案路徑>` 或 `wrangler secret bulk`，
 兩者接受 `.env` 格式；部署需要使用者授權。

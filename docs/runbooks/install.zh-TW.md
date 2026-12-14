@@ -17,10 +17,11 @@
 | [Cloudflare](https://dash.cloudflare.com) 帳號 | 執行 Worker；Workers Free 方案即可 | 必要 |
 | Telegram Bot（向 [@BotFather](https://t.me/BotFather) 建立） | 收分享；同一個 Bot token 不能同時給別的程式輪詢 | 必要 |
 | 自己的 Telegram 使用者 ID | 只接受這個人傳的訊息 | 必要 |
-| Notion integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣 | 必要 |
+| Notion 內部 integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣。權限只開「讀取內容」（**Read content**）、「更新內容」（**Update content**）與「插入內容」（**Insert content**）；使用者資訊選 **No user information**（不讀使用者資訊），留言權限不要開 | 必要 |
 | YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節；沒有時只讀得到標題與作者 | 選用 |
 | Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類、自動整理與 `/audit`；花 API 額度。沒有時分類只用免費的 Workers AI | 開啟自動整理時必要 |
 | Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容，也補讀 YouTube 字幕與 Threads 全文 | 選用 |
+| Gemini API key（[aistudio.google.com](https://aistudio.google.com)） | 沒有字幕的公開 YouTube 影片請 Gemini 看影片，寫出帶時間點的重點。免費層就夠用；免費層的輸入與輸出可能被 Google 用來改進產品，只送影片網址與固定提示詞 | 選用 |
 | Node.js 24、Git | 部署工具 | 必要 |
 
 ## 2. 取得程式
@@ -47,8 +48,9 @@ npm ci
 可以跳過這一步，讓設定精靈建立資料庫（見下面的「捷徑：設定精靈」）。要自己建立的話：
 
 1. 建立收件匣資料庫，至少要有下表的欄位（名稱與型別要完全相同）。
-2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。也可以在 integration 設定的「內容存取權限」加入資料庫所在的頁面，
-   但權限只往下繼承：資料庫要在那個頁面**底下**，放在別處的資料庫 integration 讀不到（2026-12-07 按鈕實測）。
+2. 讓 integration 能存取資料庫：在 integration 設定的「**Content access**」分頁按「Edit access」，勾選資料庫或它所在的頁面。
+   也可以在資料庫右上角的「⋯」→「Connections」加入。權限只往下繼承：資料庫要在勾選的頁面**底下**，放在別處的資料庫
+   integration 讀不到（2026-12-07 按鈕實測）。只勾 Gleaner 用到的頁面，不要開放整個工作區。
 3. 在資料庫的設定裡複製收件匣的 data source ID（Notion 介面的位置可能改版，找不到時查 Notion 說明的「data source」），
    之後填進設定檔的 `notionDataSource`。
 
@@ -96,9 +98,13 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）、Yo
 
 問到 Notion 資料庫時，輸入 `new` 讓精靈建立。事先在 https://www.notion.so/profile/integrations 打開 integration 的
 「插入內容」（**Insert content**）與「更新內容」（**Update content**）權限。精靈會先問資料庫名稱（按 Enter 用預設名稱；
-Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在那個頁面「⋯」→「Connections」加入
-integration，再貼頁面網址）。Notion 不讓內部 integration 建在最上層（2026-12-07 實測），選了會說明並重新問。精靈會列出要建立的
-欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
+Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在 integration 的「**Content access**」分頁勾選那個頁面，
+或在頁面「⋯」→「Connections」加入 integration，再貼頁面網址）。精靈會列出要建立的欄位與選項，妳同意後才建立。
+
+Notion 不讓內部 integration 建在最上層，所以選最上層時精靈會請妳貼一個短期的**個人存取權杖**（PAT）：在
+https://www.notion.so/profile/integrations 打開「個人存取權杖」，建立一個失效日期 **7 天**、功能只勾 **Notion API**（取消 **Workers**）的權杖。
+PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不會存檔，也不會交給 Worker。資料庫會出現在側邊欄「**私人**」區塊的最上層；
+接著在 integration 的「**內容存取權限**」（Content access）分頁勾選它（私人 → 頂層頁面），資料庫都建好後撤銷 PAT（2026-12-14 實測）。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
 欄位與選項；型別不對的欄位要自己改。
 
 最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
@@ -131,14 +137,14 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 - 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
 - 複本不會自己跟上新版本：有新版本時 Bot 會提醒，到複本的 **Actions** 分頁執行「更新 Gleaner」。複本不含 `.github` 資料夾，第一次升級前要先加入這個 workflow（見[升級](release.zh-TW.md#升級使用者)）。
 
-按鈕不會問選用的 key（Anthropic、YouTube、Exa）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
-**設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY` 或 `EXA_API_KEY`。
+按鈕不會問選用的 key（Anthropic、YouTube、Exa、Gemini）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
+**設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 或 `GEMINI_API_KEY`。
 在 Telegram 傳 `/status` 可以看到還缺哪些 key。
 
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
-   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`（見第 1 步）。
+   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步）。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
    ```sh
@@ -162,6 +168,8 @@ integration，再貼頁面網址）。Notion 不讓內部 integration 建在最�
 | `notionDataSource` | 收件匣的 data source ID | 必填 |
 | `classify` | 自動分類（先用 Claude，失敗時改用 Workers AI 的免費額度） | `false` |
 | `autoOrganize` | 分類後自動整理成卡片並刪除收件匣頁面；要 `classify` 與 `cardsDataSource`，花 Claude API 額度 | `false` |
+| `autoAudit` | 自動稽核：定期檢查所有卡片的標籤與分類，直接套用 Claude 的建議；有卡片被改時靜音通知，附「全部復原」。要 `obsidianSync`（卡片向量在匯出時計算），花 Claude API 額度 | `false` |
+| `autoAuditDays` | 自動稽核每幾天一次（1～90，最短每天一次） | `7` |
 | `cardsDataSource` | 卡片資料庫的 data source ID | 空白 |
 | `obsidianSync` | 把卡片加密匯出到 Cloudflare R2，再由 Obsidian 的 Remotely Save 同步；要 `cardsDataSource` 與 `vaultBase` | `false` |
 | `vaultBase` | R2 上的 vault 資料夾（Remotely Save 的 Remote Base Directory） | `Gleaner` |
@@ -211,3 +219,66 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 
 設定後在 Telegram 傳 `/help` 給 Bot，會列出所有指令；傳 `/status` 確認 Notion 與分類的狀態。
 轉傳一個連結，Bot 回覆「已存入」，Notion 收件匣就會多一頁。
+
+## 9. 加上管理畫面（選用）
+
+管理畫面是 Telegram 裡的一個頁面（Mini App），可以看狀態、用量圖表、目前設定、讀不到的網站與白名單，以及 `/audit` 的稽核紀錄。
+目前只能看、不能改。只有妳看得到資料：Worker 會檢查 Telegram 的簽章與妳的使用者 ID。
+
+1. 在 Telegram 打開 @BotFather，傳 `/mybots`，選妳的 Bot，再選 **Bot Settings** → **Menu Button**。
+2. 傳網址 `https://gleaner.<子網域>.workers.dev/app`，再傳按鈕名稱，例如 `管理`。
+3. 打開和 Bot 的聊天，按左下角的按鈕，就會打開管理畫面。
+
+這個按鈕會取代原本列出指令的選單。要看指令，在輸入框打 `/`。
+
+## 10. 連接 Claude Code（選用）
+
+Gleaner 有自己的遠端 MCP：`https://gleaner.<子網域>.workers.dev/mcp`。連上之後，妳電腦上的 Claude Code 可以讀分類樹
+（分類、標籤、各用了幾張卡片）、列出某個分類或標籤的卡片，也可以提出修改。提出的修改要妳在 Telegram 或管理畫面的
+「分類」分頁按「同意」才會套用。第一次部署時會建立一個 Workers KV（`OAUTH_KV`），存登入用的資料。
+
+**建議：新增成自訂連接器（不用開終端機）。** 2026-12-13 用 Claude 桌面 App 實測過。
+
+1. 在 Claude App（桌面版或 claude.ai）打開 **Settings**（設定）→ **Connectors**（連接器），選 **Add custom connector**（新增自訂連接器）。
+2. 名稱填 `Gleaner`，網址填 `https://gleaner.<子網域>.workers.dev/mcp`，按 **Add**（新增）。
+3. 在連接器清單找到 Gleaner，按 **Connect**（連線）。瀏覽器會打開一個頁面，顯示 4 位數的代碼。
+4. Bot 會在 Telegram 傳一則訊息，附上同樣的代碼。代碼一樣就按「允許」，瀏覽器頁面會完成登入並回到 Claude。
+
+妳電腦上的 Claude Code 用同一個 claude.ai 帳號登入時，也能直接用這個連接器。
+限制：Free 方案只能加 1 個自訂連接器；Team 或 Enterprise 方案只有 Owner 能加。
+有開這個連接器的每一段對話都能呼叫 Gleaner 的工具；提出的修改仍然要妳同意才會套用。
+
+**進階：只加到 Claude Code（要開終端機）。** 登入資料存在妳的電腦上，只有 Claude Code 會用。
+
+1. 在終端機執行：
+
+   ```sh
+   claude mcp add --transport http --scope user gleaner https://gleaner.<子網域>.workers.dev/mcp
+   ```
+
+2. 在 Claude Code 執行 `/mcp`，選 **gleaner**，再選 **Authenticate**。瀏覽器會打開一個頁面，顯示 4 位數的代碼。
+3. Bot 會在 Telegram 傳一則訊息，附上同樣的代碼。代碼一樣就按「允許」，瀏覽器頁面會自動完成登入。
+
+存取權會自動更新；連續 30 天沒有使用就要重新登入。登入約 2 分鐘後 Gleaner 會檢查登入有沒有存好，沒存好時 Bot 會請妳重新登入。要中斷某個程式的連線：打開管理畫面的「設定」分頁，
+在「已連線的 Agent」按它旁邊的「撤銷」。從多台電腦連線時，每一列的程式名稱都一樣：按那一列的「改名」，
+輸入例如「桌機」的名稱，再按「儲存」。最新的登入排在最上面，登入時間顯示到分鐘。
+
+## 更換 Telegram Bot
+
+Bot 的帳號名稱（`@xxx_bot`）建立後不能改（2026-12-14 查證）。只想改聊天列表裡看到的樣子：在 @BotFather 傳 `/mybots`，
+選妳的 Bot，按 **Edit Bot**，就能隨時改名稱、簡介、說明與頭像，不會動到 token 與 webhook。
+
+要把 Gleaner 換到新的 Bot（例如想要好一點的帳號名稱）：
+
+1. 在 @BotFather 傳 `/newbot`，複製新的 token。
+2. 先讓舊 Bot 不再傳給 Worker，趁憑證檔裡還是舊 token 時做：用 `npm run deploy` 部署的，執行
+   `node scripts/telegram-webhook.ts --remove`。用 Deploy to Cloudflare 按鈕部署的不用做這一步：webhook 驗證字串由 token 推導，
+   換了 token 之後 Worker 會拒收舊 Bot 的訊息。
+3. 換上新 token：
+   - 用 `npm run deploy` 部署的：執行 `npm run setup`，貼上新 token，其他項目按 Enter 沿用，最後讓它部署並設定 webhook。
+   - 用按鈕部署的：在 Cloudflare 後台打開這個 Worker，到 **設定** → **變數和秘密** 編輯 `TELEGRAM_BOT_TOKEN`，
+     再打開 Worker 首頁，首頁會把新 Bot 的 webhook 設好。
+4. 傳 `/status` 給新的 Bot。`TELEGRAM_ALLOWED_USER_ID`、Notion 與其他設定都不用改。
+5. 有用管理畫面的話，在新 Bot 重新設定選單按鈕（第 9 步）。
+
+換完之後，舊 Bot 訊息裡的按鈕（例如「復原」）不能再用。想把舊的帳號名稱留給之後用，用 `/deletebot` 刪掉舊 Bot。

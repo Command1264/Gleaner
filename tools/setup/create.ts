@@ -80,8 +80,8 @@ function failure(result: { status: number } | null, denied: string): string {
 }
 
 /**
- * 在 parentPage（頁面 ID）底下建立資料庫，回傳新的 data source ID。parentPage 是 null 時建在工作區最上層；
- * Notion 文件說內部整合建立頁面一定要有父頁面，資料庫沒有明說，所以照試，被拒絕時由精靈請使用者改選頁面。卡片資料庫建好後再加「可能同主題」；
+ * 在 parentPage（頁面 ID）底下建立資料庫，回傳新的 data source ID。parentPage 是 null 時建在工作區最上層：
+ * 內部整合不能建在最上層，精靈這時傳入使用者的短期 PAT（#72，2026-12-14 實測可行）。卡片資料庫建好後再加「可能同主題」；
  * 這一步失敗時資料庫照樣可用（選用欄位），warnings 列出沒加上的欄位，重跑精靈的補欄位可以補。
  */
 export async function createDatabase(token: string, parentPage: string | null, kind: DatabaseKind, title: string,

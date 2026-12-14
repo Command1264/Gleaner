@@ -4,6 +4,7 @@
 import type { InboxHost } from "./host.ts";
 import type { AtRow } from "./store.ts";
 import { log } from "../log.ts";
+import { NOT_WAITING_VIDEO } from "./video.ts";
 
 /** 同時處理的來源數（使用者 2026-12-02 同意：最多 3 則）。 */
 export const LANE_COUNT = 3;
@@ -11,6 +12,8 @@ export const LANE_COUNT = 3;
 export const LANE_LEASE_SECONDS = 15 * 60;
 /** prompt 快取還熱的時間：1 小時快取，留 10 分鐘餘裕。冷的時候先只跑 1 則，等它寫好快取再放其他則。 */
 export const LANE_WARM_SECONDS = 50 * 60;
+/** 看影片專用通道的編號（ADR 0009 Q53）：不算在 Claude 的通道裡，meta 是 lane:-1。 */
+export const VIDEO_LANE = -1;
 
 /** 通道的 RPC（LaneDO）。 */
 export interface LaneClient {
@@ -55,7 +58,7 @@ export class Lanes {
     if (!classify && !organize) return [];
     return host.sql.exec<{ key: string }>(`SELECT key FROM sources s
       WHERE notion_page_id IS NOT NULL AND (
-        (? AND classify_state = 'pending' AND classify_next_at <= ?)
+        (? AND classify_state = 'pending' AND classify_next_at <= ? AND ${NOT_WAITING_VIDEO})
         OR (? AND organize_state = 'pending' AND organize_next_at <= ? AND (classify_state IS NULL OR classify_state != 'pending')))
       ORDER BY (SELECT min(seq) FROM events WHERE source_key = s.key)`, classify ? 1 : 0, now, organize ? 1 : 0, now)
       .toArray().map((r) => r.key);
@@ -73,6 +76,7 @@ export class Lanes {
     const lanes = host.laneClients;
     if (!lanes?.length || host.governor.aiPaused()) return;
     const now = host.clock();
+    await this.dispatchVideo(now);
     if (host.store.pausedUntil("notion_pause") > now) return;
     const busy = this.busy(now);
     let room = this.limit(now) - busy.size;
@@ -95,6 +99,28 @@ export class Lanes {
     }
   }
 
+  /** 看影片的通道空著、又有到期的影片時派出去（不受 Claude 通道的數量與快取冷熱限制）。 */
+  private async dispatchVideo(now: number): Promise<void> {
+    const { host } = this;
+    const client = host.videoClient;
+    if (!client) {
+      // 沒有看影片的通道＝拿掉了 GEMINI_API_KEY：還在排隊的影片不再等，直接交回分類（不呼叫外部服務）。
+      for (const key of host.video.due(now)) await host.video.next(key);
+      return;
+    }
+    const m = this.meta(VIDEO_LANE);
+    if (m && m.until > now) return;
+    const key = host.video.due(now)[0];
+    if (!key) return;
+    host.store.setMeta(`lane:${VIDEO_LANE}`, JSON.stringify({ key, until: now + LANE_LEASE_SECONDS }));
+    try {
+      await client.start({ key, lane: VIDEO_LANE, inbox: host.inboxId });
+    } catch {
+      host.store.setMeta(`lane:${VIDEO_LANE}`, "");
+      log("WARN", "lane_start_failed", { attempt: VIDEO_LANE });
+    }
+  }
+
   /**
    * 通道回呼：分類（還沒分類時）→ 整理這一個來源。租約不是這個通道的（已收回重派）就不做。
    * 回傳時通道就空出來，排一次 alarm 派下一則。
@@ -114,9 +140,13 @@ export class Lanes {
         "SELECT classify_state AS c, organize_state AS o FROM sources WHERE key = ?", key).toArray()[0] ?? { c: null, o: null };
       // 一次工作只做一步（#138）：分類與整理加起來可能超過一次執行的 50 個 subrequest，
       // 分類完的整理由下一次分派另外交給通道。
-      if (pending().c === "pending") await host.classify.classifyNext(false, key);
-      else if (pending().o === "pending") await host.organize.organizeNext(key);
-      host.store.setMeta("lane_done_at", host.clock());
+      if (lane === VIDEO_LANE) {
+        await host.video.next(key);
+      } else {
+        if (pending().c === "pending") await host.classify.classifyNext(false, key);
+        else if (pending().o === "pending") await host.organize.organizeNext(key);
+        host.store.setMeta("lane_done_at", host.clock());
+      }
     } finally {
       this.running.delete(key);
       if (this.meta(lane)?.key === key) host.store.setMeta(`lane:${lane}`, "");
@@ -130,12 +160,14 @@ export class Lanes {
     if (!this.enabled()) return [];
     const busy = this.busy(now);
     const out: number[] = [];
+    const video = this.meta(VIDEO_LANE);
+    out.push(...(host.videoClient && video && video.until > now ? [video.until] : host.video.wakeAt(now)));
     for (const lane of busy.values()) out.push(this.meta(lane)?.until ?? now);
     if (busy.size < this.limit(now)) {
       const classify = host.classify.classifyReady() ? 1 : 0;
       const organize = host.organize.ready() ? 1 : 0;
       const at = host.sql.exec<AtRow>(`SELECT min(CASE
-          WHEN ? AND classify_state = 'pending' THEN classify_next_at
+          WHEN ? AND classify_state = 'pending' AND ${NOT_WAITING_VIDEO} THEN classify_next_at
           WHEN ? AND organize_state = 'pending' AND (classify_state IS NULL OR classify_state != 'pending') THEN organize_next_at
         END) AS at FROM sources WHERE notion_page_id IS NOT NULL AND key NOT IN (SELECT value FROM json_each(?))`,
       classify, organize, JSON.stringify([...busy.keys()])).one().at;

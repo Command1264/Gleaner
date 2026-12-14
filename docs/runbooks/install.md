@@ -20,10 +20,11 @@ exactly as listed below.
 | [Cloudflare](https://dash.cloudflare.com) account | Runs the Worker; the Workers Free plan is enough | Yes |
 | Telegram bot (create it with [@BotFather](https://t.me/BotFather)) | Receives shares; no other program may poll the same bot token | Yes |
 | Your Telegram user ID | The bot accepts messages only from this user | Yes |
-| Notion integration ([My integrations](https://www.notion.so/profile/integrations)) | Writes to the inbox | Yes |
+| Notion internal integration ([My integrations](https://www.notion.so/profile/integrations)) | Writes to the inbox. Turn on only **Read content**, **Update content** and **Insert content**; choose **No user information** and leave the comment capabilities off | Yes |
 | YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos. Without it, only the title and author are read | Optional |
 | Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification, automatic organizing and `/audit`; uses paid API credit. Without it, classification uses only the free Workers AI model | Yes, if automatic organizing is on |
 | Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading, and reads YouTube captions and the full text of Threads posts | Optional |
+| Gemini API key ([aistudio.google.com](https://aistudio.google.com)) | Watches public YouTube videos that have no captions and writes timestamped notes. The free tier is enough; Google may use free-tier inputs and outputs to improve its products. Only the video URL and a fixed prompt are sent | Optional |
 | Node.js 24, Git | Deploy tools | Yes |
 
 ## 2. Get the code
@@ -51,9 +52,10 @@ You can skip this step and let the setup wizard create the databases (see "Short
 To create them by hand:
 
 1. Create an inbox database with at least the columns in the table below. Names and types must match exactly.
-2. In the database menu "⋯" → "Connections", add your integration. You can also add the page that holds the database
-   under "Content access" in the integration settings, but access only passes down: the database must be **inside** that
-   page. The integration cannot read a database somewhere else (button test, 2026-12-07).
+2. Give the integration access to the database: in the integration settings, open the **Content access** tab, choose
+   "Edit access" and select the database or the page that holds it. You can also use the database menu "⋯" →
+   "Connections". Access only passes down: the database must be **inside** the page you select. The integration cannot
+   read a database somewhere else (button test, 2026-12-07). Select only what Gleaner uses, not your whole workspace.
 3. Copy the inbox data source ID from the database settings (the Notion interface may move it; if you cannot find it,
    search the Notion help for "data source"). You put it in `notionDataSource` in the config file later.
 
@@ -106,10 +108,16 @@ Enter to keep a current value. Credential values are never shown.
 When it asks for a Notion database, enter `new` to let the wizard create it. First, in
 https://www.notion.so/profile/integrations, turn on the integration's **Insert content** and **Update content** capabilities. The wizard first asks for a name
 (press Enter for the default; Notion allows duplicate names, and the Worker finds the database by ID). Then choose
-where to create it: the top level of the workspace, or under a page (add the integration to that page first: page menu
-"⋯" → "Connections", then paste the page URL). Notion does not let an internal integration create at the top level (tested 2026-12-07); the
-wizard then says so and asks again. It lists the columns and options it will create, and creates the database only
-after you agree. For a database that
+where to create it: the top level of the workspace, or under a page (give the integration access to that page first in
+its **Content access** tab or the page menu "⋯" → "Connections", then paste the page URL). It lists the columns and
+options it will create, and creates the database only after you agree.
+
+Notion does not let an internal integration create at the top level, so for the top level the wizard asks for a
+short-lived **personal access token** (PAT): at https://www.notion.so/profile/integrations, open "Personal access
+tokens", create one that expires in **7 days**, keep only **Notion API** and turn off **Workers**. A PAT has all of
+your own access, so the wizard uses it only to create the databases; it is never saved or given to the Worker. The
+database appears at the top of the **Private** section in your sidebar. Then select it in the integration's
+**Content access** tab (Private → top-level pages), and revoke the PAT when all databases are created (tested 2026-12-14). For a database that
 already exists but misses columns, enter `a` to add them. The wizard never changes or deletes existing columns or
 options; fix a column with the wrong type yourself.
 
@@ -146,15 +154,15 @@ Limits for now:
   (Update Gleaner) in the **Actions** tab of your copy. The copy has no `.github` folder, so add this workflow once before
   your first upgrade (see [Upgrade](release.md#upgrade-users)).
 
-The button does not ask for the optional keys (Anthropic, YouTube, Exa). To add one later, open the Worker in the
+The button does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini). To add one later, open the Worker in the
 Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
-name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY` or `EXA_API_KEY`. Send `/status` to the bot to see which keys are missing.
+name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` or `GEMINI_API_KEY`. Send `/status` to the bot to see which keys are missing.
 
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
    Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). The optional keys are not in the
-   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=` (see step 1).
+   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=`, `GEMINI_API_KEY=` (see step 1).
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
    ```sh
@@ -180,6 +188,8 @@ Copy [gleaner.config.example.json](../../gleaner.config.example.json) to `gleane
 | `notionDataSource` | Data source ID of the inbox | Required |
 | `classify` | Automatic classification (Claude first; Workers AI free quota if Claude fails) | `false` |
 | `autoOrganize` | After classification, write cards and delete the inbox pages. Needs `classify` and `cardsDataSource`; uses paid Claude API credit | `false` |
+| `autoAudit` | Automatic audits: check every card's tags and category on a schedule and apply Claude's suggestions directly. When cards change, the bot sends a silent notice with an "undo all" button. Needs `obsidianSync` (card vectors are computed during export); uses paid Claude API credit | `false` |
+| `autoAuditDays` | Days between automatic audits (1–90; at most once a day) | `7` |
 | `cardsDataSource` | Data source ID of the cards database | Empty |
 | `obsidianSync` | Export cards encrypted to Cloudflare R2 for Obsidian's Remotely Save. Needs `cardsDataSource` and `vaultBase` | `false` |
 | `vaultBase` | Vault folder on R2 (Remotely Save's Remote Base Directory) | `Gleaner` |
@@ -236,3 +246,75 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<subdomain>.workers
 
 Then send `/help` to the bot in Telegram to list all commands, and `/status` to check Notion and classification.
 Forward a link: the bot replies 「已存入」 (saved), and a new page appears in your Notion inbox.
+
+## 9. Add the management screen (optional)
+
+The management screen is a page inside Telegram (a Mini App) that shows the status, usage charts, current settings,
+the blocked and allowed sites, and the `/audit` history. It is read-only. Only you can see its data: the Worker checks
+the Telegram signature and your user ID.
+
+1. In Telegram, open @BotFather and send `/mybots`. Select your bot, then **Bot Settings** → **Menu Button**.
+2. Send the URL `https://gleaner.<subdomain>.workers.dev/app`, then a title such as `管理`.
+3. Open the chat with your bot and select the button at the bottom left. The screen opens.
+
+The button replaces the menu that listed the commands. To see the commands, type `/` in the message box.
+
+## 10. Connect Claude Code (optional)
+
+Gleaner has its own remote MCP server at `https://gleaner.<subdomain>.workers.dev/mcp`. With it, Claude Code on your
+computer can read the taxonomy (categories, tags and how many cards use each), list the cards of a category or tag,
+and propose changes. A proposal changes nothing until you approve it in Telegram or in the management screen's
+「分類」 tab. The first deployment creates a Workers KV namespace (`OAUTH_KV`) for the sign-in data.
+
+**Recommended: add it as a custom connector (no terminal).** Tested on 2026-12-13 with the Claude desktop App.
+
+1. In the Claude App (desktop or claude.ai), open **Settings** → **Connectors**, and select **Add custom connector**.
+2. Enter the name `Gleaner` and the URL `https://gleaner.<subdomain>.workers.dev/mcp`, then select **Add**.
+3. Find Gleaner in the connector list and select **Connect**. A browser page opens and shows a 4-digit code.
+4. The bot sends you a Telegram message with the same code. If the codes match, select **允許** (Allow).
+   The browser page finishes the sign-in and returns to Claude.
+
+If Claude Code on your computer is signed in with the same claude.ai account, the connector is available there too.
+Limits: the Free plan allows one custom connector, and on a Team or Enterprise plan only an Owner can add one.
+Every conversation where the connector is turned on can call Gleaner's tools; proposals still need your approval.
+
+**Advanced: add it to Claude Code only (terminal).** The sign-in is stored on your computer and only Claude Code uses it.
+
+1. In a terminal, run:
+
+   ```sh
+   claude mcp add --transport http --scope user gleaner https://gleaner.<subdomain>.workers.dev/mcp
+   ```
+
+2. In Claude Code, run `/mcp`, select **gleaner**, then **Authenticate**. A browser page opens and shows a 4-digit code.
+3. The bot sends you a Telegram message with the same code. If the codes match, select **允許** (Allow).
+   The browser page finishes the sign-in by itself.
+
+Access refreshes automatically. After 30 days without use, sign in again. About 2 minutes after a sign-in, Gleaner checks
+that the sign-in was saved; if it was not, the bot asks you to sign in again. To disconnect a program, open the
+management screen, go to the 「設定」 tab, and select **撤銷** (Revoke) next to it under 「已連線的 Agent」.
+If you connect from more than one computer, every row shows the same program name. Select **改名** (Rename) next to a row,
+type a name such as 「桌機」, and select **儲存** (Save). The newest sign-in is at the top, with its time to the minute.
+
+## Change the Telegram bot
+
+A bot's username (`@xxx_bot`) cannot be changed after it is created (checked 2026-12-14). To change only how the bot
+looks in your chat list, in @BotFather send `/mybots`, choose the bot, and select **Edit Bot**: you can change its name,
+about text, description and picture at any time. This does not touch the token or the webhook.
+
+To move Gleaner to a new bot (for example, for a better username):
+
+1. In @BotFather, send `/newbot` and copy the new token.
+2. Stop the old bot from sending to the Worker. Do this first, while the old token is still in the credentials file:
+   with `npm run deploy`, run `node scripts/telegram-webhook.ts --remove`. With the Deploy to Cloudflare button, skip this
+   step: the webhook secret comes from the token, so the Worker rejects the old bot's messages after the change.
+3. Put in the new token:
+   - With `npm run deploy`: run `npm run setup`, paste the new token, press Enter to keep the other values, and let it
+     deploy and set the webhook.
+   - With the button: in the Cloudflare dashboard, open the Worker, go to **Settings** → **Variables and Secrets**, edit
+     `TELEGRAM_BOT_TOKEN`, then open the Worker's home page. It sets the new bot's webhook.
+4. Send `/status` to the new bot. `TELEGRAM_ALLOWED_USER_ID`, Notion and the other settings stay the same.
+5. If you use the management screen, set the menu button on the new bot again (step 9).
+
+Buttons in messages from the old bot (for example **復原** (Undo)) no longer work after the change. To get the old
+username back for later use, delete the old bot with `/deletebot`.

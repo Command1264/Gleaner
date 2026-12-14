@@ -159,7 +159,7 @@ export const DEPLOY_SECRETS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID",
  * 選用：有寫就上傳，沒寫就不上傳，Worker 照原本的方式降級（#140）。新手模式（#54）：沒有 Anthropic key 時分類只用
  * Workers AI、不自動整理；沒有 YouTube key 時 YouTube 只讀 oEmbed 的標題與作者。
  */
-export const OPTIONAL_SECRETS = ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY"];
+export const OPTIONAL_SECRETS = ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY"];
 export const WEBHOOK_SECRET = /^[A-Za-z0-9_-]{1,256}$/u;
 
 /** 檢查部署要上傳的 secret；回傳要上傳與沒設定的選用 secret 名稱。錯誤訊息不含值。 */

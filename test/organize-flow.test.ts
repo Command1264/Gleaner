@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { parseUpdate } from "../src/core/message.ts";
 import type { Card } from "../src/core/cards.ts";
+import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
 import { ApiError } from "../src/http.ts";
 import { ORGANIZE_MAX_ATTEMPTS } from "../src/inbox/organize.ts";
@@ -79,16 +80,53 @@ class FakeFiles {
 
 class FakeCards {
   cards = new Map<string, { card: Card; trashed: boolean; shares: Array<{ urls: string[] | null; line: string }>; updated: string;
-    images?: { uploads: string[]; imageNote: string | null }; supplements?: string[] }>();
+    images?: { uploads: string[]; imageNote: string | null }; supplements?: string[]; supplementHeadings?: string[] }>();
   verifyImages: number[] = [];
   verifyResult: string[] = [];
   async createCard(card: Card, images?: { uploads: string[]; imageNote: string | null }) {
     const id = `card-${this.cards.size + 1}`;
     this.cards.set(id, { card, trashed: false, shares: [], updated: card.updated, images });
+    this.props.set(id, { title: card.title, keys: card.sources.map((s) => s.key), urls: card.sources.map((s) => s.url).filter((u): u is string => Boolean(u)) });
+    this.paragraphs.set(`${id}-summary`, card.summary);
     return id;
   }
   async findCardsByKey(key: string) {
-    return [...this.cards.entries()].filter(([, c]) => !c.trashed && c.card.sources.some((s) => s.key === key)).map(([id]) => id);
+    return [...this.cards.entries()].filter(([id, c]) => !c.trashed && (this.props.get(id)?.keys ?? []).includes(key)).map(([id]) => id);
+  }
+  // 主題卡併入（ADR 0009）：卡片的標題、來源 Key 與網址，主題摘要段落，以及插入的區塊。
+  props = new Map<string, { title: string; keys: string[]; urls: string[] }>();
+  paragraphs = new Map<string, string>();
+  inserts: Array<{ card: string; after: string; blocks: Array<{ type: string; text: string }> }> = [];
+  /** 舊版面的卡片（摘要在最上面，Q68）。 */
+  oldLayout = new Set<string>();
+  async topicLayout(cardId: string) {
+    const c = this.cards.get(cardId);
+    if (!c || c.trashed || this.oldLayout.has(cardId)) return null;
+    const sources = this.props.get(cardId)!.keys.length;
+    const last = [...this.inserts].reverse().find((i) => i.card === cardId && i.blocks[0]?.type === "bulleted_list_item");
+    return { lastSource: last ? `${cardId}-insert-${this.inserts.indexOf(last)}-0` : `${cardId}-src-1`, sources,
+      summaryId: `${cardId}-summary`, summary: this.paragraphs.get(`${cardId}-summary`) ?? "" };
+  }
+  async topicProps(cardId: string) {
+    const c = this.cards.get(cardId);
+    return c && !c.trashed ? structuredClone(this.props.get(cardId)!) : null;
+  }
+  async insertAfter(cardId: string, after: string, blocks: Array<Record<string, unknown>>) {
+    const text = (b: Record<string, unknown>): string => ((b[b.type as string] as { rich_text: Array<{ text: { content: string } }> })
+      .rich_text ?? []).map((r) => r.text.content).join("");
+    const n = this.inserts.push({ card: cardId, after, blocks: blocks.map((b) => ({ type: String(b.type), text: text(b) })) }) - 1;
+    return blocks.map((_b, i) => `${cardId}-insert-${n}-${i}`);
+  }
+  async blocksAfter(cardId: string, after: string, n: number) {
+    const i = this.inserts.findLastIndex((x) => x.card === cardId && x.after === after);
+    if (i < 0) return [];
+    return this.inserts[i]!.blocks.slice(0, n).map((b, j) => ({ id: `${cardId}-insert-${i}-${j}`, type: b.type, text: b.text }));
+  }
+  async setParagraph(blockId: string, text: string) { this.paragraphs.set(blockId, text); }
+  async setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }) {
+    const cur = this.props.get(cardId)!;
+    this.props.set(cardId, { title: props.title ?? cur.title, keys: props.keys, urls: props.urls });
+    if (props.updated) this.cards.get(cardId)!.updated = props.updated;
   }
   async verifyCard(_id: string, _card: Card, options?: { images?: number }) {
     this.verifyImages.push(options?.images ?? 0);
@@ -100,9 +138,10 @@ class FakeCards {
     return `block-${c.shares.length}`;
   }
   async touchCard(cardId: string, date: string) { this.cards.get(cardId)!.updated = date; }
-  async appendSupplement(cardId: string, text: string) {
+  async appendSupplement(cardId: string, text: string, heading = "人工補充") {
     const c = this.cards.get(cardId)!;
     c.supplements = [...(c.supplements ?? []), text];
+    c.supplementHeadings = [...(c.supplementHeadings ?? []), heading];
     return [`supplement-${c.supplements.length}-heading`, `supplement-${c.supplements.length}-text`];
   }
   deleted: string[] = [];
@@ -844,6 +883,150 @@ describe("自動整理：可能同主題（第 4 段，#26 改用卡片向量）
   });
 });
 
+describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
+  /** 先建一張卡片（card-1），再分享另一個網址、模型說和 C1 同主題。 */
+  async function merged(extra: { title?: string; rewrite?: unknown; before?: (t: Awaited<ReturnType<typeof setup>>) => void } = {}) {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    t.advance(86400);
+    t.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t.writer.drafts.push(draft({ title: extra.title ?? "MCP server 的進階用法", summary: "進階用法。", points: ["可以批次寫入"],
+      details: ["v2 支援 OAuth"], same_topic: "C1" }));
+    t.writer.drafts.push(extra.rewrite ?? { title: "Notion MCP server", summary: "主題摘要：基本與進階用法。" });
+    extra.before?.(t);
+    await t.share("用法補充 https://example.com/advanced");
+    await t.drain();
+    return t;
+  }
+
+  it("模型說同主題：不建新卡片；來源加一行、摘要下面加小節，重寫主題摘要，第一次併入改標題，來源 Key 與網址加上新的", async () => {
+    const t = await merged();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls).toHaveLength(3);
+    expect(t.writer.calls[1].page).toContain("- C1 好用的 MCP server");
+    expect(t.writer.calls[2].page).toContain("目前的主題摘要：介紹一個 MCP server。");
+    expect(t.writer.calls[2].page).toContain("新來源：MCP server 的進階用法");
+    expect(t.writer.calls[2].system).toContain("主題名稱");
+    const [source, section] = t.cards.inserts;
+    expect(source).toMatchObject({ card: "card-1", after: "card-1-src-1" });
+    expect(source.blocks[0].text).toContain("https://example.com/advanced");
+    expect(section.after).toBe("card-1-summary");
+    expect(section.blocks.map((b) => b.type)).toEqual(["heading_3", "paragraph", "bulleted_list_item", "bulleted_list_item"]);
+    expect(section.blocks[0].text).toBe("2027-01-16｜MCP server 的進階用法");
+    expect(t.cards.paragraphs.get("card-1-summary")).toBe("主題摘要：基本與進階用法。");
+    const props = t.cards.props.get("card-1")!;
+    expect(props.title).toBe("Notion MCP server");
+    expect(props.keys).toHaveLength(2);
+    expect(props.urls).toEqual(["https://example.com/tool", "https://example.com/advanced"]);
+    expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
+    expect(t.telegram.edits.at(-1)!.text).toBe("已存入 Notion 收件匣。\n已併入同主題的卡片〈Notion MCP server〉，主題摘要已更新。");
+    expect(t.telegram.edits.at(-1)!.buttons[0].text).toBe("復原");
+  });
+
+  it("第二次併入：標題不改，只重寫主題摘要；小節插在主題摘要下面（新的在上面）", async () => {
+    const t = await merged();
+    t.advance(86400);
+    t.writer.drafts.push(draft({ title: "第三篇", summary: "第三篇。", same_topic: "C1" }));
+    t.writer.drafts.push({ title: "別的名字", summary: "三個來源的主題摘要。" });
+    await t.share("https://example.com/third");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls.at(-1)!.system).toContain("照抄目前的標題");
+    expect(t.cards.props.get("card-1")!.title).toBe("Notion MCP server");
+    expect(t.cards.props.get("card-1")!.keys).toHaveLength(3);
+    // 新來源接在上一次加的來源後面；小節一樣插在主題摘要下面。
+    expect(t.cards.inserts[2].after).toBe("card-1-insert-0-0");
+    expect(t.cards.inserts[3].after).toBe("card-1-summary");
+  });
+
+  it("舊版面的卡片不併入（Q68）：照舊建新卡片，標「可能同主題」，不多呼叫一次模型", async () => {
+    const t = await merged({ before: (t) => t.cards.oldLayout.add("card-1") });
+    expect(t.cards.cards.size).toBe(2);
+    expect(t.writer.calls).toHaveLength(2);
+    expect([...t.cards.cards.values()][1].card.related).toEqual(["card-1"]);
+    expect(t.cards.inserts).toEqual([]);
+  });
+
+  it("模型的編號不在清單裡、或沒把握（空字串）：照常建新卡片", async () => {
+    const t = await setup();
+    t.writer.drafts.push(draft({ same_topic: "C9" }));
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.cards.inserts).toEqual([]);
+  });
+
+  it("插入小節失敗：重試時接著做，不重新起草、不重複插入來源", async () => {
+    const t2 = await setup();
+    await t2.share("https://example.com/tool");
+    await t2.drain();
+    t2.advance(86400);
+    t2.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t2.writer.drafts.push(draft({ title: "進階", same_topic: "C1" }), { title: "Notion MCP server", summary: "主題摘要。" });
+    // 第一次插入（來源）成功，第二次（小節）失敗一次。
+    const insert = t2.cards.insertAfter.bind(t2.cards);
+    let calls = 0;
+    t2.cards.insertAfter = async (card, after, blocks) => {
+      if (++calls === 2) throw new ApiError("notion_error", 503);
+      return insert(card, after, blocks);
+    };
+    await t2.share("https://example.com/advanced");
+    await t2.drain();
+    t2.advance(3600);
+    await t2.drain();
+    expect(t2.writer.calls).toHaveLength(3);
+    expect(t2.cards.inserts).toHaveLength(2);
+    expect(t2.cards.cards.size).toBe(1);
+    expect(t2.cards.props.get("card-1")!.keys).toHaveLength(2);
+    expect(t2.notion.pages.get("page-2")!.trashed).toBe(true);
+  });
+
+  it("插入其實成功、卻回報失敗：重試時讀卡片查證，沿用已插入的來源，不再插一次", async () => {
+    const t2 = await setup();
+    await t2.share("https://example.com/tool");
+    await t2.drain();
+    t2.advance(86400);
+    t2.similar.cards = [{ id: "card-1", title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t2.writer.drafts.push(draft({ title: "進階", same_topic: "C1" }), { title: "Notion MCP server", summary: "主題摘要。" });
+    const insert = t2.cards.insertAfter.bind(t2.cards);
+    let calls = 0;
+    t2.cards.insertAfter = async (card, after, blocks) => {
+      const ids = await insert(card, after, blocks);
+      if (++calls === 1) throw new ApiError("invalid_response");
+      return ids;
+    };
+    await t2.share("https://example.com/advanced");
+    await t2.drain();
+    t2.advance(3600);
+    await t2.drain();
+    expect(t2.cards.inserts.map((i) => i.blocks[0]!.type)).toEqual(["bulleted_list_item", "heading_3"]);
+    expect(t2.cards.props.get("card-1")!.keys).toHaveLength(2);
+    expect(t2.notion.pages.get("page-2")!.trashed).toBe(true);
+  });
+
+  it("併入後同一個網址再分享：找得到主題卡，照舊在那個來源底下加分享紀錄，不呼叫模型", async () => {
+    const t = await merged();
+    t.advance(86400);
+    await t.share("https://example.com/advanced");
+    await t.drain();
+    expect(t.writer.calls).toHaveLength(3);
+    expect(t.cards.cards.get("card-1")!.shares).toHaveLength(1);
+  });
+
+  it("按「復原」：拿掉加的來源與小節，主題摘要、標題、來源 Key 與網址改回去，收件匣頁面還原並標「不自動整理」", async () => {
+    const t = await merged();
+    const before = structuredClone(t.cards.props.get("card-1")!);
+    await t.run((i) => i.pressButton("cb-1", t.telegram.edits.at(-1)!.buttons[0].data));
+    await t.drain();
+    expect(t.cards.deleted).toEqual(["card-1-insert-0-0", "card-1-insert-1-0", "card-1-insert-1-1", "card-1-insert-1-2", "card-1-insert-1-3"]);
+    expect(t.cards.paragraphs.get("card-1-summary")).toBe("介紹一個 MCP server。");
+    expect(t.cards.props.get("card-1")).toEqual({ title: "好用的 MCP server", keys: [before.keys[0]], urls: ["https://example.com/tool"] });
+    expect(t.notion.pages.get("page-2")).toMatchObject({ trashed: false, status: "不自動整理" });
+    expect(t.telegram.edits.at(-1)!.text).toContain("已復原併入〈Notion MCP server〉：拿掉這次併入的來源與小節，主題摘要改回原本的樣子");
+  });
+});
+
 describe("自動整理：等抽畫面額度重置（#58）", () => {
   it("回覆說明要等額度重置後才整理，不算進排隊數，回覆不收尾", async () => {
     const t = await setup();
@@ -1174,8 +1357,8 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.sql(`INSERT INTO domains (host, refusals, last_status, blocked_at) VALUES ('hkepc.com', 3, 403, ${START - 86400})`);
     await t.share("/status");
     await t.drain();
-    expect(texts(t).at(-1)).toContain("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n・ hkepc.com （HTTP 403，01/14 起）\n"
-      + "管理清單：/block");
+    expect(texts(t).at(-1)).toContain("讀不到的網站（改用 Exa）\n・ hkepc.com （HTTP 403，01/14 起）\n"
+      + "＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試\n管理清單：/block");
   });
 
   it("/block 列出清單，每個網站一個「移除」按鈕；按下就移除並更新同一則訊息", async () => {
@@ -1185,8 +1368,8 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.share("/block");
     await t.drain();
     const listed = t.telegram.sent.at(-1)!;
-    expect(listed.text).toBe("讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n"
-      + "・ hkepc.com （HTTP 403，01/14 起）\n・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
+    expect(listed.text).toBe("讀不到的網站（改用 Exa）\n"
+      + "・ hkepc.com （HTTP 403，01/14 起）\n・ a.com （HTTP 503，01/15 起）\n＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection());
     // 按鈕帶 ID 與列入時間（#136）。
     const rows = (await t.sql("SELECT rowid AS id, host, blocked_at FROM domains ORDER BY blocked_at"))
       .map((r) => ({ ...r, id: `${r.id}:${r.blocked_at}` }));
@@ -1197,11 +1380,24 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     await t.run((i) => i.pressButton("cb-1", `unblock:${rows[0].id}`));
     await t.drain();
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "已移除 hkepc.com，之後分享會照常讀網頁。" });
-    expect(t.telegram.edits.at(-1)).toEqual({ text: "讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）\n"
-      + "・ a.com （HTTP 503，01/15 起）\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
+    expect(t.telegram.edits.at(-1)).toEqual({ text: "讀不到的網站（改用 Exa）\n"
+      + "・ a.com （HTTP 503，01/15 起）\n＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試\n按下面的按鈕移除。要手動加入：/block 網域" + allowSection(),
     buttons: [{ text: "移除 a.com", data: `unblock:${rows[1].id}` }, ...allowButtons()] });
     await t.run((i) => i.pressButton("cb-2", `unblock:${rows[0].id}`));
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-2", text: "這個網站已經不在清單裡了。" });
+  });
+
+  it("改寫標題前送出的 /block 清單，按「移除」後也會更新成新的清單", async () => {
+    const t = await setup();
+    await t.sql(`INSERT INTO domains (host, refusals, last_status, blocked_at) VALUES ('hkepc.com', 3, 403, ${START})`);
+    await t.share("/block");
+    await t.drain();
+    const [row] = await t.sql("SELECT rowid AS id, blocked_at FROM domains");
+    await t.sql(`UPDATE replies SET text = '讀不到的網站（分享時不讀網頁，直接標「待人工補充」；30 天後自動再試）' || substr(text, instr(text, char(10)))
+      WHERE message_id IN (SELECT id FROM messages WHERE kind = 'block')`);
+    await t.run((i) => i.pressButton("cb-1", `unblock:${row.id}:${row.blocked_at}`));
+    await t.drain();
+    expect(t.telegram.edits.at(-1)?.text).toBe("讀不到的網站清單是空的。要手動加入：/block 網域" + allowSection());
   });
 
   it("/block 網域 手動加入；/block remove 網域 手動移除（大小寫不拘，中文「移除」是別名）；清單是空的時說明用法", async () => {
@@ -1211,7 +1407,7 @@ describe("讀網頁失敗與網域黑名單（#115）", () => {
     expect(texts(t).at(-1)).toBe("讀不到的網站清單是空的。要手動加入：/block 網域" + allowSection());
     await t.share("/block https://www.HKEPC.com/27358");
     await t.drain();
-    expect(texts(t).at(-1)).toBe("已把 hkepc.com 加入讀不到的網站：之後分享不讀網頁，直接標「待人工補充」，30 天後自動再試。");
+    expect(texts(t).at(-1)).toBe("已把 hkepc.com 加入讀不到的網站：之後分享改用 Exa 讀（Exa 也讀不到才標「待人工補充」），30 天後自動再試。");
     expect(await t.sql("SELECT host, blocked_at FROM domains")).toEqual([{ host: "hkepc.com", blocked_at: START }]);
     await t.share("/block remove hkepc.com");
     await t.drain();
@@ -1563,6 +1759,184 @@ describe("YouTube 字幕與 Threads 全文向 Exa 補讀（2026-12-07）", () =>
   });
 });
 
+describe("沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  type Gemini = import("../src/platforms/gemini.ts").GeminiVideoOutcome;
+  const youtube = async (url: string) => ({ kind: "youtube", title: "學 AI 遊戲", author: "Mia", description: "說明", chapters: [],
+    comments: [], seconds: 890, skipped: null, finalUrl: url }) as unknown as Meta;
+  const notes = (): Extract<Gemini, { ok: true }> => ({ ok: true, notes: "* 10:20 程式是 Claude Fable 5.2 寫的\n* 12:34 「Token 有七八亿个」",
+    model: "gemini-3.8-flash", inputTokens: 90000, outputTokens: 2000 });
+
+  it("Exa 沒拿到字幕：Gemini 的重點交給分類與整理、寫進收件匣頁面；只送 watch 網址；用量記一支", async () => {
+    const t = await setup();
+    const asked: string[] = [];
+    const prompts: string[] = [];
+    const appended: unknown[] = [];
+    const classify = t.model.classify.bind(t.model);
+    t.model.classify = async (prompt) => { prompts.push(prompt.user); return classify(prompt); };
+    Object.assign(t.notion, { appendBlocks: async (_page: string, blocks: unknown[]) => { appended.push(...blocks); } });
+    await t.run((i) => {
+      i.fetchMeta = youtube;
+      i.exa = async () => ({ ok: false, status: 404 });
+      i.gemini = async (url) => { asked.push(url); return notes(); };
+    });
+    await t.share("看這支 https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    expect(asked).toEqual(["https://www.youtube.com/watch?v=bp5VQw9FAGw"]);
+    expect(prompts[0]).toContain("程式是 Claude Fable 5.2 寫的");
+    expect(t.writer.calls[0].page).toContain("影片重點（Gemini 看影片整理");
+    expect(t.writer.calls[0].page).toContain("「Token 有七八亿个」");
+    expect(JSON.stringify(appended)).toContain("Claude Fable 5.2");
+    expect(await t.run((i) => i.governor.geminiVideos())).toBe(1);
+  });
+
+  it("已經有字幕、不是 YouTube 或沒有設定時不呼叫 Gemini", async () => {
+    const asked: string[] = [];
+    const exaCaptions = async (url: string) => ({ ok: true, meta: { kind: "exa", title: "", description: "", author: "",
+      body: "大家好，今天介紹 MCP server 的設定。", skipped: null, finalUrl: url } }) as import("../src/platforms/exa.ts").ExaOutcome;
+    const t = await setup();
+    await t.run((i) => { i.fetchMeta = youtube; i.exa = exaCaptions; i.gemini = async (url) => { asked.push(url); return notes(); }; });
+    await t.share("https://youtu.be/p5bC9gIP3hQ");
+    await t.drain();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(asked).toEqual([]);
+    const off = await setup();
+    await off.run((i) => { i.fetchMeta = youtube; i.gemini = null; });
+    await off.share("https://youtu.be/bp5VQw9FAGw");
+    await off.drain();
+    expect(off.cards.cards.size).toBe(1);
+    expect(off.writer.calls[0].page).not.toContain("影片重點");
+  });
+
+  const M = { flash: "gemini-3.8-flash", hydrogen: "gemini-4-hydrogen", lite35: "gemini-3.5-flash-lite", lite31: "gemini-3.1-flash-lite" };
+  const fail = (status: number, quota?: "day" | "minute"): Gemini => ({ ok: false, status, ...(quota ? { quota } : {}) });
+  /** 依序回傳 replies 的假 Gemini，記下問了哪個模型。 */
+  const scripted = (replies: Gemini[]) => {
+    const asked: string[] = [];
+    return { asked, gemini: async (_url: string, model: string) => { asked.push(model); return replies.shift() ?? notes(); } };
+  };
+
+  it("key 失效（401）暫停並通知；影片不能讀（400）不換模型：都照說明與章節整理", async () => {
+    const t = await setup();
+    const g = scripted([fail(400), fail(401)]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    for (const id of ["aaaaaaaaaa1", "aaaaaaaaaa2", "aaaaaaaaaa3"]) {
+      await t.share(`https://youtu.be/${id}`);
+      await t.drain();
+      t.advance(60);
+    }
+    expect(g.asked).toEqual([M.flash, M.flash]);
+    expect(t.cards.cards.size).toBe(3);
+    expect(t.writer.calls.every((c) => !c.page.includes("影片重點"))).toBe(true);
+    expect(t.telegram.notified.join(" ")).toContain("Gemini API key");
+    expect(await t.run((i) => i.governor.geminiVideos())).toBe(0);
+  });
+
+  it("3.8 Flash 當天額度用完改用 Hydrogen；兩個都沒拿到就等，不用 Lite，期間其他分享照常整理；額度恢復後交回 3.8 Flash", async () => {
+    const t = await setup();
+    const g = scripted([fail(429, "day"), fail(503), fail(429, "day"), fail(503)]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen]);
+    expect(t.cards.cards.size).toBe(0);
+    expect(t.model.replies).toEqual([]);
+    expect(t.telegram.edits.map((e) => e.text).join(" ")).toContain("正在請 Gemini 看影片");
+    // 等額度期間，其他分享不受影響。
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    t.advance(30 * 60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen]);
+    expect(t.cards.cards.size).toBe(1);
+    t.advance(30 * 60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen, M.flash]);
+    expect(t.cards.cards.size).toBe(2);
+    expect(t.writer.calls.at(-1)!.page).toContain("影片重點（Gemini 看影片整理");
+    expect(await t.run((i) => i.governor.geminiVideos())).toBe(1);
+  });
+
+  it("3.8 Flash 每分鐘額度用完：1 分鐘後再試，不改用 Hydrogen；當天額度用完時 Hydrogen 拿到就用", async () => {
+    const t = await setup();
+    const g = scripted([fail(429, "minute"), fail(429, "day"), { ...notes(), model: M.hydrogen }]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    expect(g.asked).toEqual([M.flash]);
+    t.advance(60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.flash, M.hydrogen]);
+    expect(t.writer.calls[0].page).toContain("Claude Fable 5.2");
+  });
+
+  it("3.8 Flash 一直出錯（不是額度）：重試 3 次，最後一次加上 3.5、3.1 Flash Lite", async () => {
+    const t = await setup();
+    const g = scripted([fail(503), fail(0), fail(503), fail(503), fail(0), fail(503), fail(503), { ...notes(), model: M.lite31 }]);
+    await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    t.advance(10 * 60);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(0);
+    t.advance(30 * 60);
+    await t.drain();
+    expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen, M.flash, M.hydrogen, M.lite35, M.lite31]);
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls[0].page).toContain("影片重點");
+  });
+
+  it("有通道時：看影片交給專用通道，Claude 的通道照常處理其他分享", async () => {
+    const t = await setup({ lanes: 3 });
+    const video: Array<{ key: string; lane: number }> = [];
+    const g = scripted([]);
+    await t.run((i) => {
+      i.fetchMeta = youtube;
+      i.gemini = g.gemini;
+      i.videoClient = { start: async (job) => { video.push(job); } };
+      i.setMeta("lane_done_at", START);
+    });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    await t.stub.runJob(t.starts[0].key, t.starts[0].lane);
+    await t.drain();
+    // 分類發現要看影片：排進看影片的佇列、交給專用通道，不佔 Claude 的通道。
+    expect(video).toHaveLength(1);
+    expect(t.model.replies).toEqual([]);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.starts.at(-1)!.key).not.toBe(video[0].key);
+    await t.stub.runJob(video[0].key, video[0].lane);
+    expect(g.asked).toEqual([M.flash]);
+    await t.drain();
+    expect(t.starts.filter((s) => s.key === video[0].key)).toHaveLength(2);
+  });
+
+  it("拿掉 GEMINI_API_KEY 後，還在排隊的影片不再等，照說明與章節整理", async () => {
+    const t = await setup({ lanes: 3 });
+    const video: Array<{ key: string; lane: number }> = [];
+    await t.run((i) => {
+      i.fetchMeta = youtube;
+      i.gemini = scripted([]).gemini;
+      i.videoClient = { start: async (job) => { video.push(job); } };
+      i.setMeta("lane_done_at", START);
+    });
+    await t.share("https://youtu.be/bp5VQw9FAGw");
+    await t.drain();
+    await t.stub.runJob(t.starts[0].key, t.starts[0].lane);
+    await t.run((i) => { i.gemini = null; i.videoClient = null; });
+    await t.drain();
+    expect(await t.sql("SELECT video_state AS v, video_notes AS n FROM sources")).toEqual([{ v: "done", n: null }]);
+    for (let round = 0; round < 3 && !t.cards.cards.size; round++) {
+      await Promise.all(t.starts.slice(1).map((s) => t.stub.runJob(s.key, s.lane)));
+      await t.drain();
+    }
+    expect(t.cards.cards.size).toBe(1);
+  });
+});
+
 describe("各 API key 失效時降級並通知（#140）", () => {
   type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
 
@@ -1709,5 +2083,143 @@ describe("X 長文與文章只讀到開頭（2026-12-06 使用者決定）", () 
     expect(t.telegram.sent.map((s) => s.text)).toEqual(["已存入 Notion 收件匣。"]);
     expect(t.telegram.edits).toEqual([]);
     expect(t.notion.pages.get("page-1")!.status).toBe("待整理");
+  });
+});
+
+describe("重讀只讀到開頭的 X 長文與文章（#169，2026-12-13 使用者決定）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  const X_URL = "https://x.com/poteto/status/2116576229319233596";
+  const texts = (t: Awaited<ReturnType<typeof setup>>) => [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+  /** 依序回傳的讀取結果：null 是只讀到開頭，其他是讀到的全文（article 時放在 body）。 */
+  const xSetup = async (results: Array<string | { body: string } | null>) => {
+    const t = await setup();
+    const reads: string[] = [];
+    await t.run((i) => {
+      i.fetchMeta = async (url) => {
+        reads.push(url);
+        const r = results.length > 1 ? results.shift()! : results[0];
+        return { kind: "x_post", title: "", description: typeof r === "string" ? r : "長文的開頭", author: "P @p",
+          ...(r === null ? { incomplete: "X 長文只讀到開頭" } : {}), ...(r && typeof r === "object" ? r : {}),
+          skipped: null, finalUrl: X_URL } as unknown as Meta;
+      };
+    });
+    return { ...t, reads };
+  };
+  const card = (t: Awaited<ReturnType<typeof setup>>) => [...t.cards.cards.values()][0];
+
+  it("再分享時重讀到全文：全文加在卡片最後（標題「全文」），收件匣頁面刪除，回覆不再提醒貼原文", async () => {
+    const t = await xSetup([null, "長文的全文"]);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(1);
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(2);
+    expect(t.writer.calls).toHaveLength(1);
+    expect(card(t)).toMatchObject({ supplements: ["長文的全文"], supplementHeadings: ["全文"] });
+    expect(card(t).shares).toHaveLength(1);
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect((await organizeState(t))[0]).toMatchObject({ state: "done" });
+    const rows = await t.sql("SELECT action, card FROM organized ORDER BY id");
+    expect(JSON.parse(String(rows.at(-1)!.card))).toMatchObject({ supplemented: true, reread: true });
+    expect(texts(t).at(-1)).not.toContain("只讀到開頭");
+  });
+
+  it("X 文章重讀到正文：加進卡片的是正文", async () => {
+    const t = await xSetup([null, { body: "文章正文" }]);
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(card(t).supplements).toEqual(["文章正文"]);
+  });
+
+  it("再分享時還是只讀到開頭：照舊保留頁面、標「待人工補充」，不加任何東西進卡片", async () => {
+    const t = await xSetup([null]);
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(2);
+    expect(card(t).supplements).toBeUndefined();
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "incomplete" });
+  });
+
+  it("使用者貼了人工補充：用人工補充，不重讀", async () => {
+    const t = await xSetup([null, "不該用到的全文"]);
+    await t.share(X_URL);
+    await t.drain();
+    t.notion.pages.get("page-1")!.supplement = "使用者貼的原文";
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect(t.reads).toHaveLength(1);
+    expect(card(t)).toMatchObject({ supplements: ["使用者貼的原文"], supplementHeadings: ["人工補充"] });
+  });
+
+  it("重讀的全文加進卡片後按「復原」：拿掉全文，收件匣頁面還原", async () => {
+    const t = await xSetup([null, "長文的全文"]);
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    const [last] = await t.sql("SELECT id FROM organized ORDER BY id DESC LIMIT 1");
+    expect(await t.run((i) => i.organize.undo(Number(last.id)))).toContain("已復原");
+    expect(t.cards.deleted).toEqual(["supplement-1-heading", "supplement-1-text"]);
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "不自動整理" });
+  });
+
+  it("部署後補齊一次：等人工補充的來源排入整理（每則間隔 60 秒），重讀到全文就加進卡片；只做一次", async () => {
+    const t = await xSetup([null, null, "第一則全文", "第二則全文"]);
+    const OTHER = "https://x.com/poteto/status/2116576229319233597";
+    await t.share(X_URL);
+    await t.drain();
+    await t.share(OTHER);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(2);
+    expect((await organizeState(t)).map((r) => r.reason)).toEqual(["incomplete", "incomplete"]);
+    // 測試的 InboxDO 建立時還沒有來源（已經記下做過）：清掉紀錄，模擬部署後第一次啟動。
+    await t.sql("DELETE FROM meta WHERE key = 'organize_reread_sweep'");
+    expect(await t.run(async (i) => {
+      const n = i.organize.sweepIncomplete();
+      await i.schedule.scheduleAt(i.clock());
+      return n;
+    })).toBe(2);
+    const due = await t.sql("SELECT organize_next_at AS at FROM sources ORDER BY organize_next_at");
+    expect(Number(due[1].at) - Number(due[0].at)).toBe(60);
+    for (let i = 0; i < 3; i++) { await t.drain(); t.advance(61); }
+    expect([...t.cards.cards.values()].flatMap((c) => c.supplements ?? []).sort()).toEqual(["第一則全文", "第二則全文"]);
+    expect([...t.notion.pages.values()].every((p) => p.trashed)).toBe(true);
+    expect(await t.run((i) => i.organize.sweepIncomplete())).toBe(0);
+  });
+});
+
+describe("分類樹（#133 第 2 步）：整理卡片用 InboxDO 存的分類樹", () => {
+  it("存了新的標籤後，卡片寫法、schema 與卡片檢查都用新的清單", async () => {
+    const t = await setup();
+    const taxonomy = { ...DEFAULT_TAXONOMY, tagGroups: [...DEFAULT_TAXONOMY.tagGroups, { name: "測試", tags: [{ name: "測試新標籤", guide: "只在測試裡用" }] }] };
+    expect((await t.run((i) => i.taxonomy.save(taxonomy, "test"))).ok).toBe(true);
+    t.writer.drafts.push(draft({ tags: ["測試新標籤"] }));
+    await t.share("推薦這個 https://example.com/tool");
+    await t.drain();
+    const call = t.writer.calls[0] as { system: string; schema?: { properties: { tags: { items: { enum: string[] } } } } };
+    expect(call.system).toContain("- 測試新標籤：只在測試裡用");
+    expect(call.schema?.properties.tags.items.enum).toContain("測試新標籤");
+    const [[, { card }]] = [...t.cards.cards.entries()];
+    expect(card.tags).toEqual(["測試新標籤"]);
+  });
+
+  it("沒存過分類樹時，預設清單沒有的標籤不能寫進卡片", async () => {
+    const t = await setup();
+    t.writer.drafts.push(draft({ tags: ["測試新標籤"] }));
+    await t.share("推薦這個 https://example.com/tool");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(0);
+    expect(await organizeState(t)).toMatchObject([{ reason: expect.stringContaining("draft_invalid") }]);
   });
 });

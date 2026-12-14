@@ -41,7 +41,7 @@ describe("卡片標籤清單", () => {
       "token 用量", "Vibe Coding", "規格驅動開發", "AI 驗收", "形式化驗證", "測試", "重構", "程式碼架構", "效能",
       "RAG", "設計系統", "圖解與視覺化", "權限與隔離", "隱私", "資安測試"]) expect(CARD_TAGS.has(old)).toBe(false);
     for (const tag of ["Claude", "OpenAI", "測試與驗收", "架構與重構", "知識管理", "資安與隱私", OTHER_TAG]) expect(CARD_TAGS.has(tag)).toBe(true);
-    expect(CARD_TAGS.size).toBe(32);
+    expect(CARD_TAGS.size).toBe(33); // 32 個加上 2026-12-10 的「瑪格麗特·諾爾絲」
   });
   it("沒有重複的標籤，總數不超過 Notion 連接器一次能列的 100 個選項", () => {
     const all = CARD_TAG_GROUPS.flatMap(([, tags]) => tags);

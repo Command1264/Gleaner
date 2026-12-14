@@ -1,10 +1,25 @@
-// 階段 (b) 自動分類的純函式：分類清單、提示詞、模型輸出驗證。分類規則見 docs/TAXONOMY.md。
-// 選項名稱必須與 Notion 收件匣「分類」「建議」欄的選項完全一致（Notion 的寫法沒有空格，例如「AI開發／規則與Prompt」）。
+// 階段 (b) 自動分類的純函式：提示詞、模型輸出驗證。分類清單來自分類樹（core/taxonomy.ts，#133 第 2 步），
+// 呼叫端傳入 InboxDO 存的分類樹；沒傳時用預設值（本機工具與 /__dev 試分類）。分類規則見 docs/TAXONOMY.md。
+// 「建議」欄的選項名稱必須與 Notion 收件匣的選項完全一致。
 
 import type { ProblemKind } from "./fetch-problem.ts";
+
+/**
+ * 給模型讀的正文、全文與補讀字幕的上限（字）：網頁正文、X 長文與文章、Exa 補讀共用。
+ * 2026-12-13 使用者決定從 3,000 調成 12,000：收件匣 20 則 X 長文與文章中位數 1,249 字、最長 8,167 字，3,000 字截掉 5 則。
+ */
+export const MAX_READ_TEXT = 12_000;
+
+/** 讀到的文字是不是被截在上限（clean 會在截斷處加「…」，Exa 直接切）。 */
+const clipped = (text: string | undefined): boolean => (text ?? "").length >= MAX_READ_TEXT - 1;
+import { DEFAULT_TAXONOMY, type Taxonomy, classifyCategories } from "./taxonomy.ts";
 import { paragraphs, rich } from "./notion-text.ts";
 import type { NotionBlock } from "./notion-text.ts";
 import { formatDuration } from "./understand.ts";
+
+export { CATEGORIES, UNKNOWN_CATEGORY } from "./taxonomy.ts";
+import { UNKNOWN_CATEGORY } from "./taxonomy.ts";
+import { SUGGEST_SCHEMA, type Suggestion, parseSuggestion, pendingLine, suggestRule } from "./suggest.ts";
 
 /** 網址讀到的內容（metadata.ts 的 fetchMeta 結果的一部分）。 */
 export interface LinkMeta {
@@ -29,6 +44,11 @@ export interface LinkMeta {
   transcript?: string;
   /** Threads 貼文內容是向 Exa 補讀到的全文，不是 og 標籤的開頭（2026-12-07）。 */
   fullText?: true;
+  /**
+   * YouTube 影片沒有字幕時，Gemini 看影片整理的帶時間點重點與關鍵原話（ADR 0009 Q53，2026-12-12 使用者同意，查證文件 G14）。
+   * 是模型整理的筆記，不是逐字稿：可能有同音錯字。沒有呼叫或失敗時沒有這個欄位。
+   */
+  videoNotes?: string;
 }
 
 /** 驗證後的分類結果。 */
@@ -40,6 +60,8 @@ export interface ClassifyResult {
   confidence: number;
   /** 讀到內容、但信心在 LOW_CONFIDENCE～MIN_CONFIDENCE 之間：保留分類，卡片標「分類待確認」（#107）。 */
   uncertain?: boolean;
+  /** 模型建議新增的分類（#133 第 5 步）：清單裡沒有合適的才有。 */
+  suggest?: Suggestion;
 }
 
 /** 模型原始輸出（每個欄位都還沒驗證）。 */
@@ -49,12 +71,12 @@ interface ModelOutput {
   summary?: unknown;
   tags?: unknown;
   confidence?: unknown;
+  suggest?: unknown;
 }
 
 // 讀到的 description 是貼文本身（不是網頁簡介）的來源。
 const POST_KINDS = new Set(["oembed", "x_post", "threads", "instagram", "bluesky"]);
 
-export const UNKNOWN_CATEGORY = "待補資料";
 export const MIN_CONFIDENCE = 0.6;
 /**
  * 低於這個信心才算「資料不足」（提示詞要求沒內容時信心不超過 0.3）。讀到內容、信心在這個值到 MIN_CONFIDENCE 之間的，
@@ -66,22 +88,6 @@ export const MAX_NEW_TAGS = 1;
 // 摘要上限（2026-11-30 使用者決定由 80 放寬：80 字常截在句子中間，列表上也看不出重點）。
 const MAX_SUMMARY = 300;
 const MAX_TAG_LENGTH = 30;
-
-export const CATEGORIES: Array<[name: string, hint: string]> = [
-  ["AI開發／規則與Prompt", "Agent 規則檔、提示詞寫法"],
-  ["AI開發／Skills與外掛", "Skill、plugin、擴充套件"],
-  ["AI開發／驗證與品質", "測試、審查、lint、品質關卡"],
-  ["AI開發／上下文與記憶", "context 管理、記憶、知識庫"],
-  ["AI開發／多Agent與Harness", "多 Agent 協作、執行框架"],
-  ["前端與設計", "UI、視覺設計、前端工具"],
-  ["模型與推論", "模型發布、評比、推論服務"],
-  ["自動化與MCP", "MCP server、自動化流程"],
-  ["安全與隱私", "資安、隱私、權限"],
-  ["學習資源", "教學、課程、學習路線"],
-  ["內容創作", "寫作、影音製作、修圖剪輯與設計等創作軟體"],
-  ["生活與其他", "不屬於上述分類的內容"],
-  [UNKNOWN_CATEGORY, "資料不足、無法判斷分類"],
-];
 
 export const ADOPTIONS: Array<[name: string, hint: string]> = [
   ["現在採用", "值得立刻用在目前的工作流"],
@@ -108,21 +114,24 @@ export function isGenericTag(tag: unknown): boolean {
   return GENERIC_TAGS.has(normalizeTag(tag));
 }
 
-const CATEGORY_NAMES = new Set(CATEGORIES.map(([name]) => name));
 const ADOPTION_NAMES = new Set(ADOPTIONS.map(([name]) => name));
 
-/** 模型要回傳的 JSON 結構（Workers AI 的 json_schema 模式也用這份）。 */
-export const RESULT_SCHEMA = {
+/** 模型要回傳的 JSON 結構（Workers AI 的 json_schema 模式也用這份）；分類只能從分類樹選。 */
+export const resultSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
   type: "object",
   properties: {
-    category: { type: "string", enum: CATEGORIES.map(([name]) => name) },
+    category: { type: "string", enum: classifyCategories(taxonomy).map(([name]) => name) },
     adoption: { type: "string", enum: ADOPTIONS.map(([name]) => name) },
     summary: { type: "string" },
     tags: { type: "array", items: { type: "string" } },
     confidence: { type: "number" },
+    suggest: SUGGEST_SCHEMA,
   },
-  required: ["category", "adoption", "summary", "tags", "confidence"],
-};
+  required: ["category", "adoption", "summary", "tags", "confidence", "suggest"],
+});
+
+/** 預設分類樹的 schema（還沒傳分類樹的呼叫端用）。 */
+export const RESULT_SCHEMA = resultSchema();
 
 /** 分享原文去掉網址後剩下的備註；沒有備註時是空字串。 */
 export function noteText(raw: unknown): string {
@@ -135,20 +144,25 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
   if (note) parts.push("分享備註");
   if (meta?.kind === "youtube") {
     const read = ["標題", meta.description ? "說明" : null, meta.chapters?.length ? "章節" : null,
-      meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null].filter(Boolean);
+      meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null,
+      meta.videoNotes ? "Gemini 看影片整理的重點" : null].filter(Boolean);
     parts.push(`YouTube ${read.length > 1 ? `${read.slice(0, -1).join("、")}與${read.at(-1)}` : read[0]}`);
   } else if (meta?.title || meta?.description || meta?.body) {
     // X 的 oEmbed 沒有標題，讀到的是貼文本身（description）。
     const oembed = !meta.title && meta.description ? "oEmbed 貼文內容與作者" : "oEmbed 標題與作者";
     const html = meta.body ? (meta.title || meta.description ? "網頁標題、簡介與正文" : "網頁正文") : "網頁標題與簡介";
-    const scopes: Record<string, string> = { oembed, url_text: "網址內的貼文文字", x_post: meta.incomplete ? `X 貼文與作者（${meta.incomplete}）` : "X 貼文全文與作者",
+    const scopes: Record<string, string> = { oembed, url_text: "網址內的貼文文字", x_post: meta.incomplete ? `X 貼文與作者（${meta.incomplete}）` : meta.body ? "X 文章全文與作者" : "X 貼文全文與作者",
       threads: meta.fullText ? "Threads 貼文全文與作者" : "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
       facebook: "Facebook 影片標題、說明與發佈者" };
     parts.push(scopes[meta.kind ?? ""] ?? html);
     // YouTube Data API 失敗改用 oEmbed 時，字幕另外列出。
     if (meta.transcript) parts.push("YouTube 字幕");
+    if (meta.videoNotes) parts.push("Gemini 看影片整理的重點");
   }
   let scope = parts.join("＋");
+  if (meta && (clipped(meta.body) || clipped(meta.description) || clipped(meta.transcript))) {
+    scope += `（正文超過 ${MAX_READ_TEXT.toLocaleString("en-US")} 字，只讀前段）`;
+  }
   if (meta?.skipped) scope += `（${meta.skipped}）`;
   return scope;
 }
@@ -178,21 +192,25 @@ export function splitTags(current: readonly string[], snapshot: readonly string[
 /**
  * @param input.media 附件讀到的內容（core/understand.ts 的 promptLines）
  * @param input.cachedTags 既有標籤的快照（splitTags 的 cached）；沒給時就是 tags。
+ * @param input.taxonomy 分類樹（InboxDO 存的）；回傳的 schema 只允許其中的分類。
  */
-export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [] }: {
+export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [], taxonomy = DEFAULT_TAXONOMY, pending = [] }: {
   url: string;
   notes: string;
   meta: LinkMeta | null;
   tags: string[];
   cachedTags?: readonly string[];
   media?: string[];
-}): { system: string; user: string; userParts: { shared: string; added?: string; page: string } } {
+  taxonomy?: Taxonomy;
+  /** 正在累積的建議分類名稱（#133 第 5 步 Q39：合適時請模型照抄）。 */
+  pending?: readonly string[];
+}): { system: string; user: string; userParts: { shared: string; added?: string; page: string }; schema: Record<string, unknown> } {
   const system = [
     "你幫使用者整理「第二大腦」收件匣。每筆素材是使用者從網路轉傳的公開內容。",
     "使用者的開發環境：Windows＋Docker Sandbox，主要用 Claude Code 與 Codex 做 AI 輔助開發。",
     "",
     "分類（只能選一個，名稱照抄）：",
-    ...CATEGORIES.map(([name, hint]) => `- ${name}：${hint}`),
+    ...classifyCategories(taxonomy).map(([name, hint]) => `- ${name}：${hint}`),
     "",
     "採用建議（以使用者的開發環境判斷，名稱照抄）：",
     ...ADOPTIONS.map(([name, hint]) => `- ${name}：${hint}`),
@@ -209,12 +227,15 @@ export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [] }: 
     `  沒有合適的既有標籤時才新增，最多新增 ${MAX_NEW_TAGS} 個；資料不足時 tags 留空。`,
     "- 所有文字用繁體中文（台灣用語），不要用簡體字。",
     "- confidence：0～1，代表你對分類的把握。",
-    "- 只輸出 JSON：{\"category\":…, \"adoption\":…, \"summary\":…, \"tags\":[…], \"confidence\":…}",
+    suggestRule("category"),
+    "- 只輸出 JSON：{\"category\":…, \"adoption\":…, \"summary\":…, \"tags\":[…], \"confidence\":…, \"suggest\":{…}}",
   ].join("\n");
   const lines = [`網址：${url}`];
   if (meta?.finalUrl && meta.finalUrl !== url) lines.push(`實際網址：${readableUrl(meta.finalUrl)}`);
   if (notes) lines.push(`使用者備註：${notes}`);
   lines.push(...metaLines(meta), ...media);
+  const waiting = pendingLine("category", pending);
+  if (waiting) lines.push(waiting);
   const usableOf = (list: readonly string[]): string[] => list.filter((tag) => !isGenericTag(tag));
   const label = (list: string[]): string => (list.length ? list.join("、") : "（還沒有）");
   const { cached, added } = splitTags(tags, cachedTags ?? null);
@@ -223,7 +244,8 @@ export function buildPrompt({ url, notes, meta, tags, cachedTags, media = [] }: 
   // user：完整文字（Workers AI 用，順序不變）。userParts：Claude 用的分段，既有標籤的快照放在前面標成快取，
   // 快照之後新增的標籤接在後面（不快取）；這筆素材的內容每次不同，放最後（階段 e 第 3 步，ADR 0005）。
   return { system, user: [...lines, `既有標籤：${label(usableOf(tags))}`].join("\n"),
-    userParts: { shared, ...(more.length ? { added: `既有標籤（續）：${more.join("、")}` } : {}), page: lines.join("\n") } };
+    userParts: { shared, ...(more.length ? { added: `既有標籤（續）：${more.join("、")}` } : {}), page: lines.join("\n") },
+    schema: resultSchema(taxonomy) };
 }
 
 /** 網址讀到的內容，一行一項；給分類模型，也寫進收件匣頁面。 */
@@ -241,10 +263,14 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
   if (meta.quoted) lines.push(`引用的貼文：${meta.quoted}`);
   if (meta.chapters?.length) lines.push(`章節：${meta.chapters.join("；")}`);
   if (meta.comments?.length) lines.push(`熱門留言：${meta.comments.map((c) => `「${c}」`).join("、")}`);
-  if (meta.body) lines.push(`網頁正文（節錄，自動擷取）：${meta.body}`);
+  if (meta.body) lines.push(`${meta.kind === "x_post" ? "X 文章正文（節錄，經 fxtwitter 取得）" : "網頁正文（節錄，自動擷取）"}：${meta.body}`);
   if (meta.transcript) lines.push(`影片字幕（節錄，經 Exa 取得）：${meta.transcript}`);
+  if (meta.videoNotes) lines.push(`${VIDEO_NOTES_LABEL}：\n${meta.videoNotes}`);
   return lines;
 }
+
+/** Gemini 看影片整理的重點在模型提示與收件匣頁面上的標題（卡片寫法 card-rules.ts 也用這個字串辨認）。 */
+export const VIDEO_NOTES_LABEL = "影片重點（Gemini 看影片整理，不是逐字稿，可能有同音錯字；「」內是影片原話）";
 
 /** 網址讀到的內容在收件匣頁面上的收合區塊標記；用來避免重寫。 */
 export const linkReadingMarker = (key: string): string => `inbox-reading:link:${key}`;
@@ -255,7 +281,7 @@ export const linkReadingMarker = (key: string): string => `inbox-reading:link:${
  */
 export function linkReadingBlock(meta: LinkMeta | null | undefined, key: string): NotionBlock | null {
   if (!meta || !(meta.title || meta.description || meta.body || meta.quoted || meta.chapters?.length || meta.comments?.length
-    || meta.transcript)) {
+    || meta.transcript || meta.videoNotes)) {
     return null;
   }
   const text = ["網址讀到的內容（自動擷取）：", ...metaLines(meta)].join("\n");
@@ -282,11 +308,13 @@ const cleanTag = (tag: unknown): string => String(tag).replace(/[,，]/gu, " ").
  * 驗證並整理模型輸出。分類或建議不在清單裡就丟錯（重試）；信心低於門檻改成「待補資料」；
  * 標籤去掉籠統詞、去重、限制數量，新標籤最多一個。
  */
-export function parseResult(raw: unknown, existingTags: Iterable<string>, { hasContent = false }: { hasContent?: boolean } = {}): ClassifyResult {
+export function parseResult(raw: unknown, existingTags: Iterable<string>,
+  { hasContent = false, taxonomy = DEFAULT_TAXONOMY }: { hasContent?: boolean; taxonomy?: Taxonomy } = {}): ClassifyResult {
   const data = extractJson(raw);
   const category = data?.category;
   const adoption = data?.adoption;
-  if (typeof category !== "string" || !CATEGORY_NAMES.has(category)) throw new Error("model_output_bad_category");
+  const categories = new Set(classifyCategories(taxonomy).map(([name]) => name));
+  if (typeof category !== "string" || !categories.has(category)) throw new Error("model_output_bad_category");
   if (typeof adoption !== "string" || !ADOPTION_NAMES.has(adoption)) throw new Error("model_output_bad_adoption");
   const confidence = Number(data.confidence);
   if (!Number.isFinite(confidence)) throw new Error("model_output_bad_confidence");
@@ -302,15 +330,20 @@ export function parseResult(raw: unknown, existingTags: Iterable<string>, { hasC
     tags.push(tag);
   }
   const clamped = Math.min(1, Math.max(0, confidence));
+
   const summary = String(data.summary ?? "").replace(/\s+/gu, " ").trim();
   // 讀到內容、只是不確定歸哪一類：保留分類並標成待確認；沒讀到內容或信心很低才算資料不足（#107）。
   const uncertain = clamped < MIN_CONFIDENCE && hasContent && clamped >= LOW_CONFIDENCE && category !== UNKNOWN_CATEGORY;
+  const final = clamped < MIN_CONFIDENCE && !uncertain ? UNKNOWN_CATEGORY : category;
+  // 資料不足（待補資料）時不採用建議：只看得到網址時模型的建議沒有根據。
+  const suggest = final === UNKNOWN_CATEGORY ? null : parseSuggestion(data?.suggest, "category", taxonomy);
   return {
-    category: clamped < MIN_CONFIDENCE && !uncertain ? UNKNOWN_CATEGORY : category,
+    category: final,
     ...(uncertain ? { uncertain } : {}),
     adoption,
     summary: summary.length > MAX_SUMMARY ? `${summary.slice(0, MAX_SUMMARY - 1)}…` : summary,
     tags,
     confidence: Math.round(clamped * 100) / 100,
+    ...(suggest ? { suggest } : {}),
   };
 }

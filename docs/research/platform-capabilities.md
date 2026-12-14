@@ -52,6 +52,14 @@
 - 來源：<https://core.telegram.org/bots/api#sendmessage>。
 - `sendMessage` 的 `disable_notification`（Boolean，選填）：訊息照常送達，使用者收到沒有聲音的通知。部署通知用（#124）。
 
+### A7. Bot 的帳號名稱不能改（2026-12-14 查證）
+- Bot 的帳號名稱（`@xxx_bot`）建立後不能改；顯示名稱、簡介、說明與頭像可以在 @BotFather 的 `/mybots` → Edit Bot 隨時改，
+  不影響 token 與 webhook。要換帳號名稱只能 `/newbot` 建新 Bot（`/deletebot` 會釋出舊名稱）。
+  來源：https://core.telegram.org/bots/features
+- 有第三方文章說可以向 @BotSupport 申請，官方文件沒寫，未確認。
+- 設計含意：換 Bot 等於換 token 與 webhook，步驟見安裝文件的「更換 Telegram Bot」。私人聊天的 chat ID 就是使用者 ID，
+  換 Bot 後 `TELEGRAM_ALLOWED_USER_ID` 不必改。
+
 ## B. Cloudflare Workers Free
 
 ### B1. Workers Free 限制
@@ -212,6 +220,48 @@
 - 實測（#53 設定精靈驗收，`POST /v1/databases`，internal integration）：workspace 父層回 **400**；頁面父層建立成功，
   卡片資料庫自己連自己的 relation（可能同主題）也加得上。
 - 設計含意：設定精靈保留「工作區最上層」選項但說明一定會被拒絕的原因；OAuth（經 Notion MCP）的可能性見 #72。
+
+### C7. 連線方式與權限範圍（2026-12-14 查證，#72）
+開發者文件頁面都沒有日期，以下日期取自 changelog（https://developers.notion.com/page/changelog）。
+
+| 方式 | 能存取的內容 | 能建在最上層 | token 期限 | 呼叫 REST API |
+|---|---|---|---|---|
+| Internal connection（現在的做法） | 只有勾選的頁面；權限可細分讀取、更新、插入內容 | 不行 | 可不過期，或 7 天～1 年並自動輪替 | 可以 |
+| Personal access token（PAT，2026-05-12） | 建立者看得到的全部內容；不能限定頁面 | 可以 | 7 天～1 年，不自動輪替，可手動撤銷 | 可以 |
+| Public／OAuth connection | 使用者在 page picker 勾選的頁面 | 可以 | 有 refresh，期限文件沒寫 | 可以；換 code 要 client secret |
+| Notion MCP 的 OAuth（mcp.notion.com） | 授權者看得到的全部內容；沒有頁面範圍或唯讀選項 | （經 MCP 工具，未實測） | access 約 8 小時（2026-07-14 起），refresh 最長 180 天 | 不行（「An MCP access token works only with Notion MCP」） |
+
+- Internal connection：2026-05-12 起可在 Developer portal 的「Content access」分頁直接勾選頁面，不必到每頁加 Connections；
+  新建時預設沒有任何頁面權限，父頁面的權限往下繼承。2026-12-01 起 token 可設期限並自動輪替（30 天以上到期前 7 天產生新 token
+  並通知 owner）。只有 workspace owner 能建立。
+  來源：https://developers.notion.com/guides/connections-and-tokens/internal-connections.md 、
+  https://developers.notion.com/guides/connections-and-tokens/token-rotation.md
+- 權限（capabilities）：內容的讀取、更新、插入可任意組合；留言分讀寫；使用者資訊三選一，選 No user information 時 user 物件不含
+  名稱、頭像與 email。Gleaner 沒有 people 欄位，只需要讀取、更新、插入內容。來源：https://developers.notion.com/reference/capabilities
+- 建在最上層：「Internal connections cannot create workspace-level content」；OAuth、public connection 與 PAT 可以，建出來是
+  workspace 層的私人頁面。`POST /v1/databases` 的 workspace 父層在文件裡前後矛盾（見 C6）。
+  來源：https://developers.notion.com/guides/connections-and-tokens/oauth-integrations/preparing-for-users.md 、
+  https://developers.notion.com/reference/post-page
+- PAT：Free 方案只有 owner 能建立，Plus 所有成員；權限等於建立者，不需要分享頁面。PAT 頁面只列「Notion API」「Workers」兩個大項，
+  capabilities 頁卻說建立時可選權限，能不能只開插入內容要實測。
+  來源：https://developers.notion.com/guides/connections-and-tokens/personal-access-tokens.md
+- MCP OAuth：動態註冊（DCR）或 CIMD（2026-04-17）、強制 PKCE；每次 refresh 換新 refresh token，重用舊的可能撤銷整個連線，
+  要用鎖讓換新一次只跑一個；`invalid_grant` 要當成終止。非 Business 方案的 `notion-query-data-sources` SQL 有每小時額度，
+  整個 workspace 共用。免互動的 MCP token 只限 Business／Enterprise。
+  來源：https://developers.notion.com/guides/mcp/build-mcp-client.md 、https://developers.notion.com/guides/mcp/tools-databases-reference.md
+- Free 方案區塊上限（2026-09-01 起 REST API 也套用）：只套用在 internal connection 與「限定 workspace 的 OAuth」；PAT 與可安裝在任何
+  workspace 的 OAuth 不受限。訪客不算成員；兩位以上成員 1,000 區塊，2026-11-23 以後建立的單人 workspace 5,000 區塊，較早的單人
+  workspace 沒有上限。說明中心的 FAQ 寫法較籠統，與此不完全一致。
+  來源：https://developers.notion.com/reference/workspace-block-limits.md
+- 實測（2026-12-14，使用者的工作區，Notion API `2026-03-11`）：「設定時用短期 PAT 建在最上層、之後 Worker 用 internal connection」**可行**。
+  - PAT 建立畫面只有「Notion API」（讀取、寫入、搜尋內容，留言與使用者）與「Workers」兩個大項，**不能只開插入內容**；
+    期限可選，最短 7 天。用 PAT 呼叫搜尋回 200，有效期間的權限等於建立者本人。
+  - 用 PAT 呼叫 `POST /v1/pages` 與 `POST /v1/databases`，parent 設 `{"type":"workspace","workspace":true}` 都回 200；
+    建出來的頁面與資料庫出現在建立者側邊欄的「私人」區塊最上層。
+  - Internal connection 的「內容存取權限」（Content access）分頁在「私人」底下列出「頂層頁面」，可以直接勾選上面建的頁面與資料庫；
+    勾選後用 internal connection 的 token 讀取頁面、讀取資料庫、在資料庫新增一列都回 200（含建在那個頁面底下的資料庫）。
+  - 設計含意：設定精靈可以提供「建在最上層」：請使用者建一個 7 天、只勾 Notion API 的 PAT，只在本機用來建資料庫、不存進 Worker，
+    用完撤銷；再請使用者在 internal connection 的內容存取權限勾選新資料庫。Worker 執行時仍只用權限最小的 internal connection。
 
 ## D. 不登入可取得的內容來源
 
@@ -496,7 +546,7 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | watch 頁內嵌 `captionTracks`、timedtext、innertube | 字幕（含自動字幕） | 不需登入；常要 PO token | **違反**：ToS 禁止爬蟲，robots.txt 擋 `/api/`、`/youtubei/` | watch 頁有 `captionTracks`；取字幕回 404 或空白；innertube `UNPLAYABLE` |
 | yt-dlp、youtube-transcript-api | 字幕、影音、留言 | 要 Python 或執行檔，Worker 不能跑 | **違反** | — |
 | Supadata（第三方） | 逐字稿 | 免費 100 點／月；逐字稿 1 點，AI 生成 2 點／分鐘 | 第三方代抓 | — |
-| Gemini API 直接讀 YouTube 網址 | 模型看完整影片，產生摘要 | 預覽期免費，免費層每日最多 8 小時影片；免費層內容會用來改進產品 | 官方功能 | — |
+| Gemini API 直接讀 YouTube 網址 | 模型看完整影片，產生摘要 | 預覽期免費，免費層每日最多 8 小時影片；免費層內容會用來改進產品（2026-12-12 重新查證見 G14） | 官方功能 | — |
 
 - 影片本體與音軌：開發者政策 III.E.1.a 禁止下載或儲存影音內容，III.I.7 禁止分離音訊或影像。
 - Shorts 判斷：一般影片走 `/shorts/<id>` 會 303 轉到 `/watch`，真正的 Shorts 不會轉（非官方行為）。
@@ -655,7 +705,15 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | 長貼文 `poteto/status/2116576229319233596` | 回應有 `note_tweet`，但 `note_tweet` 只有 `{ id }`，**沒有 `text`**；`text` 只有前約 275 字（截斷） |
 | X 文章（Article）`Remake___/status/2114696368883429580` | `text` 只有一個 t.co 短網址；回應有 `article: { title, preview_text（約 38 字）, id, rest_id, cover_media }`，**沒有正文** |
 
-- syndication 拿不到長文全文與文章正文。拿全文要用官方 X API（`note_tweet.text`、`article` 欄位，每則 US$0.005，見 G3），目前沒有串接。
+- syndication 拿不到長文全文與文章正文。官方 X API（`note_tweet.text`、`article` 欄位，每則 US$0.005，見 G3）拿得到，但使用者不想付費，沒有串接。
+- fxtwitter 拿得到（2026-12-13 實測，G8 已同意的端點，Gleaner 的 User-Agent，各 1 次；`/status/<ID>` 不帶帳號也是 200）：
+
+  | 案例 | syndication | fxtwitter `api.fxtwitter.com/status/<ID>` |
+  |---|---|---|
+  | 長貼文 `lucian__03/status/2131383369913274398` | 開頭約 275 字 | `is_note_tweet: true`，`text` 是全文 4,738 字（沒有 t.co 短網址） |
+  | X 文章 `0xCodez/status/2124586834072330269` | 標題＋約 38 字開頭 | `article.content` 有 `blocks`（148 段：`unstyled`、`header-one/two`、清單、`blockquote`、`atomic`）與 `entityMap`，正文約 8,092 字；`atomic` 是圖片或分隔線 |
+
+  2026-12-13 起 Gleaner 用 fxtwitter 補讀全文（使用者同意，#169）；fxtwitter 失敗時照下面的方式處理。
 - Gleaner 的處理（2026-12-06 使用者決定，`src/platforms/x.ts`）：長貼文保留 `text` 給的那段（套用 `display_text_range`、t.co 換回原網址），
   閱讀範圍寫「X 長文只讀到開頭」；文章把 `article.title` 與 `preview_text` 當成讀到的內容，寫「X 文章只讀到標題與開頭」。
   卡片照建，收件匣頁面保留並標「待人工補充」，請使用者在「人工補充」貼上原文（流程見[架構](../ARCHITECTURE.md)第 4 節 (e) 的「原文不完整」）。
@@ -752,10 +810,17 @@ Bilibili 使用者偶爾會看，但只有非官方端點；2026-11-29 使用者
 AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner 自己的 User-Agent、低頻、有快取，失敗就退回官方端點：
 
 - X：`cdn.syndication.twimg.com/tweet-result`（貼文文字、影片 mp4、引用）；失敗時可用 `api.fxtwitter.com`。
+  syndication 讀到長文或 X 文章（只有開頭）時，也向 `api.fxtwitter.com/status/<ID>` 補讀全文與文章正文（2026-12-13 使用者同意，#169，實測見 G9a）。
+  標「待人工補充」的 X 頁面再分享時重讀一次；部署後補齊既有頁面時每則間隔 60 秒（2026-12-13 使用者決定，#169）。
+  2026-12-13 本機用正式程式試抓收件匣 20 則「待人工補充」的 X 貼文：20 則都讀到全文（長文與 fxtwitter 全文長度差 0.4～2.6%，文章正文最長 8,184 字）。
 - Threads：貼文公開頁的 og 標籤（作者與開頭文字、縮圖）；不解析頁面內嵌的 JSON。
 - Instagram：貼文公開頁的 og 標籤（caption、作者、縮圖）。
 - Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：
   只用 Gleaner 自己的 User-Agent，不冒用其他服務的身分；影片只從 Meta 的影片主機（`fbcdn.net`、`cdninstagram.com`）下載。實測見 G12。
+- Exa 價格（2026-12-12 查證，[官方價格](https://exa.ai/docs/reference/pricing)、[計費](https://exa.ai/docs/reference/billing)）：
+  Contents 每 1,000 頁 US$1（text、highlights 各算一次；摘要另加每 1,000 頁 US$1）。免費額度官方頁面說法不一致
+  （定價頁：每月 US$10 加一次 US$10 獎勵；計費文件：新帳號完成設定送 US$10），以使用者的 Exa 後台為準。
+  ADR 0009 重抓約 577 張卡片的原文，估計 US$0.6～1.2。
 - Exa 的 `/contents`（`https://api.exa.ai/contents`，2026-12-03 使用者同意，#140）：只在網站明確拒絕 Gleaner（401、403、451、
   Cloudflare 驗證頁）或網域在黑名單上時，改向 Exa 拿這一頁的標題與內文；2026-12-06 起，暫時性錯誤（5xx、429、逾時）重試 3 次都失敗時也問 Exa
   （2026-12-06 使用者同意）。Exa 是有自己索引的搜尋服務，先用自己的快取，沒有才由它自己的
@@ -771,6 +836,46 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
   網站自己的 WordPress REST、oEmbed、AMP 頁面（一樣被 Cloudflare 擋下）。
 - 不同意：冒用 `facebookexternalhit` 等其他服務的 User-Agent；YouTube 網頁內嵌字幕、timedtext、innertube；
   任何第三方爬蟲服務（Apify 等）。Exa 是上面明確同意的例外（被擋的網站、YouTube 字幕、Threads 全文）。
+
+### G14. Gemini API 讀 YouTube 網址（2026-12-12 查證，ADR 0009 Q53）
+
+起因：ADR 0009 的新舊並排比較裡，4 支 YouTube 影片的 `reread_card` 都只讀到說明與章節，Exa 沒有回字幕（G13 的情況）。
+Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語音裡。以下由子代理讀官方頁面；頁面經小模型摘要，數字實作前要再核對一次。
+
+| 項目 | 結果 | 狀態 |
+|---|---|---|
+| 是否仍可用、費用 | 仍在預覽，文件寫「available at no charge」；價格與限制可能改變 | 已查證 |
+| 可讀的影片 | 只限公開影片，不支援私人與不公開影片 | 已查證 |
+| 免費層每日上限 | 每天最多 8 小時 YouTube 影片；付費層沒有依影片長度的上限 | 已查證 |
+| 每次請求 | 2.5 起最多 10 支影片；單支長度沒有 YouTube 專屬上限，一般影片在 1M context 下約 1 小時（預設解析度）或 3 小時（低解析度） | 已查證，解析度的說法有歧義 |
+| 模型 | 文件寫所有 Gemini 模型都能處理影片；YouTube 範例用 `gemini-4-hydrogen`。2026-12-12 用 `GET /v1beta/models` 確認這個模型存在，另有 `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`、`gemini-2.5-flash-lite` 等 | 已查證 |
+| token 數 | 低解析度每秒約 100 token（每格 66 token、1 FPS，加音訊每秒 32 token）；較高解析度每秒約 300 token | 已查證 |
+| 15 分鐘影片的成本（付費時） | 約 9 萬輸入 token：2.5 Flash-Lite 約 US$0.009、3.1 Flash-Lite 約 US$0.023、3.5 Flash-Lite 約 US$0.027；輸出另計約 US$0.003～0.005 | 依定價頁估算 |
+| 免費層 RPM／TPM／RPD | 公開頁面沒列；使用者 2026-12-12 從 AI Studio「Rate Limit」頁截圖：Gemini 3.5 Flash Lite 與 3.1 Flash Lite 都是 15 RPM、250K TPM、500 RPD；2.5 Flash Lite 10／250K／20；Gemini 4 Hydrogen、3.8／3.6／3 Flash 都是 5／250K／20 | 已查證（使用者帳號的值） |
+| 免費層資料使用 | 輸入與輸出會用來改進 Google 產品，人工審查員可能讀取（先和帳號、key、專案脫鉤）；條款建議不要送敏感或個人資料。付費層（綁 Cloud 帳單）不用於改進產品，只為防濫用短期記錄 | 已查證 |
+| 台灣 | Gemini API 與 AI Studio 的可用地區包含台灣；頁面沒有分開寫免費層 | 已查證（免費層可用屬推論） |
+| 帶時間點的重點與原話 | 文件只示範摘要；2026-12-12 實測（見下）可以照提示詞產生帶 `MM:SS` 的詳細筆記，並照原話引用關鍵句；不是完整逐字稿，有同音錯字 | 已實測 |
+| YouTube 條款 | Gemini 的影片文件與 API 條款沒有個人用途的限制；YouTube 自己的條款這次沒讀 | **未查證** |
+
+實測（2026-12-12，本機腳本，免費層 key，`gemini-3.5-flash-lite`，`mediaResolution: MEDIA_RESOLUTION_LOW`）：
+
+| 影片 | 片長 | 輸入 token | 花費時間 | 讀到的關鍵事實 |
+|---|---|---|---|---|
+| Mia 码上 AI〈我让 Claude 把学 AI 做成了一个游戏〉 | 14:50 | 81,156（影片 80,992） | 21 秒 | 程式由 Claude Fable 5.2 寫、從第一行程式到上線 20 小時、Claude 讀寫過的 token「有七八億個」、800 多張圖、20 首主題曲由 AI 寫、三個土辦法（分工、內容進表格、親自驗收） |
+| Mia 码上 AI〈你的野心，才是 AI 的瓶颈〉 | 9:07 | 49,855 | 17 秒 | Excel 實驗 24 分 53 秒交卷、60 多種公式、266 道自測全過、自己出 12 題找出剪下後公式歸零與日期報錯、2／5／10／100 倍各層的瓶頸、「除以 30」三分類 |
+
+- 每秒約 91 token（低解析度），和文件的約 100 token 相符；15 分鐘影片約 8 萬 token，在 250K TPM 內。預設解析度約每秒 300 token，
+  15 分鐘會超過 250K TPM，所以要用低解析度。
+- 原話引用大致正確，但有同音錯字與名稱錯誤（例如「多靈國」、「坎史萊姆」）；第二支影片的筆記寫 Addy Osmani 是 Anthropic 的工程師，
+  沒有核對是影片原話還是模型聽錯。卡片要標明「由 Gemini 看影片整理」，也不能當成逐字稿照原文保存。
+- 舊卡片缺的「改了好幾版都不滿意」這次沒有讀到。
+
+建議（Agent 推論，待使用者決定）：先用免費層，只送公開影片網址與固定提示詞，不送使用者的備註；只在讀不到字幕時使用；
+卡片標明「由 Gemini 看影片整理」。實作前要使用者在 AI Studio 申請 key（Agent 不建立、不經手憑證），並確認模型名稱（建議 `gemini-3.5-flash-lite`：免費層 500 RPD）。
+
+- 來源：https://aistudio.google.com/docs/video-understanding 、https://aistudio.google.com/docs/pricing 、
+  https://aistudio.google.com/docs/rate-limits 、https://aistudio.google.com/docs/terms 、https://aistudio.google.com/docs/available-regions
+  （`ai.google.dev/gemini-api/docs/*` 已 301 轉址到這些網址）。
 
 ## H. GitHub REST API（新版本提醒，#54，2026-12-07 查證）
 
