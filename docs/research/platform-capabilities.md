@@ -245,9 +245,15 @@
   workspace 的 OAuth 不受限。訪客不算成員；兩位以上成員 1,000 區塊，2026-11-23 以後建立的單人 workspace 5,000 區塊，較早的單人
   workspace 沒有上限。說明中心的 FAQ 寫法較籠統，與此不完全一致。
   來源：https://developers.notion.com/reference/workspace-block-limits.md
-- 未實測、可能讓「設定時用短期 PAT 建在最上層、之後 Worker 用 internal connection」成立的項目：PAT 能否只開插入內容；
-  `POST /v1/databases` 用 workspace 父層是否接受 PAT（不行就先建頁面再建資料庫）；建出的頁面在誰的 Private 區塊；
-  internal connection 的 Content access 能否勾選 owner Private 區塊裡的最上層頁面。
+- 實測（2026-12-14，使用者的工作區，Notion API `2026-03-11`）：「設定時用短期 PAT 建在最上層、之後 Worker 用 internal connection」**可行**。
+  - PAT 建立畫面只有「Notion API」（讀取、寫入、搜尋內容，留言與使用者）與「Workers」兩個大項，**不能只開插入內容**；
+    期限可選，最短 7 天。用 PAT 呼叫搜尋回 200，有效期間的權限等於建立者本人。
+  - 用 PAT 呼叫 `POST /v1/pages` 與 `POST /v1/databases`，parent 設 `{"type":"workspace","workspace":true}` 都回 200；
+    建出來的頁面與資料庫出現在建立者側邊欄的「私人」區塊最上層。
+  - Internal connection 的「內容存取權限」（Content access）分頁在「私人」底下列出「頂層頁面」，可以直接勾選上面建的頁面與資料庫；
+    勾選後用 internal connection 的 token 讀取頁面、讀取資料庫、在資料庫新增一列都回 200（含建在那個頁面底下的資料庫）。
+  - 設計含意：設定精靈可以提供「建在最上層」：請使用者建一個 7 天、只勾 Notion API 的 PAT，只在本機用來建資料庫、不存進 Worker，
+    用完撤銷；再請使用者在 internal connection 的內容存取權限勾選新資料庫。Worker 執行時仍只用權限最小的 internal connection。
 
 ## D. 不登入可取得的內容來源
 
