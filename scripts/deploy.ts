@@ -51,7 +51,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 
 /**
  * 部署或回退成功後通知 Worker 立刻比對版本、發部署通知（#124）。帶上剛部署的版本 ID：
- * 回應的若是還沒換掉的舊版本（沒有 /deployed 的回 404，有的回 409），每 5 秒再試，最多 12 次（約 1 分鐘，#137）。
+ * 回應的若是還沒換掉的舊版本（沒有 /deployed 的回 404，有的回 409；InboxDO 還在跑舊程式也回 409），每 5 秒再試，最多 12 次（約 1 分鐘，#137）。
  * 失敗只警告、不影響部署結果：新版本的通知會由 Worker 的排程在 15 分鐘內補送（回退的通知只由這裡送）。
  */
 async function sendDeployNotice(workerUrl: string, secret: string | undefined, expected: string): Promise<void> {
