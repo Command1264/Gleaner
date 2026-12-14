@@ -20,7 +20,7 @@ exactly as listed below.
 | [Cloudflare](https://dash.cloudflare.com) account | Runs the Worker; the Workers Free plan is enough | Yes |
 | Telegram bot (create it with [@BotFather](https://t.me/BotFather)) | Receives shares; no other program may poll the same bot token | Yes |
 | Your Telegram user ID | The bot accepts messages only from this user | Yes |
-| Notion integration ([My integrations](https://www.notion.so/profile/integrations)) | Writes to the inbox | Yes |
+| Notion internal integration ([My integrations](https://www.notion.so/profile/integrations)) | Writes to the inbox. Turn on only **Read content**, **Update content** and **Insert content**; choose **No user information** and leave the comment capabilities off | Yes |
 | YouTube Data API v3 key (Google Cloud Console) | Reads the title, description and chapters of YouTube videos. Without it, only the title and author are read | Optional |
 | Anthropic API key ([platform.claude.com](https://platform.claude.com)) | Claude classification, automatic organizing and `/audit`; uses paid API credit. Without it, classification uses only the free Workers AI model | Yes, if automatic organizing is on |
 | Exa API key ([dashboard.exa.ai](https://dashboard.exa.ai)) | Gets content from Exa when a site blocks reading, and reads YouTube captions and the full text of Threads posts | Optional |
@@ -52,9 +52,10 @@ You can skip this step and let the setup wizard create the databases (see "Short
 To create them by hand:
 
 1. Create an inbox database with at least the columns in the table below. Names and types must match exactly.
-2. In the database menu "⋯" → "Connections", add your integration. You can also add the page that holds the database
-   under "Content access" in the integration settings, but access only passes down: the database must be **inside** that
-   page. The integration cannot read a database somewhere else (button test, 2026-12-07).
+2. Give the integration access to the database: in the integration settings, open the **Content access** tab, choose
+   "Edit access" and select the database or the page that holds it. You can also use the database menu "⋯" →
+   "Connections". Access only passes down: the database must be **inside** the page you select. The integration cannot
+   read a database somewhere else (button test, 2026-12-07). Select only what Gleaner uses, not your whole workspace.
 3. Copy the inbox data source ID from the database settings (the Notion interface may move it; if you cannot find it,
    search the Notion help for "data source"). You put it in `notionDataSource` in the config file later.
 
@@ -107,8 +108,8 @@ Enter to keep a current value. Credential values are never shown.
 When it asks for a Notion database, enter `new` to let the wizard create it. First, in
 https://www.notion.so/profile/integrations, turn on the integration's **Insert content** and **Update content** capabilities. The wizard first asks for a name
 (press Enter for the default; Notion allows duplicate names, and the Worker finds the database by ID). Then choose
-where to create it: the top level of the workspace, or under a page (add the integration to that page first: page menu
-"⋯" → "Connections", then paste the page URL). Notion does not let an internal integration create at the top level (tested 2026-12-07); the
+where to create it: the top level of the workspace, or under a page (give the integration access to that page first in
+its **Content access** tab or the page menu "⋯" → "Connections", then paste the page URL). Notion does not let an internal integration create at the top level (tested 2026-12-07); the
 wizard then says so and asks again. It lists the columns and options it will create, and creates the database only
 after you agree. For a database that
 already exists but misses columns, enter `a` to add them. The wizard never changes or deletes existing columns or

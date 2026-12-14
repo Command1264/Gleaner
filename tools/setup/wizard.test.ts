@@ -196,7 +196,7 @@ test("自動建立：不同意就不建立，改問既有的資料庫；建立�
   assert.equal(await runWizard(t.io, t.deps), 0);
   assert.equal(posts, 1, "不同意的那一次不能呼叫 API");
   assert.equal(configOf(t).notionDataSource, INBOX);
-  assert.ok(t.said.join("\n").includes("連線"));
+  assert.ok(t.said.join("\n").includes("找不到這個頁面") && t.said.join("\n").includes("Content access"), "要說明在 Content access 分頁勾選頁面");
 });
 
 test("補欄位（#53）：直接按 Enter 不寫入；輸入 a 補上缺少的欄位（含選用欄位）再檢查一次；型別不同的欄位不動，只說明", async () => {
