@@ -6,7 +6,7 @@ const NOTION_LINES: Record<string, (seconds: number) => string> = {
   ok: () => "Notion：正常。",
   missing: () => "Notion：設定缺漏，暫停寫入；分享都已保存，補上設定後會自動繼續。",
   unauthorized: () => "Notion：權杖失效，需要更新 NOTION_TOKEN；分享都已保存。",
-  not_found: () => "Notion：找不到收件匣，請確認 Integration 仍連接著資料庫；分享都已保存。",
+  not_found: () => "Notion：找不到收件匣，請確認 NOTION_DATA_SOURCE_ID 是收件匣資料庫的網址，且 Integration 已連接這個資料庫；分享都已保存。",
   rate_limited: (s) => `Notion：限流中，約 ${Math.max(1, Math.ceil(s / 60))} 分鐘後繼續。`,
   unreachable: () => "Notion：沒有回應，會自動重試；分享都已保存。",
 };

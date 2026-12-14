@@ -9,6 +9,7 @@
 // - 用量保護（2026-11-30 使用者要求不要被收費；R2 沒有硬上限可設）：Worker 自己記錄本月寫入次數與寫進去的檔案大小，
 //   到上限就暫停匯出並請 InboxDO 用 Telegram 通知一次；刪除照常（免費，還會讓儲存量下降）。下個月寫入次數歸零後自動恢復。
 import { DurableObject } from "cloudflare:workers";
+import { cleanEnv } from "./config.ts";
 import { CARD_DIR, ATTACHMENT_DIR, cardFileName, cardPath } from "./core/cards.ts";
 import { blocksToMarkdown } from "./core/notion-markdown.ts";
 import { cardFromProperties, cardMarkdown, fillImages } from "./core/vault-card.ts";
@@ -221,8 +222,10 @@ export class VaultDO extends DurableObject<Env> {
   declare stored: { at: number; bytes: number } | null | undefined;
   declare selfBreak: { at: number; until: number } | null | undefined;
 
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
+  constructor(ctx: DurableObjectState, rawEnv: Env) {
+    super(ctx, rawEnv);
+    // 部署按鈕填的 "-" 與資料庫網址先整理好（#194）。
+    const env = cleanEnv(rawEnv);
     // 用量計量：包住 SQL，累加讀寫列數；InboxDO 合計兩邊的用量判斷熔斷（架構第 3 節「用量與熔斷」）。
     this.meter = new UsageMeter(ctx.storage.sql);
     this.sql = this.meter.sql;

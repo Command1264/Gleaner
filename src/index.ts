@@ -1,4 +1,4 @@
-import { type AcceptanceVars, configStatus, runtimeEnv, webhookSecret } from "./config.ts";
+import { type AcceptanceVars, cleanEnv, configStatus, runtimeEnv, webhookSecret } from "./config.ts";
 import { WEBHOOK_PATH, handleWebhook, secretMatches } from "./webhook.ts";
 import { drainOverflow } from "./overflow.ts";
 import { log } from "./log.ts";
@@ -63,7 +63,9 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, rawEnv: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+    // 部署按鈕填的 "-" 當成沒設定、Notion 欄位的網址換成 ID（#194）。
+    const env = cleanEnv(rawEnv);
     const url = new URL(request.url);
 
     if (url.pathname === WEBHOOK_PATH) {
@@ -159,7 +161,8 @@ export default {
   // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
   // 並把目前的版本交給 InboxDO，部署了新版本或回退時通知擁有者（#124；平常由部署腳本呼叫 /deployed 立刻通知，這裡是備援）。
 // 也讓 InboxDO 跟上使用者在 Notion 畫面裡改的選項名稱（#133 第 2d 步），每天查一次 GitHub 上有沒有更新的正式版本（#54；GLEANER_UPDATE_CHECK=0 時不查）。
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
+  async scheduled(_controller: ScheduledController, rawEnv: WorkerEnv, ctx: ExecutionContext): Promise<void> {
+    const env = cleanEnv(rawEnv);
     const version = env.CF_VERSION_METADATA;
     if (env.INBOX && version?.id) {
       // 排程不判斷回退（可能碰到還沒換掉的舊執行個體，#137），只補送部署腳本沒送成的新版本通知。

@@ -254,7 +254,8 @@ export class Writer {
       if (!(error instanceof ApiError)) throw error;
       log("WARN", "notion_probe_failed", { status: error.status });
       if (error.status === 401) return { state: "unauthorized" };
-      if (error.status === 403 || error.status === 404) return { state: "not_found" };
+      // 400：ID 的格式不對（例如貼錯欄位，#194）；和找不到一樣請使用者檢查設定。
+      if (error.status === 400 || error.status === 403 || error.status === 404) return { state: "not_found" };
       if (error.status === 429) {
         const seconds = error.retryAfter ?? 60;
         store.setMeta("notion_pause", now + seconds);
