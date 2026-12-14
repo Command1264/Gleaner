@@ -109,9 +109,15 @@ When it asks for a Notion database, enter `new` to let the wizard create it. Fir
 https://www.notion.so/profile/integrations, turn on the integration's **Insert content** and **Update content** capabilities. The wizard first asks for a name
 (press Enter for the default; Notion allows duplicate names, and the Worker finds the database by ID). Then choose
 where to create it: the top level of the workspace, or under a page (give the integration access to that page first in
-its **Content access** tab or the page menu "⋯" → "Connections", then paste the page URL). Notion does not let an internal integration create at the top level (tested 2026-12-07); the
-wizard then says so and asks again. It lists the columns and options it will create, and creates the database only
-after you agree. For a database that
+its **Content access** tab or the page menu "⋯" → "Connections", then paste the page URL). It lists the columns and
+options it will create, and creates the database only after you agree.
+
+Notion does not let an internal integration create at the top level, so for the top level the wizard asks for a
+short-lived **personal access token** (PAT): at https://www.notion.so/profile/integrations, open "Personal access
+tokens", create one that expires in **7 days**, keep only **Notion API** and turn off **Workers**. A PAT has all of
+your own access, so the wizard uses it only to create the databases; it is never saved or given to the Worker. The
+database appears at the top of the **Private** section in your sidebar. Then select it in the integration's
+**Content access** tab (Private → top-level pages), and revoke the PAT when all databases are created (tested 2026-12-14). For a database that
 already exists but misses columns, enter `a` to add them. The wizard never changes or deletes existing columns or
 options; fix a column with the wrong type yourself.
 

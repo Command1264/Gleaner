@@ -99,8 +99,12 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）、Yo
 問到 Notion 資料庫時，輸入 `new` 讓精靈建立。事先在 https://www.notion.so/profile/integrations 打開 integration 的
 「插入內容」（**Insert content**）與「更新內容」（**Update content**）權限。精靈會先問資料庫名稱（按 Enter 用預設名稱；
 Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在 integration 的「**Content access**」分頁勾選那個頁面，
-或在頁面「⋯」→「Connections」加入 integration，再貼頁面網址）。Notion 不讓內部 integration 建在最上層（2026-12-07 實測），選了會說明並重新問。精靈會列出要建立的
-欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
+或在頁面「⋯」→「Connections」加入 integration，再貼頁面網址）。精靈會列出要建立的欄位與選項，妳同意後才建立。
+
+Notion 不讓內部 integration 建在最上層，所以選最上層時精靈會請妳貼一個短期的**個人存取權杖**（PAT）：在
+https://www.notion.so/profile/integrations 打開「個人存取權杖」，建立一個失效日期 **7 天**、功能只勾 **Notion API**（取消 **Workers**）的權杖。
+PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不會存檔，也不會交給 Worker。資料庫會出現在側邊欄「**私人**」區塊的最上層；
+接著在 integration 的「**內容存取權限**」（Content access）分頁勾選它（私人 → 頂層頁面），資料庫都建好後撤銷 PAT（2026-12-14 實測）。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
 欄位與選項；型別不對的欄位要自己改。
 
 最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
