@@ -137,8 +137,9 @@ What happens:
 
 1. Choose your Cloudflare account and connect GitHub. Cloudflare creates a copy of Gleaner in your GitHub account
    (you can make it private) and builds it with Workers Builds. Each push to that copy deploys again.
-2. Fill in the fields. Each field has a short description. You need the items marked "Yes" in step 1 and the Notion inbox
-   from step 3. Leave the settings (`GLEANER_*`) at their defaults if you are not sure.
+2. Fill in the fields. Each field has a one-line description; see "Fields on the button page" below for details. You need the
+   items marked "Yes" in step 1 and the Notion inbox from step 3 (its database address is enough). Leave the settings
+   (`GLEANER_*`) at their defaults if you are not sure.
 3. Select **Deploy**.
 4. When the build finishes, open the Worker address (for example `https://gleaner.<your-subdomain>.workers.dev`).
    The home page shows which settings are filled in (never their values). If the bot has no webhook yet, the page
@@ -157,6 +158,88 @@ Limits for now:
 The button does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini). To add one later, open the Worker in the
 Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
 name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` or `GEMINI_API_KEY`. Send `/status` to the bot to see which keys are missing.
+
+### Fields on the button page
+
+Each field on the button page has a one-line description in Chinese; its "English" link opens the matching part of this section.
+No field can be empty: type `-` for a setting you do not use, and Gleaner treats it as not set.
+
+#### TELEGRAM_BOT_TOKEN
+
+In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and follow the steps. The token it sends at the end is the value.
+No other program may poll the same bot (for example an old bot program), or Gleaner does not receive messages.
+
+#### TELEGRAM_ALLOWED_USER_ID
+
+Your own Telegram user ID: a number, not the `@` username. The bot handles messages only from this account.
+To find it, send any message to an ID bot such as [@userinfobot](https://t.me/userinfobot); the `Id` it replies with is the value.
+
+#### NOTION_TOKEN
+
+1. Open [My integrations](https://www.notion.so/profile/integrations) and create an internal integration.
+2. Turn on only **Read content**, **Update content** and **Insert content**. For user information choose **No user information**,
+   and leave the comment permissions off.
+3. Copy the **Internal Integration Secret** into this field.
+4. In the integration's **Content access** tab, select **Edit access** and check the inbox, or the page that holds it. Access only passes down.
+
+#### NOTION_DATA_SOURCE_ID
+
+Open the inbox database from step 3 in a browser and paste the whole address from the address bar. A `?v=…` at the end is fine.
+You can also enter the data source ID (database settings → **Manage data sources** → **Copy data source ID**).
+If the value is wrong, `/status` in Telegram says it cannot find the inbox.
+
+#### GLEANER_CLASSIFY
+
+`1` turns on automatic classification: new shares get a category, a suggestion, a summary and tags. The inbox needs the
+columns marked "classification" in the step 3 table; `/status` lists any that are missing. It works without an Anthropic API key
+by using the free Workers AI models.
+
+#### GLEANER_AUTO_ORGANIZE
+
+`1` turns on automatic organizing: Claude writes classified pages into cards in the cards database and then deletes the inbox page.
+It needs an Anthropic API key, `GLEANER_CLASSIFY` set to `1` and a cards database. The button cannot set a cards database yet, so keep `0`.
+
+#### GLEANER_AUTO_AUDIT
+
+`1` turns on automatic audits: the Worker regularly checks the tags and categories of all cards and applies Claude's suggestions.
+When cards change, it sends a silent notice with an "undo all" button. It needs an Anthropic API key and Obsidian sync.
+The button cannot turn on Obsidian sync yet, so keep `0`.
+
+#### GLEANER_AUTO_AUDIT_DAYS
+
+Days between automatic audits, `1` to `90`. The default is `7`.
+
+#### GLEANER_CLASSIFY_MODELS
+
+The classification models in the order they are tried, as comma-separated `provider:model`; if one fails, the next is used.
+`anthropic:` models need an Anthropic API key and are skipped without one, so only the free `workers-ai:` models run. Keep the default.
+
+#### GLEANER_MONTHLY_BUDGET_USD
+
+Monthly limit for Claude spending in US dollars (classification and organizing together). At the limit, classification uses only
+the free models and organizing pauses until the next month.
+
+#### GLEANER_BUDGET_RESET_DAY
+
+Day of the month (`1` to `28`, at 00:00 UTC) when the Claude budget starts again. Set it to the day your API credit renews.
+
+#### GLEANER_TIMEZONE
+
+The time zone for times the bot shows (for example the reset time and media page names), as an IANA name such as `Asia/Taipei`
+or `Europe/London`.
+
+#### GLEANER_LANES
+
+How many shares are classified and organized at the same time, `0` to `3`. `0` handles them one at a time. Keep the default.
+
+#### GLEANER_AUTO_WEBHOOK
+
+`1`: when you open the Worker's home page and the bot has no webhook yet, point the webhook at this Worker. Keep `1` so the bot
+works after you open the home page once.
+
+#### GLEANER_UPDATE_CHECK
+
+`1`: once a day, check GitHub for a newer Gleaner release and tell you in Telegram. `0` turns the reminder off.
 
 ## 4. Fill in the credentials file
 
