@@ -91,9 +91,12 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
    - CHANGELOG 的「## 未發布」改成「## X.Y.Z（YYYY-MM-DD）」，上面再加一段空的「## 未發布」（含「### 重點」「### 新功能」「### 修正」）。
      把這一版的「重點」整理成最多 5 行、由重到輕排：部署通知與升級提醒只列重點，其他附 GitHub 連結（#80）。
    - `package.json` 與 `package-lock.json` 的版本改成 X.Y.Z（`npm version X.Y.Z --no-git-tag-version`）。
-   - 上次發版後改過部署設定（`wrangler.jsonc`、`.env.example`、`package.json` 的 `cloudflare`）時，先用
-     `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/develop` 在測試帳戶跑一次
-     Deploy to Cloudflare 按鈕：部署成功、Worker 首頁設好 webhook、`/status` 有回應。測試要用另一個 Bot。
+   - 上次發版後改過部署設定（`wrangler.jsonc`、`.env.example`、`package.json` 的 `cloudflare`）或
+     `tools/variants/` 時，先在測試帳戶跑一次完整版的按鈕（#194：只測涵蓋最多欄位的版本，其他版本由測試檢查）：
+     1. 從 `develop` 開暫時分支 `agent/release-test-full`，執行 `node scripts/variant.ts --variant full --to .`，commit 後推送。
+     2. 用 `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/agent/release-test-full`
+        在測試帳戶部署：每個欄位都看得到說明、部署成功、Worker 首頁設好 webhook、`/status` 有回應。測試用現有的測試 Bot。
+     3. 測完刪掉測試 Worker、按鈕建立的複本 repo 與暫時分支。
 2. 合併後，開 PR 把 `develop` 合併到 `main`。
 3. 在 `main` 的合併 commit 上打 tag 並建立 GitHub Release，內容是 CHANGELOG 的那一段：
 
@@ -103,8 +106,10 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
    gh release create vX.Y.Z --title "Gleaner X.Y.Z" --notes-file <CHANGELOG 那一段存成的檔案>
    ```
 
-4. 部署到自己的環境，確認 Bot 的通知標題是「已更新到 X.Y.Z」。
-5. 有第 1 步的按鈕測試複本時，照「升級（使用者）」加入「更新 Gleaner」並執行：推送成功、Workers Builds 重新部署、
+4. 到 **Actions** 分頁確認「更新部署按鈕分支」成功：`deploy/basic`、`deploy/full` 各多一個「Gleaner vX.Y.Z（版本）」commit。
+   失敗時修好後在這個 workflow 按 **Run workflow**，填同一個 tag 補跑。
+5. 部署到自己的環境，確認 Bot 的通知標題是「已更新到 X.Y.Z」。
+6. 有第 1 步的按鈕測試複本時，照「升級（使用者）」加入「更新 Gleaner」並執行：推送成功、Workers Builds 重新部署、
    Worker 名稱與設定值沒變（1.1.0 起實測，#54）。
 
 更新 `main`、打 tag、建立 Release 都屬於 L4，Agent 每一步都要先取得擁有者的同意（全域規則「自主等級與授權」）。

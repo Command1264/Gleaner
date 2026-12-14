@@ -116,8 +116,12 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 這個按鈕不需要 Node.js、Git 或終端機就能部署 Gleaner。憑證只輸入在 Cloudflare 自己的頁面，存成 Worker 的 secret，
 不會存在妳的電腦上。
 
-按鈕網址（它複製預設分支，所以下一個正式版本起才包含這些修正）：
-`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+按鈕有兩個版本（README 的「安裝與升級」有表格）。兩個版本的程式相同，只差按鈕頁會問哪些欄位：
+
+- 基本版：收件與自動分類。`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/basic`
+- 完整版：再加自動整理成卡片，多問卡片資料庫與選用的 key。`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/full`
+
+複本記得自己是哪個版本，之後可以在「更新 Gleaner」換版本（見[升級](release.zh-TW.md#升級使用者)）。
 
 流程：
 
@@ -137,7 +141,7 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 - 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
 - 複本不會自己跟上新版本：有新版本時 Bot 會提醒，到複本的 **Actions** 分頁執行「更新 Gleaner」。複本不含 `.github` 資料夾，第一次升級前要先加入這個 workflow（見[升級](release.zh-TW.md#升級使用者)）。
 
-按鈕不會問選用的 key（Anthropic、YouTube、Exa、Gemini）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
+基本版不問選用的 key（Anthropic、YouTube、Exa、Gemini）；完整版會問，用不到就填 `-`。之後要加或換 key 的話，在 Cloudflare 後台打開這個 Worker，到
 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 或 `GEMINI_API_KEY`。
 在 Telegram 傳 `/status` 可以看到還缺哪些 key。
 
@@ -177,12 +181,12 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 #### GLEANER_AUTO_ORGANIZE
 
 `1` 開啟自動整理：分類好的頁面由 Claude 寫成卡片資料庫裡的卡片，再刪除收件匣頁面。
-需要 Anthropic API key、`GLEANER_CLASSIFY` 是 `1`，以及卡片資料庫；目前的按鈕還不能填卡片資料庫，所以保持 `0`。
+需要 Anthropic API key、`GLEANER_CLASSIFY` 是 `1`，以及卡片資料庫。完整版預設 `1`；基本版沒有這個欄位。
 
 #### GLEANER_AUTO_AUDIT
 
 `1` 開啟自動稽核：定期檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有卡片被改時靜音通知，附「全部復原」。
-需要 Anthropic API key 與 Obsidian 同步；目前的按鈕還不能開 Obsidian 同步，所以保持 `0`。
+需要 Anthropic API key 與 Obsidian 同步。按鈕的兩個版本都還不能開 Obsidian 同步，所以沒有這個欄位。
 
 #### GLEANER_AUTO_AUDIT_DAYS
 

@@ -130,8 +130,13 @@ Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`
 The button deploys Gleaner without Node.js, Git or a terminal. You type the credentials only on Cloudflare's own page;
 they are stored as Worker secrets and are not saved on your computer.
 
-Button address (it copies the default branch, so it has these fixes from the next release on):
-`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+The button comes in two versions (the README has a table under "Install and upgrade"). Both run the same code; they differ
+only in which fields the button page asks for:
+
+- Basic: shares and automatic classification. `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/basic`
+- Full: also automatic organizing into cards; it also asks for the cards database and the optional keys. `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/full`
+
+Your copy remembers its version, and you can switch later with 「更新 Gleaner」 (see [Upgrade](release.md#upgrade-users)).
 
 What happens:
 
@@ -155,7 +160,7 @@ Limits for now:
   (Update Gleaner) in the **Actions** tab of your copy. The copy has no `.github` folder, so add this workflow once before
   your first upgrade (see [Upgrade](release.md#upgrade-users)).
 
-The button does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini). To add one later, open the Worker in the
+The basic version does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini); the full version does, and you type `-` for the ones you do not use. To add or change one later, open the Worker in the
 Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
 name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` or `GEMINI_API_KEY`. Send `/status` to the bot to see which keys are missing.
 
@@ -197,13 +202,13 @@ by using the free Workers AI models.
 #### GLEANER_AUTO_ORGANIZE
 
 `1` turns on automatic organizing: Claude writes classified pages into cards in the cards database and then deletes the inbox page.
-It needs an Anthropic API key, `GLEANER_CLASSIFY` set to `1` and a cards database. The button cannot set a cards database yet, so keep `0`.
+It needs an Anthropic API key, `GLEANER_CLASSIFY` set to `1` and a cards database. The full version defaults to `1`; the basic version does not have this field.
 
 #### GLEANER_AUTO_AUDIT
 
 `1` turns on automatic audits: the Worker regularly checks the tags and categories of all cards and applies Claude's suggestions.
 When cards change, it sends a silent notice with an "undo all" button. It needs an Anthropic API key and Obsidian sync.
-The button cannot turn on Obsidian sync yet, so keep `0`.
+Neither button version can turn on Obsidian sync yet, so they do not have this field.
 
 #### GLEANER_AUTO_AUDIT_DAYS
 

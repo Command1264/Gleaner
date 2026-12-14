@@ -1,0 +1,65 @@
+# 更新部署按鈕的版本分支（#194）：發布 GitHub Release 時，把 deploy/basic、deploy/full 換成這個版本的檔案，
+# 再用 scripts/variant.ts 改成各版本的欄位設定（規則在 tools/variants/variants.ts，升級也用同一份）。
+# 每次在分支上加一個新 commit，不 force push。分支還不存在時，從這個版本的 tag 開出來。
+# 發 Release 由擁有者決定（L4）；這個 workflow 只跟著已經發布的版本走。
+name: 更新部署按鈕分支
+
+on:
+  release:
+    types: [published]
+  # 補跑某個版本（例如 workflow 失敗後）：在 Actions 分頁選這個 workflow，填 tag。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要放進分支的版本 tag（例如 v1.4.0）"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: deploy-branches
+
+jobs:
+  branches:
+    # 部署按鈕建立的複本也有這個檔案（按鈕不複製 .github，但使用者可能自己加）：只在上游 repo 跑。
+    if: github.repository == 'Command1264/Gleaner'
+    runs-on: ubuntu-latest
+    steps:
+      # 版本用 commit SHA 鎖定（與 ci.yml 相同）。
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: 更新 deploy/basic、deploy/full
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::版本 tag 看不懂：$TAG"; exit 1; fi
+          git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null || { echo "::error::找不到 tag $TAG"; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tools="$RUNNER_TEMP/gleaner-tag"
+          git worktree add --detach "$tools" "$TAG"
+          for variant in basic full; do
+            branch="deploy/$variant"
+            if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
+              git checkout -q -B "$branch" "origin/$branch"
+            else
+              git checkout -q -B "$branch" "$TAG"
+            fi
+            # 檔案全部換成這個版本的（新版刪掉的檔案也刪掉），再改成這個版本的欄位設定。
+            git rm -rq --ignore-unmatch .
+            git checkout "$TAG" -- .
+            node "$tools/scripts/variant.ts" --from "$tools" --variant "$variant" --to .
+            git add -A
+            if git diff --cached --quiet; then
+              echo "$branch 已經是 $TAG。" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            git commit -q -m "Gleaner $TAG（$variant）"
+            git push -q origin "HEAD:refs/heads/$branch"
+            echo "已更新 $branch 到 $TAG。" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
