@@ -262,3 +262,23 @@ Gleaner 有自己的遠端 MCP：`https://gleaner.<子網域>.workers.dev/mcp`�
 存取權會自動更新；連續 30 天沒有使用就要重新登入。登入約 2 分鐘後 Gleaner 會檢查登入有沒有存好，沒存好時 Bot 會請妳重新登入。要中斷某個程式的連線：打開管理畫面的「設定」分頁，
 在「已連線的 Agent」按它旁邊的「撤銷」。從多台電腦連線時，每一列的程式名稱都一樣：按那一列的「改名」，
 輸入例如「桌機」的名稱，再按「儲存」。最新的登入排在最上面，登入時間顯示到分鐘。
+
+## 更換 Telegram Bot
+
+Bot 的帳號名稱（`@xxx_bot`）建立後不能改（2026-12-14 查證）。只想改聊天列表裡看到的樣子：在 @BotFather 傳 `/mybots`，
+選妳的 Bot，按 **Edit Bot**，就能隨時改名稱、簡介、說明與頭像，不會動到 token 與 webhook。
+
+要把 Gleaner 換到新的 Bot（例如想要好一點的帳號名稱）：
+
+1. 在 @BotFather 傳 `/newbot`，複製新的 token。
+2. 先讓舊 Bot 不再傳給 Worker，趁憑證檔裡還是舊 token 時做：用 `npm run deploy` 部署的，執行
+   `node scripts/telegram-webhook.ts --remove`。用 Deploy to Cloudflare 按鈕部署的不用做這一步：webhook 驗證字串由 token 推導，
+   換了 token 之後 Worker 會拒收舊 Bot 的訊息。
+3. 換上新 token：
+   - 用 `npm run deploy` 部署的：執行 `npm run setup`，貼上新 token，其他項目按 Enter 沿用，最後讓它部署並設定 webhook。
+   - 用按鈕部署的：在 Cloudflare 後台打開這個 Worker，到 **設定** → **變數和秘密** 編輯 `TELEGRAM_BOT_TOKEN`，
+     再打開 Worker 首頁，首頁會把新 Bot 的 webhook 設好。
+4. 傳 `/status` 給新的 Bot。`TELEGRAM_ALLOWED_USER_ID`、Notion 與其他設定都不用改。
+5. 有用管理畫面的話，在新 Bot 重新設定選單按鈕（第 9 步）。
+
+換完之後，舊 Bot 訊息裡的按鈕（例如「復原」）不能再用。想把舊的帳號名稱留給之後用，用 `/deletebot` 刪掉舊 Bot。
