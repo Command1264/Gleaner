@@ -10,7 +10,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "test:tools": "node --test tools/organize/cli.test.ts tools/deploy/config.test.ts tools/deploy/cli.test.ts tools/setup/schema.test.ts tools/setup/checks.test.ts tools/setup/create.test.ts tools/setup/wizard.test.ts tools/upgrade/apply.test.ts tools/upgrade/link.test.ts",
+    "test:tools": "node --test tools/organize/cli.test.ts tools/deploy/config.test.ts tools/deploy/cli.test.ts tools/setup/schema.test.ts tools/setup/checks.test.ts tools/setup/create.test.ts tools/setup/wizard.test.ts tools/upgrade/apply.test.ts tools/upgrade/link.test.ts tools/variants/variants.test.ts",
     "dev": "node scripts/dev.ts",
     "deploy": "node scripts/deploy.ts",
     "setup": "node scripts/setup.ts",
@@ -78,6 +78,21 @@
       },
       "GLEANER_UPDATE_CHECK": {
         "description": "`1`：每天查一次有沒有新的正式版本，有就在 Telegram 提醒；`0` 關掉。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_update_check)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_update_check)"
+      },
+      "GLEANER_CARDS_DATA_SOURCE_ID": {
+        "description": "貼上 Notion 卡片資料庫的網址（從瀏覽器網址列複製），自動整理會把卡片寫進這裡。也可以填 data source ID。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_cards_data_source_id)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_cards_data_source_id)"
+      },
+      "ANTHROPIC_API_KEY": {
+        "description": "Anthropic API key，用 Claude 分類與自動整理，會花 API 費用。不用就填 -，分類改用免費的 Workers AI，自動整理不會執行。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#anthropic_api_key)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#anthropic_api_key)"
+      },
+      "YOUTUBE_API_KEY": {
+        "description": "YouTube Data API v3 的 key，讀影片的說明與章節。不用就填 -，只讀得到標題與作者。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#youtube_api_key)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#youtube_api_key)"
+      },
+      "EXA_API_KEY": {
+        "description": "Exa API key，網站擋掉讀取時改向 Exa 拿內容，會花 Exa 額度。不用就填 -。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#exa_api_key)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#exa_api_key)"
+      },
+      "GEMINI_API_KEY": {
+        "description": "Gemini API key，沒有字幕的 YouTube 影片請 Gemini 看影片寫重點，免費層就夠用。不用就填 -。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gemini_api_key)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gemini_api_key)"
       }
     }
   }

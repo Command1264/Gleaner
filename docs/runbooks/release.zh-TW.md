@@ -46,6 +46,22 @@
 妳自己改過的其他檔案會被換掉（舊內容還在 git 歷史裡），`.github` 資料夾不會更新（「更新 Gleaner」本身有新版時，照上面的步驟
 打開 `update.yml` 按編輯，換成新的內容）。在 Cloudflare 後台設定的 secret（API key）不受影響。
 
+複本記得自己是哪個版本（基本版或完整版，記在 `package.json` 的 `gleaner.variant`），升級後還是同一個版本。
+1.4.0 以前建立的複本沒有這個記號，會照基本版升級，原本的設定值都保留。
+
+**改功能開關**：打開複本裡的 `wrangler.jsonc`，按鉛筆圖示編輯 `vars` 裡的值（例如 `"GLEANER_AUTO_ORGANIZE": "1"`），
+再按 **Commit changes**。Cloudflare 收到推送後會自動重新部署。不要在 Cloudflare 後台改「變數」：下次部署時會被
+`wrangler.jsonc` 的值蓋掉（Cloudflare 的 Wrangler 設定文件，2026-12-11 版）。秘密（API key）仍在後台改。
+
+**換版本**（例如基本版換成完整版）：
+
+1. 先在 Cloudflare 後台打開這個 Worker，到 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，加好新版本要的秘密。
+   完整版要 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`，用不到的值填 `-`。沒有先加，下一步的部署會失敗。
+2. 照「每次升級」執行「更新 Gleaner」，按 **Run workflow** 後在「換成哪個版本」選 `full`（完整版）或 `basic`（基本版），再按綠色的 **Run workflow**。
+   這個選項是 1.4.0 才加的：之前加入的 `update.yml` 沒有這一欄，先照上面的步驟換成新的內容。
+3. 換成完整版後，打開 `wrangler.jsonc`，把 `GLEANER_CARDS_DATA_SOURCE_ID` 改成卡片資料庫的網址，再 commit。
+   換版本時自動分類與自動整理的開關會改成新版本的預設值，其他設定值保留。
+
 ### 用 npm run deploy 部署的
 
 1. 看 [CHANGELOG](../../CHANGELOG.md) 或 [Releases](https://github.com/Command1264/Gleaner/releases) 中，

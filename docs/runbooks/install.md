@@ -241,6 +241,35 @@ works after you open the home page once.
 
 `1`: once a day, check GitHub for a newer Gleaner release and tell you in Telegram. `0` turns the reminder off.
 
+Only the button for the full version asks for the fields below.
+
+#### GLEANER_CARDS_DATA_SOURCE_ID
+
+Open the cards database (the second table in step 3) in a browser and paste the whole address from the address bar; you can
+also enter the data source ID. The integration needs access to this database too. This field is required for automatic organizing.
+
+#### ANTHROPIC_API_KEY
+
+Create it on the **API Keys** page of [platform.claude.com](https://platform.claude.com). Gleaner uses it for Claude classification,
+automatic organizing into cards and `/audit`; it costs API credit, up to `GLEANER_MONTHLY_BUDGET_USD` a month.
+With `-`, classification uses the free Workers AI models and automatic organizing does not run.
+
+#### YOUTUBE_API_KEY
+
+Turn on the YouTube Data API v3 in the Google Cloud Console and create an API key. Gleaner uses it to read video descriptions and chapters.
+With `-`, it reads only the title and the author.
+
+#### EXA_API_KEY
+
+Create it at [dashboard.exa.ai](https://dashboard.exa.ai). When a site blocks reading, Gleaner gets the content from Exa; it also reads
+YouTube captions and full Threads posts. It costs Exa credit. With `-`, unreadable sites are marked for manual input.
+
+#### GEMINI_API_KEY
+
+Create it at [aistudio.google.com](https://aistudio.google.com). For public YouTube videos without captions, Gemini watches the video and
+writes key points with timestamps. The free tier is enough; Google may use free-tier input and output to improve its products, and Gleaner
+sends only the video address and a fixed prompt. Type `-` if you do not use it.
+
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.

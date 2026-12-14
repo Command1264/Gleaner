@@ -7,6 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { dirname, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseJsonc } from "../deploy/config.ts";
+import { type Variant, variantFiles, variantWrangler } from "../variants/variants.ts";
 
 type WranglerShape = { name?: unknown; vars?: Record<string, unknown> };
 
@@ -71,18 +72,37 @@ function listFiles(root: string): string[] {
     .map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
 }
 
+/** 部署按鈕的版本（#194）各自不同的檔案：由新版的這三個檔案產生，不直接複製。 */
+const VARIANT_PATHS = { wrangler: "wrangler.jsonc", envExample: ".env.example", packageJson: "package.json" } as const;
+
 /**
  * 把 to（使用者的 repo）的檔案換成 from（新版）的內容。
  * tracked 是使用者 repo 目前在 git 裡的檔案（git ls-files）：新版沒有的就刪掉；不在 git 裡的檔案不動。
- * 動手前先算好合併後的 wrangler.jsonc，有問題就在改任何檔案前停下來。
+ * variant：複本的版本（#194），版本不同的三個檔案先由新版轉成這個版本。switchFrom：換版本時原本的版本，
+ * 這時功能開關改成新版本的（使用者填的卡片資料庫保留）；沒換版本時使用者的設定值一律保留。
+ * 動手前先算好合併後的檔案，有問題就在改任何檔案前停下來。
  */
-export function syncFiles(options: { from: string; to: string; tracked: string[] }): { removed: string[]; copied: number } {
-  const { from, to, tracked } = options;
+export function syncFiles(options: { from: string; to: string; tracked: string[]; variant?: Variant; switchFrom?: Variant }):
+  { removed: string[]; copied: number } {
+  const { from, to, tracked, variant, switchFrom } = options;
   const nextWrangler = join(from, "wrangler.jsonc");
   if (!existsSync(nextWrangler)) throw new Error(`新版裡沒有 wrangler.jsonc（${from}），沒有更新。`);
   const currentWrangler = join(to, "wrangler.jsonc");
-  const nextText = readFileSync(nextWrangler, "utf8");
-  const merged = existsSync(currentWrangler) ? mergeWrangler(readFileSync(currentWrangler, "utf8"), nextText) : nextText;
+  const generated: Map<string, string> = new Map();
+  if (variant) {
+    const read = (path: string): string => {
+      if (!existsSync(join(from, path))) throw new Error(`新版裡沒有 ${path}（${from}），沒有更新。`);
+      return readFileSync(join(from, path), "utf8");
+    };
+    const files = variantFiles({ wrangler: read(VARIANT_PATHS.wrangler), envExample: read(VARIANT_PATHS.envExample),
+      packageJson: read(VARIANT_PATHS.packageJson) }, variant);
+    generated.set(VARIANT_PATHS.envExample, files.envExample);
+    generated.set(VARIANT_PATHS.packageJson, files.packageJson);
+    generated.set(VARIANT_PATHS.wrangler, files.wrangler);
+  }
+  const nextText = generated.get(VARIANT_PATHS.wrangler) ?? readFileSync(nextWrangler, "utf8");
+  let merged = existsSync(currentWrangler) ? mergeWrangler(readFileSync(currentWrangler, "utf8"), nextText) : nextText;
+  if (variant && switchFrom && switchFrom !== variant) merged = variantWrangler(merged, variant);
 
   const incoming = listFiles(from).filter((path) => !keptByUser(path));
   const incomingSet = new Set(incoming);
@@ -91,7 +111,9 @@ export function syncFiles(options: { from: string; to: string; tracked: string[]
   for (const path of incoming) {
     if (path === "wrangler.jsonc") continue;
     mkdirSync(dirname(join(to, path)), { recursive: true });
-    copyFileSync(join(from, path), join(to, path));
+    const text = generated.get(path);
+    if (text === undefined) copyFileSync(join(from, path), join(to, path));
+    else writeFileSync(join(to, path), text);
   }
   writeFileSync(currentWrangler, merged);
   return { removed, copied: incoming.length };
