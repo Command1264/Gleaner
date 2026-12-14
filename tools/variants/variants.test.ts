@@ -63,6 +63,17 @@ test("每個版本按鈕頁會問的欄位都有說明（說明與安裝文件�
   }
 });
 
+test("版本預設開啟的功能，說明不能叫使用者保持 0（2026-12-15 完整版按鈕實測）", () => {
+  for (const variant of VARIANTS) {
+    const files = variantFiles(repo, variant);
+    const bindings = (JSON.parse(files.packageJson) as Package).cloudflare.bindings;
+    const vars = (parseJsonc(files.wrangler) as Wrangler).vars;
+    for (const [name, value] of Object.entries(vars).filter(([, v]) => v === "1")) {
+      assert.doesNotMatch(bindings[name]?.description ?? "", /保持 `?0`?/u, `${variant} 的 ${name} 預設是 1，說明卻叫人保持 0`);
+    }
+  }
+});
+
 test("只改需要的地方：註解、換行與其他欄位照原樣", () => {
   for (const variant of VARIANTS) {
     const files = variantFiles(repo, variant);

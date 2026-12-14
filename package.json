@@ -47,10 +47,10 @@
         "description": "貼上 Notion 收件匣資料庫的網址（從瀏覽器網址列複製），也可以填 data source ID。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#notion_data_source_id)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#notion_data_source_id)"
       },
       "GLEANER_CLASSIFY": {
-        "description": "`1` 開啟自動分類：收到的連結會自動填「分類」與「建議」。收件匣要先有分類欄位。不確定就保持 `0`。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_classify)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_classify)"
+        "description": "`1` 開啟自動分類：收到的連結會自動填「分類」與「建議」，收件匣要有分類欄位。沒有 Anthropic key 時用免費的 Workers AI。`0` 關閉。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_classify)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_classify)"
       },
       "GLEANER_AUTO_ORGANIZE": {
-        "description": "`1` 開啟自動整理：用 Claude 把分類好的頁面寫成卡片。要 Anthropic API key、自動分類與卡片資料庫，會花 API 費用。保持 `0`。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_auto_organize)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_auto_organize)"
+        "description": "`1` 開啟自動整理：用 Claude 把分類好的頁面寫成卡片，會花 API 費用。要 Anthropic API key、自動分類與卡片資料庫，沒有 key 時不會執行。`0` 關閉。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_auto_organize)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_auto_organize)"
       },
       "GLEANER_AUTO_AUDIT": {
         "description": "`1` 開啟自動稽核：定期檢查卡片的標籤與分類並套用 Claude 的建議，可以一鍵復原。要 Anthropic API key 與 Obsidian 同步，會花 API 費用。保持 `0`。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_auto_audit)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_auto_audit)"
