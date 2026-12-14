@@ -1,0 +1,143 @@
+// 部署按鈕的各版本（#194）：由 main 的 wrangler.jsonc、.env.example、package.json 產生。
+// 按鈕頁只問這三個檔案列出的欄位，所以每個版本只差這三個檔案；程式碼都一樣。
+// 發版時用它產生各版本的分支（PR 4），升級時用同一份規則保留複本的版本（tools/upgrade/apply.ts）。
+//
+// 只改需要的地方：wrangler.jsonc 保留註解，用文字取代後再解析核對；package.json 只加 gleaner.variant。
+import { isDeepStrictEqual } from "node:util";
+import { parseJsonc } from "../deploy/config.ts";
+
+export const VARIANTS = ["basic", "full"] as const;
+export type Variant = (typeof VARIANTS)[number];
+
+export interface VariantFiles { wrangler: string; envExample: string; packageJson: string }
+
+/** 完整版多問的選用 key：按鈕頁不能留空，填 "-" 就是不用（src/config.ts 的 cleanEnv）。 */
+const OPTIONAL_KEYS = ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY"];
+const CARDS = "GLEANER_CARDS_DATA_SOURCE_ID";
+
+interface Rule {
+  /** 沒有這個設定時才加上的預設值，已經有的值不動（例如使用者填的卡片資料庫）。加在 vars 的最前面：按鈕頁依 vars 的順序列出欄位。 */
+  defaults: Record<string, string>;
+  /** 一定設成這個值的功能開關。 */
+  set: Record<string, string>;
+  remove: string[];
+  secrets: string[];
+}
+
+const RULES: Record<Variant, Rule> = {
+  // 收件＋自動分類（沒有 Claude key 時只用免費的 Workers AI）。
+  basic: { defaults: {}, set: { GLEANER_CLASSIFY: "1" }, remove: ["GLEANER_AUTO_ORGANIZE", "GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", CARDS],
+    secrets: [] },
+  // 加上自動整理成卡片；卡片資料庫要填（預設空白）。自動稽核要 Obsidian 同步，這一版沒有。
+  full: { defaults: { [CARDS]: "" }, set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" }, remove: ["GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS"],
+    secrets: OPTIONAL_KEYS },
+};
+
+const STRING = String.raw`"(?:[^"\\]|\\.)*"`;
+const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+type WranglerShape = { vars?: Record<string, string>; secrets?: { required?: string[] } };
+
+function onlyOnce(text: string, pattern: RegExp, what: string): void {
+  const count = (text.match(new RegExp(pattern.source, `${pattern.flags.replace("g", "")}g`)) ?? []).length;
+  if (count !== 1) throw new Error(`wrangler.jsonc 找不到唯一的「${what}」（找到 ${count} 個）。`);
+}
+
+function editWrangler(text: string, rule: Rule): string {
+  const before = parseJsonc(text) as WranglerShape;
+  const vars = before.vars ?? {};
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  let out = text;
+  for (const name of rule.remove.filter((n) => n in vars)) {
+    const line = new RegExp(`^[ \\t]*"${escape(name)}"\\s*:\\s*${STRING}\\s*,?[ \\t]*\\r?\\n`, "mu");
+    onlyOnce(out, line, name);
+    out = out.replace(line, "");
+  }
+  const added: string[] = [];
+  for (const [name, value] of Object.entries(rule.defaults)) {
+    if (!(name in vars)) added.push(`${JSON.stringify(name)}: ${JSON.stringify(value)}`);
+  }
+  for (const [name, value] of Object.entries(rule.set)) {
+    if (name in vars) {
+      const pattern = new RegExp(`("${escape(name)}"\\s*:\\s*)${STRING}`, "u");
+      onlyOnce(out, pattern, name);
+      out = out.replace(pattern, (_all, prefix: string) => `${prefix}${JSON.stringify(value)}`);
+    } else {
+      added.push(`${JSON.stringify(name)}: ${JSON.stringify(value)}`);
+    }
+  }
+  if (added.length) {
+    const opening = /"vars"\s*:\s*\{/u;
+    onlyOnce(out, opening, "vars");
+    out = out.replace(opening, (open) => `${open}${eol}    ${added.join(`,${eol}    `)},`);
+  }
+  const required = before.secrets?.required ?? [];
+  const missing = rule.secrets.filter((name) => !required.includes(name));
+  if (missing.length) {
+    const last = required.at(-1);
+    if (!last) throw new Error("wrangler.jsonc 沒有 secrets.required。");
+    const pattern = new RegExp(`("required"\\s*:\\s*\\[[^\\]]*?"${escape(last)}")`, "u");
+    onlyOnce(out, pattern, `secrets.required 的 ${last}`);
+    out = out.replace(pattern, (all) => `${all},${eol}      ${missing.map((n) => JSON.stringify(n)).join(`,${eol}      `)}`);
+  }
+
+  // 核對：只動了規則裡的設定與 secret。
+  const after = parseJsonc(out) as WranglerShape;
+  const expectedVars: Record<string, string> = {};
+  for (const [name, value] of Object.entries({ ...rule.defaults, ...rule.set })) if (!(name in vars)) expectedVars[name] = value;
+  for (const [name, value] of Object.entries(vars)) if (!rule.remove.includes(name)) expectedVars[name] = name in rule.set ? rule.set[name] : value;
+  const expectedRequired = [...required, ...missing];
+  if (!isDeepStrictEqual(after.vars, expectedVars) || !isDeepStrictEqual(after.secrets?.required ?? [], expectedRequired)) {
+    throw new Error("產生的 wrangler.jsonc 和預期不同。");
+  }
+  return out;
+}
+
+function editEnvExample(text: string, rule: Rule): string {
+  const present = new Set(text.split(/\r?\n/u).map((line) => /^([A-Z][A-Z0-9_]*)=/u.exec(line)?.[1]).filter(Boolean));
+  const missing = rule.secrets.filter((name) => !present.has(name));
+  if (!missing.length) return text;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const body = text.endsWith(eol) ? text : text + eol;
+  return `${body}${eol}# 選用的 key（部署按鈕的完整版，#194）：用不到就填 -${eol}${missing.map((n) => `${n}=`).join(eol)}${eol}`;
+}
+
+function editPackageJson(text: string, variant: Variant): string {
+  const pkg = JSON.parse(text) as Record<string, unknown>;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const next = { ...pkg, gleaner: { ...(pkg.gleaner as Record<string, unknown> | undefined), variant } };
+  return JSON.stringify(next, null, 2).replace(/\n/gu, eol) + (text.endsWith("\n") ? eol : "");
+}
+
+function ruleOf(variant: Variant): Rule {
+  const rule = RULES[variant];
+  if (!rule) throw new Error(`沒有「${variant}」這個版本。可以用：${VARIANTS.join("、")}。`);
+  return rule;
+}
+
+/** 換版本（tools/upgrade/apply.ts）時改複本的 wrangler.jsonc：功能開關換成新版本的，使用者填的卡片資料庫保留。 */
+export function variantWrangler(text: string, variant: Variant): string {
+  return editWrangler(text, ruleOf(variant));
+}
+
+/** 由 main 的三個檔案產生某個版本的檔案。已經是這個版本的檔案再產生一次不會改變。 */
+export function variantFiles(files: VariantFiles, variant: Variant): VariantFiles {
+  const rule = ruleOf(variant);
+  return {
+    wrangler: editWrangler(files.wrangler, rule),
+    envExample: editEnvExample(files.envExample, rule),
+    packageJson: editPackageJson(files.packageJson, variant),
+  };
+}
+
+export function isVariant(value: unknown): value is Variant {
+  return typeof value === "string" && (VARIANTS as readonly string[]).includes(value);
+}
+
+/** 複本是哪個版本（package.json 的 gleaner.variant）。沒有記號的舊複本當成基本版（#194 Q7）。 */
+export function readVariant(packageJsonText: string): Variant {
+  const value = (JSON.parse(packageJsonText) as { gleaner?: { variant?: unknown } }).gleaner?.variant;
+  if (value === undefined) return "basic";
+  if (!isVariant(value)) throw new Error(`package.json 的 gleaner.variant 是「${String(value)}」，看不懂。可以用：${VARIANTS.join("、")}。`);
+  return value;
+}

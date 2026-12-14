@@ -217,6 +217,32 @@ Bot 顯示時間（例如額度重置時間、媒體頁面的名稱）用的時�
 
 `1`：每天查一次 GitHub 上有沒有新的正式版本，有就在 Telegram 提醒妳更新。`0` 關掉提醒。
 
+以下欄位只有完整版的按鈕會問。
+
+#### GLEANER_CARDS_DATA_SOURCE_ID
+
+用瀏覽器打開卡片資料庫（第 3 步的第二張表），從網址列複製整個網址貼上；也可以填 data source ID。
+integration 也要能存取這個資料庫。這一欄一定要填，自動整理才會執行。
+
+#### ANTHROPIC_API_KEY
+
+在 [platform.claude.com](https://platform.claude.com) 的 **API Keys** 頁面建立。用來以 Claude 分類、自動整理成卡片與 `/audit`，會花 API 費用，
+每月上限見 `GLEANER_MONTHLY_BUDGET_USD`。填 `-` 時分類改用免費的 Workers AI，自動整理不會執行。
+
+#### YOUTUBE_API_KEY
+
+在 Google Cloud Console 啟用 YouTube Data API v3 後建立 API key。用來讀影片的說明與章節。填 `-` 時只讀得到標題與作者。
+
+#### EXA_API_KEY
+
+在 [dashboard.exa.ai](https://dashboard.exa.ai) 建立。網站擋掉讀取時改向 Exa 拿內容，也補讀 YouTube 字幕與 Threads 全文，會花 Exa 額度。
+填 `-` 時讀不到的網站標「待人工補充」。
+
+#### GEMINI_API_KEY
+
+在 [aistudio.google.com](https://aistudio.google.com) 建立。沒有字幕的公開 YouTube 影片請 Gemini 看影片，寫出帶時間點的重點。
+免費層就夠用；免費層的輸入與輸出可能被 Google 用來改進產品，Gleaner 只送影片網址與固定提示詞。填 `-` 就不用。
+
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。

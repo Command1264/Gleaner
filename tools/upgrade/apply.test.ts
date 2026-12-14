@@ -108,3 +108,87 @@ test("新版沒有 wrangler.jsonc 時停下來，什麼都不改", () => {
     rmSync(to, { recursive: true, force: true });
   }
 });
+
+// 部署按鈕的各版本（#194）：升級時保留複本的版本，也可以換版本。
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const upstream = (): Record<string, string> => ({
+  "wrangler.jsonc": readFileSync(join(ROOT, "wrangler.jsonc"), "utf8"),
+  ".env.example": readFileSync(join(ROOT, ".env.example"), "utf8"),
+  "package.json": readFileSync(join(ROOT, "package.json"), "utf8"),
+});
+type Vars = { vars: Record<string, string>; secrets: { required: string[] } };
+const readVars = (dir: string): Vars => parseJsonc(readFileSync(join(dir, "wrangler.jsonc"), "utf8")) as Vars;
+const variantOf = (dir: string): unknown => (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { gleaner?: { variant?: unknown } }).gleaner?.variant;
+const TRACKED = ["wrangler.jsonc", ".env.example", "package.json"];
+
+test("完整版的複本升級後還是完整版：使用者的卡片資料庫與開關都保留", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" }); // 先做出一份完整版的複本
+    const wrangler = readFileSync(join(to, "wrangler.jsonc"), "utf8")
+      .replace(/("GLEANER_CARDS_DATA_SOURCE_ID"\s*:\s*)""/u, `$1"https://www.notion.so/me/Cards-1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d"`)
+      .replace(/("GLEANER_AUTO_ORGANIZE"\s*:\s*)"1"/u, `$1"0"`);
+    writeFileSync(join(to, "wrangler.jsonc"), wrangler);
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    const vars = readVars(to).vars;
+    assert.equal(vars.GLEANER_CARDS_DATA_SOURCE_ID, "https://www.notion.so/me/Cards-1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d");
+    assert.equal(vars.GLEANER_AUTO_ORGANIZE, "0");
+    assert.equal(variantOf(to), "full");
+    assert.match(readFileSync(join(to, ".env.example"), "utf8"), /^ANTHROPIC_API_KEY=$/mu);
+    assert.ok(readVars(to).secrets.required.includes("ANTHROPIC_API_KEY"));
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("基本版換成完整版：功能開關換成完整版的，多出要填的卡片資料庫", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    assert.equal(variantOf(to), "basic");
+    syncFiles({ from, to, tracked: TRACKED, variant: "full", switchFrom: "basic" });
+    const vars = readVars(to).vars;
+    assert.equal(variantOf(to), "full");
+    assert.equal(vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
+    assert.equal(vars.GLEANER_AUTO_ORGANIZE, "1");
+    assert.equal(vars.GLEANER_CLASSIFY, "1");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("完整版換成基本版：拿掉卡片資料庫與自動整理的設定", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic", switchFrom: "full" });
+    const vars = readVars(to).vars;
+    assert.equal(variantOf(to), "basic");
+    assert.ok(!("GLEANER_CARDS_DATA_SOURCE_ID" in vars));
+    assert.ok(!("GLEANER_AUTO_ORGANIZE" in vars));
+    assert.doesNotMatch(readFileSync(join(to, ".env.example"), "utf8"), /^ANTHROPIC_API_KEY=/mu);
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("沒有版本記號的舊複本（1.3.0 以前）照基本版升級：原本的設定值都保留", () => {
+  const from = tree(upstream());
+  const to = tree(upstream()); // 舊複本 = 現在 main 的檔案，沒有 gleaner.variant
+  try {
+    const before = readVars(to).vars;
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    const after = readVars(to).vars;
+    for (const [name, value] of Object.entries(before)) assert.equal(after[name], value, `${name} 被改掉了`);
+    assert.equal(variantOf(to), "basic");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});

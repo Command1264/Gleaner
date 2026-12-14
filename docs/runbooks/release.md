@@ -48,6 +48,24 @@ The update replaces the files in your copy with the latest release. It keeps onl
 and the `.github` folder is not updated (when 「更新 Gleaner」 itself changes, open `update.yml` in your copy, select edit,
 and paste the new content as above). Secrets (API keys) that you set in the Cloudflare dashboard do not change.
 
+Your copy remembers its version (basic or full, in `gleaner.variant` in `package.json`) and stays on it when you upgrade.
+Copies made before 1.4.0 have no such mark; they upgrade as the basic version and keep all their settings.
+
+**Change a feature setting**: open `wrangler.jsonc` in your copy, select the pencil icon, change the value in `vars` (for example
+`"GLEANER_AUTO_ORGANIZE": "1"`), and select **Commit changes**. Cloudflare deploys again after the push. Do not change variables in
+the Cloudflare dashboard: the next deploy replaces them with the values in `wrangler.jsonc` (Cloudflare's Wrangler configuration
+docs, version of 2026-12-11). Change secrets (API keys) in the dashboard as before.
+
+**Switch versions** (for example from basic to full):
+
+1. In the Cloudflare dashboard, open the Worker, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**,
+   and add the secrets the new version needs. The full version needs `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` and
+   `GEMINI_API_KEY`; type `-` for the ones you do not use. Without them, the deploy in the next step fails.
+2. Run 「更新 Gleaner」 as in "Each upgrade". After **Run workflow**, choose `full` or `basic` under the version field, then select the
+   green **Run workflow**. This field is new in 1.4.0: if your `update.yml` is older, replace its content as described above first.
+3. After switching to full, open `wrangler.jsonc`, set `GLEANER_CARDS_DATA_SOURCE_ID` to the address of your cards database, and commit.
+   Switching sets automatic classification and organizing to the new version's defaults and keeps your other settings.
+
 ### If you deploy with npm run deploy
 
 1. Read every version after your current one in the [CHANGELOG](../../CHANGELOG.md) (Chinese) or on

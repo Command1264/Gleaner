@@ -7,6 +7,13 @@ name: 更新 Gleaner
 
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        # 部署按鈕的版本（#194）。留空＝保留目前的版本。換版本前先在 Cloudflare 後台加好新版本要的秘密。
+        description: "換成哪個版本（不換就留空）：basic＝基本版、full＝完整版"
+        type: choice
+        options: ["", "basic", "full"]
+        default: ""
 
 permissions:
   contents: write
@@ -37,7 +44,9 @@ jobs:
           if [ ! -f "$RUNNER_TEMP/gleaner/scripts/upgrade.ts" ]; then echo "::error::$tag 還不支援自動更新。"; exit 1; fi
           echo "GLEANER_TAG=$tag" >> "$GITHUB_ENV"
       - name: 換成新版的檔案
-        run: node "$RUNNER_TEMP/gleaner/scripts/upgrade.ts" --to "$GITHUB_WORKSPACE"
+        env:
+          VARIANT: ${{ inputs.variant }}
+        run: node "$RUNNER_TEMP/gleaner/scripts/upgrade.ts" --to "$GITHUB_WORKSPACE" ${VARIANT:+--variant "$VARIANT"}
       - name: 推送（Cloudflare 會自動重新部署）
         run: |
           git add -A
