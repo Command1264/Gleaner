@@ -81,6 +81,33 @@
       },
       "GLEANER_PROBE_BRANCH": {
         "description": "PROBE-BRANCH this field exists only on the probe branch."
+      },
+      "GLEANER_PROBE_P1": {
+        "description": "P1 `1` 開啟自動分類：收到的連結會自動填「分類」與「建議」。收件匣要先有分類欄位。不確定就保持 `0`。"
+      },
+      "GLEANER_PROBE_P2": {
+        "description": "P2 Secret of your Notion integration ([My integrations](https://www.notion.so/profile/integrations); it needs read, update and insert content). Give it access to the inbox itself or to the page that holds it (access only passes down)."
+      },
+      "GLEANER_PROBE_P3": {
+        "description": "P3 Data source ID of your Notion inbox (the database from [step 3](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#3-create-the-notion-databases)): in the database settings, open Manage data sources and select Copy data source ID. The ID in the database link is a different ID and does not work."
+      },
+      "GLEANER_PROBE_P4": {
+        "description": "P4 `1` turns on automatic audits: the Worker regularly checks card tags and categories, applies Claude's suggestions, and sends a silent notice with an undo all button when cards change (needs an Anthropic API key and Obsidian sync; costs API credit). Keep `0`."
+      },
+      "GLEANER_PROBE_P5": {
+        "description": "P5 `1` turns on automatic audits: the Worker regularly checks card tags and categories, applies Claude's suggestions, and sends a silent notice with an \"undo all\" button when cards change. Keep `0`."
+      },
+      "GLEANER_PROBE_P6": {
+        "description": "P6 分類模型，依序嘗試，逗號分隔的 `供應者:模型`；前一個失敗就用下一個。沒有 Anthropic key 時只用免費的 Workers AI。保持預設。"
+      },
+      "GLEANER_PROBE_P7": {
+        "description": "P7 Classification models in the order they are tried, comma-separated `provider:model`. Without an Anthropic key only the free Workers AI model is used. Keep the default."
+      },
+      "GLEANER_PROBE_P8": {
+        "description": "P8 `1` 開啟自動分類：收到的連結會自動填分類與建議。收件匣要先有分類欄位。不確定就保持 `0`。／`1` turns on automatic classification: new shares get a category and a suggestion. The inbox needs the classification columns first. Keep `0` if you are not sure."
+      },
+      "GLEANER_PROBE_P9": {
+        "description": "P9 `1` turns on automatic audits: the Worker regularly checks card tags and categories, applies Claude's suggestions, and sends a silent notice with an \"undo all\" button when cards change (needs an Anthropic API key and Obsidian sync, costs API credit). Keep `0`."
       }
     }
   }

@@ -74,7 +74,16 @@
     "GLEANER_AUTO_WEBHOOK": "1",
     // 每天查一次 GitHub 上有沒有更新的正式版本，有就在 Telegram 提醒（#54）；"0" 關掉。
     "GLEANER_UPDATE_CHECK": "1",
-    "GLEANER_PROBE_BRANCH": "branch"
+    "GLEANER_PROBE_BRANCH": "branch",
+    "GLEANER_PROBE_P1": "x",
+    "GLEANER_PROBE_P2": "x",
+    "GLEANER_PROBE_P3": "x",
+    "GLEANER_PROBE_P4": "x",
+    "GLEANER_PROBE_P5": "x",
+    "GLEANER_PROBE_P6": "x",
+    "GLEANER_PROBE_P7": "x",
+    "GLEANER_PROBE_P8": "x",
+    "GLEANER_PROBE_P9": "x"
   },
   // Workers Free 只能使用 SQLite 型的 Durable Object。
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["InboxDO"] }, { "tag": "v2", "new_sqlite_classes": ["VaultDO"] },
