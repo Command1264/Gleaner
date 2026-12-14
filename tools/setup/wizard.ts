@@ -166,15 +166,15 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
       : L("要是 1～90 的整數。", "Use a whole number from 1 to 90.")))) : Number(num("autoAuditDays", 7));
 
   // 3. Notion
-  io.say(L("\n== Notion ==\n在 https://www.notion.so/profile/integrations 建立內部整合，複製它的 token，並在資料庫的「連線」加入這個整合。",
-    "\n== Notion ==\nCreate an internal integration at https://www.notion.so/profile/integrations, copy its token, and add it to each database under Connections."));
-  io.say(L("還沒有資料庫的話，精靈可以幫妳建立：整合要打開「插入內容」（Insert content）與「更新內容」（Update content）權限，並在要放資料庫的頁面「連線」加入整合。",
-    "No databases yet? The wizard can create them: turn on the integration's Insert content and Update content capabilities and add it to the parent page under Connections."));
+  io.say(L("\n== Notion ==\n在 https://www.notion.so/profile/integrations 建立內部整合，複製它的 token。權限只開「讀取內容」「更新內容」「插入內容」（Read／Update／Insert content），使用者資訊選 No user information，留言不要開。\n在整合的「Content access」分頁按「Edit access」，只勾選資料庫或放資料庫的頁面（也可以在頁面的「連線」加入整合）。",
+    "\n== Notion ==\nCreate an internal integration at https://www.notion.so/profile/integrations and copy its token. Turn on only Read, Update and Insert content, choose No user information, and leave comments off.\nIn the integration's Content access tab, choose Edit access and select only the databases or the page that holds them (or add the integration to the page under Connections)."));
+  io.say(L("還沒有資料庫的話，精靈可以幫妳建立：先在整合的「Content access」分頁勾選要放資料庫的頁面。",
+    "No databases yet? The wizard can create them: first select the parent page in the integration's Content access tab."));
   env.NOTION_TOKEN = await secret("Notion token", env.NOTION_TOKEN ?? "", true);
 
   const NOTION_ERRORS: Record<string, string> = {
-    unauthorized: L("Notion 不接受這個 token，或資料庫還沒在「連線」加入整合。", "Notion rejected the token, or the integration is not added to the database (Connections)."),
-    not_found: L("找不到這個資料庫：確認 ID，並在資料庫的「連線」加入整合。", "Database not found: check the ID and add the integration under Connections."),
+    unauthorized: L("Notion 不接受這個 token，或整合還不能存取這個資料庫（在整合的「Content access」分頁勾選它）。", "Notion rejected the token, or the integration cannot access the database (select it in the integration's Content access tab)."),
+    not_found: L("找不到這個資料庫：確認 ID，並在整合的「Content access」分頁勾選它。", "Database not found: check the ID and select it in the integration's Content access tab."),
     many_sources: L("這個資料庫有多個資料來源，請改貼 data source ID（資料庫選單 → 管理資料來源 → 複製 ID）。",
       "This database has several data sources; paste the data source ID instead (database menu → Manage data sources → Copy ID)."),
     network: L("連不上 Notion，請檢查網路。", "Cannot reach Notion; check the network."),
@@ -204,8 +204,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
         (v) => (v === "1" || v === "2" ? null : L("請輸入 1 或 2。", "Please enter 1 or 2.")));
       let parent: string | null = null;
       if (where === "2") {
-        const pageText = await value(L("貼頁面網址（這個頁面要先在「連線」加入整合）",
-          "Paste the page URL (add the integration to that page under Connections first)"), "",
+        const pageText = await value(L("貼頁面網址（這個頁面要先在整合的「Content access」分頁勾選）",
+          "Paste the page URL (select that page in the integration's Content access tab first)"), "",
         (v) => (notionId(v) ? null : L("找不到 32 位的 ID，請貼頁面網址。", "No 32-character ID found; paste the page URL.")));
         parent = notionId(pageText);
       }
@@ -224,7 +224,7 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
       }
       if (!result.ok) {
         io.say(result.detail === "not_found"
-          ? L("找不到這個頁面：確認網址，並在頁面的「連線」加入整合。", "Page not found: check the URL and add the integration to the page under Connections.")
+          ? L("找不到這個頁面：確認網址，並在整合的「Content access」分頁勾選它。", "Page not found: check the URL and select the page in the integration's Content access tab.")
           : notionError(result.detail));
         return null;
       }

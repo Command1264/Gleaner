@@ -17,7 +17,7 @@
 | [Cloudflare](https://dash.cloudflare.com) 帳號 | 執行 Worker；Workers Free 方案即可 | 必要 |
 | Telegram Bot（向 [@BotFather](https://t.me/BotFather) 建立） | 收分享；同一個 Bot token 不能同時給別的程式輪詢 | 必要 |
 | 自己的 Telegram 使用者 ID | 只接受這個人傳的訊息 | 必要 |
-| Notion integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣 | 必要 |
+| Notion 內部 integration（[My integrations](https://www.notion.so/profile/integrations)） | 寫入收件匣。權限只開「讀取內容」（**Read content**）、「更新內容」（**Update content**）與「插入內容」（**Insert content**）；使用者資訊選 **No user information**（不讀使用者資訊），留言權限不要開 | 必要 |
 | YouTube Data API v3 key（Google Cloud Console） | 讀 YouTube 影片的標題、說明與章節；沒有時只讀得到標題與作者 | 選用 |
 | Anthropic API key（[platform.claude.com](https://platform.claude.com)） | Claude 分類、自動整理與 `/audit`；花 API 額度。沒有時分類只用免費的 Workers AI | 開啟自動整理時必要 |
 | Exa API key（[dashboard.exa.ai](https://dashboard.exa.ai)） | 網站擋掉讀取時改向 Exa 拿內容，也補讀 YouTube 字幕與 Threads 全文 | 選用 |
@@ -48,8 +48,9 @@ npm ci
 可以跳過這一步，讓設定精靈建立資料庫（見下面的「捷徑：設定精靈」）。要自己建立的話：
 
 1. 建立收件匣資料庫，至少要有下表的欄位（名稱與型別要完全相同）。
-2. 在資料庫右上角的「⋯」→「Connections」加入自己的 integration。也可以在 integration 設定的「內容存取權限」加入資料庫所在的頁面，
-   但權限只往下繼承：資料庫要在那個頁面**底下**，放在別處的資料庫 integration 讀不到（2026-12-07 按鈕實測）。
+2. 讓 integration 能存取資料庫：在 integration 設定的「**Content access**」分頁按「Edit access」，勾選資料庫或它所在的頁面。
+   也可以在資料庫右上角的「⋯」→「Connections」加入。權限只往下繼承：資料庫要在勾選的頁面**底下**，放在別處的資料庫
+   integration 讀不到（2026-12-07 按鈕實測）。只勾 Gleaner 用到的頁面，不要開放整個工作區。
 3. 在資料庫的設定裡複製收件匣的 data source ID（Notion 介面的位置可能改版，找不到時查 Notion 說明的「data source」），
    之後填進設定檔的 `notionDataSource`。
 
@@ -97,8 +98,8 @@ Notion 資料庫與欄位、Anthropic API key（列出模型，不花費）、Yo
 
 問到 Notion 資料庫時，輸入 `new` 讓精靈建立。事先在 https://www.notion.so/profile/integrations 打開 integration 的
 「插入內容」（**Insert content**）與「更新內容」（**Update content**）權限。精靈會先問資料庫名稱（按 Enter 用預設名稱；
-Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在那個頁面「⋯」→「Connections」加入
-integration，再貼頁面網址）。Notion 不讓內部 integration 建在最上層（2026-12-07 實測），選了會說明並重新問。精靈會列出要建立的
+Notion 允許同名，Worker 用 ID 找資料庫）。接著選建在哪裡：工作區最上層，或某個頁面底下（先在 integration 的「**Content access**」分頁勾選那個頁面，
+或在頁面「⋯」→「Connections」加入 integration，再貼頁面網址）。Notion 不讓內部 integration 建在最上層（2026-12-07 實測），選了會說明並重新問。精靈會列出要建立的
 欄位與選項，妳同意後才建立。已經有資料庫但缺少欄位時，輸入 `a` 讓精靈補上。精靈不會修改或刪除既有的
 欄位與選項；型別不對的欄位要自己改。
 

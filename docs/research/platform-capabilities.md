@@ -213,6 +213,42 @@
   卡片資料庫自己連自己的 relation（可能同主題）也加得上。
 - 設計含意：設定精靈保留「工作區最上層」選項但說明一定會被拒絕的原因；OAuth（經 Notion MCP）的可能性見 #72。
 
+### C7. 連線方式與權限範圍（2026-12-14 查證，#72）
+開發者文件頁面都沒有日期，以下日期取自 changelog（https://developers.notion.com/page/changelog）。
+
+| 方式 | 能存取的內容 | 能建在最上層 | token 期限 | 呼叫 REST API |
+|---|---|---|---|---|
+| Internal connection（現在的做法） | 只有勾選的頁面；權限可細分讀取、更新、插入內容 | 不行 | 可不過期，或 7 天～1 年並自動輪替 | 可以 |
+| Personal access token（PAT，2026-05-12） | 建立者看得到的全部內容；不能限定頁面 | 可以 | 7 天～1 年，不自動輪替，可手動撤銷 | 可以 |
+| Public／OAuth connection | 使用者在 page picker 勾選的頁面 | 可以 | 有 refresh，期限文件沒寫 | 可以；換 code 要 client secret |
+| Notion MCP 的 OAuth（mcp.notion.com） | 授權者看得到的全部內容；沒有頁面範圍或唯讀選項 | （經 MCP 工具，未實測） | access 約 8 小時（2026-07-14 起），refresh 最長 180 天 | 不行（「An MCP access token works only with Notion MCP」） |
+
+- Internal connection：2026-05-12 起可在 Developer portal 的「Content access」分頁直接勾選頁面，不必到每頁加 Connections；
+  新建時預設沒有任何頁面權限，父頁面的權限往下繼承。2026-12-01 起 token 可設期限並自動輪替（30 天以上到期前 7 天產生新 token
+  並通知 owner）。只有 workspace owner 能建立。
+  來源：https://developers.notion.com/guides/connections-and-tokens/internal-connections.md 、
+  https://developers.notion.com/guides/connections-and-tokens/token-rotation.md
+- 權限（capabilities）：內容的讀取、更新、插入可任意組合；留言分讀寫；使用者資訊三選一，選 No user information 時 user 物件不含
+  名稱、頭像與 email。Gleaner 沒有 people 欄位，只需要讀取、更新、插入內容。來源：https://developers.notion.com/reference/capabilities
+- 建在最上層：「Internal connections cannot create workspace-level content」；OAuth、public connection 與 PAT 可以，建出來是
+  workspace 層的私人頁面。`POST /v1/databases` 的 workspace 父層在文件裡前後矛盾（見 C6）。
+  來源：https://developers.notion.com/guides/connections-and-tokens/oauth-integrations/preparing-for-users.md 、
+  https://developers.notion.com/reference/post-page
+- PAT：Free 方案只有 owner 能建立，Plus 所有成員；權限等於建立者，不需要分享頁面。PAT 頁面只列「Notion API」「Workers」兩個大項，
+  capabilities 頁卻說建立時可選權限，能不能只開插入內容要實測。
+  來源：https://developers.notion.com/guides/connections-and-tokens/personal-access-tokens.md
+- MCP OAuth：動態註冊（DCR）或 CIMD（2026-04-17）、強制 PKCE；每次 refresh 換新 refresh token，重用舊的可能撤銷整個連線，
+  要用鎖讓換新一次只跑一個；`invalid_grant` 要當成終止。非 Business 方案的 `notion-query-data-sources` SQL 有每小時額度，
+  整個 workspace 共用。免互動的 MCP token 只限 Business／Enterprise。
+  來源：https://developers.notion.com/guides/mcp/build-mcp-client.md 、https://developers.notion.com/guides/mcp/tools-databases-reference.md
+- Free 方案區塊上限（2026-09-01 起 REST API 也套用）：只套用在 internal connection 與「限定 workspace 的 OAuth」；PAT 與可安裝在任何
+  workspace 的 OAuth 不受限。訪客不算成員；兩位以上成員 1,000 區塊，2026-11-23 以後建立的單人 workspace 5,000 區塊，較早的單人
+  workspace 沒有上限。說明中心的 FAQ 寫法較籠統，與此不完全一致。
+  來源：https://developers.notion.com/reference/workspace-block-limits.md
+- 未實測、可能讓「設定時用短期 PAT 建在最上層、之後 Worker 用 internal connection」成立的項目：PAT 能否只開插入內容；
+  `POST /v1/databases` 用 workspace 父層是否接受 PAT（不行就先建頁面再建資料庫）；建出的頁面在誰的 Private 區塊；
+  internal connection 的 Content access 能否勾選 owner Private 區塊裡的最上層頁面。
+
 ## D. 不登入可取得的內容來源
 
 ### D1. X / Twitter
