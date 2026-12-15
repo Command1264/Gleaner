@@ -300,7 +300,7 @@ Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleane
 | 同時換新 | 讓 token 過期後從 Worker 同時發 8 個請求：Notion 只收到 1 次換新，8 個請求都成功（跑兩次結果相同）。做法是 Durable Object 記憶體裡共用同一個換新的 Promise |
 | 換新很慢、可能卡住 | token endpoint 換新約 5 秒；第一次換新沒有設逾時，請求卡了 2 分鐘以上。fetch 要設逾時。逾時的換新結果不明，Notion 可能已經換掉 refresh token |
 | 重用舊 refresh token | 用已換過的舊 refresh token 再換一次，Notion 仍回 200，但前一次換到的新 refresh token 隨即失效（再換回 400 `invalid_grant`）。已發出的 access token 在到期前還能用。所以兩個請求同時換新時，只有後一次的 refresh token 有效，存錯就要使用者重新授權 |
-| 查詢額度 | **rows 模式也算額度**，和工具說明寫的「rows 沒有 SQL 限流」不同。連續 rows 查詢在第 10 次後全部失敗：HTTP 200、`isError`，訊息是工作區的 Query Data Source 額度（SQL 與 rows 共用、整個工作區與所有連線的 app 共用）已用完，約 60 分鐘後重設，view 模式仍可用。`notion-get-tool-access` 只標 `available_with_limit`，沒有數字。**免費方案不能靠查詢 Notion 判斷重複**，Key 要存在 Gleaner 自己的儲存空間 |
+| 查詢額度 | **rows 模式也算額度**，和工具說明寫的「rows 沒有 SQL 限流」不同。這次連續 rows 查詢，前 10 次成功，之後全部失敗：HTTP 200、`isError`，訊息是工作區的 Query Data Source 額度（SQL 與 rows 共用、整個工作區與所有連線的 app 共用）已用完，約 60 分鐘後重設，view 模式仍可用。**10 次不是額度上限**：測試環境不乾淨，工作區還有其他連線的 app（例如 Claude 的 Notion 連接器），額度可能已經被用掉一部分。官方文件（[Database tools reference](https://developers.notion.com/guides/mcp/tools-databases-reference)，2026-12-15 查證）只說非 Business 方案有每小時額度、SQL 與 rows 共用、整個工作區與所有連線的 app 共用，額度用完時回 `usage_limit_reached` 並附 `retry_after_seconds`；文件沒有公布數字，也沒說 REST API 的查詢算不算在內。`notion-get-tool-access` 只標 `available_with_limit`，同樣沒有數字。**免費方案不能靠查詢 Notion 判斷重複**，Key 要存在 Gleaner 自己的儲存空間 |
 | 大量寫入 | `notion-create-pages` 每次 1 頁、同時 6 個，連續 45 次全部成功，共 3.2 秒，中位數 379 ms，沒看到限速回應或速率標頭 |
 | 檔案上傳 | `notion-create-attachment` 用公開網址成功（769 ms）。`notion-create-file-upload` 回 `upload_url` 與含 `authorization` 的 `upload_headers`，Worker 用 multipart POST 上傳成功（438 ms）。兩個 `suggested_markdown` 放進同一頁後讀回有 2 個圖片區塊。Telegram 的檔案網址含 Bot token，要走 create-file-upload |
 
