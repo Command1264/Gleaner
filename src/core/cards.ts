@@ -18,6 +18,8 @@ export interface CardSource {
   note?: string | null;
   sharedAt?: string | null;
   shares?: CardShare[];
+  /** 來源的標題（#199）：原文標題，沒有時是模型寫的描述標題。沒有時來源行照舊寫「作者：網址」。 */
+  title?: string | null;
 }
 
 export interface CardImage { file: string }
@@ -61,7 +63,7 @@ interface RawCard {
   updated?: unknown;
   linkStatus?: unknown;
 }
-interface RawSource { key?: unknown; url?: unknown; shares?: unknown }
+interface RawSource { key?: unknown; url?: unknown; shares?: unknown; title?: unknown }
 interface RawShare { sharedAt?: unknown }
 interface RawImage { file?: unknown }
 
@@ -151,6 +153,7 @@ export function validateCard(card: RawCard | null | undefined, taxonomy: Taxonom
   if (c.details !== undefined && (!Array.isArray(c.details) || !c.details.every(text))) bad.push("details");
   const validSource = (s: RawSource | null | undefined): boolean => text(s?.key)
     && (!s?.url || (typeof s.url === "string" && /^https?:\/\//u.test(s.url)))
+    && (s?.title === undefined || s.title === null || typeof s.title === "string")
     && (s?.shares === undefined || (Array.isArray(s?.shares)
       && (s.shares as Array<RawShare | null | undefined>).every((h) => isDate(h?.sharedAt ?? ""))));
   if (!Array.isArray(c.sources) || c.sources.length === 0
@@ -184,7 +187,11 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
   for (const s of sources) {
     // 媒體分享（截圖、影片檔）沒有網址：只寫來源種類，不連到之後會被刪除的收件匣頁面。
     if (!s.url) lines.push(`- ${s.author ? `${oneLine(s.author)}：` : ""}Telegram 分享的媒體`);
-    else {
+    else if (oneLine(s.title)) {
+      // 有標題（#199）：連結文字是標題，作者與網域放在後面，只看網址也認得出是哪個來源。
+      const after = [oneLine(s.author), hostOf(s.url)].filter(Boolean).join("・");
+      lines.push(`- [${sourceTitle(s.title)}](${mdUrl(s.url)})${after ? ` — ${text(after)}` : ""}`);
+    } else {
       const label = s.author ? `${oneLine(s.author)}：${s.url}` : s.url;
       lines.push(`- [${label.replace(/[[\]]/gu, "")}](${mdUrl(s.url)})`);
     }
@@ -197,6 +204,17 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
   }
   return lines;
 }
+
+/** 來源標題最多幾個字（#199），超過的截斷加「…」。 */
+export const SOURCE_TITLE_MAX = 60;
+const sourceTitle = (title: unknown): string => {
+  const chars = [...oneLine(title).replace(/[[\]]/gu, "")];
+  return chars.length > SOURCE_TITLE_MAX ? `${chars.slice(0, SOURCE_TITLE_MAX).join("")}…` : chars.join("");
+};
+/** 來源的網域（去掉 www.）；網址看不懂時回空字串。 */
+const hostOf = (url: string): string => {
+  try { return new URL(url).hostname.replace(/^www\./u, ""); } catch { return ""; }
+};
 
 /** 一次分享的紀錄（來源底下的一行）；沒有備註也沒有日期時回空字串。 */
 function shareText(share: CardShare, text: (s: string) => string): string {
