@@ -285,17 +285,26 @@ Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleane
 | 自我關聯 | `notion-update-data-source` 的 `ADD COLUMN "可能同主題" RELATION('<ds>', DUAL …)` 成功。用 `notion-update-page` 設關聯值也成功 |
 | 寫入欄位 | `notion-create-pages` 的 parent 用 `{"data_source_id": …}`，一次寫入所有型別：日期分 `date:X:start`／`is_datetime`、標籤用 JSON 陣列字串、數字、名為 URL 的欄位要寫成 `userDefined:URL`。值原樣保存，摘要裡的 `*`、`[]`、反引號也沒被改 |
 | 用 Key 查重複 | SQL 模式（`WHERE Key = ?`，參數化）與 rows 模式（`string_is`，值要寫成 `{"type":"exact","value":…}`）都是精確比對：Key 只有前綴相同的列不會查到 |
-| 剛建立就查 | rows 模式在建立後 0.5 秒內就查得到。SQL 模式在建立後 0.3 秒查不到，0.8 秒後查得到。**查重複要用 rows 模式**，SQL 的索引有短暫延遲 |
+| 剛建立就查 | rows 模式在建立後 0.5 秒內就查得到。SQL 模式在建立後 0.3 秒查不到，0.8 秒後查得到。**查重複要用 rows 模式**，SQL 的索引有短暫延遲。但兩種模式都受工作區查詢額度限制，免費方案不能靠查詢判斷重複（見下方 Worker 原型） |
 | 回傳格式 | `create-pages`、`query`、`fetch`、`update-page`、`delete-databases` 有 `structuredContent`（JSON），程式可以直接讀。`create-database` 與 `update-data-source` 只回文字，資料庫網址與 `collection://` ID 要從 `<database url=…>`、`<data-source url=…>` 標籤取出。rows 模式與 `fetch` 的 text 欄位是 Notion Markdown：Key 顯示成 `url\:https\://[網域](連結)`，要還原；SQL 模式回純文字 |
 | 速度 | 每次工具呼叫約 0.3～0.5 秒 |
 
-還沒驗證、要在 Worker 原型確認的事：
+#### Worker 原型（2026-12-15，#72）
 
-- 在 Durable Object 裡換新 token 時，同一時間只能有一個請求在換。
-- 部署在 Cloudflare 上的回呼網址（`https://<worker>/notion/callback`）能不能註冊。這次只測了 loopback。
-- `notion-query-data-sources` 在非 Business 方案的每小時額度（rows 與單一資料來源的 SQL 共用）實際有多少。Gleaner 每則分享至少查一次 Key。
-- 大量寫入時的速率限制，以及檔案上傳（`notion-create-file-upload`／`notion-create-attachment`）。
+在「Gleaner 測試」帳戶部署一次性 Worker（Durable Object 保存 token），授權使用者的工作區（免費方案），測完刪掉 Worker、測試資料庫移到垃圾桶。
 
+| 項目 | 結果 |
+|---|---|
+| https 回呼網址 | 動態註冊接受 `https://<worker>.workers.dev/callback`（201，不發 secret）。授權頁比 loopback 多一段警告：顯示要導向的網址，使用者要先勾「I recognize and trust this URL」才能按「Continue」。授權頁顯示的名稱是網域，不是 `client_name` |
+| 重複開授權頁 | 使用者重新開授權頁時，新的 state 不能蓋掉舊的，否則按同意後回「state 不符」。每次授權的 state 要分開存 |
+| 同時換新 | 讓 token 過期後從 Worker 同時發 8 個請求：Notion 只收到 1 次換新，8 個請求都成功（跑兩次結果相同）。做法是 Durable Object 記憶體裡共用同一個換新的 Promise |
+| 換新很慢、可能卡住 | token endpoint 換新約 5 秒；第一次換新沒有設逾時，請求卡了 2 分鐘以上。fetch 要設逾時。逾時的換新結果不明，Notion 可能已經換掉 refresh token |
+| 重用舊 refresh token | 用已換過的舊 refresh token 再換一次，Notion 仍回 200，但前一次換到的新 refresh token 隨即失效（再換回 400 `invalid_grant`）。已發出的 access token 在到期前還能用。所以兩個請求同時換新時，只有後一次的 refresh token 有效，存錯就要使用者重新授權 |
+| 查詢額度 | **rows 模式也算額度**，和工具說明寫的「rows 沒有 SQL 限流」不同。連續 rows 查詢在第 10 次後全部失敗：HTTP 200、`isError`，訊息是工作區的 Query Data Source 額度（SQL 與 rows 共用、整個工作區與所有連線的 app 共用）已用完，約 60 分鐘後重設，view 模式仍可用。`notion-get-tool-access` 只標 `available_with_limit`，沒有數字。**免費方案不能靠查詢 Notion 判斷重複**，Key 要存在 Gleaner 自己的儲存空間 |
+| 大量寫入 | `notion-create-pages` 每次 1 頁、同時 6 個，連續 45 次全部成功，共 3.2 秒，中位數 379 ms，沒看到限速回應或速率標頭 |
+| 檔案上傳 | `notion-create-attachment` 用公開網址成功（769 ms）。`notion-create-file-upload` 回 `upload_url` 與含 `authorization` 的 `upload_headers`，Worker 用 multipart POST 上傳成功（438 ms）。兩個 `suggested_markdown` 放進同一頁後讀回有 2 個圖片區塊。Telegram 的檔案網址含 Bot token，要走 create-file-upload |
+
+沒有驗證到的：不加鎖同時換兩次的對照組（重用舊 token 那一步已讓授權的 refresh token 失效，無法再跑）；撤銷 access token 後是否立刻失效（結果沒有存下來）。
 
 ## D. 不登入可取得的內容來源
 
