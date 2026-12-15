@@ -53,7 +53,9 @@ R2 bucket `gleaner-vault`，電腦與 Android 的 Obsidian 都只用 Remotely Sa
   - 部署設定有 `GLEANER_VAULT_KEY` 時優先用它，畫面只顯示「使用部署設定的金鑰」。
   - R2 的 vault 資料夾已經有檔案時，新金鑰至少要解得開一半的檔名才存（錯的金鑰解不開，2026-12-15 用 300 個檔名實驗），
     避免打錯一個字就用另一把金鑰重新加密整個 vault。
-  - 設定後不能在畫面上換：換密碼要先清空 R2，所以改用腳本設成部署設定。
+  - 換密碼：只有 R2 的 vault 資料夾是空的時才能在畫面上重新設定（第一次匯出前打錯密碼，或照步驟清空 R2 之後；
+    2026-12-15 使用者決定，取代 Q3 原本的「設定後不能換」——按鈕使用者沒有 Node.js，不能改用腳本）。換了金鑰會全部重新匯出。
+    資料夾外的暫存分享若還是舊金鑰加密的，補存時解不開，會移到 `_gleaner-overflow-failed/`。
   - 限制：Worker 暫存分享（Durable Objects 額度用完時）要向 VaultDO 拿金鑰，那時 VaultDO 也叫不到，所以只用管理畫面設定金鑰的部署，
     額度用完期間的分享照舊請 Telegram 稍後重送。
 - **不搬到 Vercel（2026-11-30 查證）**：Vercel Hobby 的 Cron「只能一天一次」（每分鐘一次要 Pro），而且 Telegram webhook、

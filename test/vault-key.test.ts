@@ -72,13 +72,30 @@ describe("管理畫面設定 vault 金鑰（#194）", () => {
     });
   });
 
-  it("已經設定過就不能直接換，改說明換密碼的步驟", async () => {
-    await inVault(async (vault) => {
+  it("已經設定過、vault 資料夾裡還有檔案：不能換，改說明先清空 R2", async () => {
+    await inVault(async (vault, bucket) => {
       expect((await setPassword(vault, "first-password")).done).toBe(true);
+      bucket.objects.set(await encryptedKey("first-password", "卡片/一.md"), new Uint8Array());
       const again = await setPassword(vault, "second-password");
       expect(again.done).toBe(false);
-      expect(again.message).toContain("vault-key.ts");
+      expect(again.message).toContain("清空");
       expect(await vault.storedVaultKey()).toBe(await deriveVaultKey("first-password"));
+      // 輸入同一組密碼也一樣不改（資料夾不是空的）。
+      expect((await setPassword(vault, "first-password")).done).toBe(false);
+    });
+  });
+
+  it("已經設定過、vault 資料夾是空的（第一次匯出前，或清空 R2 之後）：可以重新設定，並全部重新匯出", async () => {
+    await inVault(async (vault, bucket) => {
+      expect((await setPassword(vault, "typo-password")).done).toBe(true);
+      // 暫存的分享不在 vault 資料夾裡，不算「還有檔案」。
+      bucket.objects.set(`${OVERFLOW_PREFIX}0000000000000002`, new Uint8Array());
+      const again = await setPassword(vault, "fixed-password");
+      expect(again.done).toBe(true);
+      const fixed = await deriveVaultKey("fixed-password");
+      expect(await vault.storedVaultKey()).toBe(fixed);
+      expect(vault.fingerprintSource.endsWith(`|${fixed}`)).toBe(true);
+      expect(vault.fingerprintSource).not.toContain(await deriveVaultKey("typo-password"));
     });
   });
 

@@ -207,8 +207,8 @@ const VAULT_KEY_META = "vault_key";
 const VAULT_KEY_SAMPLE = 20;
 /** 部署設定有金鑰時的說明（Worker 的請求與 VaultDO 共用）。 */
 export const VAULT_KEY_DEPLOY = "這個部署已經用部署設定的金鑰（GLEANER_VAULT_KEY），不用在這裡設定。";
-const VAULT_KEY_CHANGE = "已經設定過加密密碼，這裡不能直接換。換密碼的步驟：先清空 R2 上 vault 資料夾裡的檔案，"
-  + "再把電腦與手機的 Remotely Save 改成新密碼，然後在電腦上執行 node scripts/vault-key.ts 設定新密碼（部署設定的金鑰會優先使用），最後按「匯出」。";
+const VAULT_KEY_CHANGE = "R2 的 vault 資料夾裡已經有用目前密碼加密的檔案，不能直接換。換密碼的步驟：先清空 R2 上 vault 資料夾裡的檔案，"
+  + "再把電腦與手機的 Remotely Save 改成新密碼，然後回到這裡輸入新密碼，最後按「匯出」。";
 
 /** Worker 向 VaultDO 拿金鑰最多等多久（毫秒）。 */
 const VAULT_KEY_TIMEOUT_MS = 5_000;
@@ -242,6 +242,8 @@ export class VaultDO extends DurableObject<Env> {
   notion: NotionCards;
   fetcher: typeof fetch;
   fingerprintSource: string;
+  // 設定指紋裡金鑰以外的部分（管理畫面換金鑰時重算指紋用）。
+  fingerprintBase: string;
   // 部署設定有沒有 GLEANER_VAULT_KEY：有就優先用它，管理畫面不能另外設定金鑰（#194 Q2）。
   deployKey: boolean;
   // 卡片的建立、更新時間依部署設定的時區寫進 frontmatter。
@@ -280,7 +282,8 @@ export class VaultDO extends DurableObject<Env> {
     this.baseEnv = env;
     this.useSettings();
     // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
-    this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY || appKey || ""}`;
+    this.fingerprintBase = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|`;
+    this.fingerprintSource = `${this.fingerprintBase}${env.GLEANER_VAULT_KEY || appKey || ""}`;
   }
 
   /** 管理畫面「Obsidian 加密密碼」要顯示的狀態（#194）：金鑰從哪裡來、這個部署有沒有開 Obsidian 同步。 */
@@ -297,25 +300,27 @@ export class VaultDO extends DurableObject<Env> {
   /**
    * 管理畫面輸入 Remotely Save 的密碼（#194 Q1～Q5）：Worker 的請求先由密碼推導金鑰（scrypt 約 58 ms CPU，和 2026-11-30
    * 在一般 Worker 實測的情況相同），這裡核對 R2 上現有的檔案後只存金鑰；密碼不會傳到這裡。
-   * 只能在還沒有金鑰時設定；換密碼要先清空 R2，再用電腦上的 scripts/vault-key.ts 設成部署設定（部署設定優先）。
+   * 已經有金鑰時，只有 R2 的 vault 資料夾是空的才能重新設定（第一次匯出前打錯密碼，或照步驟清空 R2 後換密碼；2026-12-15 使用者決定）。
+   * 換了金鑰，設定指紋跟著變，下一次掃描全部重新匯出。
    */
   async setVaultKey(key: string): Promise<VaultKeyResult> {
     if (this.deployKey) return { done: false, message: VAULT_KEY_DEPLOY };
-    if (this.meta(VAULT_KEY_META)) return { done: false, message: VAULT_KEY_CHANGE };
     if (!this.bucket || !this.base) return { done: false, message: "這個部署沒有開 Obsidian 同步（沒有綁定 R2 或沒有設定 vault 資料夾），不需要密碼。" };
+    const before = this.meta(VAULT_KEY_META);
+    if (before && !await this.vaultFolderEmpty()) return { done: false, message: VAULT_KEY_CHANGE };
     const cipher = vaultCipher(key);
     if (!cipher) return { done: false, message: "金鑰格式不對，沒有設定。" };
     if (!await this.matchesBucket(cipher)) {
       log("WARN", "vault_key_mismatch", {});
       return { done: false, message: "密碼和 R2 上現有的檔案不符，沒有設定。請輸入電腦與手機的 Remotely Save 設定的同一組加密密碼。" };
     }
-    // 推導時可能有另一次設定先完成（等待 R2 時其他請求可以進來）。
-    if (this.meta(VAULT_KEY_META)) return { done: false, message: VAULT_KEY_CHANGE };
+    // 等待 R2 時可能有另一次設定先完成：金鑰和開始時不同就不覆蓋，請使用者重新整理畫面。
+    if (this.meta(VAULT_KEY_META) !== before) return { done: false, message: "剛剛已經有另一次設定完成，請重新整理畫面再看一次。" };
     this.setMeta(VAULT_KEY_META, key);
     this.cipher = cipher;
     this.missing = this.missing.filter((m) => m !== "GLEANER_VAULT_KEY");
-    this.fingerprintSource = `${this.fingerprintSource}${key}`;
-    log("INFO", "vault_key_set", {});
+    this.fingerprintSource = `${this.fingerprintBase}${key}`;
+    log("INFO", before ? "vault_key_replaced" : "vault_key_set", {});
     return { done: true, message: "已設定。最多 15 分鐘內開始匯出到 Obsidian；也可以在「狀態」分頁按「匯出」。" };
   }
 
@@ -323,6 +328,11 @@ export class VaultDO extends DurableObject<Env> {
    * R2 的 vault 資料夾裡已經有檔案時，新金鑰至少要解得開其中一半的檔名（錯的金鑰全部解不開，2026-12-15 實驗 300 個檔名）。
    * 只看一半：資料夾裡可能有不是用這組密碼加密的檔案。資料夾是空的就不必核對。
    */
+  /** R2 的 vault 資料夾是不是空的（暫存分享在資料夾外，不算）。 */
+  private async vaultFolderEmpty(): Promise<boolean> {
+    return (await this.bucket!.list({ prefix: `${this.base}/`, limit: 1 })).objects.length === 0;
+  }
+
   private async matchesBucket(cipher: VaultCipher): Promise<boolean> {
     const listed = await this.bucket!.list({ prefix: `${this.base}/`, limit: VAULT_KEY_SAMPLE });
     if (!listed.objects.length) return true;

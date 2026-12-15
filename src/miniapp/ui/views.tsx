@@ -410,12 +410,15 @@ function AgentsCard({ agents, revoke, rename, pending, disabled }: {
   );
 }
 
+/** 重新設定前的確認：換了金鑰會全部重新匯出。 */
+const VAULT_KEY_REPLACE = "換成新密碼後，所有卡片會用新密碼重新匯出；電腦與手機的 Remotely Save 也要改成同一組新密碼。確定要重新設定嗎？";
+
 /** 送出 Obsidian 加密密碼；設定成功回 true（呼叫端清掉輸入框）。 */
 export type SetVaultPassword = (password: string) => Promise<boolean>;
 
 /**
- * Obsidian 加密密碼（#194）：只在開了 Obsidian 同步時顯示。部署設定有金鑰時只說明；還沒有金鑰時輸入兩次密碼，
- * Worker 推導金鑰並核對 R2 上現有的檔案，只存金鑰。設定後不能在這裡換（要先清空 R2，Q3）。
+ * Obsidian 加密密碼（#194）：只在開了 Obsidian 同步時顯示。部署設定有金鑰時只說明；其他時候輸入兩次密碼，
+ * Worker 推導金鑰並核對 R2 上現有的檔案，只存金鑰。已經設定過時，只有 R2 的 vault 資料夾是空的才能重新設定（VaultDO 檢查）。
  */
 function VaultKeyCard({ state, submit, pending, disabled }: {
   state: VaultKeyState; submit: SetVaultPassword; pending: string | null; disabled: boolean;
@@ -427,6 +430,7 @@ function VaultKeyCard({ state, submit, pending, disabled }: {
   const send = async (e: Event) => {
     e.preventDefault();
     if (disabled || !first || first !== second) return;
+    if (state.source === "app" && !await confirmBox(VAULT_KEY_REPLACE)) return;
     if (await submit(first)) {
       setFirst("");
       setSecond("");
@@ -435,12 +439,11 @@ function VaultKeyCard({ state, submit, pending, disabled }: {
   return (
     <Card title="Obsidian 加密密碼">
       {state.source === "deploy" ? <p class="muted">使用部署設定的金鑰（GLEANER_VAULT_KEY）。</p>
-        : state.source === "app" ? (
-          <p class="muted">已設定，最多 15 分鐘內開始匯出到 Obsidian。要換密碼：先清空 R2 上 vault 資料夾裡的檔案，再把電腦與手機的
-            Remotely Save 改成新密碼，然後在電腦上執行 <code>node scripts/vault-key.ts</code>（部署設定的金鑰會優先使用），最後按「匯出」。</p>
-        ) : (
+        : (
           <form class="label-add" onSubmit={(e) => void send(e)}>
-            <p class="label-note muted">輸入電腦與手機的 Remotely Save 設定的同一組加密密碼。Gleaner 只存由密碼算出的金鑰，不存密碼。</p>
+            <p class="label-note muted">{state.source === "app"
+              ? "已設定，最多 15 分鐘內開始匯出到 Obsidian。還沒匯出過（例如剛剛打錯）可以直接重新輸入；已經匯出過的話，先清空 R2 上 vault 資料夾裡的檔案，再把電腦與手機的 Remotely Save 改成新密碼，然後在這裡輸入新密碼。"
+              : "輸入電腦與手機的 Remotely Save 設定的同一組加密密碼。Gleaner 只存由密碼算出的金鑰，不存密碼。"}</p>
             <input type="password" aria-label="加密密碼" placeholder="加密密碼" autocomplete="new-password" maxLength={MAX_VAULT_PASSWORD}
               value={first} onInput={(e) => setFirst((e.target as HTMLInputElement).value)} />
             <input type="password" aria-label="再輸入一次" placeholder="再輸入一次" autocomplete="new-password" maxLength={MAX_VAULT_PASSWORD}
@@ -449,7 +452,7 @@ function VaultKeyCard({ state, submit, pending, disabled }: {
             <p class="label-warn vault-warn" aria-live="polite">{differ ? "兩次輸入的密碼不同。" : ""}</p>
             <div class="label-add-row">
               <button type="submit" class={busyClass(busy, "command")} aria-busy={busy}
-                disabled={disabled || !first || first !== second}>設定</button>
+                disabled={disabled || !first || first !== second}>{state.source === "app" ? "重新設定" : "設定"}</button>
             </div>
           </form>
         )}
