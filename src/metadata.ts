@@ -16,7 +16,7 @@ import { problemOf } from "./core/fetch-problem.ts";
 import type { LinkMeta } from "./core/classify.ts";
 import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_TITLE, type FetchOptions, type Fetcher, clean, readText } from "./platforms/text.ts";
 import type { VideoRef } from "./platforms/video.ts";
-import { extractArticle, parseHtmlMeta } from "./platforms/html.ts";
+import { extractArticle, extractArticleLinks, parseHtmlMeta } from "./platforms/html.ts";
 import { THREADS_HOST, parseThreadsOg, threadsUrlText } from "./platforms/threads.ts";
 import { INSTAGRAM_HOST, INSTAGRAM_UNREAD, fetchInstagram, instagramShortcode, parseInstagramOg } from "./platforms/instagram.ts";
 import { FACEBOOK_HOST, fetchFacebook } from "./platforms/facebook.ts";
@@ -199,7 +199,8 @@ export async function fetchMeta(url: string,
       const meta = parseHtmlMeta(html);
       const body = extractArticle(html);
       if (!meta.title && !meta.description && !body) return empty("網頁沒有標題或簡介");
-      return { kind: "html", ...meta, author: "", ...(body ? { body } : {}), skipped: null, finalUrl: current };
+      const links = extractArticleLinks(html, current);
+      return { kind: "html", ...meta, author: "", ...(body ? { body } : {}), ...(links.length ? { links } : {}), skipped: null, finalUrl: current };
     }
   } catch (error) {
     // 逾時與連不上（fetch 丟 TypeError）是暫時性錯誤（#115）；其他例外（例如解析失敗）不算網站的問題。

@@ -9,6 +9,13 @@ import { DEFAULT_TAXONOMY, type Taxonomy, cardCategoryNames, cardTagNames } from
 /** 同一個來源的一次分享（重新分享併入時每次一筆）。 */
 export interface CardShare { note?: string | null; sharedAt?: string | null }
 
+/** 來源原文裡提到的資源（#200）：GitHub repo、官網、App 頁面等。 */
+export interface CardResource { url: string; name: string; note?: string | null }
+
+/** 來源底下收合資源的那一行（Worker 寫成收合區塊，匯出時照清單寫出）。 */
+export const resourcesLabel = (count: number): string => `文中提到的資源（${count}）`;
+export const RESOURCES_LABEL = /^文中提到的資源（\d+）$/u;
+
 /** 卡片的一個來源。沒有 url 代表媒體分享（截圖、影片檔）。 */
 export interface CardSource {
   key: string;
@@ -20,6 +27,8 @@ export interface CardSource {
   shares?: CardShare[];
   /** 來源的標題（#199）：原文標題，沒有時是模型寫的描述標題。沒有時來源行照舊寫「作者：網址」。 */
   title?: string | null;
+  /** 原文裡提到的資源（#200）；沒有時不寫那個收合區塊。 */
+  resources?: CardResource[];
 }
 
 export interface CardImage { file: string }
@@ -63,7 +72,7 @@ interface RawCard {
   updated?: unknown;
   linkStatus?: unknown;
 }
-interface RawSource { key?: unknown; url?: unknown; shares?: unknown; title?: unknown }
+interface RawSource { key?: unknown; url?: unknown; shares?: unknown; title?: unknown; resources?: unknown }
 interface RawShare { sharedAt?: unknown }
 interface RawImage { file?: unknown }
 
@@ -154,6 +163,8 @@ export function validateCard(card: RawCard | null | undefined, taxonomy: Taxonom
   const validSource = (s: RawSource | null | undefined): boolean => text(s?.key)
     && (!s?.url || (typeof s.url === "string" && /^https?:\/\//u.test(s.url)))
     && (s?.title === undefined || s.title === null || typeof s.title === "string")
+    && (s?.resources === undefined || (Array.isArray(s.resources) && (s.resources as Array<Record<string, unknown> | null>)
+      .every((r) => typeof r?.url === "string" && /^https?:\/\//u.test(r.url) && text(r?.name))))
     && (s?.shares === undefined || (Array.isArray(s?.shares)
       && (s.shares as Array<RawShare | null | undefined>).every((h) => isDate(h?.sharedAt ?? ""))));
   if (!Array.isArray(c.sources) || c.sources.length === 0
@@ -200,6 +211,15 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
     for (const share of s.shares ?? [{ note: s.note, sharedAt: s.sharedAt }]) {
       const line = shareText(share, text);
       if (line) lines.push(`  - ${line}`);
+    }
+    // 文中提到的資源（#200，2026-12-16 使用者決定）：放在這個來源底下，Worker 寫成收合區塊。媒體分享沒有原文網址，不放。
+    const resources = s.url ? s.resources ?? [] : [];
+    if (resources.length) {
+      lines.push(`  - ${resourcesLabel(resources.length)}`);
+      for (const r of resources) {
+        const note = text(oneLine(r.note));
+        lines.push(`    - [${sourceTitle(r.name)}](${mdUrl(r.url)})${note ? `：${note}` : ""}`);
+      }
     }
   }
   return lines;

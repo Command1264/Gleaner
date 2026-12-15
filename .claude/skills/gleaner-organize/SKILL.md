@@ -93,7 +93,9 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 - `related`：「可能同主題」的既有卡片頁面網址（最多 3 個），依卡片寫法的從嚴規則判斷：只有談同一個工具或同一篇內容才算。
   卡片資料庫有「可能同主題」欄位時才填（`notion-fetch` 卡片 data source 看得到）；`org notion-card` 會把它寫成關聯欄位。
   提案裡該筆的 `related` 填張數（數字），使用者看得到「可能同主題 N」。
-- `sources`：每個來源 `{ url, key, title, author, reposter, note, sharedAt }`。`title` 是來源標題，照卡片寫法的「來源標題」規則寫（#199）；
+- `sources`：每個來源 `{ url, key, title, author, reposter, note, sharedAt, resources }`。`title` 是來源標題，照卡片寫法的「來源標題」規則寫（#199）；
+  `resources` 是原文提到的資源 `[{ url, name, note }]`，照「文中提到的資源」規則寫，網址只照抄頁面裡出現的，寫入前用 `check-links` 檢查，沒有就省略（#200）。
+  Notion 連接器寫的是一般的子清單，不會收合；Worker 自動整理寫的才是收合區塊。
   `url` 用 `實際網址`，沒有就用 `URL`；
   媒體分享（截圖、影片檔）沒有網址，`url` 留空字串（不要填收件匣頁面網址，那一頁之後會被刪除）；`author` 原作者、`reposter` 轉載者，讀不到就空字串，不猜；
   `note` 是原始分享文字去掉網址後的備註；`sharedAt` 是分享時間：收件匣事件的分享時間換成設定時區（預設 Asia/Taipei）的本地時間加時差，

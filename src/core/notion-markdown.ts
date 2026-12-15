@@ -48,7 +48,8 @@ const LIST = new Set(["bulleted_list_item", "numbered_list_item", "to_do"]);
 function listLines(blocks: MarkdownBlock[], depth: number): string[] {
   const lines: string[] = [];
   for (const b of blocks) {
-    if (!LIST.has(b.type)) continue;
+    // 清單項目底下的收合區塊（卡片來源的「文中提到的資源」，#200）照清單寫出；最上層的收合區塊（逐字稿）不匯出。
+    if (!LIST.has(b.type) && !(depth > 0 && b.type === "toggle")) continue;
     const pad = "  ".repeat(depth);
     const mark = b.type === "numbered_list_item" ? "1." : b.type === "to_do" ? `- [${b.to_do?.checked ? "x" : " "}]` : "-";
     lines.push(`${pad}${mark} ${text(b)}`);
