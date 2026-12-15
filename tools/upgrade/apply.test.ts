@@ -178,6 +178,23 @@ test("完整版換成基本版：拿掉卡片資料庫與自動整理的設定",
   }
 });
 
+test("Obsidian 版升級：保留使用者的 R2 bucket 名稱（按鈕頁可以改名，改綁到空的 bucket 會像資料不見）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const renamed = readFileSync(join(to, "wrangler.jsonc"), "utf8").replace(/("bucket_name"\s*:\s*)"gleaner-vault"/u, `$1"my-vault"`);
+    writeFileSync(join(to, "wrangler.jsonc"), renamed);
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const wrangler = readVars(to) as Vars & { r2_buckets?: unknown };
+    assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "my-vault" }]);
+    assert.equal(variantOf(to), "obsidian");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
 test("沒有版本記號的舊複本（1.3.0 以前）照基本版升級：原本的設定值都保留", () => {
   const from = tree(upstream());
   const to = tree(upstream()); // 舊複本 = 現在 main 的檔案，沒有 gleaner.variant

@@ -10,9 +10,9 @@ on:
     inputs:
       variant:
         # 部署按鈕的版本（#194）。留空＝保留目前的版本。換版本前先在 Cloudflare 後台加好新版本要的秘密。
-        description: "換成哪個版本（不換就留空）：basic＝基本版、full＝完整版"
+        description: "換成哪個版本（不換就留空）：basic＝基本版、full＝完整版、obsidian＝完整版＋Obsidian"
         type: choice
-        options: ["", "basic", "full"]
+        options: ["", "basic", "full", "obsidian"]
         default: ""
 
 permissions:

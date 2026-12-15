@@ -9,7 +9,11 @@ import { isDeepStrictEqual } from "node:util";
 import { parseJsonc } from "../deploy/config.ts";
 import { type Variant, variantFiles, variantWrangler } from "../variants/variants.ts";
 
-type WranglerShape = { name?: unknown; vars?: Record<string, unknown> };
+type Bucket = { binding?: unknown; bucket_name?: unknown };
+type WranglerShape = { name?: unknown; vars?: Record<string, unknown>; r2_buckets?: Bucket[] };
+
+/** VAULT_BUCKET 綁定的 bucket 名稱（Obsidian 版，#194）。 */
+const vaultBucket = (w: WranglerShape): unknown => w.r2_buckets?.find((b) => b.binding === "VAULT_BUCKET")?.bucket_name;
 
 /** JSON 字串值（含跳脫字元）。 */
 const STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -46,6 +50,13 @@ export function mergeWrangler(current: string, next: string): string {
       text = replaceOnce(text, new RegExp(`("${escapeRegExp(key)}"\\s*:\\s*)${STRING}`, "u"), value as string, key);
     }
   }
+  // Obsidian 版的 bucket 名稱按鈕頁可以改：保留使用者的，否則升級後 Worker 會改綁到另一個空的 bucket。
+  const curBucket = vaultBucket(cur);
+  const nxtBucket = vaultBucket(nxt);
+  const bucket = typeof curBucket === "string" && typeof nxtBucket === "string" ? curBucket : nxtBucket;
+  if (bucket !== nxtBucket) {
+    text = replaceOnce(text, new RegExp(`("bucket_name"\\s*:\\s*)${escapeRegExp(JSON.stringify(nxtBucket))}`, "u"), bucket as string, "bucket_name");
+  }
   const extra = Object.entries(curVars).filter(([key]) => !(key in nxtVars));
   if (extra.length > 0) {
     const lines = extra.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(",\n    ");
@@ -57,7 +68,7 @@ export function mergeWrangler(current: string, next: string): string {
 
   const merged = parseJsonc(text) as WranglerShape;
   const expected = { ...nxtVars, ...curVars };
-  if (merged.name !== name || !isDeepStrictEqual(merged.vars ?? {}, expected)) {
+  if (merged.name !== name || !isDeepStrictEqual(merged.vars ?? {}, expected) || vaultBucket(merged) !== bucket) {
     throw new Error("合併後的 wrangler.jsonc 和預期不同，沒有更新。");
   }
   return text;
