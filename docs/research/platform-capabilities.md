@@ -229,7 +229,7 @@
 | Internal connection（現在的做法） | 只有勾選的頁面；權限可細分讀取、更新、插入內容 | 不行 | 可不過期，或 7 天～1 年並自動輪替 | 可以 |
 | Personal access token（PAT，2026-05-12） | 建立者看得到的全部內容；不能限定頁面 | 可以 | 7 天～1 年，不自動輪替，可手動撤銷 | 可以 |
 | Public／OAuth connection | 使用者在 page picker 勾選的頁面 | 可以 | 有 refresh，期限文件沒寫 | 可以；換 code 要 client secret |
-| Notion MCP 的 OAuth（mcp.notion.com） | 授權者看得到的全部內容；沒有頁面範圍或唯讀選項 | （經 MCP 工具，未實測） | access 約 8 小時（2026-07-14 起），refresh 最長 180 天 | 不行（「An MCP access token works only with Notion MCP」） |
+| Notion MCP 的 OAuth（mcp.notion.com） | 授權者看得到的全部內容；沒有頁面範圍或唯讀選項 | 可以（經 MCP 工具，2026-12-15 實測，見 C8） | access 約 8 小時（2026-07-14 起），refresh 最長 180 天 | 不行（「An MCP access token works only with Notion MCP」） |
 
 - Internal connection：2026-05-12 起可在 Developer portal 的「Content access」分頁直接勾選頁面，不必到每頁加 Connections；
   新建時預設沒有任何頁面權限，父頁面的權限往下繼承。2026-12-01 起 token 可設期限並自動輪替（30 天以上到期前 7 天產生新 token
@@ -262,6 +262,40 @@
     勾選後用 internal connection 的 token 讀取頁面、讀取資料庫、在資料庫新增一列都回 200（含建在那個頁面底下的資料庫）。
   - 設計含意：設定精靈可以提供「建在最上層」：請使用者建一個 7 天、只勾 Notion API 的 PAT，只在本機用來建資料庫、不存進 Worker，
     用完撤銷；再請使用者在 internal connection 的內容存取權限勾選新資料庫。Worker 執行時仍只用權限最小的 internal connection。
+
+### C8. Notion MCP 的 OAuth 實測（2026-12-15，#72）
+
+Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleaner 自己建好資料庫。實測方式如下：
+
+- 用一支只靠 `fetch` 的本機程式當 MCP client。Worker 也只能用 `fetch`，所以結果可以推論到 Worker。
+- 授權在使用者的工作區進行。程式在「私人」區塊建了 1 個測試資料庫，測完移到垃圾桶，並撤銷授權。
+- MCP 協定版本 `2026-07-28`，不用 initialize 與 session。token 只放在記憶體，沒有印出或寫入檔案。
+
+**結論：可行。**下表每一項都實測過。
+
+| 項目 | 結果 |
+|---|---|
+| 探索 | 未授權的 `POST /mcp` 回 401，`WWW-Authenticate` 指向 `/.well-known/oauth-protected-resource/mcp`。授權伺服器的 metadata 與文件相同（issuer `https://mcp.notion.com`、只支援 S256） |
+| 動態註冊 | `POST /register` 回 201，接受本機 `http://127.0.0.1:<埠>/callback`。公開 client 不發 secret（文件沒寫 loopback，這次確認可以） |
+| 授權與換 token | PKCE 授權後，callback 帶 `iss=https://mcp.notion.com`。換 token 回 200：`expires_in` 28800（8 小時）、有 refresh token，還附上 `workspace_id`、`workspace_name`、`bot_id`、`user_id` |
+| 換新 token | 連續換新兩次都回 200，每次都換成新的 refresh token。換新的回應不含 workspace 等身分欄位 |
+| 撤銷 | 對 revocation endpoint（和 token endpoint 同一個網址）撤銷 refresh token 回 200，之後的 `tools/list` 回 401 |
+| 工具 | `tools/list` 有 65 個工具，包含 `notion-create-database`、`notion-update-data-source`、`notion-create-pages`、`notion-update-page`、`notion-query-data-sources`、`notion-fetch`、`notion-delete-databases` |
+| 建在最上層 | `notion-create-database` 不給 `parent`，就建在建立者的「私人」區塊最上層（522 ms）。欄位用 SQL DDL 定義，收件匣全部 16 個欄位的型別（title、text、url、date、select 含選項與顏色、multi_select、number）一次建好 |
+| 自我關聯 | `notion-update-data-source` 的 `ADD COLUMN "可能同主題" RELATION('<ds>', DUAL …)` 成功。用 `notion-update-page` 設關聯值也成功 |
+| 寫入欄位 | `notion-create-pages` 的 parent 用 `{"data_source_id": …}`，一次寫入所有型別：日期分 `date:X:start`／`is_datetime`、標籤用 JSON 陣列字串、數字、名為 URL 的欄位要寫成 `userDefined:URL`。值原樣保存，摘要裡的 `*`、`[]`、反引號也沒被改 |
+| 用 Key 查重複 | SQL 模式（`WHERE Key = ?`，參數化）與 rows 模式（`string_is`，值要寫成 `{"type":"exact","value":…}`）都是精確比對：Key 只有前綴相同的列不會查到 |
+| 剛建立就查 | rows 模式在建立後 0.5 秒內就查得到。SQL 模式在建立後 0.3 秒查不到，0.8 秒後查得到。**查重複要用 rows 模式**，SQL 的索引有短暫延遲 |
+| 回傳格式 | `create-pages`、`query`、`fetch`、`update-page`、`delete-databases` 有 `structuredContent`（JSON），程式可以直接讀。`create-database` 與 `update-data-source` 只回文字，資料庫網址與 `collection://` ID 要從 `<database url=…>`、`<data-source url=…>` 標籤取出。rows 模式與 `fetch` 的 text 欄位是 Notion Markdown：Key 顯示成 `url\:https\://[網域](連結)`，要還原；SQL 模式回純文字 |
+| 速度 | 每次工具呼叫約 0.3～0.5 秒 |
+
+還沒驗證、要在 Worker 原型確認的事：
+
+- 在 Durable Object 裡換新 token 時，同一時間只能有一個請求在換。
+- 部署在 Cloudflare 上的回呼網址（`https://<worker>/notion/callback`）能不能註冊。這次只測了 loopback。
+- `notion-query-data-sources` 在非 Business 方案的每小時額度（rows 與單一資料來源的 SQL 共用）實際有多少。Gleaner 每則分享至少查一次 Key。
+- 大量寫入時的速率限制，以及檔案上傳（`notion-create-file-upload`／`notion-create-attachment`）。
+
 
 ## D. 不登入可取得的內容來源
 
