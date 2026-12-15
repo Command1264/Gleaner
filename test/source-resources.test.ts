@@ -28,6 +28,10 @@ describe("讀網頁時收集文中連結", () => {
   it("只取正文裡的 http(s) 外部連結：去掉導覽列、站內、同一個網站、重複與 # 之後的部分", () => {
     expect(extractArticleLinks(html, "https://blog.example.com/post")).toEqual(["https://github.com/owner/tool", "https://tool.dev/"]);
   });
+  it("連結裡的憑證參數去掉；太長的網址不收", () => {
+    const html = `<article><p><a href="https://tool.dev/a?mcp_token=abc&x=1">a</a><a href="https://long.dev/${"x".repeat(2100)}">b</a></p></article>`;
+    expect(extractArticleLinks(html, "https://blog.example.com/post")).toEqual(["https://tool.dev/a?x=1"]);
+  });
   it("最多 30 筆", () => {
     const many = `<article>${Array.from({ length: 40 }, (_, i) => `<p><a href="https://site${i}.com/">${i}</a></p>`).join("")}</article>`;
     expect(extractArticleLinks(many, "https://blog.example.com/post")).toHaveLength(30);
@@ -113,6 +117,19 @@ describe("自動整理挑資源", () => {
       { url: "https://tool.dev/", name: "Tool 官網", note: "" },
       { url: "https://npmjs.com/package/tool", name: "npm 套件", note: "" },
     ]);
+  });
+  it("寫進 Notion 前去掉資源與來源標題裡網址的憑證參數", () => {
+    const parsed = parseDraft({ ...draft([{ url: "https://tool.dev/a?mcp_token=abc", name: "看 https://tool.dev/?token=x", note: "" }]),
+      source_title: "https://blog.example.com/p?secret=1" });
+    if (!parsed.ok) throw new Error("parse failed");
+    const source = draftToCard(parsed.draft, input({ content: "- https://tool.dev/a?mcp_token=abc" })).sources[0];
+    expect(source.resources).toEqual([{ url: "https://tool.dev/a", name: "看 https://tool.dev/", note: "" }]);
+    expect(source.title).toBe("https://blog.example.com/p");
+  });
+  it("中文緊接在網址後面時，網址到中文前結束", () => {
+    const parsed = parseDraft(draft([{ url: "https://tool.dev/", name: "Tool", note: "" }]));
+    if (!parsed.ok) throw new Error("parse failed");
+    expect(draftToCard(parsed.draft, input({ content: "官網https://tool.dev/是這個", note: "" })).sources[0].resources).toHaveLength(1);
   });
   it("最多 8 個；沒有資源、舊的輸出沒有這個欄位或媒體分享時不放", () => {
     const urls = Array.from({ length: 10 }, (_, i) => `https://site${i}.com/`);

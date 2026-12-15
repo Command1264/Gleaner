@@ -14,6 +14,7 @@ const NEURONS_PER_MILLION_TOKENS = 1075;
 /**
  * 要轉成向量的文字：標題、摘要與「重點」的每一點（含「細節」底下的子項目）。
  * 不含來源、逐字稿與圖片：逐字稿太長、雜訊多（2026-12-04 使用者同意）。
+ * 例外：來源底下「文中提到的資源」的名稱加在最後一行（#200，2026-12-16 使用者同意 /find 能用資源名稱找到卡片）。
  */
 export function embedText(title: string, body: string): string {
   const sections = body.split(/\n(?=## )/u);

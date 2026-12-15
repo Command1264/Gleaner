@@ -1,4 +1,5 @@
 // 一般網頁：og／twitter／<title> 與文章正文（#53 從 metadata.ts 拆出）。
+import { MAX_LINK_URL, safeUrl } from "../core/cards.ts";
 import { MAX_READ_TEXT } from "../core/classify.ts";
 import { MAX_DESCRIPTION, MAX_TITLE, clean, htmlMetas } from "./text.ts";
 
@@ -62,7 +63,9 @@ export function extractArticleLinks(html: unknown, pageUrl: string): string[] {
     try { url = new URL(decodeEntities(href.trim()), page); } catch { continue; }
     if (!/^https?:$/u.test(url.protocol) || sameSite(url.hostname, page.hostname)) continue;
     url.hash = "";
-    const value = url.toString();
+    // 連結裡看起來是憑證的查詢參數去掉（會寫進收件匣頁面與模型提示）；太長的網址 Notion 寫不進去，不收。
+    const value = safeUrl(url.toString());
+    if (value.length > MAX_LINK_URL) continue;
     if (!links.includes(value)) links.push(value);
     if (links.length >= MAX_ARTICLE_LINKS) break;
   }

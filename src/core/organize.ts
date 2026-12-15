@@ -3,7 +3,7 @@
 // 來源、備註、分享時間與逐字稿由程式從收件資料填入，不讓模型抄寫（階段 (d) 子代理抄寫出錯的教訓）。
 import { cardRulesText } from "./card-rules.ts";
 import { DEFAULT_TAXONOMY, type Taxonomy, cardTagNames } from "./taxonomy.ts";
-import { cleanCard } from "./cards.ts";
+import { MAX_LINK_URL, cleanCard } from "./cards.ts";
 import type { Card, CardResource, CardShare, CardTranscript } from "./cards.ts";
 import { EMBED_TEXT_MAX } from "./vectors.ts";
 import { SUGGEST_SCHEMA, type Suggestion, parseSuggestion, pendingLine, suggestRule } from "./suggest.ts";
@@ -202,7 +202,8 @@ export function sameTopicId(sameTopic: string, refs: Record<string, string>): st
 
 /** 一個來源最多列幾個資源（#200）。 */
 export const MAX_RESOURCES = 8;
-const URL_IN_TEXT = /https?:\/\/[^\s<>"'`）」』】、，。]+/gu;
+// 和 cards.ts 的 BARE_URL 相同的結尾：遇到空白、全形標點或中文就結束。
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]　-〿＀-￯\p{Script=Han}]+/gu;
 /** 比較用的網址：去掉結尾的標點、斜線與 # 之後的部分，網域轉小寫、忽略 www.。 */
 const urlKey = (url: string): string => {
   try {
@@ -226,7 +227,7 @@ function pickResources(resources: CardResource[], input: OrganizeInput): CardRes
   const used = new Set<string>();
   for (const r of resources) {
     const key = urlKey(r.url);
-    if (!/^https?:\/\//u.test(r.url) || !key || !seen.has(key) || used.has(key) || hostKey(r.url) === source) continue;
+    if (!/^https?:\/\//u.test(r.url) || r.url.length > MAX_LINK_URL || !key || !seen.has(key) || used.has(key) || hostKey(r.url) === source) continue;
     used.add(key);
     out.push({ url: r.url, name: r.name || hostKey(r.url), note: r.note });
     if (out.length >= MAX_RESOURCES) break;
