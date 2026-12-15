@@ -297,8 +297,9 @@ phone. Keep the default `Gleaner`.
 
 #### VAULT_BUCKET
 
-The R2 bucket that holds the Obsidian cards; the deploy creates it. Keep the default `gleaner-vault`. If you rename it, upgrades
-keep your name. Turn on R2 in your Cloudflare account first.
+The R2 bucket that holds the Obsidian cards; the deploy creates it. Keep the default `gleaner-vault` and do not rename it for now:
+whether later deploys bind the same bucket after a rename is not tested yet (upgrades keep the name in your copy's `wrangler.jsonc`).
+Turn on R2 in your Cloudflare account first.
 
 ## 4. Fill in the credentials file
 

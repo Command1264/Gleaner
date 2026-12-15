@@ -1,7 +1,7 @@
 // 部署按鈕使用者的 repo 更新到新版本（#54）。由 .github/workflows/update.yml 呼叫 scripts/upgrade.ts 使用。
 //
 // 按鈕在使用者的 GitHub 建立的是複本，不保證和上游有共同的 commit 歷史，所以不用 git merge：
-// 直接把檔案換成新版，只保留使用者的 Worker 名稱與 wrangler.jsonc 的 vars（按鈕設定頁可以改這兩項）。
+// 直接把檔案換成新版，只保留使用者的 Worker 名稱、wrangler.jsonc 的 vars 與 Obsidian 版的 R2 bucket 名稱（按鈕設定頁可以改這幾項）。
 // .github 不動：workflow 用的 GITHUB_TOKEN 不能推送 workflow 檔的變更。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -27,7 +27,7 @@ function replaceOnce(text: string, pattern: RegExp, value: string, what: string)
 }
 
 /**
- * 以新版 wrangler.jsonc 的原文為準（註解、綁定、遷移都照新版），換回使用者的 Worker 名稱與 vars 的值。
+ * 以新版 wrangler.jsonc 的原文為準（註解、綁定、遷移都照新版），換回使用者的 Worker 名稱、vars 的值與 VAULT_BUCKET 的 bucket 名稱。
  * 新版新增的設定用預設值；使用者有、新版沒有的設定也保留。合併後重新解析核對，不一致就丟出錯誤。
  */
 export function mergeWrangler(current: string, next: string): string {

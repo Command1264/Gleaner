@@ -44,7 +44,7 @@ folder, so your copy does not have this workflow (tested 2026-12-07).
    and within 15 minutes the bot tells you in Telegram what is new.
 
 The update replaces the files in your copy with the latest release. It keeps only the Worker name and the settings in
-`wrangler.jsonc` (`GLEANER_*`). Other files that you changed are replaced (the old content stays in the git history),
+`wrangler.jsonc` (`GLEANER_*`; the Obsidian version also keeps its R2 bucket name). Other files that you changed are replaced (the old content stays in the git history),
 and the `.github` folder is not updated (when 「更新 Gleaner」 itself changes, open `update.yml` in your copy, select edit,
 and paste the new content as above). Secrets (API keys) that you set in the Cloudflare dashboard do not change.
 

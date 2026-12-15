@@ -264,8 +264,8 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 
 #### VAULT_BUCKET
 
-放 Obsidian 卡片的 R2 bucket，部署時建立。保持預設 `gleaner-vault` 即可；改名的話，之後升級會保留妳的名稱。
-Cloudflare 帳戶要先開通 R2。
+放 Obsidian 卡片的 R2 bucket，部署時建立。請保持預設 `gleaner-vault`，先不要改名：改了名稱之後重新部署會不會綁回同一個 bucket，
+還沒有實測（升級時會保留複本 `wrangler.jsonc` 裡的名稱）。Cloudflare 帳戶要先開通 R2。
 
 ## 4. 填寫憑證檔
 

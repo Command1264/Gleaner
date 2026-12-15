@@ -42,7 +42,7 @@
    「chore: 更新到 Gleaner X.Y.Z」。
    Cloudflare 收到推送後自動重新部署，15 分鐘內 Bot 會在 Telegram 通知新版本的內容。
 
-更新會把複本的檔案換成最新的正式版本，只保留 Worker 名稱與 `wrangler.jsonc` 的設定值（`GLEANER_*`）；
+更新會把複本的檔案換成最新的正式版本，只保留 Worker 名稱與 `wrangler.jsonc` 的設定值（`GLEANER_*`，Obsidian 版另外保留 R2 bucket 名稱）；
 妳自己改過的其他檔案會被換掉（舊內容還在 git 歷史裡），`.github` 資料夾不會更新（「更新 Gleaner」本身有新版時，照上面的步驟
 打開 `update.yml` 按編輯，換成新的內容）。在 Cloudflare 後台設定的 secret（API key）不受影響。
 
