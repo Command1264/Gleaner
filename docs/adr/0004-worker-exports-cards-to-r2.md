@@ -44,6 +44,18 @@ R2 bucket `gleaner-vault`，電腦與 Android 的 Obsidian 都只用 Remotely Sa
   Obsidian 卡片寫「這張圖只在 Notion 卡片頁」。**不改用明文寫進 R2**：Remotely Save 開了加密會把每個檔案都當加密檔解，
   明文檔會解不開，也會讓不公開的內容以明文留在 R2。降級的圖片每天自動重試一次，`/export` 立即重試；
   升級 Workers Paid（CPU 預設 30 秒）後會自動補齊。Notion 卡片頁上的原圖被刪掉時標成「原圖已刪除」，不再重試。
+- **補充：管理畫面設定密碼（2026-12-15 使用者決定，#194 Q1～Q5）**：部署按鈕的使用者大多沒有 Node.js，不能執行
+  `scripts/vault-key.ts`，所以改成也能在管理畫面「設定」分頁輸入 Remotely Save 的密碼：管理畫面的請求（一般 Worker，和 2026-11-30
+  實測的情況相同）推導金鑰，VaultDO 核對 R2 後只存金鑰（不存密碼，密碼也不傳給 VaultDO）。
+  上面「不在 Worker 上跑 scrypt」只剩部署設定這一條路適用。
+  - scrypt 只在設定時跑一次（約 58 ms CPU）。Workers Free 官方上限 10 ms，文件說偶爾超過有寬限，不保證；被中止時畫面請使用者再試，
+    一直失敗就改用電腦上的腳本。管理畫面這條路徑還沒在 Cloudflare 上實測，列進發版前的按鈕實測。
+  - 部署設定有 `GLEANER_VAULT_KEY` 時優先用它，畫面只顯示「使用部署設定的金鑰」。
+  - R2 的 vault 資料夾已經有檔案時，新金鑰至少要解得開一半的檔名才存（錯的金鑰解不開，2026-12-15 用 300 個檔名實驗），
+    避免打錯一個字就用另一把金鑰重新加密整個 vault。
+  - 設定後不能在畫面上換：換密碼要先清空 R2，所以改用腳本設成部署設定。
+  - 限制：Worker 暫存分享（Durable Objects 額度用完時）要向 VaultDO 拿金鑰，那時 VaultDO 也叫不到，所以只用管理畫面設定金鑰的部署，
+    額度用完期間的分享照舊請 Telegram 稍後重送。
 - **不搬到 Vercel（2026-11-30 查證）**：Vercel Hobby 的 Cron「只能一天一次」（每分鐘一次要 Pro），而且 Telegram webhook、
   Durable Object、R2 binding 都在 Cloudflare，拆兩個平台會讓憑證分散。真的常降級時，改升級 Workers Paid
   （每月 US$5 起；CPU 預設 30 秒、最多 5 分鐘），不需要改程式。來源：https://vercel.com/docs/cron-jobs/usage-and-pricing 、

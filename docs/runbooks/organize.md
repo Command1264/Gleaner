@@ -44,7 +44,7 @@ token 與加密密碼只輸入到 Cloudflare、Remotely Save 與金鑰腳本，�
    建立只能讀寫這個 bucket 的 R2 API token（給 Remotely Save 用），記下 Access Key ID、Secret Access Key 與 S3 endpoint。
 2. **加密金鑰**：決定一組加密密碼（之後兩台裝置的 Remotely Save 都用同一組），在 repository 根目錄執行
    `node scripts/vault-key.ts`，輸入兩次密碼。腳本在電腦上推導金鑰並直接設成 Worker secret `GLEANER_VAULT_KEY`，
-   不顯示也不存檔。忘記密碼就解不開 R2 上的檔案；換密碼要先清空 R2 上的檔案再重新設定兩台裝置。
+   不顯示也不存檔（部署後也可以改在管理畫面「設定」分頁輸入密碼，見安裝文件第 7 步）。忘記密碼就解不開 R2 上的檔案；換密碼要先清空 R2 上的檔案再重新設定兩台裝置。
 3. **部署**（Agent 取得同意後執行）：
    `npm run deploy -- --notion-data-source <收件匣> --classify --cards-data-source <卡片資料庫> --vault-base <Gleaner 或 gleaner-test>`。
    自動整理（ADR 0005）再加 `--auto-organize`；要關掉時重新部署、不加這個參數。

@@ -135,7 +135,12 @@ function backfillLines({ listing, total = 0, remaining = 0, written = 0, skipped
 
 /** 卡片匯出到 R2 的狀態。只列設定名稱，不列值。 */
 function vaultSection(v: VaultStatus, now: number | null): string[] {
-  if (!v.ready) return ["匯出到 Obsidian", `還沒設定好（缺 ${(v.missing ?? []).join("、") || "Notion 權杖"}）`];
+  if (!v.ready) {
+    const missing = v.missing ?? [];
+    // 金鑰也可以在管理畫面輸入密碼設定（#194）。
+    const hint = missing.includes("GLEANER_VAULT_KEY") ? "；加密密碼可以在管理畫面「設定」分頁輸入" : "";
+    return ["匯出到 Obsidian", `還沒設定好（缺 ${missing.join("、") || "Notion 權杖"}）${hint}`];
+  }
   const lines = ["匯出到 Obsidian",
     `已匯出 ${v.cards} 張・處理中 ${v.pending}・只在 Notion 的圖片 ${v.degraded}・失敗 ${v.failed}`,
     v.lastScanAt && now ? `上次掃描：${formatElapsed(now - v.lastScanAt)}前` : "上次掃描：還沒掃描過"];

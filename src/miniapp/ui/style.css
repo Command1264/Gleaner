@@ -202,6 +202,8 @@ button.busy::after { content: ""; position: absolute; top: 50%; left: 50%; box-s
 /* 設定分頁「已連線的 Agent」：每列的「改名」「撤銷」與改名的輸入框。 */
 .agent-actions { display: flex; flex: none; gap: 6px; }
 .agent-form { margin: 6px 0 4px; }
+/* 設定分頁「Obsidian 加密密碼」（#194）：兩次密碼不同的提示預留一行。 */
+.vault-warn { min-height: 1.4em; margin: 0; }
 /* 「分類」分頁的待處理建議（#133 第 5 步）。 */
 .rows li.suggestion { display: block; padding: 10px 0; }
 .suggestion input, .suggestion textarea { width: 100%; box-sizing: border-box; margin-top: 6px; }

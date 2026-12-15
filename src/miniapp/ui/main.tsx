@@ -4,7 +4,7 @@ import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AuditAction, AuditActionResponse, AuditActionResult, CardProgress, CommandAction, CommandActionResponse,
   CommandActionResult, DashboardProgress, DashboardResponse, DomainAction, DomainActionResponse, DomainActionResult,
-  AgentConnectionsResponse, ProgressResponse, ProposalAction, SettingActionResponse, SettingActionResult, SuggestionAction, TaxonomyActionResponse, TaxonomyPage, TaxonomyPageResponse }
+  AgentConnectionsResponse, ProgressResponse, VaultKeyResponse, VaultKeyResult, ProposalAction, SettingActionResponse, SettingActionResult, SuggestionAction, TaxonomyActionResponse, TaxonomyPage, TaxonomyPageResponse }
   from "../types.ts";
 import type { TaxonomyEdit } from "../../core/taxonomy.ts";
 import { Tabs } from "./components.tsx";
@@ -103,6 +103,24 @@ async function sendSetting(key: string, value: string | null, test: boolean): Pr
     return { error: ERROR_TEXT[body.error] ?? ACTION_ERROR };
   } catch {
     return { error: ACTION_ERROR };
+  }
+}
+
+/** 推導被 Cloudflare 中止或連不上時的說明（#194 Q5）。 */
+const VAULT_KEY_ERROR = "這次沒算完，沒有設定。可以再試一次；一直失敗的話，改在電腦上執行 node scripts/vault-key.ts。";
+
+/** Obsidian 加密密碼（#194）。 */
+async function sendVaultPassword(password: string): Promise<{ result: VaultKeyResult } | { error: string }> {
+  const initData = webApp?.initData ?? "";
+  if (!initData) return { error: ERROR_TEXT.outside };
+  try {
+    const response = await fetch("/app/api/vault-key", { method: "POST", cache: "no-store",
+      headers: { "X-Telegram-Init-Data": initData, "content-type": "application/json" }, body: JSON.stringify({ password }) });
+    const body = await response.json() as VaultKeyResponse;
+    if (body.ok) return { result: body.result };
+    return { error: ERROR_TEXT[body.error] ?? VAULT_KEY_ERROR };
+  } catch {
+    return { error: VAULT_KEY_ERROR };
   }
 }
 
@@ -291,6 +309,25 @@ function App() {
     }
   };
 
+  // Obsidian 加密密碼（#194）：按鈕原地轉圈、其他按鈕停用；設定成功時卡片換成「已設定」，沒設定成用對話框說明原因。
+  const setVaultPassword = async (password: string): Promise<boolean> => {
+    setChanging(true);
+    setPending("vault-key");
+    const res = await sendVaultPassword(password);
+    setChanging(false);
+    setPending(null);
+    if ("error" in res) {
+      setNotice({ text: res.error });
+      return false;
+    }
+    if (!res.result.done) {
+      setNotice({ text: res.result.message });
+      return false;
+    }
+    setData((d) => (d?.vaultKey ? { ...d, vaultKey: { ...d.vaultKey, source: "app" } } : d));
+    return true;
+  };
+
   // 「分類」分頁：手動讀取（切到分頁、按重新整理）失敗時用對話框說明；背景重讀失敗保持安靜，保留上一次的資料。
   const refreshTaxonomy = async (manual = false): Promise<void> => {
     const result = await loadTaxonomy();
@@ -470,7 +507,7 @@ function App() {
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
         {tab === "usage" ? <UsageView data={data} /> : null}
         {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending}
-          agents={agents} revokeAgent={revokeAgent} renameAgent={renameAgent} /> : null}
+          agents={agents} revokeAgent={revokeAgent} renameAgent={renameAgent} setVaultPassword={setVaultPassword} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} pending={pending} auditAct={auditAct}
           auditing={auditing} progress={progress} pollStopped={pollStopped} /> : null}
         {tab === "taxonomy" ? <TaxonomyTab page={taxonomy} act={taxonomyAct} undo={taxonomyUndo} suggest={taxonomySuggest} propose={taxonomyProposal} acting={taxonomyActing} pending={pending}

@@ -20,6 +20,7 @@ import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
 import { backoff, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
+import type { VaultKeyResult, VaultKeyState } from "./miniapp/types.ts";
 import { type LabelCounts, countLabels } from "./core/taxonomy.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { type SettingRows, activeOverrides } from "./inbox/settings.ts";
@@ -200,6 +201,35 @@ async function sha256(text: string): Promise<string> {
 /** 卡片轉向量的文字的雜湊（模型名稱也算進去：換模型就要重算）。 */
 const textHash = (title: string, body: string): Promise<string> => sha256(`${EMBED_MODEL}\n${embedText(title, body)}`);
 
+/** 管理畫面設定的 vault 金鑰存在 vault_meta 的這一列（#194）。 */
+const VAULT_KEY_META = "vault_key";
+/** 核對密碼時最多看 R2 上幾個檔名。 */
+const VAULT_KEY_SAMPLE = 20;
+/** 部署設定有金鑰時的說明（Worker 的請求與 VaultDO 共用）。 */
+export const VAULT_KEY_DEPLOY = "這個部署已經用部署設定的金鑰（GLEANER_VAULT_KEY），不用在這裡設定。";
+const VAULT_KEY_CHANGE = "已經設定過加密密碼，這裡不能直接換。換密碼的步驟：先清空 R2 上 vault 資料夾裡的檔案，"
+  + "再把電腦與手機的 Remotely Save 改成新密碼，然後在電腦上執行 node scripts/vault-key.ts 設定新密碼（部署設定的金鑰會優先使用），最後按「匯出」。";
+
+/** Worker 向 VaultDO 拿金鑰最多等多久（毫秒）。 */
+const VAULT_KEY_TIMEOUT_MS = 5_000;
+
+/**
+ * Worker 暫存分享（webhook）與補寫（cron）用的金鑰：部署設定優先；沒有時向 VaultDO 拿管理畫面設定的金鑰（#194）。
+ * 拿不到（沒開 Obsidian 同步、VaultDO 沒回應）時回 undefined，呼叫端照「沒有金鑰」處理。
+ * Durable Objects 額度用完時 VaultDO 也叫不到，所以只用管理畫面設定金鑰的部署，那時不能暫存分享（照舊請 Telegram 重送）。
+ */
+export async function workerVaultKey(env: Env): Promise<string | undefined> {
+  if (env.GLEANER_VAULT_KEY) return env.GLEANER_VAULT_KEY;
+  if (!env.VAULT_BUCKET || !env.VAULT) return undefined;
+  try {
+    const key = await withTimeout(env.VAULT.get(env.VAULT.idFromName("vault")).storedVaultKey(), VAULT_KEY_TIMEOUT_MS, "vault_timeout");
+    return key ?? undefined;
+  } catch (error) {
+    log("WARN", "vault_key_unavailable", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return undefined;
+  }
+}
+
 export class VaultDO extends DurableObject<Env> {
   meter: UsageMeter;
   sql: Pick<SqlStorage, "exec">;
@@ -212,6 +242,8 @@ export class VaultDO extends DurableObject<Env> {
   notion: NotionCards;
   fetcher: typeof fetch;
   fingerprintSource: string;
+  // 部署設定有沒有 GLEANER_VAULT_KEY：有就優先用它，管理畫面不能另外設定金鑰（#194 Q2）。
+  deployKey: boolean;
   // 卡片的建立、更新時間依部署設定的時區寫進 frontmatter。
   timeZone: string;
   // 算卡片向量的 Workers AI（#14）；自動分類沒開（GLEANER_CLASSIFY 不是 1）或沒有 binding 時為 null，不算向量。
@@ -234,7 +266,10 @@ export class VaultDO extends DurableObject<Env> {
     migrate(this.sql);
     this.clock = () => Date.now() / 1000;
     this.inbox = env.INBOX ? env.INBOX.get(env.INBOX.idFromName("inbox")) : null;
-    const config = vaultConfig(env);
+    // 部署設定沒有金鑰時，用管理畫面輸入密碼推導、存在這裡的金鑰（#194）。
+    this.deployKey = Boolean(env.GLEANER_VAULT_KEY);
+    const appKey = this.deployKey ? null : this.meta(VAULT_KEY_META);
+    const config = vaultConfig(appKey ? { ...env, GLEANER_VAULT_KEY: appKey } : env);
     this.missing = config.missing;
     this.cipher = config.cipher;
     this.base = config.base;
@@ -245,7 +280,63 @@ export class VaultDO extends DurableObject<Env> {
     this.baseEnv = env;
     this.useSettings();
     // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
-    this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY ?? ""}`;
+    this.fingerprintSource = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|${env.GLEANER_VAULT_KEY || appKey || ""}`;
+  }
+
+  /** 管理畫面「Obsidian 加密密碼」要顯示的狀態（#194）：金鑰從哪裡來、這個部署有沒有開 Obsidian 同步。 */
+  async vaultKeyState(): Promise<VaultKeyState> {
+    const source = this.deployKey ? "deploy" : this.meta(VAULT_KEY_META) ? "app" : "none";
+    return { source, bucket: Boolean(this.bucket && this.base) };
+  }
+
+  /** Worker 暫存分享與補寫時用的金鑰：只在部署設定沒有金鑰時回傳管理畫面設定的金鑰（部署設定的由 Worker 自己讀）。 */
+  async storedVaultKey(): Promise<string | null> {
+    return this.deployKey ? null : this.meta(VAULT_KEY_META);
+  }
+
+  /**
+   * 管理畫面輸入 Remotely Save 的密碼（#194 Q1～Q5）：Worker 的請求先由密碼推導金鑰（scrypt 約 58 ms CPU，和 2026-11-30
+   * 在一般 Worker 實測的情況相同），這裡核對 R2 上現有的檔案後只存金鑰；密碼不會傳到這裡。
+   * 只能在還沒有金鑰時設定；換密碼要先清空 R2，再用電腦上的 scripts/vault-key.ts 設成部署設定（部署設定優先）。
+   */
+  async setVaultKey(key: string): Promise<VaultKeyResult> {
+    if (this.deployKey) return { done: false, message: VAULT_KEY_DEPLOY };
+    if (this.meta(VAULT_KEY_META)) return { done: false, message: VAULT_KEY_CHANGE };
+    if (!this.bucket || !this.base) return { done: false, message: "這個部署沒有開 Obsidian 同步（沒有綁定 R2 或沒有設定 vault 資料夾），不需要密碼。" };
+    const cipher = vaultCipher(key);
+    if (!cipher) return { done: false, message: "金鑰格式不對，沒有設定。" };
+    if (!await this.matchesBucket(cipher)) {
+      log("WARN", "vault_key_mismatch", {});
+      return { done: false, message: "密碼和 R2 上現有的檔案不符，沒有設定。請輸入電腦與手機的 Remotely Save 設定的同一組加密密碼。" };
+    }
+    // 推導時可能有另一次設定先完成（等待 R2 時其他請求可以進來）。
+    if (this.meta(VAULT_KEY_META)) return { done: false, message: VAULT_KEY_CHANGE };
+    this.setMeta(VAULT_KEY_META, key);
+    this.cipher = cipher;
+    this.missing = this.missing.filter((m) => m !== "GLEANER_VAULT_KEY");
+    this.fingerprintSource = `${this.fingerprintSource}${key}`;
+    log("INFO", "vault_key_set", {});
+    return { done: true, message: "已設定。最多 15 分鐘內開始匯出到 Obsidian；也可以在「狀態」分頁按「匯出」。" };
+  }
+
+  /**
+   * R2 的 vault 資料夾裡已經有檔案時，新金鑰至少要解得開其中一半的檔名（錯的金鑰全部解不開，2026-12-15 實驗 300 個檔名）。
+   * 只看一半：資料夾裡可能有不是用這組密碼加密的檔案。資料夾是空的就不必核對。
+   */
+  private async matchesBucket(cipher: VaultCipher): Promise<boolean> {
+    const listed = await this.bucket!.list({ prefix: `${this.base}/`, limit: VAULT_KEY_SAMPLE });
+    if (!listed.objects.length) return true;
+    let decrypted = 0;
+    let failed = 0;
+    for (const object of listed.objects) {
+      try {
+        await cipher.decryptName(object.key.slice(this.base.length + 1));
+        decrypted++;
+      } catch {
+        failed++;
+      }
+    }
+    return decrypted > 0 && decrypted >= failed;
   }
 
   /** 管理畫面改的設定（InboxDO 同步過來的紀錄），和 InboxDO 用同一條規則（部署設定沒變才生效）。 */
