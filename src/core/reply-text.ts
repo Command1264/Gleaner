@@ -138,7 +138,9 @@ export type OrganizeLine =
   /** incomplete：X 長文或文章只讀到開頭，卡片建好了、收件匣頁面留著等原文（2026-12-06）。 */
   /** confirming：使用者按了「復原」，回覆換成「確定復原」「取消」（#213）。 */
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
-    topic?: boolean; confirming?: boolean }
+    topic?: boolean; confirming?: boolean;
+    /** 按了「確定復原」、正在復原：按鈕原地顯示「⏳ 正在復原…」，其他收掉（#213）。 */
+    busy?: boolean }
   /** 網頁暫時連不上、等重試（#115）：text 說明發生什麼事與什麼時候再讀。 */
   | { kind: "site_wait"; text: string }
   /** reason：網頁讀不到的原因（#115）；沒有時是一般的內容太少。 */
@@ -211,12 +213,13 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
         if (line.undoable) {
           const short = [...line.title].length > BUTTON_TITLE ? `${[...line.title].slice(0, BUTTON_TITLE).join("")}…` : line.title;
           const named = (label: string): string => (many && short ? `${label}〈${short}〉` : label);
-          if (line.confirming) {
+          if (line.confirming || line.busy) {
             // 「復原」是破壞性的：按下去先問，確定了才動 Notion（#213，2026-12-16 使用者誤觸後要求）。
             const what = line.topic ? "會拿掉這次併入的來源與小節，主題摘要改回原本的樣子"
               : line.kind === "merge" ? "會拿掉這次的分享紀錄" : "卡片會移到垃圾桶";
-            out.push(`${many ? "・" : ""}要復原${title}嗎？${what}，收件匣頁面還原並標「不自動整理」。`);
-            buttons.push({ text: named("確定復原"), data: `${undoPrefix}ok:${line.id}` }, { text: named("取消"), data: `${undoPrefix}no:${line.id}` });
+            if (line.confirming) out.push(`${many ? "・" : ""}要復原${title}嗎？${what}，收件匣頁面還原並標「不自動整理」。`);
+            if (line.busy) buttons.push({ text: named("⏳ 正在復原…"), data: `${undoPrefix}ok:${line.id}` });
+            else buttons.push({ text: named("確定復原"), data: `${undoPrefix}ok:${line.id}` }, { text: named("取消"), data: `${undoPrefix}no:${line.id}` });
           } else {
             buttons.push({ text: named("復原"), data: `${undoPrefix}${line.id}` });
           }

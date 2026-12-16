@@ -1103,19 +1103,23 @@ describe("回覆與復原（第 5 步）", () => {
     await press(t, "undo:1");
     expect([...t.cards.cards.values()][0].trashed).toBe(false);
     expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
-    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "還沒復原：請在訊息裡按「確定復原」，或按「取消」。" });
+    // 不跳提示：回覆訊息原地改變就是回饋（2026-12-12 按鈕回饋的要求）。
+    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "" });
     expect(t.telegram.edits.at(-1)).toEqual({
       text: `${original.text}\n要復原〈好用的 MCP server〉嗎？卡片會移到垃圾桶，收件匣頁面還原並標「不自動整理」。`,
       buttons: [{ text: "確定復原", data: "undo:ok:1" }, { text: "取消", data: "undo:no:1" }] });
     await press(t, "undo:no:1");
-    expect(t.telegram.answers.at(-1)!.text).toBe("已取消，沒有復原。");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
     expect(t.telegram.edits.at(-1)).toEqual(original);
     expect([...t.cards.cards.values()][0].trashed).toBe(false);
     // 再按一次「復原」、這次確定：才真的復原。
     await press(t, "undo:1");
     await press(t, "undo:ok:1");
     expect([...t.cards.cards.values()][0].trashed).toBe(true);
-    expect(t.telegram.answers.at(-1)!.text).toBe("正在復原…");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
+    // 按下「確定復原」當下：按鈕原地變成「⏳ 正在復原…」，「取消」收掉；做完再改成「已復原」、拿掉按鈕。
+    expect(t.telegram.edits.at(-2)).toEqual({ text: expect.stringContaining("要復原〈好用的 MCP server〉嗎？"),
+      buttons: [{ text: "⏳ 正在復原…", data: "undo:ok:1" }] });
     expect(t.telegram.edits.at(-1)!.buttons).toEqual([]);
   });
 
@@ -1129,7 +1133,7 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.telegram.answers.at(-1)!.text).toBe("已超過 30 天，Notion 垃圾桶已清空，無法復原。");
     expect([...t.cards.cards.values()][0].trashed).toBe(false);
     await press(t, "undo:no:1");
-    expect(t.telegram.answers.at(-1)!.text).toBe("已取消，沒有復原。");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
     await press(t, "undo:no:99");
     expect(t.telegram.answers.at(-1)!.text).toBe("找不到這次整理的紀錄。");
   });
@@ -1155,7 +1159,7 @@ describe("回覆與復原（第 5 步）", () => {
     expect([...t.cards.cards.values()][0].trashed).toBe(true);
     expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "不自動整理" });
     // 先回應按鈕（不讓按鈕一直轉圈），結果顯示在回覆的編輯（#93）。
-    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "正在復原…" });
+    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "" });
     expect(t.telegram.edits.at(-1)).toEqual({ buttons: [],
       text: "已存入 Notion 收件匣。\n已復原〈好用的 MCP server〉：卡片已移到垃圾桶，收件匣頁面已還原並標「不自動整理」。" });
     expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "undone" });
@@ -1177,7 +1181,7 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.cards.deleted).toEqual(["block-1"]);
     expect([...t.cards.cards.values()][0].trashed).toBe(false);
     expect(t.notion.pages.get("page-2")).toMatchObject({ trashed: false, status: "不自動整理" });
-    expect(t.telegram.answers.at(-1)!.text).toBe("正在復原…");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
     expect(t.telegram.edits.at(-1)!.text).toContain("已復原");
   });
 
@@ -1233,7 +1237,7 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.telegram.answers.at(-1)!.text).toBe("這個按鈕已經不能用了。");
   });
 
-  it("先回應按鈕再做 Notion 的復原；途中再按一次說正在復原，不重做也不報錯（#93）", async () => {
+  it("先回應按鈕再做 Notion 的復原；途中再按一次沒有作用，不重做也不報錯（#93、#213）", async () => {
     const t = await setup();
     await t.share("https://example.com/tool");
     await t.drain();
@@ -1241,9 +1245,10 @@ describe("回覆與復原（第 5 步）", () => {
     t.notion.restoreGate = new Promise((resolve) => { open = resolve; });
     const first = t.run((i) => i.pressButton("cb-1", "undo:ok:1"));
     // 第一次按：Notion 還在處理，按鈕已經回應。
-    await vi.waitFor(() => expect(t.telegram.answers).toEqual([{ id: "cb-1", text: "正在復原…" }]));
+    await vi.waitFor(() => expect(t.telegram.answers).toEqual([{ id: "cb-1", text: "" }]));
+    expect(t.telegram.edits.at(-1)!.buttons).toEqual([{ text: "⏳ 正在復原…", data: "undo:ok:1" }]);
     await t.run((i) => i.pressButton("cb-2", "undo:ok:1"));
-    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-2", text: "正在復原，請稍候。" });
+    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-2", text: "" });
     open();
     await first;
     t.notion.restoreGate = null;
@@ -1260,7 +1265,7 @@ describe("回覆與復原（第 5 步）", () => {
     await t.drain();
     t.notion.restoreFails = 1;
     await press(t, "undo:ok:1");
-    expect(t.telegram.answers.at(-1)!.text).toBe("正在復原…");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
     expect(t.telegram.notified).toEqual(["「復原」沒有完成，請稍後再按一次。"]);
     expect(await t.sql("SELECT undone_at FROM organized")).toEqual([{ undone_at: null }]);
     await press(t, "undo:ok:1");

@@ -22,7 +22,7 @@ import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Video } from "./inbox/video.ts";
-import { Organize } from "./inbox/organize.ts";
+import { Organize, UNDO_CANCELLED, UNDO_IN_PROGRESS } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
 import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
   from "./inbox/host.ts";
@@ -700,7 +700,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const match = /^undo:(?:(ok|no):)?(\d+)$/u.exec(data);
     const id = match ? Number(match[2]) : null;
     if (id !== null && match?.[1] === "no") {
-      await this.answerButton(callbackId, this.organize.cancelUndo(id));
+      // 不跳提示：回覆原地改回「復原」就是回饋；紀錄不見時才說明（2026-12-12 按鈕回饋的要求）。
+      const cancelled = this.organize.cancelUndo(id);
+      await this.answerButton(callbackId, cancelled === UNDO_CANCELLED ? "" : cancelled);
       await this.schedule.scheduleAt(this.clock());
       return;
     }
@@ -709,11 +711,12 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const early = id === null ? "這個按鈕已經不能用了。" : this.organize.undoCheck(id);
     if (id !== null && early === null && match?.[1] !== "ok") {
       this.organize.askUndo(id);
-      await this.answerButton(callbackId, "還沒復原：請在訊息裡按「確定復原」，或按「取消」。");
+      await this.answerButton(callbackId, "");
       await this.schedule.scheduleAt(this.clock());
       return;
     }
-    await this.answerButton(callbackId, early ?? "正在復原…");
+    // 按鈕已經失效（已復原、過期…）才用提示說明；正在復原時再按沒有作用，回覆上的「⏳ 正在復原…」就是回饋。
+    await this.answerButton(callbackId, early === null || early === UNDO_IN_PROGRESS ? "" : early);
     if (id !== null && early === null) {
       try {
         await this.organize.undo(id);
