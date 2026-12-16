@@ -22,7 +22,7 @@ import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Video } from "./inbox/video.ts";
-import { Organize, UNDO_CANCELLED, UNDO_IN_PROGRESS } from "./inbox/organize.ts";
+import { Organize, REDO_IN_PROGRESS, UNDO_CANCELLED, UNDO_IN_PROGRESS } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
 import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
   from "./inbox/host.ts";
@@ -697,8 +697,36 @@ export class InboxDO extends DurableObject<InboxEnv> {
     }
     // 自動整理的「復原」先確認（#213）：undo:<ID> 只詢問（回覆換成「確定復原」「取消」），undo:ok:<ID> 才復原，undo:no:<ID> 取消。
     // 已經送出的舊回覆上的「復原」也是 undo:<ID>，一樣只詢問。
-    const match = /^undo:(?:(ok|no):)?(\d+)$/u.exec(data);
+    const match = /^undo:(?:(ok|no|re):)?(\d+)$/u.exec(data);
     const id = match ? Number(match[2]) : null;
+    // 已復原的回覆上的「重新整理」（#215）：undo:re:<ID>。不跳提示，按鈕原地變成「⏳ 整理中…」；失效時才說明原因。
+    if (id !== null && match?.[1] === "re") {
+      const blocked = this.organize.redoCheck(id);
+      await this.answerButton(callbackId, blocked === null || blocked === REDO_IN_PROGRESS ? "" : blocked);
+      if (blocked === null) {
+        let notice: string | null = null;
+        try {
+          if (await this.organize.redo(id) === "gone") {
+            notice = "收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。";
+          }
+        } catch (error) {
+          log("WARN", "organize_redo_failed", { state: errorState(error) });
+          // 回覆的按鈕改回「重新整理」：按鈕已經回應過了，另發一則訊息說沒有完成。
+          await this.replies.showBatchNow(id);
+          notice = "「重新整理」沒有完成，請稍後再按一次。";
+        }
+        if (notice && this.owner) {
+          try {
+            await this.telegram.notify(this.owner, notice);
+          } catch (notifyError) {
+            log("WARN", "redo_notice_failed", { state: errorState(notifyError) });
+          }
+        }
+      }
+      await this.schedule.scheduleAt(this.clock());
+      this.meter.flush(this.clock());
+      return;
+    }
     if (id !== null && match?.[1] === "no") {
       // 不跳提示：回覆原地改回「復原」就是回饋；紀錄不見時才說明（2026-12-12 按鈕回饋的要求）。
       const cancelled = this.organize.cancelUndo(id);

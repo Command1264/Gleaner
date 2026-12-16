@@ -175,6 +175,9 @@ describe("第 2 段：併入與內容太少", () => {
     const inbox = fake(new Notion("t", "inbox-ds", { wait: async () => {} }), () => ({}));
     await inbox.client.markOptOut("p1");
     expect(inbox.calls[0]).toEqual({ path: "pages/p1", method: "PATCH", body: { properties: { Status: { select: { name: "不自動整理" } } } } });
+    // 「重新整理」改回「待整理」（#215）。
+    await inbox.client.markNew("p1");
+    expect(inbox.calls[1]).toEqual({ path: "pages/p1", method: "PATCH", body: { properties: { Status: { select: { name: "待整理" } } } } });
   });
 
   it("X 長文或文章的原文（人工補充）加在卡片最後：「人工補充」標題加段落，回傳加上的區塊 ID（2026-12-06）", async () => {

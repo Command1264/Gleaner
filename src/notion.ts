@@ -437,6 +437,11 @@ export class Notion {
     await this.call(`pages/${page}`, "PATCH", { properties: { Status: { select: { name: STATUS_OPT_OUT } } } });
   }
 
+  /** 收件匣頁面的 Status 改回「待整理」（使用者在已復原的回覆按了「重新整理」，#215）。 */
+  async markNew(page: string): Promise<void> {
+    await this.call(`pages/${page}`, "PATCH", { properties: { Status: { select: { name: STATUS_NEW } } } });
+  }
+
   /** 從垃圾桶還原頁面（Notion 垃圾桶保留 30 天）。 */
   async restorePage(page: string): Promise<void> {
     await this.call(`pages/${page}`, "PATCH", { in_trash: false });

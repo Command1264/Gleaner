@@ -54,6 +54,11 @@ class FakeNotion {
     this.pages.get(id)!.status = "待人工補充";
   }
   async markOptOut(id: string) { this.pages.get(id)!.status = "不自動整理"; }
+  markNewFails = 0;
+  async markNew(id: string) {
+    if (this.markNewFails > 0) { this.markNewFails--; throw new ApiError("remote_error", 500); }
+    this.pages.get(id)!.status = "待整理";
+  }
   restoreFails = 0;
   /** 還原頁面前先等這個 Promise（測試用來模擬復原進行到一半）。 */
   restoreGate: Promise<void> | null = null;
@@ -1117,10 +1122,10 @@ describe("回覆與復原（第 5 步）", () => {
     await press(t, "undo:ok:1");
     expect([...t.cards.cards.values()][0].trashed).toBe(true);
     expect(t.telegram.answers.at(-1)!.text).toBe("");
-    // 按下「確定復原」當下：按鈕原地變成「⏳ 正在復原…」，「取消」收掉；做完再改成「已復原」、拿掉按鈕。
+    // 按下「確定復原」當下：按鈕原地變成「⏳ 正在復原…」，「取消」收掉；做完再改成「已復原」，按鈕換成「重新整理」（#215）。
     expect(t.telegram.edits.at(-2)).toEqual({ text: expect.stringContaining("要復原〈好用的 MCP server〉嗎？"),
       buttons: [{ text: "⏳ 正在復原…", data: "undo:ok:1" }] });
-    expect(t.telegram.edits.at(-1)!.buttons).toEqual([]);
+    expect(t.telegram.edits.at(-1)!.buttons).toEqual([{ text: "重新整理", data: "undo:re:1" }]);
   });
 
   it("確認畫面裡已復原或過期：按「確定復原」「取消」都照實回答，不動 Notion（#213）", async () => {
@@ -1150,7 +1155,7 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.cards.deleted).toEqual([]);
   });
 
-  it("新卡片按「復原」：卡片移到垃圾桶、收件匣頁面還原並標「不自動整理」，回覆改成已復原、拿掉按鈕", async () => {
+  it("新卡片按「復原」：卡片移到垃圾桶、收件匣頁面還原並標「不自動整理」，回覆改成已復原、按鈕換成「重新整理」", async () => {
     const t = await setup();
     await t.share("https://example.com/tool");
     await t.drain();
@@ -1160,7 +1165,7 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "不自動整理" });
     // 先回應按鈕（不讓按鈕一直轉圈），結果顯示在回覆的編輯（#93）。
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "" });
-    expect(t.telegram.edits.at(-1)).toEqual({ buttons: [],
+    expect(t.telegram.edits.at(-1)).toEqual({ buttons: [{ text: "重新整理", data: "undo:re:1" }],
       text: "已存入 Notion 收件匣。\n已復原〈好用的 MCP server〉：卡片已移到垃圾桶，收件匣頁面已還原並標「不自動整理」。" });
     expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "undone" });
     // 再按一次：不重做。
@@ -1199,9 +1204,8 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.notion.pages.get("page-2")).toMatchObject({ trashed: false, status: "不自動整理" });
     expect(await t.sql("SELECT id, undone_at IS NOT NULL AS undone FROM organized ORDER BY id"))
       .toEqual([{ id: 1, undone: 1 }, { id: 2, undone: 1 }]);
-    // 併入那則回覆的按鈕也拿掉了；再按它不會對已進垃圾桶的卡片刪區塊。
-    expect(t.telegram.edits.every((e) => !e.buttons.some((b) => b.data === "undo:2")) || t.telegram.edits.at(-1)!.buttons.length === 0)
-      .toBe(true);
+    // 併入那則回覆的「復原」也拿掉了（換成「重新整理」）；再按它不會對已進垃圾桶的卡片刪區塊。
+    expect(t.telegram.edits.at(-1)!.buttons).toEqual([{ text: "重新整理", data: "undo:re:2" }]);
     await press(t, "undo:2");
     expect(t.telegram.answers.at(-1)!.text).toBe("已經復原過了。");
     expect(t.cards.deleted).toEqual([]);
@@ -2281,5 +2285,110 @@ describe("分類樹（#133 第 2 步）：整理卡片用 InboxDO 存的分類�
     await t.drain();
     expect(t.cards.cards.size).toBe(0);
     expect(await organizeState(t)).toMatchObject([{ reason: expect.stringContaining("draft_invalid") }]);
+  });
+});
+
+describe("復原後「重新整理」（#215）", () => {
+  const press = (t: Awaited<ReturnType<typeof setup>>, data: string) =>
+    t.run((i) => i.pressButton("cb-1", data)).then(() => t.drain());
+  const undone = async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await press(t, "undo:ok:1");
+    return t;
+  };
+
+  it("已復原的回覆有「重新整理」：按下去收件匣頁面改回「待整理」，重新分類並整理成卡片", async () => {
+    const t = await undone();
+    expect(t.telegram.edits.at(-1)).toEqual({ buttons: [{ text: "重新整理", data: "undo:re:1" }],
+      text: "已存入 Notion 收件匣。\n已復原〈好用的 MCP server〉：卡片已移到垃圾桶，收件匣頁面已還原並標「不自動整理」。" });
+    const edits = t.telegram.edits.length;
+    await press(t, "undo:re:1");
+    // 不跳提示；按鈕原地變成「⏳ 整理中…」，接著回覆改成正在整理、整理好再改成新卡片。
+    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "" });
+    const later = t.telegram.edits.slice(edits);
+    expect(later[0]).toEqual({ text: expect.stringContaining("已復原〈好用的 MCP server〉"),
+      buttons: [{ text: "⏳ 整理中…", data: "undo:re:1" }] });
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: true, status: "待整理" });
+    const live = [...t.cards.cards.values()].filter((c) => !c.trashed);
+    expect(live).toHaveLength(1);
+    expect(t.telegram.edits.at(-1)).toEqual({ buttons: [{ text: "復原", data: "undo:2" }],
+      text: "已存入 Notion 收件匣。\n已整理成卡片〈好用的 MCP server〉。" });
+    // Worker 的「已復原」紀錄清掉了：之後照常整理、可以再復原。
+    expect(await t.sql("SELECT id, undone_at FROM organized")).toEqual([{ id: 2, undone_at: null }]);
+    expect((await organizeState(t))[0]).toMatchObject({ state: "done" });
+  });
+
+  it("併入的復原也可以重新整理：照常併回原本的卡片", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    t.advance(86400);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await press(t, "undo:ok:2");
+    expect(t.telegram.edits.at(-1)!.buttons).toEqual([{ text: "重新整理", data: "undo:re:2" }]);
+    await press(t, "undo:re:2");
+    expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
+    expect(t.telegram.edits.at(-1)!.text).toBe("已存入 Notion 收件匣。\n已併入原本的卡片〈好用的 MCP server〉（同一個來源再分享）。");
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+  });
+
+  it("復原超過 30 天：沒有「重新整理」按鈕，舊按鈕說明已過期", async () => {
+    const t = await undone();
+    t.advance(31 * 86400);
+    await press(t, "undo:re:1");
+    expect(t.telegram.answers.at(-1)!.text).toBe("復原已超過 30 天，無法重新整理；可以用 Claude Code 的 /gleaner-organize 整理。");
+    expect(t.notion.pages.get("page-1")!.status).toBe("不自動整理");
+  });
+
+  it("還沒復原、找不到紀錄、Notion 限流：照實回答，不動 Notion", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await press(t, "undo:re:1");
+    expect(t.telegram.answers.at(-1)!.text).toBe("這次整理沒有復原，不用重新整理。");
+    await press(t, "undo:re:99");
+    expect(t.telegram.answers.at(-1)!.text).toBe("找不到這次整理的紀錄。");
+    await press(t, "undo:ok:1");
+    await t.run((i) => i.store.setMeta("notion_pause", t.clock.now + 120));
+    await t.run((i) => i.pressButton("cb-1", "undo:re:1"));
+    expect(t.telegram.answers.at(-1)!.text).toBe("Notion 暫時限流，請過幾分鐘再按一次。");
+    expect(t.notion.pages.get("page-1")!.status).toBe("不自動整理");
+  });
+
+  it("收件匣頁面已被刪除：清掉紀錄，另發訊息說再分享一次就會整理；再分享時照常整理", async () => {
+    const t = await undone();
+    t.notion.pages.get("page-1")!.trashed = true;
+    await press(t, "undo:re:1");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
+    expect(t.telegram.notified).toEqual(["收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。"]);
+    expect(await t.sql("SELECT id FROM organized")).toEqual([]);
+    t.advance(60);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+    expect(t.telegram.edits.at(-1)!.text).toContain("已整理成卡片〈好用的 MCP server〉");
+  });
+
+  it("改 Notion 失敗：另發訊息請再按一次，紀錄不動；再按一次可以完成", async () => {
+    const t = await undone();
+    t.notion.markNewFails = 1;
+    await press(t, "undo:re:1");
+    expect(t.telegram.notified).toEqual(["「重新整理」沒有完成，請稍後再按一次。"]);
+    expect(await t.sql("SELECT undone_at IS NOT NULL AS undone FROM organized")).toEqual([{ undone: 1 }]);
+    expect(t.telegram.edits.at(-1)!.buttons).toEqual([{ text: "重新整理", data: "undo:re:1" }]);
+    await press(t, "undo:re:1");
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+  });
+
+  it("讀到的內容已依保留期清掉：說明無法自動重新整理", async () => {
+    const t = await undone();
+    await t.sql("UPDATE events SET understand_state = 'pruned'");
+    expect(await t.run((i) => i.replies.batchReply(i.sql.exec<{ batch_id: string }>("SELECT batch_id FROM messages LIMIT 1").one().batch_id).buttons))
+      .toEqual([]);
+    await press(t, "undo:re:1");
+    expect(t.telegram.answers.at(-1)!.text).toBe("讀到的內容已過保留期清掉，無法自動重新整理；可以用 Claude Code 的 /gleaner-organize 整理。");
   });
 });
