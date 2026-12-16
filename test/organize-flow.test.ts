@@ -2392,3 +2392,66 @@ describe("復原後「重新整理」（#215）", () => {
     expect(t.telegram.answers.at(-1)!.text).toBe("讀到的內容已過保留期清掉，無法自動重新整理；可以用 Claude Code 的 /gleaner-organize 整理。");
   });
 });
+
+describe("Agent 經 MCP 清掉「已復原」紀錄（#216）", () => {
+  const press = (t: Awaited<ReturnType<typeof setup>>, data: string) =>
+    t.run((i) => i.pressButton("cb-1", data)).then(() => t.drain());
+
+  it("使用者同意後清掉紀錄：回覆拿掉「已復原」，之後再分享照常併進 Agent 整理好的卡片", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    t.advance(86400);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await press(t, "undo:ok:2");
+    const key = (await t.sql("SELECT key FROM sources"))[0].key as string;
+    // Agent 用 /gleaner-organize 把分享併回卡片、刪掉收件匣頁面之後，提出清掉紀錄。
+    t.notion.pages.get("page-2")!.trashed = true;
+    const got = await t.run((i) => i.agentClearUndo({ key }, "使用者誤觸復原，已手動併回卡片", "Claude Code"));
+    if (!got.ok) throw new Error(got.error);
+    expect(got.proposal).toMatchObject({ state: "pending",
+      change: "清掉〈好用的 MCP server〉的「已復原」紀錄：之後同一個網址再分享，會照常自動整理（併進卡片）" });
+    // 還沒同意：紀錄不動。
+    await t.run((i) => i.agentAccess.step());
+    expect(await t.sql("SELECT count(*) AS n FROM organized WHERE undone_at IS NOT NULL")).toEqual([{ n: 1 }]);
+    await t.run((i) => i.proposalAction(got.proposal.id, "approve"));
+    await t.run((i) => i.agentAccess.step());
+    expect(await t.run((i) => i.agentProposal(got.proposal.id))).toMatchObject({ state: "applied",
+      message: "已清掉「已復原」紀錄：之後再分享同一個網址，會照常自動併進卡片。" });
+    expect(await t.sql("SELECT id FROM organized")).toEqual([{ id: 1 }]);
+    await t.drain();
+    expect(t.telegram.edits.at(-1)).toEqual({ text: "已存入 Notion 收件匣。", buttons: [] });
+    // 再分享：建新頁面，依「來源Key」併進原本的卡片。
+    t.advance(86400);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.telegram.edits.at(-1)!.text).toBe("已存入 Notion 收件匣。\n已併入原本的卡片〈好用的 MCP server〉（同一個來源再分享）。");
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+  });
+
+  it("找不到來源、沒有復原過：直接回錯誤，不建立提案；可以用分享的網址找", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(await t.run((i) => i.agentClearUndo({ key: "nope" }, "r", "c"))).toEqual({ ok: false, error: "No source with this Key." });
+    expect(await t.run((i) => i.agentClearUndo({ url: "https://example.com/tool" }, "r", "c")))
+      .toMatchObject({ ok: false, error: expect.stringContaining("no undone record") });
+    await press(t, "undo:ok:1");
+    expect(await t.run((i) => i.agentClearUndo({ url: "https://example.com/tool" }, "r", "c"))).toMatchObject({ ok: true });
+  });
+
+  it("同意前使用者已經按了「重新整理」：套用時說明紀錄已經沒有了", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await press(t, "undo:ok:1");
+    const got = await t.run((i) => i.agentClearUndo({ url: "https://example.com/tool" }, "r", "c"));
+    if (!got.ok) throw new Error(got.error);
+    await press(t, "undo:re:1");
+    await t.run((i) => i.proposalAction(got.proposal.id, "approve"));
+    await t.run((i) => i.agentAccess.step());
+    expect(await t.run((i) => i.agentProposal(got.proposal.id))).toMatchObject({ state: "failed",
+      message: "這個來源已經沒有「已復原」紀錄了（可能已經按過「重新整理」）。" });
+  });
+});

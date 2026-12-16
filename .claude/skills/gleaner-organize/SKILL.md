@@ -56,6 +56,10 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 1. 用 `notion-query-data-sources`（SQL）讀收件匣：`Status IN ('待整理','待人工補充')`；
    依 `date:ReceivedAt:start` 由舊到新，最多 100 列（需要補充的頁面不算進 50 筆）。
    `Status = '不自動整理'` 的頁面一律跳過：不列進提案，也不標待補充（使用者在 Bot 按了「復原」或自己標的，ADR 0005）。
+   例外：使用者明確要妳整理某一頁「不自動整理」的頁面（例如誤按了「復原」）。整理完、刪掉收件匣頁面後，連得到 Gleaner 的 MCP 時
+   呼叫 `clear_undo`（`key` = 該頁的 `Key`，`reason` 寫原因），再用 `get_proposal` 追蹤，並在回報裡請使用者在 Telegram 或管理畫面按「同意」。
+   不清掉的話，Worker 仍記得這個來源「已復原」，之後同一個網址再分享不會自動併進卡片（#216）。
+   使用者還能在 Bot 的回覆按「重新整理」時，那樣比較省事（#215，Worker 會自己重新整理）。
    一定要選 `分類模型` 與 `"人工補充（工具／Skill）"` 兩欄，`needsInfo` 要用。
 2. 每一頁先用 `needsInfo` 的規則判斷（`src/core/cards.ts`）：`Status = 待人工補充` 且人工補充空白、
    `分類模型` 空白（Gleaner 沒讀過的舊頁，請使用者在 Telegram 傳 `/backfill`）、`分類` 空白、
@@ -142,6 +146,6 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
 
 ## 第 5 步：回報
 
-列出：新卡片幾張、併入幾張、刪除的收件匣頁面、需要補充的頁面、失敗與復原（若有）。
+列出：新卡片幾張、併入幾張、刪除的收件匣頁面、需要補充的頁面、失敗與復原（若有），以及等使用者同意的 `clear_undo` 提案（若有）。
 提醒使用者：Worker 最多 15 分鐘內會把卡片匯出到 Obsidian；想立刻看到可以在 Telegram 傳 `/export`，
 再打開 Obsidian 讓 Remotely Save 同步一次。

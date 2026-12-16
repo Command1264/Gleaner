@@ -1072,6 +1072,46 @@ export class Organize {
     }
   }
 
+  /**
+   * clear_undo（#216）：用來源 Key 或分享的網址找到被復原過的來源。回傳來源 Key 與被復原的卡片標題；
+   * 找不到或沒有「已復原」紀錄時回錯誤說明（給 Agent 看，英文）。
+   */
+  undoneSource(ref: { key?: string; url?: string }): { key: string; title: string } | { error: string } {
+    const { host } = this;
+    const key = ref.key ? host.sql.exec<{ key: string }>("SELECT key FROM sources WHERE key = ?", ref.key).toArray()[0]?.key
+      : host.sql.exec<{ key: string }>(`SELECT key FROM sources WHERE canonical = ?
+        UNION SELECT source_key AS key FROM events WHERE original_url = ? LIMIT 1`, ref.url ?? "", ref.url ?? "").toArray()[0]?.key;
+    if (!key) return { error: ref.key ? "No source with this Key." : "No source with this URL; try the inbox page's Key instead." };
+    const row = host.sql.exec<{ card: string; card_page_id: string }>(`SELECT card, card_page_id FROM organized
+      WHERE source_key = ? AND undone_at IS NOT NULL ORDER BY id DESC LIMIT 1`, key).toArray()[0];
+    const state = host.sql.exec<{ organize_reason: string | null }>("SELECT organize_reason FROM sources WHERE key = ?", key).one();
+    if (!row && state.organize_reason !== "undone") {
+      return { error: "This source has no undone record: Gleaner will organize it normally, nothing to clear." };
+    }
+    return { key, title: row ? this.titleOf(row) : "" };
+  }
+
+  /**
+   * 使用者同意了 clear_undo 的提案（#216）：Agent 已經把來源整理進卡片，清掉「已復原」紀錄。
+   * 刪掉已復原的整理紀錄、整理狀態改成 done：之後再分享時，收件匣頁面不在了就建新頁面並排入併入（enqueueReshare），
+   * 依卡片的「來源Key」找到 Agent 整理好的卡片。回覆重新打開，拿掉「已復原」那行與「重新整理」按鈕。
+   */
+  clearUndo(key: string): { done: boolean; message: string } {
+    const { host } = this;
+    const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
+      || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
+    if (!undone) return { done: false, message: "這個來源已經沒有「已復原」紀錄了（可能已經按過「重新整理」）。" };
+    host.storage.transactionSync(() => {
+      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+      host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
+      host.sql.exec(`UPDATE sources SET organize_state = 'done', organize_reason = NULL, organize_input = NULL
+        WHERE key = ? AND (organize_state IS NULL OR organize_state != 'pending')`, key);
+    });
+    log("INFO", "organize_undo_cleared", {});
+    return { done: true, message: "已清掉「已復原」紀錄：之後再分享同一個網址，會照常自動併進卡片。" };
+  }
+
   private async runUndo(organizedId: number): Promise<string> {
     const { host } = this;
     const row = host.sql.exec<{ id: number; source_key: string; card_page_id: string; inbox_page_id: string | null; action: string;
