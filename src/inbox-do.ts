@@ -646,7 +646,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /**
    * 使用者按下回覆下方的按鈕（webhook 已確認是擁有者）。自動整理的「復原」（undo:<整理紀錄 ID>），/block 清單的「移除」（unblock:<網域 ID>，#115），
    * 以及指令回覆的按鈕（「指令:動作:訊息編號」，#117）。
-   * 復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
+   * 「復原」先詢問、按「確定復原」才做（#213）；復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
    */
   async pressButton(callbackId: string, data: string): Promise<void> {
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
@@ -695,11 +695,24 @@ export class InboxDO extends DurableObject<InboxEnv> {
       await this.schedule.scheduleAt(this.clock());
       return;
     }
-    const match = /^undo:(\d+)$/u.exec(data);
-    const id = match ? Number(match[1]) : null;
+    // 自動整理的「復原」先確認（#213）：undo:<ID> 只詢問（回覆換成「確定復原」「取消」），undo:ok:<ID> 才復原，undo:no:<ID> 取消。
+    // 已經送出的舊回覆上的「復原」也是 undo:<ID>，一樣只詢問。
+    const match = /^undo:(?:(ok|no):)?(\d+)$/u.exec(data);
+    const id = match ? Number(match[2]) : null;
+    if (id !== null && match?.[1] === "no") {
+      await this.answerButton(callbackId, this.organize.cancelUndo(id));
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
     // 不用呼叫 Notion 就能回答的（已復原、過期、限流…）直接回答；要復原時先回「正在復原」，
     // 不等 Notion 做完，按鈕才不會一直轉圈（#93）。結果顯示在回覆的編輯（「已復原」）。
     const early = id === null ? "這個按鈕已經不能用了。" : this.organize.undoCheck(id);
+    if (id !== null && early === null && match?.[1] !== "ok") {
+      this.organize.askUndo(id);
+      await this.answerButton(callbackId, "還沒復原：請在訊息裡按「確定復原」，或按「取消」。");
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
     await this.answerButton(callbackId, early ?? "正在復原…");
     if (id !== null && early === null) {
       try {
