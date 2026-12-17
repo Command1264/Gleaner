@@ -81,6 +81,7 @@ export type OrganizeStatus =
   | { kind: "video_wait" }
   | { kind: "budget_wait"; resume: string }
   | { kind: "credit_wait"; resume: string; auth?: boolean }
+  | { kind: "setup_wait" }
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
     /** 併入的是同主題的另一張卡片（ADR 0009），不是同一個來源再分享。 */
     topic?: boolean;
@@ -916,6 +917,8 @@ export class Organize {
       if (s.organize_state === "pending" && host.governor.monthSpend() >= host.budgetUsd) {
         return { kind: "budget_wait", resume: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/") };
       }
+      // 卡片資料庫沒連上、沒有權限或欄位不對（#224）：說明暫停，不寫「正在整理」。
+      if (s.organize_state === "pending" && host.cardsSetup.problem()) return { kind: "setup_wait" };
       if (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending")) {
         // 有通道時（#86 第二段）：正在通道裡跑的寫「正在整理」，其他寫「排隊中，前面還有 N 則」（N 只算還沒開始的）。
         if (!host.laneClients?.length) return { kind: "waiting", ahead: this.waitingAhead(s.key) };

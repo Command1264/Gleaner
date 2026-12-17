@@ -70,6 +70,11 @@ export class CardsSetup {
     }
   }
 
+  /** 卡片資料庫有問題、還沒到重新檢查的時間：自動整理先不做（通道也不派，否則會反覆派出又馬上返回）。 */
+  paused(now: number): boolean {
+    return this.problem() !== 0 && this.recheckAt() > now;
+  }
+
   /** 下次重新檢查的時間；沒有問題時為 0。 */
   recheckAt(): number {
     return this.problem() ? this.host.store.meta("cards_recheck_at") : 0;

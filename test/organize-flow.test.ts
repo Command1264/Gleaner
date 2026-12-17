@@ -493,6 +493,35 @@ describe("卡片資料庫的設定問題（#224）", () => {
     expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(0);
   });
 
+  it("有通道時：暫停期間不把整理派給通道、不反覆醒來，回覆說明暫停；到了重新檢查的時間才派（#224 驗收前檢查）", async () => {
+    const t = await setup({ lanes: 1 });
+    const texts = () => [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+    const run = async () => { const job = t.starts.at(-1)!; await t.stub.runJob(job.key, job.lane); await t.drain(); };
+    t.cards.findFails = cardsError(404);
+    t.cards.checkResult = { state: "not_found" };
+    await t.share("https://example.com/a");
+    await t.drain();
+    await run();
+    await run();
+    expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(404);
+    t.advance(60);
+    await t.share("https://example.com/b");
+    await t.drain();
+    // b 分類完了，但卡片資料庫還在暫停：不派整理，也不排馬上醒來的 alarm。
+    const before = t.starts.length;
+    await run();
+    expect(t.starts).toHaveLength(before);
+    const at = await runInDurableObject(t.stub, (_i, state) => state.storage.getAlarm());
+    expect(at === null || at > (t.clock.now + 60) * 1000).toBe(true);
+    expect(texts().at(-1)).toContain("卡片資料庫無法使用，自動整理暫停");
+    // 修好後，到了重新檢查的時間照常派出去。
+    t.cards.findFails = null;
+    t.cards.checkResult = { state: "ok" };
+    t.advance(600);
+    await t.drain();
+    expect(t.starts.length).toBeGreaterThan(before);
+  });
+
   it("讀得到但不能寫（403）：記成沒有權限，同樣暫停並通知", async () => {
     const t = await setup();
     t.cards.findFails = cardsError(403);
