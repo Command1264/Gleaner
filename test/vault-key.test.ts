@@ -107,7 +107,7 @@ describe("管理畫面設定 vault 金鑰（#194）", () => {
     });
     await runInDurableObject(stub, async (vault, state) => {
       const fresh = new (vault.constructor as new (s: DurableObjectState, e: Env) => VaultDO)(state,
-        { ...env, VAULT_BUCKET: new FakeBucket() as unknown as R2Bucket, GLEANER_VAULT_BASE: "Gleaner", GLEANER_CARDS_DATA_SOURCE_ID: "cards" });
+        { ...env, VAULT_BUCKET: new FakeBucket() as unknown as R2Bucket, GLEANER_VAULT_BASE: "Gleaner", NOTION_CARDS_DATA_SOURCE_ID: "cards" });
       expect(fresh.missing).toEqual([]);
       expect(await fresh.vaultKeyState()).toEqual({ source: "app", bucket: true });
     });

@@ -1211,7 +1211,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 
 本機驗收模式（2026-11-24）：`npm run dev -- --acceptance --acceptance-data-source <測試 data source ID>`。
 
-- 關掉 Telegram（不發回覆與通知）；Notion 只寫入參數指定的測試 data source，不使用憑證檔裡的 `NOTION_DATA_SOURCE_ID`；
+- 關掉 Telegram（不發回覆與通知）；Notion 只寫入參數指定的測試 data source，不使用憑證檔裡的 `NOTION_INBOX_DATA_SOURCE_ID`；
   憑證檔裡只會用到 `NOTION_TOKEN`。設定不完整時 Worker 拒絕啟動，不退回正式設定（`src/config.ts` 的 `runtimeEnv`）。
 - 合成更新用 `node scripts/send-update.mjs --port <埠> --update <n> --text "<文字>"` 送進本機 Worker，
   使用本機專用的假擁有者 ID 與假 webhook secret；`--snapshot` 讀 `/__dev/config` 與 `/__dev/inbox` 的狀態。
@@ -1248,7 +1248,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
    直到使用者確認新系統穩定）。
 
 測試視窗的逐步做法、誰執行哪一步與回滾方式見 [正式 Bot 測試視窗](runbooks/bot-test-window.md)。
-部署用 `scripts/deploy.ts`（`npm run deploy`，從憑證檔上傳 6 個變數，`NOTION_DATA_SOURCE_ID` 由參數指定；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ts` 設定；回退用 `--rollback`，見 [回退](runbooks/rollback.zh-TW.md)），webhook 用 `scripts/telegram-webhook.ts`
+部署用 `scripts/deploy.ts`（`npm run deploy`，從憑證檔上傳 6 個變數，收件匣 `NOTION_INBOX_DATA_SOURCE_ID` 與卡片資料庫 `NOTION_CARDS_DATA_SOURCE_ID` 由設定檔或參數指定，舊名稱 `NOTION_DATA_SOURCE_ID` 用同一個值一起上傳給回退用；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ts` 設定；回退用 `--rollback`，見 [回退](runbooks/rollback.zh-TW.md)），webhook 用 `scripts/telegram-webhook.ts`
 （只由使用者執行），webhook secret 用 `scripts/new-webhook-secret.ts` 產生。
 
 舊 SQLite 的資料不搬移：新系統以 Notion 頁面上的 `Key` 找到既有頁面並繼續追加，舊的完成紀錄留在舊資料庫。

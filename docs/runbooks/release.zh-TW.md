@@ -56,12 +56,12 @@
 **換版本**（例如基本版換成完整版）：
 
 1. 先在 Cloudflare 後台打開這個 Worker，到 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，加好新版本要的秘密。
-   完整版要 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`，用不到的值填 `-`。沒有先加，下一步的部署會失敗。
+   完整版要 `NOTION_CARDS_DATA_SOURCE_ID`（卡片資料庫的網址）、`ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`，
+   用不到的 key 填 `-`。沒有先加，下一步的部署會失敗。
    換成 Obsidian 版時，另外先在 R2 建立名為 `gleaner-vault` 的 bucket：設定檔寫了 bucket 名稱，部署時 Wrangler 不會自動建立，沒有這個 bucket 部署可能失敗（尚未實測）。
 2. 照「每次升級」執行「更新 Gleaner」，按 **Run workflow** 後在「換成哪個版本」選 `obsidian`（Obsidian 版）、`full`（完整版）或 `basic`（基本版），再按綠色的 **Run workflow**。
    這個選項是 1.4.0 才加的：之前加入的 `update.yml` 沒有這一欄，先照上面的步驟換成新的內容。
-3. 換成完整版或 Obsidian 版後，打開 `wrangler.jsonc`，把 `GLEANER_CARDS_DATA_SOURCE_ID` 改成卡片資料庫的網址，再 commit。
-   換成 Obsidian 版後，照[安裝文件](install.zh-TW.md#另一種方式deploy-to-cloudflare-按鈕)「Obsidian 版部署完成後」的步驟設定密碼與 Remotely Save。
+3. 換成 Obsidian 版後，照[安裝文件](install.zh-TW.md#另一種方式deploy-to-cloudflare-按鈕)「Obsidian 版部署完成後」的步驟設定密碼與 Remotely Save。
    換版本時自動分類與自動整理的開關會改成新版本的預設值，其他設定值保留。
 
 ### 用 npm run deploy 部署的

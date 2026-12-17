@@ -7,7 +7,7 @@ import { type WebhookApi, ensureWebhook, homePage } from "../src/home.ts";
 
 const TOKEN = "123456:fake-token-for-test";
 const BASE = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: "42", NOTION_TOKEN: "fake-notion",
-  NOTION_DATA_SOURCE_ID: "fake-ds", GLEANER_AUTO_WEBHOOK: "1" };
+  NOTION_INBOX_DATA_SOURCE_ID: "fake-ds", GLEANER_AUTO_WEBHOOK: "1" };
 
 function fakeApi(url: string | Error) {
   const calls: Array<{ method: string; url?: string; secret?: string }> = [];
@@ -69,7 +69,7 @@ describe("ensureWebhook", () => {
   });
 
   it("必填設定不完整時不呼叫 Telegram", async () => {
-    for (const name of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "NOTION_TOKEN", "NOTION_DATA_SOURCE_ID"]) {
+    for (const name of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "NOTION_TOKEN", "NOTION_INBOX_DATA_SOURCE_ID"]) {
       const { api, calls } = fakeApi("");
       expect(await ensureWebhook({ ...BASE, [name]: "" }, origin, api)).toBe("missing_config");
       expect(calls).toEqual([]);

@@ -43,8 +43,11 @@
       "NOTION_TOKEN": {
         "description": "Notion integration 的 secret（在 My integrations 建立，要能讀取、更新、插入內容），並讓它能存取收件匣。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#notion_token)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#notion_token)"
       },
-      "NOTION_DATA_SOURCE_ID": {
-        "description": "貼上 Notion 收件匣資料庫的網址（從瀏覽器網址列複製），也可以填 data source ID。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#notion_data_source_id)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#notion_data_source_id)"
+      "NOTION_INBOX_DATA_SOURCE_ID": {
+        "description": "貼上 Notion 收件匣資料庫的網址（從瀏覽器網址列複製），也可以填 data source ID。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#notion_inbox_data_source_id)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#notion_inbox_data_source_id)"
+      },
+      "NOTION_CARDS_DATA_SOURCE_ID": {
+        "description": "貼上 Notion 卡片資料庫的網址（從瀏覽器網址列複製），自動整理會把卡片寫進這裡。也可以填 data source ID。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#notion_cards_data_source_id)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#notion_cards_data_source_id)"
       },
       "GLEANER_CLASSIFY": {
         "description": "`1` 開啟自動分類：收到的連結會自動填「分類」與「建議」，收件匣要有分類欄位。沒有 Anthropic key 時用免費的 Workers AI。`0` 關閉。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_classify)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_classify)"
@@ -85,9 +88,6 @@
     "VAULT_BUCKET": {
       "description": "放 Obsidian 卡片的 R2 bucket，部署時建立。Cloudflare 帳戶要先開通 R2。保持預設，先不要改名。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#vault_bucket)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#vault_bucket)"
     },
-    "GLEANER_CARDS_DATA_SOURCE_ID": {
-        "description": "貼上 Notion 卡片資料庫的網址（從瀏覽器網址列複製），自動整理會把卡片寫進這裡。也可以填 data source ID。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_cards_data_source_id)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_cards_data_source_id)"
-      },
       "ANTHROPIC_API_KEY": {
         "description": "Anthropic API key，用 Claude 分類與自動整理，會花 API 費用。不用就填 -，分類改用免費的 Workers AI，自動整理不會執行。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#anthropic_api_key)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#anthropic_api_key)"
       },

@@ -13,7 +13,10 @@ export interface VariantFiles { wrangler: string; envExample: string; packageJso
 
 /** 完整版多問的選用 key：按鈕頁不能留空，填 "-" 就是不用（src/config.ts 的 cleanEnv）。 */
 const OPTIONAL_KEYS = ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY"];
-const CARDS = "GLEANER_CARDS_DATA_SOURCE_ID";
+/** 卡片資料庫是 secret（#223）：加在收件匣 NOTION_INBOX_DATA_SOURCE_ID 後面，按鈕頁上兩個 ID 相鄰。 */
+const CARDS = "NOTION_CARDS_DATA_SOURCE_ID";
+/** 1.4.0 開發中的複本把卡片資料庫存成這個 var：有它就不要求 CARDS secret（tools/upgrade/apply.ts），基本版拿掉它。 */
+const LEGACY_CARDS = "GLEANER_CARDS_DATA_SOURCE_ID";
 const VAULT_BASE = "GLEANER_VAULT_BASE";
 /** Obsidian 版綁定的 R2 bucket：按鈕頁會建立這個名稱的 bucket（可以改名）；升級時保留使用者的名稱（tools/upgrade/apply.ts）。 */
 export const VAULT_BUCKET = { binding: "VAULT_BUCKET", bucket_name: "gleaner-vault" } as const;
@@ -32,14 +35,14 @@ interface Rule {
 const RULES: Record<Variant, Rule> = {
   // 收件＋自動分類（沒有 Claude key 時只用免費的 Workers AI）。
   basic: { defaults: {}, set: { GLEANER_CLASSIFY: "1" },
-    remove: ["GLEANER_AUTO_ORGANIZE", "GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", CARDS, VAULT_BASE], secrets: [], r2: false },
-  // 加上自動整理成卡片；卡片資料庫要填（預設空白）。自動稽核要 Obsidian 同步，這一版沒有。
-  full: { defaults: { [CARDS]: "" }, set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" },
-    remove: ["GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", VAULT_BASE], secrets: OPTIONAL_KEYS, r2: false },
+    remove: ["GLEANER_AUTO_ORGANIZE", "GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", LEGACY_CARDS, VAULT_BASE], secrets: [], r2: false },
+  // 加上自動整理成卡片；卡片資料庫要填。自動稽核要 Obsidian 同步，這一版沒有。
+  full: { defaults: {}, set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" },
+    remove: ["GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", VAULT_BASE], secrets: [CARDS, ...OPTIONAL_KEYS], r2: false },
   // 完整版加上 Obsidian 同步：綁定 R2、問 vault 資料夾；加密密碼部署後在管理畫面輸入（#194 Q2，2026-12-16）。
   // 自動稽核會花 Claude 費用，欄位留給使用者自己開（預設關）。
-  obsidian: { defaults: { [CARDS]: "", [VAULT_BASE]: "Gleaner", GLEANER_AUTO_AUDIT: "0", GLEANER_AUTO_AUDIT_DAYS: "7" },
-    set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" }, remove: [], secrets: OPTIONAL_KEYS, r2: true },
+  obsidian: { defaults: { [VAULT_BASE]: "Gleaner", GLEANER_AUTO_AUDIT: "0", GLEANER_AUTO_AUDIT_DAYS: "7" },
+    set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" }, remove: [], secrets: [CARDS, ...OPTIONAL_KEYS], r2: true },
 };
 
 const STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -99,7 +102,8 @@ function editWrangler(text: string, rule: Rule): string {
     out = out.replace(opening, (open) => `${open}${eol}    ${added.join(`,${eol}    `)},`);
   }
   const required = before.secrets?.required ?? [];
-  const missing = rule.secrets.filter((name) => !required.includes(name));
+  const keptVars = Object.keys(vars).filter((name) => !rule.remove.includes(name));
+  const missing = rule.secrets.filter((name) => !required.includes(name) && !(name === CARDS && keptVars.includes(LEGACY_CARDS)));
   if (missing.length) {
     const last = required.at(-1);
     if (!last) throw new Error("wrangler.jsonc 沒有 secrets.required。");
@@ -128,7 +132,7 @@ function editEnvExample(text: string, rule: Rule): string {
   if (!missing.length) return text;
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const body = text.endsWith(eol) ? text : text + eol;
-  return `${body}${eol}# 選用的 key（部署按鈕的完整版，#194）：用不到就填 -${eol}${missing.map((n) => `${n}=`).join(eol)}${eol}`;
+  return `${body}${eol}# 完整版的卡片資料庫與選用的 key（#194、#223）：key 用不到就填 -${eol}${missing.map((n) => `${n}=`).join(eol)}${eol}`;
 }
 
 function editPackageJson(text: string, variant: Variant): string {
@@ -144,7 +148,7 @@ function ruleOf(variant: Variant): Rule {
   return rule;
 }
 
-/** 換版本（tools/upgrade/apply.ts）時改複本的 wrangler.jsonc：功能開關換成新版本的，使用者填的卡片資料庫保留。 */
+/** 換版本（tools/upgrade/apply.ts）時改複本的 wrangler.jsonc：功能開關換成新版本的，使用者填的設定保留。 */
 export function variantWrangler(text: string, variant: Variant): string {
   return editWrangler(text, ruleOf(variant));
 }

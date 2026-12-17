@@ -73,7 +73,7 @@ function setup(error: Error = QUOTA) {
   const sent: { chat: number; text: string; replyTo: number }[] = [];
   const env = {
     TELEGRAM_BOT_TOKEN: "fake-token", TELEGRAM_ALLOWED_USER_ID: String(OWNER), TELEGRAM_WEBHOOK_SECRET: SECRET,
-    NOTION_TOKEN: "fake", NOTION_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
+    NOTION_TOKEN: "fake", NOTION_INBOX_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
     INBOX: { idFromName: () => "inbox", get: () => ({ ingest: async () => { throw error; } }) },
   } as unknown as Env; // 測試只用到上面這些欄位
   const telegram = { send: async (chat: number, text: string, replyTo: number) => { sent.push({ chat, text, replyTo }); return 1; } };
@@ -151,7 +151,7 @@ describe("webhook：按鈕處理失敗（#93）", () => {
     const answers: { id: string; text: string }[] = [];
     const env = {
       TELEGRAM_BOT_TOKEN: "fake-token", TELEGRAM_ALLOWED_USER_ID: String(OWNER), TELEGRAM_WEBHOOK_SECRET: SECRET,
-      NOTION_TOKEN: "fake", NOTION_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
+      NOTION_TOKEN: "fake", NOTION_INBOX_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
       INBOX: { idFromName: () => "inbox", get: () => ({ pressButton: async () => { throw QUOTA; } }) },
     } as unknown as Env; // 測試只用到上面這些欄位
     const telegram = { send: async () => 1, answer: async (id: string, text: string) => { answers.push({ id, text }); } };

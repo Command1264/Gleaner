@@ -49,7 +49,7 @@ npm run deploy -- --login
 npm run deploy -- --config <主要 checkout>/gleaner.config.test.json
 ```
 
-- 只上傳 5 個變數；`NOTION_DATA_SOURCE_ID` 固定成測試收件匣，不用憑證檔裡的值。
+- 只上傳 5 個變數；`NOTION_INBOX_DATA_SOURCE_ID` 固定成測試收件匣，不用憑證檔裡的值。
 - 部署後 Agent 檢查：`GET https://gleaner.<子網域>.workers.dev/health` 回 200；不帶 secret 的
   `POST /telegram/webhook` 回 401（代表 secret 已上傳）。這兩個檢查不碰 Telegram。
 - 此時還沒有 webhook，正式 Bot 照舊由舊 Bot 輪詢，不受影響。

@@ -121,8 +121,8 @@ export default {
         const acceptance = env.GLEANER_ACCEPTANCE === "1";
         const effective = acceptance ? runtimeEnv(env) : env;
         return json({ ...configStatus(effective), acceptance,
-          ...(acceptance ? { notionDataSource: effective.NOTION_DATA_SOURCE_ID, telegram: "off",
-            autoOrganize: effective.GLEANER_AUTO_ORGANIZE === "1", cardsDataSource: effective.GLEANER_CARDS_DATA_SOURCE_ID } : {}) });
+          ...(acceptance ? { notionDataSource: effective.NOTION_INBOX_DATA_SOURCE_ID, telegram: "off",
+            autoOrganize: effective.GLEANER_AUTO_ORGANIZE === "1", cardsDataSource: effective.NOTION_CARDS_DATA_SOURCE_ID } : {}) });
       }
       if (url.pathname === "/__dev/classify-preview") {
         // 試分類：抓網頁標題與簡介、呼叫模型，回傳結果但不寫 Notion。用來比較模型（階段 (b)）。

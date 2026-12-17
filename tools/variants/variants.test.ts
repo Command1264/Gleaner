@@ -25,7 +25,7 @@ test("基本版：收件＋自動分類；不問卡片、自動整理與稽核",
   const files = variantFiles(repo, "basic");
   const wrangler = parseJsonc(files.wrangler) as Wrangler;
   assert.equal(wrangler.vars.GLEANER_CLASSIFY, "1");
-  for (const name of ["GLEANER_AUTO_ORGANIZE", "GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", "GLEANER_CARDS_DATA_SOURCE_ID"]) {
+  for (const name of ["GLEANER_AUTO_ORGANIZE", "GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", "NOTION_CARDS_DATA_SOURCE_ID"]) {
     assert.ok(!(name in wrangler.vars), `基本版不應該有 ${name}`);
   }
   assert.deepEqual(wrangler.secrets.required, (parseJsonc(repo.wrangler) as Wrangler).secrets.required);
@@ -33,11 +33,14 @@ test("基本版：收件＋自動分類；不問卡片、自動整理與稽核",
   assert.equal((JSON.parse(files.packageJson) as Package).gleaner?.variant, "basic");
 });
 
-test("完整版：卡片資料庫排在設定的第一個並且要填；自動整理預設開；選用的 key 填 - 就不用", () => {
+test("完整版：卡片資料庫是 secret、接在收件匣後面並且要填；自動整理預設開；選用的 key 填 - 就不用", () => {
   const files = variantFiles(repo, "full");
   const wrangler = parseJsonc(files.wrangler) as Wrangler;
-  assert.equal(Object.keys(wrangler.vars)[0], "GLEANER_CARDS_DATA_SOURCE_ID");
-  assert.equal(wrangler.vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
+  // 按鈕頁依 secrets.required 的順序列出：收件匣與卡片相鄰（#223）。
+  const required = wrangler.secrets.required;
+  assert.equal(required[required.indexOf("NOTION_INBOX_DATA_SOURCE_ID") + 1], "NOTION_CARDS_DATA_SOURCE_ID");
+  assert.ok(envNames(files.envExample).includes("NOTION_CARDS_DATA_SOURCE_ID"));
+  assert.ok(!("NOTION_CARDS_DATA_SOURCE_ID" in wrangler.vars));
   assert.equal(wrangler.vars.GLEANER_CLASSIFY, "1");
   assert.equal(wrangler.vars.GLEANER_AUTO_ORGANIZE, "1");
   // 自動稽核要 Obsidian 同步，完整版沒有。
@@ -58,7 +61,6 @@ test("Obsidian 版：完整版加上 R2 綁定與 vault 資料夾；自動稽核
   const full = parseJsonc(variantFiles(repo, "full").wrangler) as Wrangler;
   assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "gleaner-vault" }]);
   assert.equal(wrangler.vars.GLEANER_VAULT_BASE, "Gleaner");
-  assert.equal(wrangler.vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
   assert.equal(wrangler.vars.GLEANER_AUTO_ORGANIZE, "1");
   assert.equal(wrangler.vars.GLEANER_AUTO_AUDIT, "0");
   assert.equal(wrangler.vars.GLEANER_AUTO_AUDIT_DAYS, "7");

@@ -183,7 +183,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       () => (this.env as InboxEnv & { OAUTH_KV?: KVNamespace }).OAUTH_KV);
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
-    this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
+    this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_INBOX_DATA_SOURCE_ID, { timeZone: this.timeZone });
     const telegram = new Telegram(env.TELEGRAM_BOT_TOKEN);
     this.telegram = telegram;
     this.owner = ownerId(env);
@@ -227,12 +227,12 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
     this.cards = this.cardWriter
-      ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
+      ? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
     this.missingKeys = missingKeysFromEnv(env);
     // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
     this.autoAudit = autoAuditDays(env);
-    this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
-      ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
+    this.auditCards = env.NOTION_CARDS_DATA_SOURCE_ID
+      ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
@@ -411,7 +411,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async agentReread(page: string, from: number): Promise<{ card: CardReread | null } | { error: string }> {
     const cards = this.auditCards as NotionCards | null;
-    if (!cards) return { error: "The card database is not set up (GLEANER_CARDS_DATA_SOURCE_ID)." };
+    if (!cards) return { error: "The card database is not set up (NOTION_CARDS_DATA_SOURCE_ID)." };
     const card = await rereadCard({
       card: (id) => cards.content(id),
       fetchMeta: this.fetchMeta,
