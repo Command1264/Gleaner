@@ -20,11 +20,11 @@
     "check": "npm run typecheck && npm run build:miniapp -- --check && npm test && npm run test:tools"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.9.1",
+    "@cloudflare/vitest-plugin": "1.11.1",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "4.1.12",
-    "wrangler": "4.167.0"
+    "wrangler": "4.172.1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.12.0",
