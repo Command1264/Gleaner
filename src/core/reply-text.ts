@@ -241,6 +241,11 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
       }
     }
   }
+  // 只有一個來源、收件匣頁面已經不在（#215）：開頭的「已存入 Notion 收件匣」和說明互相矛盾，只留說明（2026-12-18 驗收）。
+  if (!many && lines[0].kind === "redo_gone") {
+    const rest = reply.text.split("\n").filter((line) => !line.startsWith("已存入 Notion 收件匣"));
+    return { text: [...out, ...rest].join("\n"), final: reply.final, progress: false, buttons };
+  }
   const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "video_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
   return { text: [reply.text, ...out].join("\n"), final: reply.final && !waiting, progress: false, buttons };
 }

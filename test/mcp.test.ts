@@ -129,7 +129,7 @@ describe("工具的參數（core/agent-tools.ts）", () => {
     expect(parseClearUndo({ key: " k1 ", reason: " 誤觸 復原 " })).toEqual({ ref: { key: "k1" }, reason: "誤觸 復原" });
     expect(parseClearUndo({ url: "https://a.example", reason: "r" })).toEqual({ ref: { url: "https://a.example" }, reason: "r" });
     expect(changeText({ kind: "clearUndo", key: "k1", title: "瑪格麗特" }))
-      .toBe("清掉〈瑪格麗特〉的「已復原」紀錄：之後同一個網址再分享，會照常自動整理（併進卡片）");
+      .toBe("清掉〈瑪格麗特〉的「已復原」紀錄：收件匣頁面還在就改回「待整理」並整理成卡片；已經整理掉的話，之後同一個網址再分享會照常併進卡片");
     const asked: unknown[] = [];
     const ok = agentServer(backend({ clearUndo: async (ref, reason, client) => {
       asked.push([ref, reason, client]);
