@@ -674,6 +674,25 @@ describe("通道：多則分享同時處理（#86 第二段 b）", () => {
     expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }, { state: "done" }, { state: "done" }]);
   });
 
+  it("通道做完時立刻更新回覆：同時在跑的 alarm 結束時刪掉 alarm 也不會停在「正在整理成卡片…」（#227）", async () => {
+    const t = await setup({ lanes: 1 });
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await t.stub.runJob(t.starts[0].key, t.starts[0].lane);
+    await t.drain();
+    expect(t.starts).toHaveLength(2);
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\n正在整理成卡片…");
+    // 收件匣頁面標了「不自動整理」：通道這一步只會略過。
+    t.notion.pages.get("page-1")!.status = "不自動整理";
+    await t.stub.runJob(t.starts[1].key, t.starts[1].lane);
+    // 通道做完時另一次 alarm 正在跑：它在略過之前就重算過回覆，結束時 scheduleNext 找不到要醒來的事，把 alarm 刪掉
+    // （2026-12-17 測試 Worker 實際發生）。回覆要在通道這一次就改好，不能等下一次 alarm。
+    await runInDurableObject(t.stub, (_i, state) => state.storage.deleteAlarm());
+    expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "opted_out" });
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。");
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+  });
+
   it("快取冷的時候先只跑 1 則，其他排隊；第一則做完再放其他則", async () => {
     const t = await setup({ lanes: 3 });
     for (const u of ["a", "b", "c"]) { await t.share(`https://example.com/${u}`); t.advance(60); }
