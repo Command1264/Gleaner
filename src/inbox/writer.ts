@@ -21,7 +21,7 @@ const NOTION_DOWN = new Set([401, 403, 404]);
 
 /** /status 用的 Notion 健康檢查結果（notionHealth）。 */
 export type NotionHealth =
-  | { state: "missing" | "ok" | "unauthorized" | "not_found" | "unreachable" }
+  | { state: "missing" | "ok" | "unauthorized" | "not_found" | "forbidden" | "unreachable" }
   | { state: "rate_limited"; seconds: number };
 
 // Notion 拒絕這個上傳的檔案：4xx，但不是連線問題（401／403／404）或暫時性錯誤（408／409／429）。
@@ -254,8 +254,9 @@ export class Writer {
       if (!(error instanceof ApiError)) throw error;
       log("WARN", "notion_probe_failed", { status: error.status });
       if (error.status === 401) return { state: "unauthorized" };
-      // 400：ID 的格式不對（例如貼錯欄位，#194）；和找不到一樣請使用者檢查設定。
-      if (error.status === 400 || error.status === 403 || error.status === 404) return { state: "not_found" };
+      // 400：ID 的格式不對（例如貼錯欄位，#194）；和找不到一樣請使用者檢查設定。403 是沒有權限（#224）。
+      if (error.status === 403) return { state: "forbidden" };
+      if (error.status === 400 || error.status === 404) return { state: "not_found" };
       if (error.status === 429) {
         const seconds = error.retryAfter ?? 60;
         store.setMeta("notion_pause", now + seconds);

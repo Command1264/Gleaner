@@ -223,6 +223,8 @@ export class Organize {
     const { host } = this;
     const now = host.clock();
     if (!this.ready() || host.store.pausedUntil("notion_pause") > now) return false;
+    // 卡片資料庫沒連上、沒有權限或欄位不對（#224）：先不整理，到了重新檢查的時間再試。
+    if (!await host.cardsSetup.usable(now)) return false;
     const row = host.sql.exec<SourceRow>(`SELECT key, canonical, notion_page_id, organize_attempts, organize_input, organize_reason
       FROM sources WHERE organize_state = 'pending' AND organize_next_at <= ? AND notion_page_id IS NOT NULL
         AND (classify_state IS NULL OR classify_state != 'pending') AND (? IS NULL OR key = ?)
@@ -344,7 +346,8 @@ export class Organize {
     } catch (error) {
       // Claude API 額度用完（#151）：暫停付費模型，這一則等暫停到期再整理，不算失敗次數。
       // key 失效或沒有權限（401／403，#140）也一樣：暫停付費模型，不讓每一則各失敗 5 次。
-      const paidDown = error instanceof ApiError
+      // Notion 的 401／403 不是 Claude 的問題（#224）：error.service 標記了是 Notion。
+      const paidDown = error instanceof ApiError && !error.service
         && ((error.status === 402 && error.code === "credit_exhausted") || error.status === 401 || error.status === 403);
       if (paidDown) {
         host.governor.creditExhausted(error.status);
@@ -353,10 +356,29 @@ export class Organize {
         log("WARN", "organize_credit_exhausted", {});
         return true;
       }
+      // 卡片資料庫的權限或設定問題（#224）：先不算失敗，暫停整理、通知一次，修好後自動繼續。
+      if (await this.cardsSetupProblem(error)) {
+        finish("pending", `${step}:setup`, host.cardsSetup.recheckAt());
+        host.sql.exec("UPDATE sources SET organize_attempts = ? WHERE key = ?", attempt - 1, row.key);
+        return true;
+      }
       const { state, reason, nextAt } = this.failure(error, attempt, step, now);
       finish(state, reason, nextAt);
     }
     return true;
+  }
+
+  /**
+   * 卡片資料庫的呼叫被拒（401／403／404）時，讀一次資料庫確認是不是設定問題：讀不到或欄位不對就是；
+   * 讀得到卻不能寫（403）也是，integration 少了寫入能力。單一頁面不見的 404（卡片被刪）不是，照一般失敗處理。
+   */
+  private async cardsSetupProblem(error: unknown): Promise<boolean> {
+    if (!(error instanceof ApiError) || error.service !== "notion_cards" || ![400, 401, 403, 404].includes(error.status)) return false;
+    const setup = this.host.cardsSetup;
+    const result = await setup.check().catch(() => null);
+    if (!result || result.state === "rate_limited" || result.state === "unreachable") return false;
+    if (result.state === "ok" && error.status === 403) setup.record(403);
+    return setup.problem() !== 0;
   }
 
   /**
@@ -1208,7 +1230,7 @@ export class Organize {
     const { host } = this;
     const at = host.sql.exec<AtRow>(`SELECT min(organize_next_at) AS at FROM sources WHERE organize_state = 'pending'
       AND notion_page_id IS NOT NULL AND (classify_state IS NULL OR classify_state != 'pending')`).one().at;
-    return at === null ? [] : [Math.max(at, host.store.pausedUntil("notion_pause"))];
+    return at === null ? [] : [Math.max(at, host.store.pausedUntil("notion_pause"), host.cardsSetup.recheckAt())];
   }
 }
 

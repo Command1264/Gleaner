@@ -98,6 +98,15 @@ describe("homePage", () => {
     expect(html).not.toContain("fake-ds");
   });
 
+  it("列出 Notion 收件匣與卡片資料庫的檢查結果與修法（#224）", () => {
+    const html = homePage(BASE, "ours", { inbox: { state: "ok" }, cards: { state: "not_found" } });
+    expect(html).toContain("收件匣：正常。");
+    expect(html).toContain("卡片資料庫：找不到");
+    expect(html).toContain("NOTION_CARDS_DATA_SOURCE_ID");
+    expect(homePage(BASE, "ours", { inbox: { state: "forbidden" }, cards: null })).not.toContain("卡片資料庫");
+    expect(homePage(BASE, "ours")).not.toContain("<h2>Notion</h2>");
+  });
+
   it("每種 webhook 狀態都有說明", () => {
     const states = ["set_now", "ours", "other", "disabled", "missing_config", "not_https", "failed"] as const;
     const texts = states.map((s) => homePage(BASE, s));

@@ -438,7 +438,10 @@ export class Replies {
   /** /status 的文字（管理畫面 #52 也用）：實際檢查一次 Notion。 */
   async statusFor(usage: UsageRow[], vault: VaultStats | null, at: TimeContext): Promise<string> {
     const { host } = this;
-    return statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
+    const notion = await host.writer.notionHealth();
+    // 卡片資料庫（#224）：有設定才檢查；收件匣的權杖已經失效時不重複說。
+    const cards = host.cards && notion.state !== "unauthorized" ? await host.cardsSetup.check() : null;
+    return statusText({ ...this.statusCounts(notion), cards, vault, now: host.clock(),
       usageLine: usageSummaryLine(usage, at), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
   }
 

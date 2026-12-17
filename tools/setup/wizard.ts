@@ -178,6 +178,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
     many_sources: L("這個資料庫有多個資料來源，請改貼 data source ID（資料庫選單 → 管理資料來源 → 複製 ID）。",
       "This database has several data sources; paste the data source ID instead (database menu → Manage data sources → Copy ID)."),
     network: L("連不上 Notion，請檢查網路。", "Cannot reach Notion; check the network."),
+    forbidden: L("整合沒有讀取這個資料庫的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「讀取內容」、「更新內容」與「插入內容」。",
+      "The integration cannot read this database: turn on Read content, Update content and Insert content for it at https://www.notion.so/profile/integrations."),
     no_insert: L("整合沒有建立內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「插入內容」（Insert content）。",
       "The integration cannot create content: turn on Insert content for it at https://www.notion.so/profile/integrations."),
     no_update: L("整合沒有修改內容的權限：在 https://www.notion.so/profile/integrations 打開這個整合的「更新內容」（Update content）。",

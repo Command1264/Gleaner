@@ -75,7 +75,8 @@ export default {
 
     // 首頁：顯示設定狀態；部署按鈕裝的 Worker 在這裡自動設定 webhook（home.ts，#54）。
     if (request.method === "GET" && url.pathname === "/") {
-      return handleHome(env, url.origin);
+      return handleHome(env, url.origin, undefined,
+        async () => released(await env.INBOX.get(env.INBOX.idFromName("inbox")).setupCheck()));
     }
 
     // 遠端 MCP 與它的 OAuth 登入（#133 第 4 步）：本機 Agent 讀分類樹、提出修改。

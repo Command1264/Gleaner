@@ -5,6 +5,7 @@ import { log } from "../log.ts";
 import type { InboxHost } from "./host.ts";
 import { type CountRow, REPLIES_NEEDING_CHECK_SQL, retryDelay } from "./store.ts";
 import { SERVICE_NAMES, type ServiceName } from "./services.ts";
+import { problemText } from "../core/notion-check.ts";
 
 // 兩次失敗通知至少相隔這麼久，避免一連串失敗變成一連串通知。
 export const ALERT_INTERVAL_SECONDS = 3600;
@@ -33,11 +34,15 @@ const RESUME_NOTE = "分享都已保存，修好後會自動繼續（每 10 分�
 const NOTION_PROBLEM_TEXT: Record<number, string> = {
   1: "Gleaner 無法寫入 Notion：設定缺漏。分享都已保存，補上設定後會自動繼續。",
   401: `Gleaner 無法寫入 Notion：權杖失效，需要更新 NOTION_TOKEN。${RESUME_NOTE}`,
-  403: `Gleaner 無法寫入 Notion：沒有收件匣的權限，請確認 Integration 仍連接著資料庫。${RESUME_NOTE}`,
-  404: `Gleaner 無法寫入 Notion：找不到收件匣，請確認 Integration 仍連接著資料庫。${RESUME_NOTE}`,
+  403: `Gleaner 無法寫入 Notion 收件匣：${problemText("inbox", 403)}${RESUME_NOTE}`,
+  404: `Gleaner 無法寫入 Notion：${problemText("inbox", 404)}${RESUME_NOTE}`,
 };
+/** 卡片資料庫的設定問題（#224）：自動整理暫停。 */
+const cardsProblemText = (code: number, fields: readonly string[]): string =>
+  `Gleaner 的自動整理暫停了（卡片資料庫）：${problemText("cards", code, fields)}`
+  + "分享都留在收件匣，修好後會自動繼續（每 10 分鐘檢查一次，或傳 /status 立即檢查）。";
 // 失敗通知記下的計數（meta alert_*）；發送前先記下，被拒絕時還原。
-const ALERT_KEYS = ["alert_events", "alert_replies", "alert_notion", "alert_budget", "alert_claude"];
+const ALERT_KEYS = ["alert_events", "alert_replies", "alert_notion", "alert_budget", "alert_claude", "alert_cards"];
 
 /** 這次要記下的問題狀態（送出失敗通知時寫進 meta alert_*）。 */
 export interface AlertState {
@@ -51,6 +56,8 @@ export interface AlertState {
   claudeAuth: number;
   /** 外部服務的失敗狀態（#140）：0 正常；其他是 HTTP 狀態碼。 */
   services: Record<ServiceName, number>;
+  /** 卡片資料庫的設定問題（#224）：0 正常；其他見 core/notion-check.ts 的 problemCode。 */
+  cards: number;
 }
 
 /** 記下前的 meta 值，被明確拒絕時用來還原。 */
@@ -87,6 +94,7 @@ export class Alerts {
     const notedReplies = Math.min(store.meta("alert_replies"), replies);
     const notedNotion = notionProblem ? store.meta("alert_notion") : 0;
     const notedClaude = claudeAuth ? store.meta("alert_claude") : 0;
+    const cards = host.cardWriter ? host.cardsSetup.problem() : 0;
     const lines: string[] = [];
     if (events > notedEvents) {
       lines.push(`Gleaner 需要人工檢查：${events} 個網址沒有寫進 Notion。傳 /status 查看。`);
@@ -102,6 +110,8 @@ export class Alerts {
       lines.push(`${CLAUDE_AUTH_TEXT[claudeAuth] ?? CLAUDE_AUTH_TEXT[401]}，` +
         `${fallback ? `自動分類暫時改用 ${fallback}` : "自動分類會一直失敗"}。${claudeAuth === 402 ? CLAUDE_CREDIT_STEPS : CLAUDE_KEY_STEPS}`);
     }
+    // 卡片資料庫的設定問題（#224）：每個狀態通知一次；修好後忘掉。
+    if (cards && cards !== store.meta("alert_cards")) lines.push(cardsProblemText(cards, host.cardsSetup.fields()));
     // 外部服務失效（#140）：每個狀態通知一次；恢復後忘掉，之後再失效還會通知。
     const services = Object.fromEntries(SERVICE_NAMES.map((name) => [name, host.services.status(name)])) as Record<ServiceName, number>;
     for (const name of SERVICE_NAMES) {
@@ -122,7 +132,7 @@ export class Alerts {
           : `Gleaner 本月自動分類費用已用到上限的 80%（約 US$${spend.toFixed(2)}）。`);
       }
     }
-    return { lines, state: { events, replies, notionProblem, budget, claudeAuth, services } };
+    return { lines, state: { events, replies, notionProblem, budget, claudeAuth, services, cards } };
   }
 
   /** 忘掉已解決的問題：記下的計數降到目前的值，Notion 與金鑰的問題消失時歸零（之後再發生還會通知）。 */
@@ -139,6 +149,7 @@ export class Alerts {
     if (state.replies < store.meta("alert_replies")) store.setMeta("alert_replies", state.replies);
     if (!state.notionProblem && store.meta("alert_notion")) store.setMeta("alert_notion", 0);
     if (!state.claudeAuth && store.meta("alert_claude")) store.setMeta("alert_claude", 0);
+    if (!state.cards && store.meta("alert_cards")) store.setMeta("alert_cards", 0);
     for (const name of SERVICE_NAMES) {
       if (!state.services[name] && store.meta(`alert_service:${name}`)) store.setMeta(`alert_service:${name}`, 0);
     }
@@ -163,6 +174,7 @@ export class Alerts {
     store.setMeta("alert_replies", state.replies);
     store.setMeta("alert_notion", state.notionProblem);
     store.setMeta("alert_claude", state.claudeAuth);
+    store.setMeta("alert_cards", state.cards);
     for (const name of SERVICE_NAMES) store.setMeta(`alert_service:${name}`, state.services[name]);
     store.setMeta("alert_at", now);
     await this.notifyOwner(lines, previous, "alert", "alert_retry_at");
