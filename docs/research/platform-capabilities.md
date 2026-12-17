@@ -275,6 +275,16 @@
   - 設計含意：設定精靈可以提供「建在最上層」：請使用者建一個 7 天、只勾 Notion API 的 PAT，只在本機用來建資料庫、不存進 Worker，
     用完撤銷；再請使用者在 internal connection 的內容存取權限勾選新資料庫。Worker 執行時仍只用權限最小的 internal connection。
 
+### C9. 巢狀區塊與連結長度（2026-12-16 查證，#200）
+- 來源：<https://developers.notion.com/reference/request-limits>、<https://developers.notion.com/reference/patch-block-children>、
+  <https://developers.notion.com/reference/block>。
+- 一次請求最多兩層巢狀子區塊（append block children 頁面）；request-limits 頁只說有限制，沒寫數字；建立頁面的頁面沒另外寫。
+  卡片來源的「來源項目 → 收合區塊 → 資源」剛好兩層。
+- 一次最多附加 100 個子區塊；整個請求最多 1,000 個區塊、500 KB。rich text 的 `text.content` 與 `text.link.url` 各 2,000 字元，
+  任何網址也是 2,000 字元，超過回 400 `validation_error`。
+- 附加子區塊可以用 `position`（`end`、`start`、`after_block`）指定位置；舊的 `after` 參數已不建議使用。
+- 文件沒寫收合區塊（toggle）能不能放在清單項目底下；兩者都列在「可以有子區塊」的類型裡，限制只列了 column 與 tab。**待實測**（PR 驗收時）。
+
 ### C8. Notion MCP 的 OAuth 實測（2026-12-15，#72）
 
 Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleaner 自己建好資料庫。實測方式如下：

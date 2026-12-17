@@ -3,8 +3,8 @@
 // 來源、備註、分享時間與逐字稿由程式從收件資料填入，不讓模型抄寫（階段 (d) 子代理抄寫出錯的教訓）。
 import { cardRulesText } from "./card-rules.ts";
 import { DEFAULT_TAXONOMY, type Taxonomy, cardTagNames } from "./taxonomy.ts";
-import { cleanCard } from "./cards.ts";
-import type { Card, CardShare, CardTranscript } from "./cards.ts";
+import { MAX_LINK_URL, cleanCard } from "./cards.ts";
+import type { Card, CardResource, CardShare, CardTranscript } from "./cards.ts";
 import { EMBED_TEXT_MAX } from "./vectors.ts";
 import { SUGGEST_SCHEMA, type Suggestion, parseSuggestion, pendingLine, suggestRule } from "./suggest.ts";
 
@@ -47,6 +47,8 @@ export interface OrganizeDraft {
   title: string; tags: string[]; summary: string; points: string[]; details: string[]; author: string; reposter: string;
   /** 來源標題（#199）；舊的輸出沒有時是空字串。 */
   sourceTitle: string;
+  /** 文中提到的資源（#200）；舊的輸出沒有時是空陣列。網址是否真的出現在內容裡由 draftToCard 檢查。 */
+  resources: CardResource[];
   related: string[];
   /** 和這筆收件同一個主題的既有卡片編號（ADR 0009 Q58、Q69）；沒把握時是空字串。 */
   sameTopic: string;
@@ -63,6 +65,8 @@ export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
   properties: {
     title: { type: "string" },
     source_title: { type: "string" },
+    resources: { type: "array", items: { type: "object", properties: { url: { type: "string" }, name: { type: "string" }, note: { type: "string" } },
+      required: ["url", "name", "note"], additionalProperties: false } },
     tags: { type: "array", items: { type: "string", enum: [...cardTagNames(taxonomy)] } },
     summary: { type: "string" },
     points: { type: "array", items: { type: "string" } },
@@ -73,7 +77,7 @@ export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
     same_topic: { type: "string" },
     suggest: SUGGEST_SCHEMA,
   },
-  required: ["title", "source_title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"],
+  required: ["title", "source_title", "resources", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"],
   additionalProperties: false,
 } as const);
 
@@ -82,7 +86,7 @@ export const ORGANIZE_SCHEMA = organizeSchema();
 
 const SYSTEM_HEAD = [
   "你是 Gleaner 的卡片整理員：把使用者分享的一筆收件寫成一張知識卡片。",
-  "只輸出 JSON：title、source_title、tags、summary、points、details、author、reposter、related、same_topic、suggest。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
+  "只輸出 JSON：title、source_title、resources、tags、summary、points、details、author、reposter、related、same_topic、suggest。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
   "author、reposter 讀不到就給空字串。",
   `related：「可能同主題」的既有卡片編號（例如 C2、R1），最多 ${MAX_RELATED} 個，依卡片寫法的從嚴規則判斷；沒有或沒有卡片清單時給空陣列。`,
   // ADR 0009 Q58、Q69（2026-12-13 使用者同意）：同一次呼叫判斷，不多花一次錢；併入可以復原，但沒把握就不併。
@@ -173,8 +177,12 @@ export function parseDraft(raw: unknown, taxonomy: Taxonomy = DEFAULT_TAXONOMY):
   const sameTopic = isText(v.same_topic) ? v.same_topic.trim() : "";
   // source_title（#199）：舊的輸出沒有；不是字串時當成沒有，來源行照舊寫網址。
   const sourceTitle = isText(v.source_title) ? v.source_title.trim() : "";
+  // resources（#200）：舊的輸出沒有；格式不對的項目略過，不重寫整張卡片。
+  const resources = (Array.isArray(v.resources) ? v.resources : [])
+    .filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object" && isText((r as Record<string, unknown>).url))
+    .map((r) => ({ url: String(r.url).trim(), name: isText(r.name) ? r.name.trim() : "", note: isText(r.note) ? r.note.trim() : "" }));
   return { ok: true, draft: { title: trim(v.title), summary: trim(v.summary), author: trim(v.author), reposter: trim(v.reposter),
-    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), details, related, sameTopic, sourceTitle,
+    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), details, related, sameTopic, sourceTitle, resources,
     // 建議新增的標籤（#133 第 5 步）：缺漏或不合格時當成沒有建議，不影響卡片。
     ...(() => { const suggest = parseSuggestion(v.suggest, "tag", taxonomy); return suggest ? { suggest } : {}; })() } };
 }
@@ -192,6 +200,41 @@ export function sameTopicId(sameTopic: string, refs: Record<string, string>): st
   return refs[sameTopic.trim().toUpperCase()] ?? null;
 }
 
+/** 一個來源最多列幾個資源（#200）。 */
+export const MAX_RESOURCES = 8;
+// 和 cards.ts 的 BARE_URL 相同的結尾：遇到空白、全形標點或中文就結束。
+const URL_IN_TEXT = /https?:\/\/[^\s<>"'`)\]　-〿＀-￯\p{Script=Han}]+/gu;
+/** 比較用的網址：去掉結尾的標點、斜線與 # 之後的部分，網域轉小寫、忽略 www.。 */
+const urlKey = (url: string): string => {
+  try {
+    const u = new URL(url.replace(/[.,;:!?)\]]+$/u, ""));
+    u.hash = "";
+    return `${u.hostname.toLowerCase().replace(/^www\./u, "")}${u.pathname.replace(/\/+$/u, "")}${u.search}`;
+  } catch { return ""; }
+};
+const hostKey = (url: string): string => {
+  try { return new URL(url).hostname.toLowerCase().replace(/^www\./u, ""); } catch { return ""; }
+};
+
+/**
+ * 模型挑的資源 → 卡片上的資源（#200，2026-12-16 使用者決定）：只留內容或分享文字裡真的出現的網址（模型不能自己補網址），
+ * 拿掉不是 http(s)、和來源同一個網站與重複的，最多 MAX_RESOURCES 個。名稱空白時用網域。
+ */
+function pickResources(resources: CardResource[], input: OrganizeInput): CardResource[] {
+  const seen = new Set([...`${input.content}\n${input.note ?? ""}`.matchAll(URL_IN_TEXT)].map((m) => urlKey(m[0])).filter(Boolean));
+  const source = hostKey(input.url ?? "");
+  const out: CardResource[] = [];
+  const used = new Set<string>();
+  for (const r of resources) {
+    const key = urlKey(r.url);
+    if (!/^https?:\/\//u.test(r.url) || r.url.length > MAX_LINK_URL || !key || !seen.has(key) || used.has(key) || hostKey(r.url) === source) continue;
+    used.add(key);
+    out.push({ url: r.url, name: r.name || hostKey(r.url), note: r.note });
+    if (out.length >= MAX_RESOURCES) break;
+  }
+  return out;
+}
+
 /** 草稿 + 收件資料 → 卡片（去掉網址裡的憑證）。寫入前仍要用 validateCard 檢查。 */
 export function draftToCard(draft: OrganizeDraft, input: OrganizeInput): Card {
   return cleanCard({
@@ -204,6 +247,7 @@ export function draftToCard(draft: OrganizeDraft, input: OrganizeInput): Card {
     tags: draft.tags,
     sources: [{ key: input.key, url: input.url ?? "", author: draft.author, reposter: draft.reposter,
       ...(input.url && draft.sourceTitle ? { title: draft.sourceTitle } : {}),
+      ...(() => { const resources = input.url ? pickResources(draft.resources, input) : []; return resources.length ? { resources } : {}; })(),
       ...(input.shares && input.shares.length > 1 ? { shares: input.shares } : { note: input.note, sharedAt: input.sharedAt }) }],
     transcripts: input.transcripts,
     created: input.today,

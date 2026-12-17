@@ -1,5 +1,6 @@
 // Notion 區塊 → Obsidian Markdown（ADR 0004：Worker 從 Notion 卡片資料庫匯出到 R2）。
-// 只轉卡片會用到的區塊；收合區塊（逐字稿、畫面描述）照架構 3.5 只留在 Notion。
+// 只轉卡片會用到的區塊；最上層的收合區塊（逐字稿、畫面描述）照架構 3.5 只留在 Notion。
+// 來源項目底下的收合區塊「文中提到的資源」（#200）寫成子清單。
 // 圖片先換成佔位字串，等圖片匯出（或降級）後再由 vault-card.ts 的 fillImages 填入。
 
 const ESCAPE = /([\\`*_[\]<>#|])/gu;
@@ -48,7 +49,8 @@ const LIST = new Set(["bulleted_list_item", "numbered_list_item", "to_do"]);
 function listLines(blocks: MarkdownBlock[], depth: number): string[] {
   const lines: string[] = [];
   for (const b of blocks) {
-    if (!LIST.has(b.type)) continue;
+    // 清單項目底下的收合區塊（卡片來源的「文中提到的資源」，#200）照清單寫出；最上層的收合區塊（逐字稿）不匯出。
+    if (!LIST.has(b.type) && !(depth > 0 && b.type === "toggle")) continue;
     const pad = "  ".repeat(depth);
     const mark = b.type === "numbered_list_item" ? "1." : b.type === "to_do" ? `- [${b.to_do?.checked ? "x" : " "}]` : "-";
     lines.push(`${pad}${mark} ${text(b)}`);
