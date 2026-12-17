@@ -2463,7 +2463,7 @@ describe("復原後「重新整理」（#215）", () => {
     // 說明寫在原本的回覆上，不另發訊息：另發的話原本的回覆會退回「已存入」，兩則互相矛盾（2026-12-17 使用者回報）。
     expect(t.telegram.notified).toEqual([]);
     expect(t.telegram.edits.at(-1)).toEqual({ buttons: [],
-      text: "已存入 Notion 收件匣。\n收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。" });
+      text: "收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。" });
     expect(await t.sql("SELECT id FROM organized")).toEqual([]);
     t.advance(60);
     await t.share("https://example.com/tool");
@@ -2522,7 +2522,7 @@ describe("Agent 經 MCP 清掉「已復原」紀錄（#216）", () => {
     const got = await t.run((i) => i.agentClearUndo({ key }, "使用者誤觸復原，已手動併回卡片", "Claude Code"));
     if (!got.ok) throw new Error(got.error);
     expect(got.proposal).toMatchObject({ state: "pending",
-      change: "清掉〈好用的 MCP server〉的「已復原」紀錄：之後同一個網址再分享，會照常自動整理（併進卡片）" });
+      change: "清掉〈好用的 MCP server〉的「已復原」紀錄：收件匣頁面還在就改回「待整理」並整理成卡片；已經整理掉的話，之後同一個網址再分享會照常併進卡片" });
     // 還沒同意：紀錄不動。
     await t.run((i) => i.agentAccess.step());
     expect(await t.sql("SELECT count(*) AS n FROM organized WHERE undone_at IS NOT NULL")).toEqual([{ n: 1 }]);

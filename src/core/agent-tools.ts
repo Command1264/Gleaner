@@ -72,7 +72,7 @@ export const PROPOSAL_STATE_TEXT: Record<ProposalState, string> = {
 /** 一項修改給人看的說明（Telegram 通知、管理畫面、get_proposal）。 */
 export function changeText(edit: AgentEdit): string {
   if (edit.kind === "clearUndo") {
-    return `清掉${edit.title ? `〈${edit.title}〉` : "這個來源"}的「已復原」紀錄：之後同一個網址再分享，會照常自動整理（併進卡片）`;
+    return `清掉${edit.title ? `〈${edit.title}〉` : "這個來源"}的「已復原」紀錄：收件匣頁面還在就改回「待整理」並整理成卡片；已經整理掉的話，之後同一個網址再分享會照常併進卡片`;
   }
   const n = edit.name.trim();
   switch (edit.kind) {
