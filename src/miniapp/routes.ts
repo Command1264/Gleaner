@@ -15,6 +15,8 @@
 //   GET /app/api/agents     「已連線的 Agent」（#133 第 4 步 Q49）：經遠端 MCP 登入的程式；
 //   POST /app/api/agents    撤銷一個（JSON {action: "revoke", id}）或取名（JSON {action: "rename", id, name}，
 //                           name 空字串時拿掉名稱），同樣驗證擁有者。
+//   POST /app/api/vault-key Obsidian 加密密碼（#194）：JSON {password}，這次請求推導金鑰（約 58 ms CPU），VaultDO 核對 R2 後只存金鑰；
+//                           同樣驗證擁有者。推導被 Cloudflare 中止或 VaultDO 沒回應時回 vault_key_failed，畫面請使用者再試或改用電腦上的腳本。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
@@ -26,7 +28,11 @@ import { released } from "../rpc.ts";
 import { verifyInitData } from "./auth.ts";
 import { APP_CSS, APP_JS } from "./bundle.generated.ts";
 import { MAX_CONNECTION_NAME, listConnections, renameConnection, revokeConnection } from "../mcp/routes.ts";
-import { AUDIT_ACTIONS, type AuditAction, PROPOSAL_ACTIONS, SUGGESTION_ACTIONS, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, type SettingGroup, settingDef } from "./types.ts";
+import { withTimeout } from "../http.ts";
+import { deriveVaultKey } from "../vault-crypt.ts";
+import { VAULT_KEY_DEPLOY } from "../vault-do.ts";
+import { AUDIT_ACTIONS, type AuditAction, PROPOSAL_ACTIONS, SUGGESTION_ACTIONS, COMMAND_ACTIONS, type CommandAction, DOMAIN_ACTIONS, type DomainAction, MAX_VAULT_PASSWORD, type SettingGroup, settingDef,
+  type VaultKeyState } from "./types.ts";
 
 export const MINIAPP_PATH = "/app";
 export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
@@ -301,6 +307,30 @@ async function agents(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
+/** 管理畫面等 VaultDO 最多多久（毫秒）；readVaultKeyState 的 ms 參數給測試縮短。 */
+const VAULT_TIMEOUT_MS = 5_000;
+
+/** Obsidian 加密密碼（#194）：密碼只用來推導金鑰，不寫進記錄、不傳給 VaultDO。 */
+async function vaultKey(request: Request, env: MiniAppEnv): Promise<Response> {
+  const refused = await denied(request, env);
+  if (refused) return refused;
+  const password = (await jsonBody(request))?.password;
+  if (typeof password !== "string" || !password || password.length > MAX_VAULT_PASSWORD) return json({ ok: false, error: "bad_request" }, 400);
+  if (env.GLEANER_VAULT_KEY) return json({ ok: true, result: { done: false, message: VAULT_KEY_DEPLOY } });
+  if (!env.VAULT) return json({ ok: false, error: "unavailable" }, 502);
+  try {
+    // 推導放在這次請求（一般 Worker），和 2026-11-30 實測 scrypt 58 ms CPU 的情況相同；密碼不傳給 VaultDO。
+    const key = await deriveVaultKey(password);
+    const result = released(await withTimeout(env.VAULT.get(env.VAULT.idFromName("vault")).setVaultKey(key), VAULT_TIMEOUT_MS, "vault_timeout"));
+    log("INFO", "miniapp_vault_key", { done: result.done });
+    return json({ ok: true, result });
+  } catch (error) {
+    // 推導被 Cloudflare 的 CPU 上限中止、或 VaultDO 沒回應：結果一律是「沒有設定」（金鑰只在推導與核對都完成後才存）。
+    log("ERROR", "miniapp_vault_key_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return json({ ok: false, error: "vault_key_failed" }, 502);
+  }
+}
+
 async function progress(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
@@ -312,12 +342,29 @@ async function progress(request: Request, env: MiniAppEnv): Promise<Response> {
   }
 }
 
+/**
+ * 「Obsidian 加密密碼」卡片的狀態：沒有 Obsidian 同步或 VaultDO 沒有回應時回 null（畫面不顯示這張卡片），不擋其他資料。
+ * 部署設定有金鑰時直接回 deploy，不叫 VaultDO（既有部署打開管理畫面的路徑不變）。
+ */
+export async function readVaultKeyState(env: MiniAppEnv, ms = VAULT_TIMEOUT_MS): Promise<VaultKeyState | null> {
+  // 沒有綁定 R2（基本版、完整版）就沒有 Obsidian 同步，不必叫醒 VaultDO。
+  if (!env.VAULT || !env.VAULT_BUCKET) return null;
+  if (env.GLEANER_VAULT_KEY) return { source: "deploy", bucket: Boolean(env.GLEANER_VAULT_BASE) };
+  try {
+    return released(await withTimeout(env.VAULT.get(env.VAULT.idFromName("vault")).vaultKeyState(), ms, "vault_timeout"));
+  } catch (error) {
+    log("WARN", "miniapp_vault_key_state_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+    return null;
+  }
+}
+
 async function dashboard(request: Request, env: MiniAppEnv): Promise<Response> {
   const refused = await denied(request, env);
   if (refused) return refused;
   try {
-    const data = released(await env.INBOX.get(env.INBOX.idFromName("inbox")).dashboard());
-    return json({ ok: true, data: { ...data, settings: settingGroups(env) } });
+    const [data, vaultKeyState] = await Promise.all([released(await env.INBOX.get(env.INBOX.idFromName("inbox")).dashboard()),
+      readVaultKeyState(env)]);
+    return json({ ok: true, data: { ...data, settings: settingGroups(env), vaultKey: vaultKeyState } });
   } catch (error) {
     log("ERROR", "miniapp_dashboard_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
     return json({ ok: false, error: "unavailable" }, 502);
@@ -341,6 +388,9 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
   }
   if (url.pathname === `${MINIAPP_PATH}/api/agents`) {
     return request.method === "GET" || request.method === "POST" ? agents(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
+  if (url.pathname === `${MINIAPP_PATH}/api/vault-key`) {
+    return request.method === "POST" ? vaultKey(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
   }
   if (url.pathname === `${MINIAPP_PATH}/api/commands`) {
     return request.method === "POST" ? commands(request, env) : json({ ok: false, error: "method_not_allowed" }, 405);
