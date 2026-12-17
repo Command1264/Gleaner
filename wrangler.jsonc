@@ -28,8 +28,9 @@
   // 遠端 MCP 的 OAuth 資料（#133 第 4 步）：client、grant、token 的雜湊，由 @cloudflare/workers-oauth-provider 管理。
   // 不寫 id：第一次部署時 Wrangler 自動建立這個 KV namespace（之後沿用）。免費方案每天寫入 1,000 次，一個人用很夠。
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
-  // 卡片匯出到 R2（ADR 0004）的 VAULT_BUCKET 不綁在這裡：部署按鈕（#54）會要求先訂閱 R2。
-  // Obsidian 同步開啟時，npm run deploy 依 gleaner.config.json 的 r2Bucket 加上綁定（tools/deploy/config.ts）。
+  // 卡片匯出到 R2（ADR 0004）的 VAULT_BUCKET 不綁在這裡：綁了 R2，部署按鈕（#54）會要求先開通 R2。
+  // Obsidian 同步開啟時，npm run deploy 依 gleaner.config.json 的 r2Bucket 加上綁定（tools/deploy/config.ts）；
+  // 部署按鈕的 Obsidian 版由 tools/variants/variants.ts 加在這一行之前的 kv_namespaces 後面（#194）。
   // 每 15 分鐘掃描一次 Notion 卡片資料庫（Telegram /export 可以立即匯出）。
   "triggers": { "crons": ["*/15 * * * *"] },
   // 自動分類（階段 (b)）用的 Workers AI；每日 10,000 Neurons 免費，超過要 Paid 方案（查證文件 B6）。

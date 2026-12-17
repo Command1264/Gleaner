@@ -178,6 +178,54 @@ test("完整版換成基本版：拿掉卡片資料庫與自動整理的設定",
   }
 });
 
+test("Obsidian 版升級：保留使用者的 R2 bucket 名稱（按鈕頁可以改名，改綁到空的 bucket 會像資料不見）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const renamed = readFileSync(join(to, "wrangler.jsonc"), "utf8").replace(/("bucket_name"\s*:\s*)"gleaner-vault"/u, `$1"my-vault"`);
+    writeFileSync(join(to, "wrangler.jsonc"), renamed);
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const wrangler = readVars(to) as Vars & { r2_buckets?: unknown };
+    assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "my-vault" }]);
+    assert.equal(variantOf(to), "obsidian");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("Obsidian 版換成完整版再換回來：R2 綁定拿掉又加回，使用者的設定值保留", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const edited = readFileSync(join(to, "wrangler.jsonc"), "utf8")
+      .replace(/("bucket_name"\s*:\s*)"gleaner-vault"/u, `$1"my-vault"`)
+      .replace(/("GLEANER_VAULT_BASE"\s*:\s*)"Gleaner"/u, `$1"MyVault"`)
+      .replace(/("GLEANER_AUTO_AUDIT"\s*:\s*)"0"/u, `$1"1"`);
+    writeFileSync(join(to, "wrangler.jsonc"), edited);
+
+    syncFiles({ from, to, tracked: TRACKED, variant: "full", switchFrom: "obsidian" });
+    const full = readVars(to) as Vars & { r2_buckets?: unknown };
+    assert.equal(variantOf(to), "full");
+    assert.equal(full.r2_buckets, undefined);
+    assert.ok(!("GLEANER_VAULT_BASE" in full.vars));
+    assert.ok(!("GLEANER_AUTO_AUDIT" in full.vars));
+
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian", switchFrom: "full" });
+    const back = readVars(to) as Vars & { r2_buckets?: unknown };
+    assert.equal(variantOf(to), "obsidian");
+    // 完整版沒有 bucket，換回來是預設名稱（文件請使用者先建立 gleaner-vault）；vault 資料夾與稽核回到預設值。
+    assert.deepEqual(back.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "gleaner-vault" }]);
+    assert.equal(back.vars.GLEANER_VAULT_BASE, "Gleaner");
+    assert.equal(back.vars.GLEANER_AUTO_AUDIT, "0");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
 test("沒有版本記號的舊複本（1.3.0 以前）照基本版升級：原本的設定值都保留", () => {
   const from = tree(upstream());
   const to = tree(upstream()); // 舊複本 = 現在 main 的檔案，沒有 gleaner.variant
