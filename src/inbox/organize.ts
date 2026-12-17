@@ -57,6 +57,9 @@ const COLUMNS_MAX_AGE_SECONDS = 86400;
 export const UNDO_SECONDS = 30 * 86400;
 /** 回覆按鈕的 callback_data：undo:<organized.id>。 */
 export const UNDO_PREFIX = "undo:";
+/** undoCheck 的「正在復原」與 cancelUndo 的「已取消」：按鈕不跳提示（#213）。 */
+export const UNDO_IN_PROGRESS = "正在復原，請稍候。";
+export const UNDO_CANCELLED = "已取消，沒有復原。";
 
 /** 一批分享裡某個來源的整理結果（回覆文字用）。 */
 export type OrganizeStatus =
@@ -68,7 +71,11 @@ export type OrganizeStatus =
   | { kind: "credit_wait"; resume: string; auth?: boolean }
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
     /** 併入的是同主題的另一張卡片（ADR 0009），不是同一個來源再分享。 */
-    topic?: boolean }
+    topic?: boolean;
+    /** 使用者按了「復原」、正在等「確定復原」或「取消」（#213）。 */
+    confirming?: boolean;
+    /** 正在復原（按了「確定復原」，#213）。 */
+    busy?: boolean }
   | { kind: "site_wait"; text: string }
   | { kind: "needs_info"; reason?: string }
   | { kind: "incomplete" }
@@ -833,14 +840,16 @@ export class Organize {
       WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
     return sources.map((s): OrganizeStatus | null => {
       const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; inbox_page_id: string | null;
-        at: number; undone_at: number | null }>(
-        `SELECT id, action, card, card_page_id, inbox_page_id, at, undone_at FROM organized
+        at: number; undone_at: number | null; undo_asked_at: number | null }>(
+        `SELECT id, action, card, card_page_id, inbox_page_id, at, undone_at, undo_asked_at FROM organized
         WHERE source_key = ? AND json_extract(card, '$.lastSeq') >= ? ORDER BY id LIMIT 1`, s.key, s.seq).toArray()[0];
       if (row) {
         return { kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
           undoable: row.undone_at === null && now - row.at < UNDO_SECONDS,
           ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}),
           ...((JSON.parse(row.card) as OrganizedCard).topic ? { topic: true } : {}),
+          ...(row.undone_at === null && row.undo_asked_at !== null ? { confirming: true } : {}),
+          ...(row.undone_at === null && this.undoing.has(row.id) ? { busy: true } : {}),
           // X 長文或文章：收件匣頁面留著等原文（2026-12-06），回覆提醒貼上原文。
           ...(row.undone_at === null && this.awaitingSupplement(s.key, row.inbox_page_id) ? { incomplete: true } : {}) };
       }
@@ -934,10 +943,34 @@ export class Organize {
     // 第一個 await 之前就記下「復原中」：途中再按一次時 undoCheck 直接回「正在復原」，不會重做到一半報錯（#93）。
     this.undoing.add(organizedId);
     try {
+      // 動 Notion 之前先把回覆的按鈕原地改成「⏳ 正在復原…」（#213；改不了只記 log，照樣復原）。
+      await this.host.replies.showBatchNow(organizedId);
       return await this.runUndo(organizedId);
     } finally {
       this.undoing.delete(organizedId);
     }
+  }
+
+  /**
+   * 使用者按了「復原」（#213）：先不動 Notion，回覆換成「確定復原」「取消」。呼叫前先用 undoCheck 確認可以復原。
+   */
+  askUndo(organizedId: number): void {
+    this.host.sql.exec("UPDATE organized SET undo_asked_at = ? WHERE id = ? AND undone_at IS NULL", this.host.clock(), organizedId);
+    this.reopenReplies(organizedId);
+  }
+
+  /** 使用者在確認畫面按了「取消」（#213）：回覆改回原本的「復原」按鈕。回傳按鈕上方的提示。 */
+  cancelUndo(organizedId: number): string {
+    const cleared = this.host.sql.exec("UPDATE organized SET undo_asked_at = NULL WHERE id = ?", organizedId);
+    if (!cleared.rowsWritten) return "找不到這次整理的紀錄。";
+    this.reopenReplies(organizedId);
+    return UNDO_CANCELLED;
+  }
+
+  /** 重新打開這次整理的來源的批次回覆，讓 refreshReplies 依目前的狀態編輯（文字與按鈕）。 */
+  private reopenReplies(organizedId: number): void {
+    this.host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.source_key = (SELECT source_key FROM organized WHERE id = ?))`, organizedId);
   }
 
   /**
@@ -949,7 +982,7 @@ export class Organize {
     const row = host.sql.exec<{ source_key: string; card_page_id: string; action: string; at: number; undone_at: number | null }>(
       "SELECT source_key, card_page_id, action, at, undone_at FROM organized WHERE id = ?", organizedId).toArray()[0];
     if (!row) return "找不到這次整理的紀錄。";
-    if (this.undoing.has(organizedId)) return "正在復原，請稍候。";
+    if (this.undoing.has(organizedId)) return UNDO_IN_PROGRESS;
     if (row.undone_at !== null) return "已經復原過了。";
     if (host.clock() - row.at >= UNDO_SECONDS) return "已超過 30 天，Notion 垃圾桶已清空，無法復原。";
     if (host.store.pausedUntil("notion_pause") > host.clock()) return "Notion 暫時限流，請過幾分鐘再按一次。";
