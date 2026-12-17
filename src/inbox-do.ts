@@ -22,7 +22,7 @@ import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Video } from "./inbox/video.ts";
-import { Organize, REDO_IN_PROGRESS, UNDO_CANCELLED, UNDO_IN_PROGRESS } from "./inbox/organize.ts";
+import { Organize, REDO_GONE_RECORD, REDO_IN_PROGRESS, UNDO_CANCELLED, UNDO_DONE, UNDO_IN_PROGRESS } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
 import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
   from "./inbox/host.ts";
@@ -700,15 +700,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const match = /^undo:(?:(ok|no|re):)?(\d+)$/u.exec(data);
     const id = match ? Number(match[2]) : null;
     // 已復原的回覆上的「重新整理」（#215）：undo:re:<ID>。不跳提示，按鈕原地變成「⏳ 整理中…」；失效時才說明原因。
+    // 正在處理或已經做完（紀錄不在）時再按也不跳提示：回覆的編輯就是回饋（2026-12-17 使用者連按時跳了「找不到」）。
+    // 收件匣頁面已經不在時，說明寫在原本的回覆上（REDO_GONE_NOTE），不另發訊息。
     if (id !== null && match?.[1] === "re") {
       const blocked = this.organize.redoCheck(id);
-      await this.answerButton(callbackId, blocked === null || blocked === REDO_IN_PROGRESS ? "" : blocked);
+      await this.answerButton(callbackId, blocked === null || blocked === REDO_IN_PROGRESS || blocked === REDO_GONE_RECORD ? "" : blocked);
       if (blocked === null) {
         let notice: string | null = null;
         try {
-          if (await this.organize.redo(id) === "gone") {
-            notice = "收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。";
-          }
+          await this.organize.redo(id);
         } catch (error) {
           log("WARN", "organize_redo_failed", { state: errorState(error) });
           // 回覆的按鈕改回「重新整理」：按鈕已經回應過了，另發一則訊息說沒有完成。
@@ -743,8 +743,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
       await this.schedule.scheduleAt(this.clock());
       return;
     }
-    // 按鈕已經失效（已復原、過期…）才用提示說明；正在復原時再按沒有作用，回覆上的「⏳ 正在復原…」就是回饋。
-    await this.answerButton(callbackId, early === null || early === UNDO_IN_PROGRESS ? "" : early);
+    // 按鈕已經失效（過期、限流…）才用提示說明；正在復原時再按沒有作用，回覆上的「⏳ 正在復原…」就是回饋。
+    // 已經復原過（連按「確定復原」、畫面上的舊按鈕）：不跳提示，回覆重新整理成「已復原」（2026-12-17）。
+    if (id !== null && early === UNDO_DONE) this.organize.reopenReplies(id);
+    await this.answerButton(callbackId, early === null || early === UNDO_IN_PROGRESS || early === UNDO_DONE ? "" : early);
     if (id !== null && early === null) {
       try {
         await this.organize.undo(id);

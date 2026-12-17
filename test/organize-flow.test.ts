@@ -1112,7 +1112,8 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-1", text: "" });
     expect(t.telegram.edits.at(-1)).toEqual({
       text: `${original.text}\n要復原〈好用的 MCP server〉嗎？卡片會移到垃圾桶，收件匣頁面還原並標「不自動整理」。`,
-      buttons: [{ text: "確定復原", data: "undo:ok:1" }, { text: "取消", data: "undo:no:1" }] });
+      // 「確定復原」「取消」同一列、各占一半，肯定的在左（和「允許｜拒絕」「同意｜拒絕」一致，2026-12-17 使用者決定）。
+      buttons: [{ text: "確定復原", data: "undo:ok:1" }, { text: "取消", data: "undo:no:1", sameRow: true }] });
     await press(t, "undo:no:1");
     expect(t.telegram.answers.at(-1)!.text).toBe("");
     expect(t.telegram.edits.at(-1)).toEqual(original);
@@ -1168,9 +1169,15 @@ describe("回覆與復原（第 5 步）", () => {
     expect(t.telegram.edits.at(-1)).toEqual({ buttons: [{ text: "重新整理", data: "undo:re:1" }],
       text: "已存入 Notion 收件匣。\n已復原〈好用的 MCP server〉：卡片已移到垃圾桶，收件匣頁面已還原並標「不自動整理」。" });
     expect((await organizeState(t))[0]).toMatchObject({ state: "skipped", reason: "undone" });
-    // 再按一次：不重做。
+    // 再按一次（畫面還沒換掉的舊按鈕、連按「確定復原」）：不重做，也不跳提示；回覆重新整理成目前的狀態就是回饋（2026-12-17）。
+    const edits = t.telegram.edits.length;
     await press(t, data);
-    expect(t.telegram.answers.at(-1)!.text).toBe("已經復原過了。");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
+    await press(t, "undo:ok:1");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
+    expect(t.cards.deleted).toEqual([]);
+    expect(t.telegram.notified).toEqual([]);
+    expect(t.telegram.edits.length).toBeGreaterThanOrEqual(edits);
   });
 
   it("併入按「復原」：拿掉這次加的分享紀錄，新的收件匣頁面還原並標「不自動整理」，原卡片不動", async () => {
@@ -1207,7 +1214,7 @@ describe("回覆與復原（第 5 步）", () => {
     // 併入那則回覆的「復原」也拿掉了（換成「重新整理」）；再按它不會對已進垃圾桶的卡片刪區塊。
     expect(t.telegram.edits.at(-1)!.buttons).toEqual([{ text: "重新整理", data: "undo:re:2" }]);
     await press(t, "undo:2");
-    expect(t.telegram.answers.at(-1)!.text).toBe("已經復原過了。");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
     expect(t.cards.deleted).toEqual([]);
   });
 
@@ -1259,8 +1266,10 @@ describe("回覆與復原（第 5 步）", () => {
     await t.drain();
     expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "不自動整理" });
     expect(t.telegram.notified).toEqual([]);
-    await t.run((i) => i.pressButton("cb-3", "undo:1"));
-    expect(t.telegram.answers.at(-1)!.text).toBe("已經復原過了。");
+    // 做完之後再按（畫面上的按鈕還沒換掉）：一樣不跳提示（2026-12-17 使用者回報連按的情況）。
+    await t.run((i) => i.pressButton("cb-3", "undo:ok:1"));
+    expect(t.telegram.answers.at(-1)).toEqual({ id: "cb-3", text: "" });
+    expect(t.telegram.notified).toEqual([]);
   });
 
   it("復原失敗：另發一則訊息說沒有完成，再按一次可以完成（#93）", async () => {
@@ -2343,14 +2352,14 @@ describe("復原後「重新整理」（#215）", () => {
     expect(t.notion.pages.get("page-1")!.status).toBe("不自動整理");
   });
 
-  it("還沒復原、找不到紀錄、Notion 限流：照實回答，不動 Notion", async () => {
+  it("還沒復原、Notion 限流：照實回答，不動 Notion；紀錄已經不在（重新整理過）時不跳提示", async () => {
     const t = await setup();
     await t.share("https://example.com/tool");
     await t.drain();
     await press(t, "undo:re:1");
     expect(t.telegram.answers.at(-1)!.text).toBe("這次整理沒有復原，不用重新整理。");
     await press(t, "undo:re:99");
-    expect(t.telegram.answers.at(-1)!.text).toBe("找不到這次整理的紀錄。");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
     await press(t, "undo:ok:1");
     await t.run((i) => i.store.setMeta("notion_pause", t.clock.now + 120));
     await t.run((i) => i.pressButton("cb-1", "undo:re:1"));
@@ -2358,18 +2367,32 @@ describe("復原後「重新整理」（#215）", () => {
     expect(t.notion.pages.get("page-1")!.status).toBe("不自動整理");
   });
 
-  it("收件匣頁面已被刪除：清掉紀錄，另發訊息說再分享一次就會整理；再分享時照常整理", async () => {
+  it("收件匣頁面已被刪除：清掉紀錄，原本的回覆改成說明再分享一次就會整理（不另發訊息）；再分享時照常整理", async () => {
     const t = await undone();
     t.notion.pages.get("page-1")!.trashed = true;
     await press(t, "undo:re:1");
     expect(t.telegram.answers.at(-1)!.text).toBe("");
-    expect(t.telegram.notified).toEqual(["收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。"]);
+    // 說明寫在原本的回覆上，不另發訊息：另發的話原本的回覆會退回「已存入」，兩則互相矛盾（2026-12-17 使用者回報）。
+    expect(t.telegram.notified).toEqual([]);
+    expect(t.telegram.edits.at(-1)).toEqual({ buttons: [],
+      text: "已存入 Notion 收件匣。\n收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。" });
     expect(await t.sql("SELECT id FROM organized")).toEqual([]);
     t.advance(60);
     await t.share("https://example.com/tool");
     await t.drain();
     expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
     expect(t.telegram.edits.at(-1)!.text).toContain("已整理成卡片〈好用的 MCP server〉");
+  });
+
+  it("重新整理做完之後再按（畫面上的按鈕還沒換掉）：不跳提示、不重做", async () => {
+    const t = await undone();
+    await press(t, "undo:re:1");
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+    await press(t, "undo:re:1");
+    expect(t.telegram.answers.at(-1)!.text).toBe("");
+    expect(t.telegram.notified).toEqual([]);
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
   });
 
   it("改 Notion 失敗：另發訊息請再按一次，紀錄不動；再按一次可以完成", async () => {

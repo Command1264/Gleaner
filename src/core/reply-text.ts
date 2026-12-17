@@ -151,10 +151,14 @@ export type OrganizeLine =
   | { kind: "incomplete" }
   /** 自動整理關閉、X 貼文還在分類：不加文字，回覆先不收尾，等分類完看要不要提醒（2026-12-06）。 */
   | { kind: "reading" }
-  | { kind: "fallback" };
+  | { kind: "fallback" }
+  /** 已復原後按「重新整理」時收件匣頁面已經不在（#215）：請使用者再傳一次連結。 */
+  | { kind: "redo_gone" };
 
-/** 回覆下方的按鈕。 */
-export interface ReplyButtonSpec { text: string; data: string }
+/** 回覆下方的按鈕；sameRow 的按鈕接在前一個按鈕的同一列。 */
+export interface ReplyButtonSpec { text: string; data: string; sameRow?: boolean }
+/** 按「重新整理」時收件匣頁面已經不在（#215）：寫在原本的回覆上，不另發訊息（2026-12-17）。 */
+export const REDO_GONE_NOTE = "收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。";
 
 const BUTTON_TITLE = 12;
 /** X 長文或文章只讀到開頭時的提醒（2026-12-06 使用者決定）。 */
@@ -201,6 +205,7 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     }
     else if (line.kind === "reading") continue;
     else if (line.kind === "fallback") out.push(`${many ? "・" : ""}自動整理沒有完成，留在收件匣，之後由 Claude Code 整理。`);
+    else if (line.kind === "redo_gone") out.push(`${many ? "・" : ""}${REDO_GONE_NOTE}`);
     else {
       const title = line.title ? `〈${line.title}〉` : "";
       // 一批有多個來源時，按鈕文字加〈短標題〉，才知道按的是哪一個。
@@ -226,7 +231,9 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
               : line.kind === "merge" ? "會拿掉這次的分享紀錄" : "卡片會移到垃圾桶";
             if (line.confirming) out.push(`${many ? "・" : ""}要復原${title}嗎？${what}，收件匣頁面還原並標「不自動整理」。`);
             if (line.busy) buttons.push({ text: named("⏳ 正在復原…"), data: `${undoPrefix}ok:${line.id}` });
-            else buttons.push({ text: named("確定復原"), data: `${undoPrefix}ok:${line.id}` }, { text: named("取消"), data: `${undoPrefix}no:${line.id}` });
+            // 同一列、各占一半，肯定的在左：和「允許｜拒絕」「同意｜拒絕」「套用｜不套用」一致（2026-12-17 使用者決定）。
+            else buttons.push({ text: named("確定復原"), data: `${undoPrefix}ok:${line.id}` },
+              { text: named("取消"), data: `${undoPrefix}no:${line.id}`, sameRow: true });
           } else {
             buttons.push({ text: named("復原"), data: `${undoPrefix}${line.id}` });
           }
