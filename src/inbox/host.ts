@@ -77,6 +77,7 @@ export interface NotionClient extends TaxonomyDb {
   restorePage(page: string): Promise<void>;
   markNeedsInfo(page: string): Promise<void>;
   markOptOut(page: string): Promise<void>;
+  markNew(page: string): Promise<void>;
   /** 在單選或多選欄位加選項（分類樹新增分類時，#133）；回傳真的加上的名稱。 */
   addOptions(property: string, names: readonly string[]): Promise<string[]>;
 }

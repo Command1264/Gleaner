@@ -140,7 +140,9 @@ export type OrganizeLine =
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
     topic?: boolean; confirming?: boolean;
     /** 按了「確定復原」、正在復原：按鈕原地顯示「⏳ 正在復原…」，其他收掉（#213）。 */
-    busy?: boolean }
+    busy?: boolean;
+    /** 已復原、30 天內：可以按「重新整理」救回來（#215）；redoing 是按下後正在處理，按鈕原地顯示「⏳ 整理中…」。 */
+    redoable?: boolean; redoing?: boolean }
   /** 網頁暫時連不上、等重試（#115）：text 說明發生什麼事與什麼時候再讀。 */
   | { kind: "site_wait"; text: string }
   /** reason：網頁讀不到的原因（#115）；沒有時是一般的內容太少。 */
@@ -149,17 +151,22 @@ export type OrganizeLine =
   | { kind: "incomplete" }
   /** 自動整理關閉、X 貼文還在分類：不加文字，回覆先不收尾，等分類完看要不要提醒（2026-12-06）。 */
   | { kind: "reading" }
-  | { kind: "fallback" };
+  | { kind: "fallback" }
+  /** 已復原後按「重新整理」時收件匣頁面已經不在（#215）：請使用者再傳一次連結。 */
+  | { kind: "redo_gone" };
 
-/** 回覆下方的按鈕。 */
-export interface ReplyButtonSpec { text: string; data: string }
+/** 回覆下方的按鈕；sameRow 的按鈕接在前一個按鈕的同一列。 */
+export interface ReplyButtonSpec { text: string; data: string; sameRow?: boolean }
+/** 按「重新整理」時收件匣頁面已經不在（#215）：寫在原本的回覆上，不另發訊息（2026-12-17）。 */
+export const REDO_GONE_NOTE = "收件匣頁面已經不在了，沒有重新整理。把連結再傳一次給我，就會照常整理成卡片。";
 
 const BUTTON_TITLE = 12;
 /** X 長文或文章只讀到開頭時的提醒（2026-12-06 使用者決定）。 */
 export const INCOMPLETE_NOTE = "X 長文／文章只讀到開頭";
 
 /**
- * 在收件回覆後面加上自動整理的結果（ADR 0005，ROADMAP 階段 (e) 第 5 步），並列出「復原」按鈕（30 天內有效）。
+ * 在收件回覆後面加上自動整理的結果（ADR 0005，ROADMAP 階段 (e) 第 5 步），並列出「復原」按鈕（30 天內有效）；
+ * 已復原的列出「重新整理」按鈕（復原後 30 天內有效，#215）。
  * 還在整理的來源讓回覆保持未收尾，整理完再編輯同一則回覆。沒有整理資料時原樣回傳。
  */
 export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: string): Reply & { buttons: ReplyButtonSpec[] } {
@@ -198,12 +205,19 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     }
     else if (line.kind === "reading") continue;
     else if (line.kind === "fallback") out.push(`${many ? "・" : ""}自動整理沒有完成，留在收件匣，之後由 Claude Code 整理。`);
+    else if (line.kind === "redo_gone") out.push(`${many ? "・" : ""}${REDO_GONE_NOTE}`);
     else {
       const title = line.title ? `〈${line.title}〉` : "";
+      // 一批有多個來源時，按鈕文字加〈短標題〉，才知道按的是哪一個。
+      const short = [...line.title].length > BUTTON_TITLE ? `${[...line.title].slice(0, BUTTON_TITLE).join("")}…` : line.title;
+      const named = (label: string): string => (many && short ? `${label}〈${short}〉` : label);
       if (line.undone) {
         out.push(`${many ? "・" : ""}${line.topic ? `已復原併入${title}：拿掉這次併入的來源與小節，主題摘要改回原本的樣子`
           : line.kind === "merge" ? `已復原併入${title}：拿掉這次的分享紀錄` : `已復原${title}：卡片已移到垃圾桶`}，`
           + "收件匣頁面已還原並標「不自動整理」。");
+        if (line.redoable || line.redoing) {
+          buttons.push({ text: named(line.redoing ? "⏳ 整理中…" : "重新整理"), data: `${undoPrefix}re:${line.id}` });
+        }
       } else {
         const head = line.topic ? `已併入同主題的卡片${title}，主題摘要已更新`
           : line.kind === "merge" ? `已併入原本的卡片${title}（同一個來源再分享）`
@@ -211,15 +225,15 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
         out.push(`${many ? "・" : ""}${head}${line.incomplete
           ? `，但 ${INCOMPLETE_NOTE}：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片` : ""}。`);
         if (line.undoable) {
-          const short = [...line.title].length > BUTTON_TITLE ? `${[...line.title].slice(0, BUTTON_TITLE).join("")}…` : line.title;
-          const named = (label: string): string => (many && short ? `${label}〈${short}〉` : label);
           if (line.confirming || line.busy) {
             // 「復原」是破壞性的：按下去先問，確定了才動 Notion（#213，2026-12-16 使用者誤觸後要求）。
             const what = line.topic ? "會拿掉這次併入的來源與小節，主題摘要改回原本的樣子"
               : line.kind === "merge" ? "會拿掉這次的分享紀錄" : "卡片會移到垃圾桶";
             if (line.confirming) out.push(`${many ? "・" : ""}要復原${title}嗎？${what}，收件匣頁面還原並標「不自動整理」。`);
             if (line.busy) buttons.push({ text: named("⏳ 正在復原…"), data: `${undoPrefix}ok:${line.id}` });
-            else buttons.push({ text: named("確定復原"), data: `${undoPrefix}ok:${line.id}` }, { text: named("取消"), data: `${undoPrefix}no:${line.id}` });
+            // 同一列、各占一半，肯定的在左：和「允許｜拒絕」「同意｜拒絕」「套用｜不套用」一致（2026-12-17 使用者決定）。
+            else buttons.push({ text: named("確定復原"), data: `${undoPrefix}ok:${line.id}` },
+              { text: named("取消"), data: `${undoPrefix}no:${line.id}`, sameRow: true });
           } else {
             buttons.push({ text: named("復原"), data: `${undoPrefix}${line.id}` });
           }
