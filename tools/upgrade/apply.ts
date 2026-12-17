@@ -1,7 +1,7 @@
 // 部署按鈕使用者的 repo 更新到新版本（#54）。由 .github/workflows/update.yml 呼叫 scripts/upgrade.ts 使用。
 //
 // 按鈕在使用者的 GitHub 建立的是複本，不保證和上游有共同的 commit 歷史，所以不用 git merge：
-// 直接把檔案換成新版，只保留使用者的 Worker 名稱與 wrangler.jsonc 的 vars（按鈕設定頁可以改這兩項）。
+// 直接把檔案換成新版，只保留使用者的 Worker 名稱、wrangler.jsonc 的 vars 與 Obsidian 版的 R2 bucket 名稱（按鈕設定頁可以改這幾項）。
 // .github 不動：workflow 用的 GITHUB_TOKEN 不能推送 workflow 檔的變更。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -9,7 +9,11 @@ import { isDeepStrictEqual } from "node:util";
 import { parseJsonc } from "../deploy/config.ts";
 import { type Variant, variantFiles, variantWrangler } from "../variants/variants.ts";
 
-type WranglerShape = { name?: unknown; vars?: Record<string, unknown> };
+type Bucket = { binding?: unknown; bucket_name?: unknown };
+type WranglerShape = { name?: unknown; vars?: Record<string, unknown>; r2_buckets?: Bucket[] };
+
+/** VAULT_BUCKET 綁定的 bucket 名稱（Obsidian 版，#194）。 */
+const vaultBucket = (w: WranglerShape): unknown => w.r2_buckets?.find((b) => b.binding === "VAULT_BUCKET")?.bucket_name;
 
 /** JSON 字串值（含跳脫字元）。 */
 const STRING = String.raw`"(?:[^"\\]|\\.)*"`;
@@ -23,7 +27,7 @@ function replaceOnce(text: string, pattern: RegExp, value: string, what: string)
 }
 
 /**
- * 以新版 wrangler.jsonc 的原文為準（註解、綁定、遷移都照新版），換回使用者的 Worker 名稱與 vars 的值。
+ * 以新版 wrangler.jsonc 的原文為準（註解、綁定、遷移都照新版），換回使用者的 Worker 名稱、vars 的值與 VAULT_BUCKET 的 bucket 名稱。
  * 新版新增的設定用預設值；使用者有、新版沒有的設定也保留。合併後重新解析核對，不一致就丟出錯誤。
  */
 export function mergeWrangler(current: string, next: string): string {
@@ -46,6 +50,13 @@ export function mergeWrangler(current: string, next: string): string {
       text = replaceOnce(text, new RegExp(`("${escapeRegExp(key)}"\\s*:\\s*)${STRING}`, "u"), value as string, key);
     }
   }
+  // Obsidian 版的 bucket 名稱按鈕頁可以改：保留使用者的，否則升級後 Worker 會改綁到另一個空的 bucket。
+  const curBucket = vaultBucket(cur);
+  const nxtBucket = vaultBucket(nxt);
+  const bucket = typeof curBucket === "string" && typeof nxtBucket === "string" ? curBucket : nxtBucket;
+  if (bucket !== nxtBucket) {
+    text = replaceOnce(text, new RegExp(`("bucket_name"\\s*:\\s*)${escapeRegExp(JSON.stringify(nxtBucket))}`, "u"), bucket as string, "bucket_name");
+  }
   const extra = Object.entries(curVars).filter(([key]) => !(key in nxtVars));
   if (extra.length > 0) {
     const lines = extra.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(",\n    ");
@@ -57,7 +68,7 @@ export function mergeWrangler(current: string, next: string): string {
 
   const merged = parseJsonc(text) as WranglerShape;
   const expected = { ...nxtVars, ...curVars };
-  if (merged.name !== name || !isDeepStrictEqual(merged.vars ?? {}, expected)) {
+  if (merged.name !== name || !isDeepStrictEqual(merged.vars ?? {}, expected) || vaultBucket(merged) !== bucket) {
     throw new Error("合併後的 wrangler.jsonc 和預期不同，沒有更新。");
   }
   return text;

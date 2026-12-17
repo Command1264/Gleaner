@@ -166,6 +166,18 @@
 - Workers：請求 10 萬次／日（超過回 Error 1027）、CPU 每次 10 ms、subrequest 每次 50、Cron Trigger 每帳號 5 個。
   來源：https://developers.cloudflare.com/workers/platform/limits/ （頁面更新 2026-11-25）
 
+### B10. Deploy to Cloudflare 按鈕的 R2 綁定（2026-12-16 查證，#194）
+- 來源：<https://developers.cloudflare.com/workers/platform/deploy-buttons/>、
+  <https://developers.cloudflare.com/workers/wrangler/configuration/>（Automatic provisioning、R2 buckets 兩節）。
+- 按鈕頁：讀來源 repo 的 Wrangler 設定，「Any required resources are automatically provisioned」，R2 buckets 列在自動建立的資源裡；
+  設定頁可以改「required resource names」，但沒有描述 R2 的欄位長什麼樣子。文件建議 repo 為每個綁定放好預設的資源名稱。
+- Wrangler：綁定不寫 ID（R2 是不寫 `bucket_name`）時 `wrangler deploy` 自動建立資源，名稱以 Worker 名稱開頭；有寫 `bucket_name` 時沒有說會建立。
+- 寫回設定檔：兩頁說法矛盾。按鈕頁說部署時會「update the Wrangler configuration where applicable」（舉例是資料庫與 namespace 的 ID）；
+  設定頁說從後台（例如 GitHub）部署時，建立的資源 ID「will not be written back to your repository」。R2 bucket 名稱會不會寫回複本，文件沒有寫。
+- 開通 R2 是否要先綁付款方式：兩頁都沒寫（B6 的定價頁也沒寫）。#54 用按鈕部署時，綁了 R2 會要求先開通 R2。
+- **待實測**（發版前的 Obsidian 版按鈕測試）：設定頁有沒有 bucket 名稱欄位、改名後名稱會不會寫回複本的 `wrangler.jsonc`、
+  之後推送與「更新 Gleaner」是否仍綁同一個 bucket、換成 Obsidian 版時沒有 `gleaner-vault` bucket 會不會部署失敗。
+
 ## C. Notion API
 
 ### C1. 速率與大小

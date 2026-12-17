@@ -20,11 +20,11 @@
     "check": "npm run typecheck && npm run build:miniapp -- --check && npm test && npm run test:tools"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.9.1",
+    "@cloudflare/vitest-plugin": "1.11.1",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "4.1.12",
-    "wrangler": "4.167.0"
+    "wrangler": "4.172.1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.12.0",
@@ -53,7 +53,7 @@
         "description": "`1` 開啟自動整理：用 Claude 把分類好的頁面寫成卡片，會花 API 費用。要 Anthropic API key、自動分類與卡片資料庫，沒有 key 時不會執行。`0` 關閉。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_auto_organize)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_auto_organize)"
       },
       "GLEANER_AUTO_AUDIT": {
-        "description": "`1` 開啟自動稽核：定期檢查卡片的標籤與分類並套用 Claude 的建議，可以一鍵復原。要 Anthropic API key 與 Obsidian 同步，會花 API 費用。保持 `0`。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_auto_audit)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_auto_audit)"
+        "description": "`1` 開啟自動稽核：定期檢查卡片的標籤與分類並套用 Claude 的建議，可以一鍵復原。要 Anthropic API key 與 Obsidian 同步，會花 API 費用。`0` 關閉。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_auto_audit)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_auto_audit)"
       },
       "GLEANER_AUTO_AUDIT_DAYS": {
         "description": "自動稽核每幾天一次（1–90）。保持預設。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_auto_audit_days)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_auto_audit_days)"
@@ -79,7 +79,13 @@
       "GLEANER_UPDATE_CHECK": {
         "description": "`1`：每天查一次有沒有新的正式版本，有就在 Telegram 提醒；`0` 關掉。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_update_check)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_update_check)"
       },
-      "GLEANER_CARDS_DATA_SOURCE_ID": {
+      "GLEANER_VAULT_BASE": {
+      "description": "R2 上放 Obsidian 卡片的資料夾，也是 Remotely Save 的 Remote Base Directory。保持預設。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_vault_base)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_vault_base)"
+    },
+    "VAULT_BUCKET": {
+      "description": "放 Obsidian 卡片的 R2 bucket，部署時建立。Cloudflare 帳戶要先開通 R2。保持預設，先不要改名。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#vault_bucket)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#vault_bucket)"
+    },
+    "GLEANER_CARDS_DATA_SOURCE_ID": {
         "description": "貼上 Notion 卡片資料庫的網址（從瀏覽器網址列複製），自動整理會把卡片寫進這裡。也可以填 data source ID。 [詳細步驟](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.zh-TW.md#gleaner_cards_data_source_id)・[English](https://github.com/Command1264/Gleaner/blob/main/docs/runbooks/install.md#gleaner_cards_data_source_id)"
       },
       "ANTHROPIC_API_KEY": {
