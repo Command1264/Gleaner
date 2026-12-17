@@ -54,7 +54,8 @@ export class Lanes {
   private due(now: number): string[] {
     const { host } = this;
     const classify = host.classify.classifyReady();
-    const organize = host.organize.ready();
+    // 卡片資料庫暫停中（#224）不派整理：organizeNext 會馬上返回，通道空出來又被派同一則，一直轉到重新檢查的時間。
+    const organize = host.organize.ready() && !host.cardsSetup.paused(now);
     if (!classify && !organize) return [];
     return host.sql.exec<{ key: string }>(`SELECT key FROM sources s
       WHERE notion_page_id IS NOT NULL AND (
@@ -165,13 +166,19 @@ export class Lanes {
     for (const lane of busy.values()) out.push(this.meta(lane)?.until ?? now);
     if (busy.size < this.limit(now)) {
       const classify = host.classify.classifyReady() ? 1 : 0;
-      const organize = host.organize.ready() ? 1 : 0;
+      const paused = host.cardsSetup.paused(now);
+      const organize = host.organize.ready() && !paused ? 1 : 0;
       const at = host.sql.exec<AtRow>(`SELECT min(CASE
           WHEN ? AND classify_state = 'pending' AND ${NOT_WAITING_VIDEO} THEN classify_next_at
           WHEN ? AND organize_state = 'pending' AND (classify_state IS NULL OR classify_state != 'pending') THEN organize_next_at
         END) AS at FROM sources WHERE notion_page_id IS NOT NULL AND key NOT IN (SELECT value FROM json_each(?))`,
       classify, organize, JSON.stringify([...busy.keys()])).one().at;
       if (at !== null) out.push(Math.max(at, host.store.pausedUntil("notion_pause")));
+      // 暫停中、還有等著整理的來源：到重新檢查的時間醒來，再試一次（#224）。
+      if (paused && host.organize.ready() && host.sql.exec<{ n: number }>(
+        "SELECT count(*) AS n FROM sources WHERE organize_state = 'pending' AND notion_page_id IS NOT NULL").one().n) {
+        out.push(host.cardsSetup.recheckAt());
+      }
     }
     return out;
   }

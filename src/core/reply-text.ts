@@ -133,6 +133,8 @@ export type OrganizeLine =
   | { kind: "video_wait" }
   /** 本月 Claude 花費到了上限（#138）；resume 是換月日「MM/DD」。 */
   | { kind: "budget_wait"; resume: string }
+  /** 卡片資料庫沒連上、沒有權限或欄位不對（#224）：自動整理暫停，修好後自動繼續。 */
+  | { kind: "setup_wait" }
   /** Claude API 額度用完（#151）；resume 是下一次再試的時間「MM/DD HH:mm」。 */
   | { kind: "credit_wait"; resume: string; auth?: boolean }
   /** incomplete：X 長文或文章只讀到開頭，卡片建好了、收件匣頁面留著等原文（2026-12-06）。 */
@@ -191,6 +193,9 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
         ? `Claude API key 無法使用，自動整理暫停；換好 key 重新部署後會繼續（${line.resume} 再試一次）。`
         : `Claude API 額度用完了，自動整理暫停；儲值或額度入帳後會繼續（${line.resume} 再試一次）。`}`);
     }
+    else if (line.kind === "setup_wait") {
+      out.push(`${many ? "・" : ""}卡片資料庫無法使用，自動整理暫停；修好後會自動繼續（傳 /status 可以看原因）。`);
+    }
     else if (line.kind === "budget_wait") {
       out.push(`${many ? "・" : ""}本月 Claude 花費到了上限，${line.resume} 換月後再整理成卡片；急的話可以用 Claude Code 的 /gleaner-organize 整理。`);
     }
@@ -246,6 +251,6 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     const rest = reply.text.split("\n").filter((line) => !line.startsWith("已存入 Notion 收件匣"));
     return { text: [...out, ...rest].join("\n"), final: reply.final, progress: false, buttons };
   }
-  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "video_wait" || l.kind === "budget_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
+  const waiting = lines.some((l) => l.kind === "waiting" || l.kind === "queued" || l.kind === "media_wait" || l.kind === "video_wait" || l.kind === "budget_wait" || l.kind === "setup_wait" || l.kind === "credit_wait" || l.kind === "site_wait" || l.kind === "reading");
   return { text: [reply.text, ...out].join("\n"), final: reply.final && !waiting, progress: false, buttons };
 }

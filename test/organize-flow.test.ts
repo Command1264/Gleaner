@@ -467,6 +467,8 @@ describe("卡片資料庫的設定問題（#224）", () => {
 
   it("integration 沒連上卡片資料庫：不算失敗、不當成 Claude 的問題；通知一次，修好後自動繼續", async () => {
     const t = await setup();
+    // 收到分享時剛檢查過（正常），之後才斷線：整理寫入時才發現。
+    await t.run((i) => i.store.setMeta("cards_checked_at", t.clock.now));
     t.cards.findFails = cardsError(404);
     t.cards.checkResult = { state: "not_found" };
     await t.share("https://example.com/a");
@@ -491,6 +493,55 @@ describe("卡片資料庫的設定問題（#224）", () => {
     await t.drain();
     expect(t.cards.cards.size).toBe(2);
     expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(0);
+  });
+
+  it("有通道時：暫停期間不把整理派給通道、不反覆醒來，回覆說明暫停；到了重新檢查的時間才派（#224 驗收前檢查）", async () => {
+    const t = await setup({ lanes: 1 });
+    const texts = () => [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+    const run = async () => { const job = t.starts.at(-1)!; await t.stub.runJob(job.key, job.lane); await t.drain(); };
+    t.cards.findFails = cardsError(404);
+    t.cards.checkResult = { state: "not_found" };
+    await t.share("https://example.com/a");
+    await t.drain();
+    await run();
+    await run();
+    expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(404);
+    t.advance(60);
+    await t.share("https://example.com/b");
+    await t.drain();
+    // b 分類完了，但卡片資料庫還在暫停：不派整理，也不排馬上醒來的 alarm。
+    const before = t.starts.length;
+    await run();
+    expect(t.starts).toHaveLength(before);
+    const at = await runInDurableObject(t.stub, (_i, state) => state.storage.getAlarm());
+    expect(at === null || at > (t.clock.now + 60) * 1000).toBe(true);
+    expect(texts().at(-1)).toContain("卡片資料庫無法使用，自動整理暫停");
+    // 修好後，到了重新檢查的時間照常派出去。
+    t.cards.findFails = null;
+    t.cards.checkResult = { state: "ok" };
+    t.advance(600);
+    await t.drain();
+    expect(t.starts.length).toBeGreaterThan(before);
+  });
+
+  it("收到分享時先檢查卡片資料庫：第一則回覆就說明暫停，不寫「排隊中」或「正在整理」（#224 驗收回饋）", async () => {
+    const t = await setup({ lanes: 1 });
+    t.cards.checkResult = { state: "not_found" };
+    await t.share("https://example.com/a");
+    await t.drain();
+    const texts = [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+    const replies = texts.filter((x) => x.includes("已存入"));
+    expect(replies.length).toBeGreaterThan(0);
+    for (const x of replies) {
+      expect(x).toContain("卡片資料庫無法使用，自動整理暫停");
+      expect(x).not.toMatch(/排隊中|正在整理|正在分類/);
+    }
+    expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(404);
+    // 一分鐘內再分享不重複檢查。
+    const checks = t.cards.checks;
+    await t.share("https://example.com/b");
+    await t.drain();
+    expect(t.cards.checks).toBe(checks);
   });
 
   it("讀得到但不能寫（403）：記成沒有權限，同樣暫停並通知", async () => {
