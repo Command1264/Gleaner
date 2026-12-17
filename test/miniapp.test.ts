@@ -298,7 +298,7 @@ describe("管理畫面的資料", () => {
 
   it("設定只列開關、數字與有沒有設定", () => {
     const groups = settingGroups({ ...env, GLEANER_CLASSIFY: "1", ANTHROPIC_API_KEY: "sk-ant-secret-value",
-      GLEANER_CARDS_DATA_SOURCE_ID: "11111111-2222-3333-4444-555555555555" } as typeof env);
+      NOTION_CARDS_DATA_SOURCE_ID: "11111111-2222-3333-4444-555555555555" } as typeof env);
     const text = JSON.stringify(groups);
     expect(text).not.toContain("sk-ant-secret-value");
     expect(text).not.toContain("11111111-2222");

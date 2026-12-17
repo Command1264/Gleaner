@@ -97,7 +97,7 @@ export function settingGroups(env: MiniAppEnv): SettingGroup[] {
       { label: "時區", value: env.GLEANER_TIMEZONE || "--" },
     ] },
     { title: "Notion 與金鑰", items: [
-      { label: "卡片資料庫", value: present(env.GLEANER_CARDS_DATA_SOURCE_ID) },
+      { label: "卡片資料庫", value: present(env.NOTION_CARDS_DATA_SOURCE_ID) },
       { label: "Anthropic API key", value: present(env.ANTHROPIC_API_KEY) },
       { label: "YouTube API key", value: present(env.YOUTUBE_API_KEY) },
       { label: "Exa API key", value: present(env.EXA_API_KEY) },

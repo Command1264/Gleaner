@@ -4,6 +4,9 @@
 interface __BaseEnv_Env {
   VAULT_BUCKET?: R2Bucket;
   GLEANER_VAULT_KEY?: string;
+  NOTION_CARDS_DATA_SOURCE_ID?: string;
+  // 舊名稱（#223）：config.ts 的 LEGACY_NAMES 在新名稱沒有值時改用它們。
+  NOTION_DATA_SOURCE_ID?: string;
   GLEANER_CARDS_DATA_SOURCE_ID?: string;
   GLEANER_VAULT_BASE?: string;
   // 新手模式（#54）：沒有 Anthropic key 時分類只用 Workers AI、不自動整理；沒有 YouTube key 時只讀 oEmbed。

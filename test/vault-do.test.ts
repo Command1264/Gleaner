@@ -124,8 +124,8 @@ async function setup<R = void>(fn: (ctx: Ctx) => Promise<R>): Promise<R> {
 
 describe("vaultConfig", () => {
   it("缺 bucket、卡片資料庫、vault 資料夾或金鑰就停用，不改用明文", () => {
-    expect(vaultConfig({}).missing).toEqual(["VAULT_BUCKET", "GLEANER_CARDS_DATA_SOURCE_ID", "GLEANER_VAULT_BASE", "GLEANER_VAULT_KEY"]);
-    expect(vaultConfig({ VAULT_BUCKET: {} as R2Bucket, GLEANER_CARDS_DATA_SOURCE_ID: "x", GLEANER_VAULT_BASE: "Gleaner",
+    expect(vaultConfig({}).missing).toEqual(["VAULT_BUCKET", "NOTION_CARDS_DATA_SOURCE_ID", "GLEANER_VAULT_BASE", "GLEANER_VAULT_KEY"]);
+    expect(vaultConfig({ VAULT_BUCKET: {} as R2Bucket, NOTION_CARDS_DATA_SOURCE_ID: "x", GLEANER_VAULT_BASE: "Gleaner",
       GLEANER_VAULT_KEY: "not-a-key" }).missing).toEqual(["GLEANER_VAULT_KEY"]);
   });
 });

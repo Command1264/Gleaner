@@ -77,7 +77,7 @@ test("開啟 Obsidian 同步：用設定的 bucket，帶上卡片資料庫與 va
   assert.deepEqual(plan.vars, {
     GLEANER_TIMEZONE: "Asia/Tokyo", URL: "https://a.example//b", GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1",
     GLEANER_AUTO_AUDIT: "0", GLEANER_AUTO_AUDIT_DAYS: "7", GLEANER_LANES: "3", GLEANER_BUDGET_RESET_DAY: "20", GLEANER_MONTHLY_BUDGET_USD: "100",
-    GLEANER_CARDS_DATA_SOURCE_ID: CARDS, GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0", GLEANER_UPDATE_CHECK: "1",
+    GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0", GLEANER_UPDATE_CHECK: "1",
   });
   assert.equal((plan.wrangler as { vars: unknown }).vars, plan.vars);
 });
@@ -98,7 +98,9 @@ test("自動稽核：預設關閉；開啟要 Obsidian 同步，間隔 1～90 �
 test("只開自動整理、不同步：仍帶卡片資料庫（整理寫進這個資料庫）", () => {
   const config = resolveConfig({ notionDataSource: ID, classify: true, autoOrganize: true, cardsDataSource: CARDS }, {});
   const plan = deployPlan(config, WRANGLER);
-  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, CARDS);
+  // 卡片資料庫是 secret（#223），由 scripts/deploy.ts 上傳，不放在 vars。
+  assert.ok(!("NOTION_CARDS_DATA_SOURCE_ID" in plan.vars));
+  assert.ok(plan.lines.some((line) => line.includes(CARDS)));
   assert.equal(plan.vars.GLEANER_VAULT_BASE, "");
 });
 
@@ -120,7 +122,6 @@ test("開啟 Obsidian 同步時，部署腳本把 R2 綁定與匯出金鑰加回
   assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "my-vault" }]);
   assert.equal(wrangler.secrets.required.filter((name) => name === "GLEANER_VAULT_KEY").length, 1);
   assert.equal(plan.vars.GLEANER_VAULT_BASE, "Gleaner");
-  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, CARDS);
 });
 
 test("關閉同步時，repo 的 wrangler.jsonc 照樣不綁 R2，匯出變數由部署腳本補成空白", () => {
@@ -129,7 +130,6 @@ test("關閉同步時，repo 的 wrangler.jsonc 照樣不綁 R2，匯出變數�
   assert.equal(wrangler.r2_buckets, undefined);
   assert.ok(!wrangler.secrets.required.includes("GLEANER_VAULT_KEY"));
   assert.equal(plan.vars.GLEANER_VAULT_BASE, "");
-  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
 });
 
 test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars）都在 package.json 寫了顯示得出來的說明（#194）", () => {

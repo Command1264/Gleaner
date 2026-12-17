@@ -152,6 +152,14 @@ export function devWrangler(wranglerText: string, present: string[]): Record<str
   return wrangler;
 }
 
+/**
+ * 收件匣與卡片資料庫的 secret 名稱（#223，1.4.0 改名）。卡片資料庫以前是 var GLEANER_CARDS_DATA_SOURCE_ID，部署後就不再設定。
+ * LEGACY_SECRETS 是 1.4.0 以前的收件匣 secret，scripts/deploy.ts 用同一個值一起上傳，回退到舊版本時才讀得到。
+ */
+export const INBOX_SECRET = "NOTION_INBOX_DATA_SOURCE_ID";
+export const CARDS_SECRET = "NOTION_CARDS_DATA_SOURCE_ID";
+export const LEGACY_SECRETS = ["NOTION_DATA_SOURCE_ID"];
+
 export function deployPlan(config: DeployConfig, wranglerText: string):
   { wrangler: Record<string, unknown>; vars: Record<string, string>; lines: string[] } {
   const wrangler = parseJsonc(wranglerText) as Record<string, unknown>;
@@ -164,7 +172,6 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   vars.GLEANER_BUDGET_RESET_DAY = String(config.budgetResetDay);
   vars.GLEANER_MONTHLY_BUDGET_USD = String(config.monthlyBudgetUsd);
   vars.GLEANER_TIMEZONE = config.timezone;
-  vars.GLEANER_CARDS_DATA_SOURCE_ID = config.cardsDataSource;
   vars.GLEANER_VAULT_BASE = config.obsidianSync ? config.vaultBase : "";
   // 首頁自動設定 webhook 只給部署按鈕用；npm run deploy 的 webhook 由 scripts/telegram-webhook.ts 管理（#54）。
   vars.GLEANER_AUTO_WEBHOOK = "0";
@@ -174,6 +181,7 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   // repo 的 wrangler.jsonc 不綁 R2、不要求匯出金鑰（給部署按鈕用，#54）；同步開啟時在這裡加上。
   const buckets = ((wrangler.r2_buckets as { binding: string; bucket_name: string }[] | undefined) ?? [])
     .filter((b) => b.binding !== "VAULT_BUCKET");
+  // 卡片資料庫是 secret（#223），每次部署都由 scripts/deploy.ts 上傳，不必列在 secrets.required。
   const required = (secrets?.required ?? []).filter((name) => name !== "GLEANER_VAULT_KEY");
   if (config.obsidianSync) {
     buckets.push({ binding: "VAULT_BUCKET", bucket_name: config.r2Bucket });

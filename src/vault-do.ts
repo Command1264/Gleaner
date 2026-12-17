@@ -186,7 +186,7 @@ export function vaultConfig(env: Partial<Env> | null | undefined): { cipher: Vau
   const base = String(env?.GLEANER_VAULT_BASE ?? "").replace(/^\/+|\/+$/gu, "");
   const missing: string[] = [];
   if (!env?.VAULT_BUCKET) missing.push("VAULT_BUCKET");
-  if (!env?.GLEANER_CARDS_DATA_SOURCE_ID) missing.push("GLEANER_CARDS_DATA_SOURCE_ID");
+  if (!env?.NOTION_CARDS_DATA_SOURCE_ID) missing.push("NOTION_CARDS_DATA_SOURCE_ID");
   // 暫存資料夾（overflow.ts）不能拿來當 vault 資料夾。
   if (!base || base.includes("..") || base.startsWith("_gleaner-overflow")) missing.push("GLEANER_VAULT_BASE");
   if (!cipher) missing.push("GLEANER_VAULT_KEY");
@@ -276,13 +276,13 @@ export class VaultDO extends DurableObject<Env> {
     this.cipher = config.cipher;
     this.base = config.base;
     this.bucket = env.VAULT_BUCKET ?? null;
-    this.notion = new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "");
+    this.notion = new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID ?? "");
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
     this.timeZone = timeZoneFromEnv(env);
     this.baseEnv = env;
     this.useSettings();
     // 設定指紋：vault 資料夾、卡片資料庫與金鑰（只存雜湊）。改了就全部重新匯出。
-    this.fingerprintBase = `${config.base}|${env.GLEANER_CARDS_DATA_SOURCE_ID ?? ""}|`;
+    this.fingerprintBase = `${config.base}|${env.NOTION_CARDS_DATA_SOURCE_ID ?? ""}|`;
     this.fingerprintSource = `${this.fingerprintBase}${env.GLEANER_VAULT_KEY || appKey || ""}`;
   }
 

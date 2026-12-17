@@ -59,13 +59,13 @@ docs, version of 2026-12-11). Change secrets (API keys) in the dashboard as befo
 **Switch versions** (for example from basic to full):
 
 1. In the Cloudflare dashboard, open the Worker, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**,
-   and add the secrets the new version needs. The full version needs `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` and
-   `GEMINI_API_KEY`; type `-` for the ones you do not use. Without them, the deploy in the next step fails.
+   and add the secrets the new version needs. The full version needs `NOTION_CARDS_DATA_SOURCE_ID` (the address of your cards
+   database), `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` and `GEMINI_API_KEY`; type `-` for the keys you do not use.
+   Without them, the deploy in the next step fails.
    To switch to the Obsidian version, also create an R2 bucket named `gleaner-vault` first: the config names the bucket, so Wrangler does not create it, and the deploy may fail without it (not tested yet).
 2. Run 「更新 Gleaner」 as in "Each upgrade". After **Run workflow**, choose `obsidian`, `full` or `basic` under the version field, then select the
    green **Run workflow**. This field is new in 1.4.0: if your `update.yml` is older, replace its content as described above first.
-3. After switching to full or obsidian, open `wrangler.jsonc`, set `GLEANER_CARDS_DATA_SOURCE_ID` to the address of your cards database, and commit.
-   After switching to obsidian, set the password and Remotely Save as in "After you deploy the Obsidian version" in the
+3. After switching to obsidian, set the password and Remotely Save as in "After you deploy the Obsidian version" in the
    [install guide](install.md#other-way-the-deploy-to-cloudflare-button).
    Switching sets automatic classification and organizing to the new version's defaults and keeps your other settings.
 

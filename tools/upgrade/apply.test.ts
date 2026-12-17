@@ -121,19 +121,18 @@ const readVars = (dir: string): Vars => parseJsonc(readFileSync(join(dir, "wrang
 const variantOf = (dir: string): unknown => (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { gleaner?: { variant?: unknown } }).gleaner?.variant;
 const TRACKED = ["wrangler.jsonc", ".env.example", "package.json"];
 
-test("完整版的複本升級後還是完整版：使用者的卡片資料庫與開關都保留", () => {
+test("完整版的複本升級後還是完整版：開關保留，卡片資料庫是接在收件匣後面的 secret", () => {
   const from = tree(upstream());
   const to = tree(upstream());
   try {
     syncFiles({ from, to, tracked: TRACKED, variant: "full" }); // 先做出一份完整版的複本
-    const wrangler = readFileSync(join(to, "wrangler.jsonc"), "utf8")
-      .replace(/("GLEANER_CARDS_DATA_SOURCE_ID"\s*:\s*)""/u, `$1"https://www.notion.so/me/Cards-1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d"`)
-      .replace(/("GLEANER_AUTO_ORGANIZE"\s*:\s*)"1"/u, `$1"0"`);
+    const wrangler = readFileSync(join(to, "wrangler.jsonc"), "utf8").replace(/("GLEANER_AUTO_ORGANIZE"\s*:\s*)"1"/u, `$1"0"`);
     writeFileSync(join(to, "wrangler.jsonc"), wrangler);
     syncFiles({ from, to, tracked: TRACKED, variant: "full" });
     const vars = readVars(to).vars;
-    assert.equal(vars.GLEANER_CARDS_DATA_SOURCE_ID, "https://www.notion.so/me/Cards-1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d");
     assert.equal(vars.GLEANER_AUTO_ORGANIZE, "0");
+    const required = readVars(to).secrets.required;
+    assert.equal(required[required.indexOf("NOTION_INBOX_DATA_SOURCE_ID") + 1], "NOTION_CARDS_DATA_SOURCE_ID");
     assert.equal(variantOf(to), "full");
     assert.match(readFileSync(join(to, ".env.example"), "utf8"), /^ANTHROPIC_API_KEY=$/mu);
     assert.ok(readVars(to).secrets.required.includes("ANTHROPIC_API_KEY"));
@@ -152,7 +151,7 @@ test("基本版換成完整版：功能開關換成完整版的，多出要填�
     syncFiles({ from, to, tracked: TRACKED, variant: "full", switchFrom: "basic" });
     const vars = readVars(to).vars;
     assert.equal(variantOf(to), "full");
-    assert.equal(vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
+    assert.ok(readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
     assert.equal(vars.GLEANER_AUTO_ORGANIZE, "1");
     assert.equal(vars.GLEANER_CLASSIFY, "1");
   } finally {
@@ -169,7 +168,7 @@ test("完整版換成基本版：拿掉卡片資料庫與自動整理的設定",
     syncFiles({ from, to, tracked: TRACKED, variant: "basic", switchFrom: "full" });
     const vars = readVars(to).vars;
     assert.equal(variantOf(to), "basic");
-    assert.ok(!("GLEANER_CARDS_DATA_SOURCE_ID" in vars));
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
     assert.ok(!("GLEANER_AUTO_ORGANIZE" in vars));
     assert.doesNotMatch(readFileSync(join(to, ".env.example"), "utf8"), /^ANTHROPIC_API_KEY=/mu);
   } finally {
@@ -235,6 +234,69 @@ test("沒有版本記號的舊複本（1.3.0 以前）照基本版升級：原�
     const after = readVars(to).vars;
     for (const [name, value] of Object.entries(before)) assert.equal(after[name], value, `${name} 被改掉了`);
     assert.equal(variantOf(to), "basic");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("1.4.0 以前的複本（收件匣 secret 叫 NOTION_DATA_SOURCE_ID）：升級後必填的 secret 沿用舊名稱，Cloudflare 重新部署不會缺 secret（#223）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    const old = readFileSync(join(to, "wrangler.jsonc"), "utf8").replace('"NOTION_INBOX_DATA_SOURCE_ID"', '"NOTION_DATA_SOURCE_ID"');
+    writeFileSync(join(to, "wrangler.jsonc"), old);
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    const required = readVars(to).secrets.required;
+    assert.ok(required.includes("NOTION_DATA_SOURCE_ID"));
+    assert.ok(!required.includes("NOTION_INBOX_DATA_SOURCE_ID"));
+    // 再換成完整版：卡片資料庫接在舊名稱的收件匣後面。
+    syncFiles({ from, to, tracked: TRACKED, variant: "full", switchFrom: "basic" });
+    const full = readVars(to).secrets.required;
+    assert.equal(full[full.indexOf("NOTION_DATA_SOURCE_ID") + 1], "NOTION_CARDS_DATA_SOURCE_ID");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("新名稱的複本升級：照新版，不換回舊名稱（#223）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    assert.ok(readVars(to).secrets.required.includes("NOTION_INBOX_DATA_SOURCE_ID"));
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_DATA_SOURCE_ID"));
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("卡片資料庫還是 var 的完整版複本（1.4.0 開發中部署）：升級後保留 var、不要求新的卡片 secret（#223）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  const cards = "https://www.notion.so/me/Cards-1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d";
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    // 做出舊的樣子：卡片資料庫是 var，secrets.required 沒有卡片。
+    const old = readFileSync(join(to, "wrangler.jsonc"), "utf8")
+      .replace(/,(\s*)"NOTION_CARDS_DATA_SOURCE_ID"/u, "")
+      .replace(/("vars"\s*:\s*\{)/u, `$1\n    "GLEANER_CARDS_DATA_SOURCE_ID": ${JSON.stringify(cards)},`);
+    writeFileSync(join(to, "wrangler.jsonc"), old);
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    assert.equal(readVars(to).vars.GLEANER_CARDS_DATA_SOURCE_ID, cards);
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+    assert.ok(readVars(to).secrets.required.includes("ANTHROPIC_API_KEY"));
+
+    // 換成 Obsidian 版也一樣；換成基本版時拿掉舊的 var。
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian", switchFrom: "full" });
+    assert.equal(readVars(to).vars.GLEANER_CARDS_DATA_SOURCE_ID, cards);
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic", switchFrom: "obsidian" });
+    assert.ok(!("GLEANER_CARDS_DATA_SOURCE_ID" in readVars(to).vars));
   } finally {
     rmSync(from, { recursive: true, force: true });
     rmSync(to, { recursive: true, force: true });

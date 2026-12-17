@@ -10,7 +10,21 @@ import { parseJsonc } from "../deploy/config.ts";
 import { type Variant, variantFiles, variantWrangler } from "../variants/variants.ts";
 
 type Bucket = { binding?: unknown; bucket_name?: unknown };
-type WranglerShape = { name?: unknown; vars?: Record<string, unknown>; r2_buckets?: Bucket[] };
+type WranglerShape = { name?: unknown; vars?: Record<string, unknown>; r2_buckets?: Bucket[]; secrets?: { required?: unknown[] } };
+
+/**
+ * 收件匣 secret 的新舊名稱（#223，1.4.0 改名）。1.4.0 以前的複本在 Cloudflare 上只有舊名稱的 secret，
+ * 新版的 secrets.required 若列新名稱，Cloudflare 重新部署會因缺少 secret 失敗，所以升級時沿用舊名稱（Worker 兩個都認得）。
+ */
+const INBOX_SECRET = "NOTION_INBOX_DATA_SOURCE_ID";
+const LEGACY_INBOX_SECRET = "NOTION_DATA_SOURCE_ID";
+/**
+ * 卡片資料庫以前是 var（GLEANER_CARDS_DATA_SOURCE_ID，值在複本的 wrangler.jsonc），新版是 secret。
+ * 複本有這個 var 時保留它、不要求新的 secret（Cloudflare 上沒有，重新部署會失敗）；Worker 新名稱沒有值時讀舊名稱。
+ */
+const CARDS_SECRET = "NOTION_CARDS_DATA_SOURCE_ID";
+const LEGACY_CARDS_VAR = "GLEANER_CARDS_DATA_SOURCE_ID";
+const requiredOf = (w: WranglerShape): unknown[] => w.secrets?.required ?? [];
 
 /** VAULT_BUCKET 綁定的 bucket 名稱（Obsidian 版，#194）。 */
 const vaultBucket = (w: WranglerShape): unknown => w.r2_buckets?.find((b) => b.binding === "VAULT_BUCKET")?.bucket_name;
@@ -57,6 +71,16 @@ export function mergeWrangler(current: string, next: string): string {
   if (bucket !== nxtBucket) {
     text = replaceOnce(text, new RegExp(`("bucket_name"\\s*:\\s*)${escapeRegExp(JSON.stringify(nxtBucket))}`, "u"), bucket as string, "bucket_name");
   }
+  const legacy = requiredOf(cur).includes(LEGACY_INBOX_SECRET) && !requiredOf(cur).includes(INBOX_SECRET)
+    && requiredOf(nxt).includes(INBOX_SECRET);
+  if (legacy) {
+    text = replaceOnce(text, new RegExp(`("required"\\s*:\\s*\\[[^\\]]*?)"${INBOX_SECRET}"`, "u"), LEGACY_INBOX_SECRET, "secrets.required 的收件匣");
+  }
+  const legacyCards = LEGACY_CARDS_VAR in curVars && requiredOf(nxt).includes(CARDS_SECRET) && !requiredOf(cur).includes(CARDS_SECRET);
+  if (legacyCards) {
+    const line = new RegExp(`(,)?\\s*"${CARDS_SECRET}"(\\s*,)?`, "u");
+    text = text.replace(line, (_all, before?: string, after?: string) => (before && after ? "," : ""));
+  }
   const extra = Object.entries(curVars).filter(([key]) => !(key in nxtVars));
   if (extra.length > 0) {
     const lines = extra.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(",\n    ");
@@ -68,7 +92,10 @@ export function mergeWrangler(current: string, next: string): string {
 
   const merged = parseJsonc(text) as WranglerShape;
   const expected = { ...nxtVars, ...curVars };
-  if (merged.name !== name || !isDeepStrictEqual(merged.vars ?? {}, expected) || vaultBucket(merged) !== bucket) {
+  const required = requiredOf(nxt).map((n) => (legacy && n === INBOX_SECRET ? LEGACY_INBOX_SECRET : n))
+    .filter((n) => !(legacyCards && n === CARDS_SECRET));
+  if (merged.name !== name || !isDeepStrictEqual(merged.vars ?? {}, expected) || vaultBucket(merged) !== bucket
+    || !isDeepStrictEqual(requiredOf(merged), required)) {
     throw new Error("合併後的 wrangler.jsonc 和預期不同，沒有更新。");
   }
   return text;

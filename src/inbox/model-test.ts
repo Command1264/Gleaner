@@ -65,7 +65,7 @@ export async function testOrganizeModel(value: string, env: Partial<Env>, host: 
   if (!host.paidAllowed()) return [`${value}：沒有測試（本月 Claude 預算已經用完）`];
   // cardWriterFromEnv 要求自動整理開著、有卡片資料庫；測試只借它建立同樣設定的模型，不寫卡片。
   const writer = cardWriterFromEnv({ ...env, GLEANER_AUTO_ORGANIZE: "1",
-    GLEANER_CARDS_DATA_SOURCE_ID: env.GLEANER_CARDS_DATA_SOURCE_ID || "model-test", GLEANER_ORGANIZE_MODEL: value } as Partial<Env>,
+    NOTION_CARDS_DATA_SOURCE_ID: env.NOTION_CARDS_DATA_SOURCE_ID || "model-test", GLEANER_ORGANIZE_MODEL: value } as Partial<Env>,
   ORGANIZE_SCHEMA);
   if (!writer) return [`${value}：不能用`];
   try {

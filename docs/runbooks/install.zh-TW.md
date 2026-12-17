@@ -176,11 +176,21 @@ Obsidian 版部署完成後，還要做這幾步，卡片才會匯出到 Obsidia
 3. 複製 **Internal Integration Secret**，填進這個欄位。
 4. 到 integration 的「**Content access**」分頁按「Edit access」，勾選收件匣，或收件匣所在的頁面。權限只往下繼承。
 
-#### NOTION_DATA_SOURCE_ID
+#### NOTION_INBOX_DATA_SOURCE_ID
+
+<a id="notion_data_source_id"></a>
+1.4.0 以前叫 `NOTION_DATA_SOURCE_ID`；已經部署的不用改名，舊名稱照樣能用。
 
 用瀏覽器打開第 3 步建立的收件匣資料庫，從網址列複製整個網址貼上。網址後面的 `?v=…` 留著也沒關係。
 也可以填 data source ID（資料庫設定的 **Manage data sources** → **Copy data source ID**）。
 填錯時，在 Telegram 傳 `/status` 會看到「找不到收件匣」。
+
+#### NOTION_CARDS_DATA_SOURCE_ID
+
+<a id="gleaner_cards_data_source_id"></a>
+只有完整版與 Obsidian 版的按鈕會問，排在收件匣下面。用瀏覽器打開卡片資料庫（第 3 步的第二張表），從網址列複製整個網址貼上；
+也可以填 data source ID。integration 也要能存取這個資料庫。這一欄一定要填，自動整理才會執行。
+1.4.0 開發中的版本叫 `GLEANER_CARDS_DATA_SOURCE_ID`，舊名稱照樣能用。
 
 #### GLEANER_CLASSIFY
 
@@ -232,11 +242,6 @@ Bot 顯示時間（例如額度重置時間、媒體頁面的名稱）用的時�
 
 以下欄位只有完整版的按鈕會問。
 
-#### GLEANER_CARDS_DATA_SOURCE_ID
-
-用瀏覽器打開卡片資料庫（第 3 步的第二張表），從網址列複製整個網址貼上；也可以填 data source ID。
-integration 也要能存取這個資料庫。這一欄一定要填，自動整理才會執行。
-
 #### ANTHROPIC_API_KEY
 
 在 [platform.claude.com](https://platform.claude.com) 的 **API Keys** 頁面建立。用來以 Claude 分類、自動整理成卡片與 `/audit`，會花 API 費用，
@@ -270,7 +275,7 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
-   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步）。
+   `NOTION_INBOX_DATA_SOURCE_ID` 不用填（部署時用設定檔的值，卡片資料庫也是）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步）。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
    ```sh

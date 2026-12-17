@@ -111,7 +111,7 @@ describe("暫存與補存", () => {
   });
 
   it("vault 資料夾不能設成暫存資料夾（否則暫存會被同步或被當成卡片處理）", () => {
-    const env = { GLEANER_VAULT_BASE: "_gleaner-overflow", VAULT_BUCKET: {}, GLEANER_CARDS_DATA_SOURCE_ID: "x" } as unknown as Env; // 只看資料夾檢查
+    const env = { GLEANER_VAULT_BASE: "_gleaner-overflow", VAULT_BUCKET: {}, NOTION_CARDS_DATA_SOURCE_ID: "x" } as unknown as Env; // 只看資料夾檢查
     expect(vaultConfig(env).missing).toContain("GLEANER_VAULT_BASE");
   });
 });
@@ -130,7 +130,7 @@ async function setup({ key = true, bucket = new FakeBucket(), appKey = null as s
   const sent: string[] = [];
   const env = {
     TELEGRAM_BOT_TOKEN: "fake-token", TELEGRAM_ALLOWED_USER_ID: String(OWNER), TELEGRAM_WEBHOOK_SECRET: SECRET,
-    NOTION_TOKEN: "fake", NOTION_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
+    NOTION_TOKEN: "fake", NOTION_INBOX_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
     GLEANER_VAULT_KEY: key ? await testKey() : "", VAULT_BUCKET: bucket,
     INBOX: { idFromName: () => "inbox", get: () => ({ ingest: async () => { throw QUOTA; } }) },
     // 管理畫面設定的金鑰存在 VaultDO（#194）。

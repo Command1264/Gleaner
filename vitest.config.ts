@@ -10,7 +10,7 @@ const FAKE_SECRETS = {
   TELEGRAM_WEBHOOK_SECRET: "test-fake-webhook-secret",
   // 空值：webhook 測試的 DO 不會嘗試寫 Notion；寫入流程的測試另外注入假 client。
   NOTION_TOKEN: "",
-  NOTION_DATA_SOURCE_ID: "test-fake-data-source",
+  NOTION_INBOX_DATA_SOURCE_ID: "test-fake-data-source",
   // 通道（#86 第二段）預設關閉：舊測試照 alarm 裡一則一則做；通道的測試另外注入。
   GLEANER_LANES: "0",
   // 首頁不自動設定 webhook：測試不連 Telegram（自動設定的測試注入假的 Telegram API）。

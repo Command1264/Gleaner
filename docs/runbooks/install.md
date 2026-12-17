@@ -200,11 +200,22 @@ To find it, send any message to an ID bot such as [@userinfobot](https://t.me/us
 3. Copy the **Internal Integration Secret** into this field.
 4. In the integration's **Content access** tab, select **Edit access** and check the inbox, or the page that holds it. Access only passes down.
 
-#### NOTION_DATA_SOURCE_ID
+#### NOTION_INBOX_DATA_SOURCE_ID
+
+<a id="notion_data_source_id"></a>
+Before 1.4.0 this was `NOTION_DATA_SOURCE_ID`. Existing installs do not need to rename it; the old name still works.
 
 Open the inbox database from step 3 in a browser and paste the whole address from the address bar. A `?v=…` at the end is fine.
 You can also enter the data source ID (database settings → **Manage data sources** → **Copy data source ID**).
 If the value is wrong, `/status` in Telegram says it cannot find the inbox.
+
+#### NOTION_CARDS_DATA_SOURCE_ID
+
+<a id="gleaner_cards_data_source_id"></a>
+Only the buttons for the full and Obsidian versions ask for it, right below the inbox. Open the cards database (the second table
+in step 3) in a browser and paste the whole address from the address bar; you can also enter the data source ID. The integration
+needs access to this database too. This field is required for automatic organizing.
+Development builds of 1.4.0 called it `GLEANER_CARDS_DATA_SOURCE_ID`; the old name still works.
 
 #### GLEANER_CLASSIFY
 
@@ -261,11 +272,6 @@ works after you open the home page once.
 
 Only the button for the full version asks for the fields below.
 
-#### GLEANER_CARDS_DATA_SOURCE_ID
-
-Open the cards database (the second table in step 3) in a browser and paste the whole address from the address bar; you can
-also enter the data source ID. The integration needs access to this database too. This field is required for automatic organizing.
-
 #### ANTHROPIC_API_KEY
 
 Create it on the **API Keys** page of [platform.claude.com](https://platform.claude.com). Gleaner uses it for Claude classification,
@@ -304,7 +310,7 @@ Turn on R2 in your Cloudflare account first.
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
-   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). The optional keys are not in the
+   Leave `NOTION_INBOX_DATA_SOURCE_ID` empty (the deploy uses the value in the config file, and so does the cards database). The optional keys are not in the
    file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=`, `GEMINI_API_KEY=` (see step 1).
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
