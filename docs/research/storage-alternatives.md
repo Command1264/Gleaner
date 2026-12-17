@@ -28,8 +28,29 @@ Gleaner 目前用 Notion 存兩種資料：Telegram 收件的**收件匣**（暫
 | 4. Anytype（自架無頭 CLI） | API 預設只綁本機，要用 `--listen-address` 加反向代理或 Cloudflare Tunnel 開放；Bearer key | 官方 anytype-mcp 是 stdio，遠端要自己包 | 需要一台 VPS（約 EUR 4～7／月，未查證官方價格） | 唯一有原生手機 App、又能自架的選項 | 沒有傳統帳號密碼，登入只靠**恢復碼（recovery phrase）**：使用者之前試用時覺得麻煩、現在不確定還記不記得；工具新、整條鏈路單點，API key 外洩等於開放全部空間 |
 
 其他看過但不推薦：Airtable、NocoDB Cloud（免費額度比 Notion 還緊）、Tana、Heptabase、Capacities（要桌機或沒有免費 API）、
-AFFiNE、AppFlowy（沒有穩定的寫入 API，AppFlowy 開源版已封存）、Outline（沒有結構化欄位）、Baserow（長文弱）。
+AFFiNE、AppFlowy（沒有穩定的寫入 API，伺服器開源版已封存；2026-12-17 重新查證，見下一節）、Outline（沒有結構化欄位）、Baserow（長文弱）。
 各方案的數字多數來自官方頁面，部分只有第三方或社群資料；**都還沒有實測**。
+
+### AppFlowy 重新查證（2026-12-17）
+
+使用者分享的文章把 AppFlowy 當成 Notion 的自架替代品，所以依上面 4 個條件重新查了一次。結論不變：**不適合當 Gleaner 的儲存後端**。
+
+| 條件 | 現況 | 判斷 |
+|---|---|---|
+| 3. Worker 直接寫入 | 官方 REST API 文件的網址是 `https://beta.appflowy.cloud`，驗證只列使用者登入換來的 JWT（`POST /gotrue/token`），沒有 API token。資料庫列有新增、upsert、列出，文件沒有刪除；**沒有讀寫頁面內文的端點**。 | 不符：卡片的摘要與重點是內文，收件匣頁面整理後要刪除；Worker 還得保存使用者的登入憑證 |
+| 2. MCP | 沒有官方 MCP；只有社群套件（例如 PyPI 的 `appflowy-mcp`，本機執行）。 | 不符 |
+| 1. 雲端託管 | 官方託管：Personal 免費，儲存 100 MB、單檔 7 MB；Pro US$12／人／月（年繳）。自架是 Docker Compose，要一台 VPS，不能放在 Workers。 | 勉強：免費額度對有圖片的卡片太小 |
+| 4. 能匯出、不被綁住 | 伺服器 repo `AppFlowy-Cloud`（AGPL）2026-09-11 封存，之後的自架與託管版改用閉源的商業授權分支，自架免費層只有 1 個使用者。桌面與手機 App 仍是 AGPLv3 開源。 | 開源核心已停止維護 |
+
+社群開發者回報：用 API upsert 的資料列不會加進任何檢視，介面上看不到；只有單一來源，沒有官方確認。
+
+重新評估的條件：官方提供可長期使用的 API token、能寫頁面內文與刪除資料列的穩定 API，以及遠端 MCP。
+
+來源（2026-12-17 查證）：
+<https://github.com/AppFlowy-IO/AppFlowy-Cloud>（封存與商業授權說明）、
+<https://github.com/AppFlowy-IO/documentations/blob/main/documentation/appflowy-cloud/openapi/README.md>（REST API）、
+<https://appflowy.com/pricing>（價格）、<https://github.com/AppFlowy-IO/AppFlowy>（App 授權）、
+<https://github.com/weironz/appflowy_mcp/pull/4>（社群回報的檢視問題）。
 
 ## 建議的驗證順序（每一步都可以退回 Notion）
 

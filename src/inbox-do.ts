@@ -22,7 +22,7 @@ import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Video } from "./inbox/video.ts";
-import { Organize } from "./inbox/organize.ts";
+import { Organize, UNDO_CANCELLED, UNDO_IN_PROGRESS } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
 import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
   from "./inbox/host.ts";
@@ -646,7 +646,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /**
    * 使用者按下回覆下方的按鈕（webhook 已確認是擁有者）。自動整理的「復原」（undo:<整理紀錄 ID>），/block 清單的「移除」（unblock:<網域 ID>，#115），
    * 以及指令回覆的按鈕（「指令:動作:訊息編號」，#117）。
-   * 復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
+   * 「復原」先詢問、按「確定復原」才做（#213）；復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
    */
   async pressButton(callbackId: string, data: string): Promise<void> {
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
@@ -695,12 +695,28 @@ export class InboxDO extends DurableObject<InboxEnv> {
       await this.schedule.scheduleAt(this.clock());
       return;
     }
-    const match = /^undo:(\d+)$/u.exec(data);
-    const id = match ? Number(match[1]) : null;
+    // 自動整理的「復原」先確認（#213）：undo:<ID> 只詢問（回覆換成「確定復原」「取消」），undo:ok:<ID> 才復原，undo:no:<ID> 取消。
+    // 已經送出的舊回覆上的「復原」也是 undo:<ID>，一樣只詢問。
+    const match = /^undo:(?:(ok|no):)?(\d+)$/u.exec(data);
+    const id = match ? Number(match[2]) : null;
+    if (id !== null && match?.[1] === "no") {
+      // 不跳提示：回覆原地改回「復原」就是回饋；紀錄不見時才說明（2026-12-12 按鈕回饋的要求）。
+      const cancelled = this.organize.cancelUndo(id);
+      await this.answerButton(callbackId, cancelled === UNDO_CANCELLED ? "" : cancelled);
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
     // 不用呼叫 Notion 就能回答的（已復原、過期、限流…）直接回答；要復原時先回「正在復原」，
     // 不等 Notion 做完，按鈕才不會一直轉圈（#93）。結果顯示在回覆的編輯（「已復原」）。
     const early = id === null ? "這個按鈕已經不能用了。" : this.organize.undoCheck(id);
-    await this.answerButton(callbackId, early ?? "正在復原…");
+    if (id !== null && early === null && match?.[1] !== "ok") {
+      this.organize.askUndo(id);
+      await this.answerButton(callbackId, "");
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
+    // 按鈕已經失效（已復原、過期…）才用提示說明；正在復原時再按沒有作用，回覆上的「⏳ 正在復原…」就是回饋。
+    await this.answerButton(callbackId, early === null || early === UNDO_IN_PROGRESS ? "" : early);
     if (id !== null && early === null) {
       try {
         await this.organize.undo(id);
