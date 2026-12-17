@@ -1,11 +1,11 @@
 // 本機 Agent 經遠端 MCP 連線 Gleaner（#133 第 4 步，2026-12-11 使用者同意 Q45～Q50）。InboxDO 這一側：
 // 1. 登入（Q46）：OAuth 登入頁（mcp/routes.ts）要求連線時，Bot 傳一則訊息附「允許」「拒絕」；登入頁查狀態，
 //    允許後完成登入。10 分鐘內沒按就過期。
-// 2. 提案（Q48）：Agent 用 propose_change 提出一項修改，先記成「待同意」並通知（附「同意」「拒絕」）；
+// 2. 提案（Q48）：Agent 用 propose_change 提出一項修改（或用 clear_undo 提出清掉來源的「已復原」紀錄，#216），先記成「待同意」並通知（附「同意」「拒絕」）；
 //    使用者在 Telegram 或管理畫面按「同意」後在背景套用（照使用者自己修改的流程，可以全部復原），
 //    套用時再檢查一次（例如要改名的分類已經被刪掉就不套用，說明原因）。
-import { type AgentTaxonomy, type AgentCards, type ProposalState, type ProposalStatus, PROPOSAL_STATE_TEXT, changeText }
-  from "../core/agent-tools.ts";
+import { type AgentEdit, type AgentTaxonomy, type AgentCards, type ProposalState, type ProposalStatus, type SourceRef,
+  PROPOSAL_STATE_TEXT, changeText } from "../core/agent-tools.ts";
 import { type CommandButton, type CommandPress, commandData } from "../core/command-buttons.ts";
 import { GRANT_CHECK_DELAY, MAX_GRANT_CHECKS, checkGrant, grantKey, grantTag } from "../core/mcp-grant.ts";
 import { type TaxonomyEdit, applyTaxonomyEdit, taxonomyView } from "../core/taxonomy.ts";
@@ -48,9 +48,9 @@ type GrantCheck = { grant: string; due: number };
 /** 套用一項修改（InboxDO.taxonomyAction）。 */
 export type ApplyEdit = (edit: TaxonomyEdit, source: string) => Promise<{ done: boolean; message: string }>;
 
-const parseEdit = (json: string): TaxonomyEdit | null => {
+const parseEdit = (json: string): AgentEdit | null => {
   try {
-    return JSON.parse(json) as TaxonomyEdit;
+    return JSON.parse(json) as AgentEdit;
   } catch {
     return null;
   }
@@ -228,6 +228,18 @@ export class AgentAccess {
     const { host } = this;
     const check = applyTaxonomyEdit(this.store.current(), edit);
     if (!check.ok) return { ok: false, error: `This change does not fit the current taxonomy: ${check.errors.join("; ")}` };
+    return this.insert(edit, reason, client);
+  }
+
+  /** clear_undo（#216）：來源要存在、而且被復原過，才建立待同意的提案。 */
+  proposeClearUndo(ref: SourceRef, reason: string, client: string): { ok: true; proposal: ProposalStatus } | { ok: false; error: string } {
+    const found = this.host.organize.undoneSource(ref);
+    if ("error" in found) return { ok: false, error: found.error };
+    return this.insert({ kind: "clearUndo", key: found.key, title: found.title }, reason, client);
+  }
+
+  private insert(edit: AgentEdit, reason: string, client: string): { ok: true; proposal: ProposalStatus } | { ok: false; error: string } {
+    const { host } = this;
     const waiting = host.sql.exec<{ n: number }>("SELECT count(*) AS n FROM agent_proposals WHERE state IN ('pending', 'approved')")
       .one().n;
     if (waiting >= MAX_PENDING_PROPOSALS) {
@@ -275,7 +287,8 @@ export class AgentAccess {
     if (!claimed.rowsWritten) return { done: false, message: "正在處理，請稍候" };
     log("INFO", "agent_proposal_decided", { id, approved: to === "approved" });
     if (to === "rejected") return { done: true, message: "已拒絕這個提案" };
-    return { done: true, message: this.jobs.active() ? "上一個修改做完就套用…" : "正在套用…" };
+    const waits = this.jobs.active() && parseEdit(row.edit)?.kind !== "clearUndo";
+    return { done: true, message: waits ? "上一個修改做完就套用…" : "正在套用…" };
   }
 
   // ── 授權保險（core/mcp-grant.ts） ──────────────────────────
@@ -375,9 +388,11 @@ export class AgentAccess {
     const { host } = this;
     const approved = host.sql.exec<ProposalRow>("SELECT * FROM agent_proposals WHERE state = 'approved' ORDER BY id LIMIT 1")
       .toArray()[0];
-    if (approved && !this.jobs.active()) {
-      const edit = parseEdit(approved.edit);
-      const result = edit ? await this.apply(edit, `agent:${approved.id}`) : { done: false, message: "讀不到這項修改" };
+    const edit = approved ? parseEdit(approved.edit) : null;
+    // 清掉「已復原」紀錄不動分類樹，不用等分類樹的修改做完。
+    if (approved && (edit?.kind === "clearUndo" || !this.jobs.active())) {
+      const result = !edit ? { done: false, message: "讀不到這項修改" }
+        : edit.kind === "clearUndo" ? await host.organize.clearUndo(edit.key) : await this.apply(edit, `agent:${approved.id}`);
       host.sql.exec("UPDATE agent_proposals SET state = ?, message = ?, closed_at = ?, notice = 'pending' WHERE id = ?",
         result.done ? "applied" : "failed", result.message, host.clock(), approved.id);
       log("INFO", "agent_proposal_applied", { id: approved.id, done: result.done });
@@ -398,13 +413,15 @@ export class AgentAccess {
 
   private proposalNotice(row: ProposalRow): { text: string; buttons: CommandButton[] } {
     const s = this.status(row);
-    const usage = taxonomyView(this.store.current(), null).usage;
-    const head = `🤖 ${row.client || "本機 Agent"} 提出修改分類樹：\n${s.change}\n理由：${s.reason}`;
+    const source = parseEdit(row.edit)?.kind === "clearUndo";
+    const head = `🤖 ${row.client || "本機 Agent"} ${source ? "提出" : "提出修改分類樹："}\n${s.change}\n理由：${s.reason}`;
     if (row.state === "pending") {
       const buttons: CommandButton[] = [{ text: "同意", data: commandData("proposal", "ok", row.id) },
         { text: "拒絕", data: commandData("proposal", "no", row.id), sameRow: true }];
       const url = this.appUrl();
       if (url) buttons.push({ text: "打開分類分頁", data: "", url });
+      if (source) return { text: `${head}\n\n同意後才會清掉；拒絕的話維持「已復原」，再分享也不會自動整理。`, buttons };
+      const usage = taxonomyView(this.store.current(), null).usage;
       return { text: `${head}\n\n目前用量：分類 ${usage.categoryOptions}／${usage.limit}、標籤 ${usage.tagOptions}／${usage.limit}。`
         + "同意後才會套用，可以全部復原。", buttons };
     }

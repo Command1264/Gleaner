@@ -6,7 +6,7 @@ import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
 import { ORIGIN_KEY, TaxonomySuggest } from "./inbox/taxonomy-suggest.ts";
 import { AgentAccess, type LoginState } from "./inbox/agent-access.ts";
-import type { AgentCards, AgentTaxonomy, ProposalStatus } from "./core/agent-tools.ts";
+import type { AgentCards, AgentTaxonomy, ProposalStatus, SourceRef } from "./core/agent-tools.ts";
 import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
@@ -389,6 +389,14 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async agentPropose(edit: TaxonomyEdit, reason: string, client: string):
     Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }> {
     const result = this.agentAccess.propose(edit, reason, client);
+    if (result.ok) await this.schedule.scheduleAt(this.clock());
+    return result;
+  }
+
+  /** clear_undo（#216）：提出清掉來源的「已復原」紀錄，使用者同意才清。 */
+  async agentClearUndo(ref: SourceRef, reason: string, client: string):
+    Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }> {
+    const result = this.agentAccess.proposeClearUndo(ref, reason, client);
     if (result.ok) await this.schedule.scheduleAt(this.clock());
     return result;
   }
