@@ -45,6 +45,8 @@ export interface OrganizeInput {
 /** related：可能同主題的既有卡片編號（提示裡的 C1、R1…），由程式換成卡片 ID 並檢查存在。 */
 export interface OrganizeDraft {
   title: string; tags: string[]; summary: string; points: string[]; details: string[]; author: string; reposter: string;
+  /** 來源標題（#199）；舊的輸出沒有時是空字串。 */
+  sourceTitle: string;
   related: string[];
   /** 和這筆收件同一個主題的既有卡片編號（ADR 0009 Q58、Q69）；沒把握時是空字串。 */
   sameTopic: string;
@@ -60,6 +62,7 @@ export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
   type: "object",
   properties: {
     title: { type: "string" },
+    source_title: { type: "string" },
     tags: { type: "array", items: { type: "string", enum: [...cardTagNames(taxonomy)] } },
     summary: { type: "string" },
     points: { type: "array", items: { type: "string" } },
@@ -70,7 +73,7 @@ export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
     same_topic: { type: "string" },
     suggest: SUGGEST_SCHEMA,
   },
-  required: ["title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"],
+  required: ["title", "source_title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"],
   additionalProperties: false,
 } as const);
 
@@ -79,7 +82,7 @@ export const ORGANIZE_SCHEMA = organizeSchema();
 
 const SYSTEM_HEAD = [
   "你是 Gleaner 的卡片整理員：把使用者分享的一筆收件寫成一張知識卡片。",
-  "只輸出 JSON：title、tags、summary、points、details、author、reposter、related、same_topic、suggest。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
+  "只輸出 JSON：title、source_title、tags、summary、points、details、author、reposter、related、same_topic、suggest。分類、來源網址、備註與逐字稿由程式填寫，不用輸出。",
   "author、reposter 讀不到就給空字串。",
   `related：「可能同主題」的既有卡片編號（例如 C2、R1），最多 ${MAX_RELATED} 個，依卡片寫法的從嚴規則判斷；沒有或沒有卡片清單時給空陣列。`,
   // ADR 0009 Q58、Q69（2026-12-13 使用者同意）：同一次呼叫判斷，不多花一次錢；併入可以復原，但沒把握就不併。
@@ -168,8 +171,10 @@ export function parseDraft(raw: unknown, taxonomy: Taxonomy = DEFAULT_TAXONOMY):
   const details = Array.isArray(v.details) && v.details.every(isText) ? (v.details as string[]).map(trim).filter(Boolean) : [];
   // same_topic（ADR 0009）：舊的輸出沒有；不是字串時當成沒把握。
   const sameTopic = isText(v.same_topic) ? v.same_topic.trim() : "";
+  // source_title（#199）：舊的輸出沒有；不是字串時當成沒有，來源行照舊寫網址。
+  const sourceTitle = isText(v.source_title) ? v.source_title.trim() : "";
   return { ok: true, draft: { title: trim(v.title), summary: trim(v.summary), author: trim(v.author), reposter: trim(v.reposter),
-    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), details, related, sameTopic,
+    tags: (v.tags as string[]).map(trim), points: (v.points as string[]).map(trim).filter(Boolean), details, related, sameTopic, sourceTitle,
     // 建議新增的標籤（#133 第 5 步）：缺漏或不合格時當成沒有建議，不影響卡片。
     ...(() => { const suggest = parseSuggestion(v.suggest, "tag", taxonomy); return suggest ? { suggest } : {}; })() } };
 }
@@ -198,6 +203,7 @@ export function draftToCard(draft: OrganizeDraft, input: OrganizeInput): Card {
     ...(draft.details.length ? { details: draft.details } : {}),
     tags: draft.tags,
     sources: [{ key: input.key, url: input.url ?? "", author: draft.author, reposter: draft.reposter,
+      ...(input.url && draft.sourceTitle ? { title: draft.sourceTitle } : {}),
       ...(input.shares && input.shares.length > 1 ? { shares: input.shares } : { note: input.note, sharedAt: input.sharedAt }) }],
     transcripts: input.transcripts,
     created: input.today,

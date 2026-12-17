@@ -64,7 +64,7 @@ describe("整理提示", () => {
   it("結構化輸出的標籤只能從清單選", () => {
     const tags = ORGANIZE_SCHEMA.properties.tags.items.enum;
     expect(new Set(tags)).toEqual(new Set(CARD_TAGS));
-    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"]);
+    expect(ORGANIZE_SCHEMA.required).toEqual(["title", "source_title", "tags", "summary", "points", "details", "author", "reposter", "related", "same_topic", "suggest"]);
   });
 });
 
@@ -80,6 +80,18 @@ describe("卡片草稿", () => {
     expect(card.category).toBe("AI開發／Skills與外掛");
     expect(card.transcripts).toEqual([{ label: "逐字稿", text: "原文 錯字 保留" }]);
     expect(card.created).toBe("2026-12-02");
+  });
+
+  it("來源標題（#199）：模型寫的 source_title 放進來源；舊的輸出沒有這個欄位也照常；媒體分享不放", () => {
+    const parsed = parseDraft(draft({ source_title: "  用 verify.py 檢查程式的教學 " }));
+    if (!parsed.ok) throw new Error("parse failed");
+    expect(draftToCard(parsed.draft, input()).sources[0].title).toBe("用 verify.py 檢查程式的教學");
+    expect(draftToCard(parsed.draft, input({ url: null })).sources[0]).not.toHaveProperty("title");
+    const old = parseDraft(draft());
+    if (!old.ok) throw new Error("parse failed");
+    expect(draftToCard(old.draft, input()).sources[0]).not.toHaveProperty("title");
+    expect(buildOrganizePrompt({ similar: [], input: input() }).system).toMatch(/source_title/u);
+    expect(cardRulesText()).toMatch(/來源標題/u);
   });
 
   it("媒體分享沒有網址：來源網址留空", () => {
