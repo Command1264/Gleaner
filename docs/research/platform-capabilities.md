@@ -285,6 +285,16 @@
 - 附加子區塊可以用 `position`（`end`、`start`、`after_block`）指定位置；舊的 `after` 參數已不建議使用。
 - 文件沒寫收合區塊（toggle）能不能放在清單項目底下；兩者都列在「可以有子區塊」的類型裡，限制只列了 column 與 tab。**待實測**（PR 驗收時）。
 
+### C10. 檢查 integration 的權限（2026-12-18 查證，#224）
+
+- 沒有端點回傳 integration 的能力（讀取、更新、插入內容）：`GET /v1/users/me` 的 bot 物件只有 `owner`、`workspace_id`、
+  `workspace_limits`、`workspace_name`（[Retrieve your token's bot user](https://developers.notion.com/reference/get-self)、
+  [User object](https://developers.notion.com/reference/user)）。
+- 缺少能力或權限時回 403 `restricted_resource`；同一個代碼也用在超過工作區區塊上限（[Status codes](https://developers.notion.com/reference/status-codes)）。
+  建立頁面要有「插入內容」（[Create a page](https://developers.notion.com/reference/post-page)）。
+- integration 沒連上資料庫和 ID 不存在一樣回 404 `object_not_found`，文件沒有分開兩者的代碼。
+- 文件沒有不寫入就能檢查寫入權限的方法（沒有 dry run）。所以 Gleaner 只主動讀資料庫的欄位，寫入權限在實際寫入被拒時判斷。
+
 ### C8. Notion MCP 的 OAuth 實測（2026-12-15，#72）
 
 Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleaner 自己建好資料庫。實測方式如下：

@@ -7,6 +7,8 @@ export class ApiError extends Error {
   declare readonly retryAfter: number | null;
   // 模型呼叫失敗時由呼叫端附上已花費的美元（llm.ts）；其他錯誤沒有。
   declare costUsd?: number;
+  // 哪個 Notion 資料庫的呼叫失敗（notion.ts 附上，#224）："notion" 收件匣，"notion_cards" 卡片資料庫；其他服務沒有。
+  declare service?: "notion" | "notion_cards";
 
   constructor(code: string, status = 0, retryAfter: number | null = null) {
     super(code);

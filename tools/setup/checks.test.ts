@@ -65,6 +65,9 @@ test("Notion：沒有權限或找不到、token 錯誤分開說明", async () =>
   assert.deepEqual(notFound, { ok: false, detail: "not_found" });
   const unauthorized = await checkNotionSource("bad", DASHED, INBOX_FIELDS, fakeFetch({ "https://api.notion.com/": [401, { code: "unauthorized" }] }));
   assert.deepEqual(unauthorized, { ok: false, detail: "unauthorized" });
+  // 403 是 integration 沒有讀取能力（#224）：不是 token 錯，不要叫使用者重貼 token。
+  const forbidden = await checkNotionSource("secret_x", DASHED, INBOX_FIELDS, fakeFetch({ "https://api.notion.com/": [403, { code: "restricted_resource" }] }));
+  assert.deepEqual(forbidden, { ok: false, detail: "forbidden" });
 });
 
 test("Anthropic：列模型（不花費）確認 key 有效", async () => {

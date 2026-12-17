@@ -7,6 +7,8 @@ import type { Card } from "../src/core/cards.ts";
 import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
 import { ApiError } from "../src/http.ts";
+import type { NotionCheck } from "../src/core/notion-check.ts";
+import { usageRows } from "../src/core/usage.ts";
 import { ORGANIZE_MAX_ATTEMPTS } from "../src/inbox/organize.ts";
 
 const OWNER = 42;
@@ -95,7 +97,13 @@ class FakeCards {
     this.paragraphs.set(`${id}-summary`, card.summary);
     return id;
   }
+  /** 設定檢查（#224）的結果；findFails 不是 null 時查卡片丟出它（模擬 integration 沒連上卡片資料庫）。 */
+  checkResult: NotionCheck = { state: "ok" };
+  checks = 0;
+  findFails: ApiError | null = null;
+  async check() { this.checks++; return this.checkResult; }
   async findCardsByKey(key: string) {
+    if (this.findFails) throw this.findFails;
     return [...this.cards.entries()].filter(([id, c]) => !c.trashed && (this.props.get(id)?.keys ?? []).includes(key)).map(([id]) => id);
   }
   // 主題卡併入（ADR 0009）：卡片的標題、來源 Key 與網址，主題摘要段落，以及插入的區塊。
@@ -451,6 +459,67 @@ describe("自動整理：建立卡片的結果不明（#138）", () => {
     t.advance(120);
     await t.drain();
     expect(t.cards.cards.size).toBe(1);
+  });
+});
+
+describe("卡片資料庫的設定問題（#224）", () => {
+  const cardsError = (status: number) => Object.assign(new ApiError("object_not_found", status), { service: "notion_cards" as const });
+
+  it("integration 沒連上卡片資料庫：不算失敗、不當成 Claude 的問題；通知一次，修好後自動繼續", async () => {
+    const t = await setup();
+    t.cards.findFails = cardsError(404);
+    t.cards.checkResult = { state: "not_found" };
+    await t.share("https://example.com/a");
+    await t.share("https://example.com/b");
+    await t.drain();
+    const states = await organizeState(t);
+    expect(states).toHaveLength(2);
+    expect(states[0]).toMatchObject({ state: "pending", reason: "find_card:setup", attempts: 0 });
+    expect(await t.run((i) => i.store.meta("claude_auth"))).toBe(0);
+    expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(404);
+    const notices = t.telegram.notified.filter((n) => n.includes("卡片資料庫"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("連線（Connections）");
+    // 暫停期間不再碰卡片資料庫，也不再通知。
+    t.advance(300);
+    await t.drain();
+    expect(t.telegram.notified.filter((n) => n.includes("卡片資料庫"))).toHaveLength(1);
+    // 使用者連上之後：下次重新檢查時恢復，照常整理。
+    t.cards.findFails = null;
+    t.cards.checkResult = { state: "ok" };
+    t.advance(600);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(2);
+    expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(0);
+  });
+
+  it("讀得到但不能寫（403）：記成沒有權限，同樣暫停並通知", async () => {
+    const t = await setup();
+    t.cards.findFails = cardsError(403);
+    await t.share("https://example.com/a");
+    await t.drain();
+    expect((await organizeState(t))[0]).toMatchObject({ state: "pending", reason: "find_card:setup", attempts: 0 });
+    expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(403);
+    expect(await t.run((i) => i.store.meta("claude_auth"))).toBe(0);
+    expect(t.telegram.notified.join(" ")).toContain("沒有權限");
+  });
+
+  it("卡片資料庫讀得到時，單一頁面的 404 照一般失敗處理（不是設定問題）", async () => {
+    const t = await setup();
+    t.cards.findFails = cardsError(404);
+    await t.share("https://example.com/a");
+    await t.drain();
+    expect((await organizeState(t))[0]).toMatchObject({ state: "pending", reason: "find_card:object_not_found", attempts: 1 });
+    expect(await t.run((i) => i.store.meta("cards_problem"))).toBe(0);
+  });
+
+  it("/status 列出卡片資料庫的狀態與修法", async () => {
+    const t = await setup();
+    t.cards.checkResult = { state: "missing_fields", fields: ["來源Key"] };
+    const text = await t.run(async (i) => i.replies.statusFor(usageRows(await i.governor.usageTotals()), null, { now: START, timeZone: "Asia/Taipei" }));
+    expect(text).toContain("卡片資料庫：缺少欄位或欄位型別不對：來源Key");
+    t.cards.checkResult = { state: "ok" };
+    expect(await t.run(async (i) => i.replies.statusFor(usageRows(await i.governor.usageTotals()), null, { now: START, timeZone: "Asia/Taipei" }))).toContain("卡片資料庫：正常。");
   });
 });
 

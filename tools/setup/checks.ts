@@ -63,7 +63,8 @@ export async function checkNotionSource(token: string, id: string, fields: Field
       r = await read(source);
     }
   }
-  if (!r || r.status !== 200) return { ok: false, detail: reason(r) };
+  // 403 是 integration 沒有讀取能力（#224），和 token 錯（401）分開說明。
+  if (!r || r.status !== 200) return { ok: false, detail: r?.status === 403 ? "forbidden" : reason(r) };
   const properties = r.body.properties;
   if (!properties || typeof properties !== "object") return { ok: false, detail: "invalid_response" };
   return { ok: true, source, problems: fieldProblems(properties as Record<string, { type?: unknown }>, fields) };

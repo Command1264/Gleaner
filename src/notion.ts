@@ -105,7 +105,21 @@ export class Notion {
     Object.assign(this, { token, source, fetcher, wait, timeZone });
   }
 
+  /** 錯誤上標記的來源（#224）：自動整理分得出是 Notion 而不是 Claude 的 401／403，也分得出是哪個資料庫。 */
+  get service(): "notion" | "notion_cards" {
+    return "notion";
+  }
+
   async call<T = ApiBody>(path: string, method = "GET", body?: unknown): Promise<T> {
+    try {
+      return await this.sendOrResolve<T>(path, method, body);
+    } catch (error) {
+      if (error instanceof ApiError && !error.service) error.service = this.service;
+      throw error;
+    }
+  }
+
+  private async sendOrResolve<T>(path: string, method: string, body?: unknown): Promise<T> {
     try {
       return await this.send<T>(path, method, body);
     } catch (error) {

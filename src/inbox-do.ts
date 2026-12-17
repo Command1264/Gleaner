@@ -16,6 +16,9 @@ import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
+import { CardsSetup } from "./inbox/cards-setup.ts";
+import type { SetupCheck } from "./home.ts";
+import type { NotionCheck } from "./core/notion-check.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
 import { Alerts } from "./inbox/alerts.ts";
 import { appCommand, appProgress } from "./inbox/app-commands.ts";
@@ -149,6 +152,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly classify = new Classify(this);
   readonly video = new Video(this);
   readonly organize = new Organize(this);
+  readonly cardsSetup = new CardsSetup(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
   readonly governor = new Governor(this);
@@ -864,6 +868,22 @@ export class InboxDO extends DurableObject<InboxEnv> {
   }
 
   /** 管理畫面（Telegram Mini App，#52）的資料；Worker 驗證過擁有者才呼叫。 */
+  /** 首頁的 Notion 檢查（#224）的快取：公開的首頁最多每分鐘實際呼叫 Notion 一次。 */
+  private setupCache: { at: number; result: SetupCheck } | null = null;
+
+  /** 首頁（GET /）顯示的 Notion 檢查：收件匣與卡片資料庫讀不讀得到、欄位對不對。只回狀態，不含 ID 或錯誤原文。 */
+  async setupCheck(): Promise<SetupCheck> {
+    const now = this.clock();
+    if (this.setupCache && now - this.setupCache.at < 60) return this.setupCache.result;
+    const health = await this.writer.notionHealth();
+    const inbox: NotionCheck = health.state === "rate_limited" ? health
+      : health.state === "missing" ? { state: "not_found" } : { state: health.state };
+    const cards = this.cards && health.state !== "unauthorized" ? await this.cardsSetup.check() : null;
+    const result = { inbox, cards };
+    this.setupCache = { at: now, result };
+    return result;
+  }
+
   async dashboard(): Promise<DashboardData> {
     const started = Date.now();
     this.meter.add("worker_requests", 1);
