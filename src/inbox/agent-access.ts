@@ -392,7 +392,7 @@ export class AgentAccess {
     // 清掉「已復原」紀錄不動分類樹，不用等分類樹的修改做完。
     if (approved && (edit?.kind === "clearUndo" || !this.jobs.active())) {
       const result = !edit ? { done: false, message: "讀不到這項修改" }
-        : edit.kind === "clearUndo" ? host.organize.clearUndo(edit.key) : await this.apply(edit, `agent:${approved.id}`);
+        : edit.kind === "clearUndo" ? await host.organize.clearUndo(edit.key) : await this.apply(edit, `agent:${approved.id}`);
       host.sql.exec("UPDATE agent_proposals SET state = ?, message = ?, closed_at = ?, notice = 'pending' WHERE id = ?",
         result.done ? "applied" : "failed", result.message, host.clock(), approved.id);
       log("INFO", "agent_proposal_applied", { id: approved.id, done: result.done });

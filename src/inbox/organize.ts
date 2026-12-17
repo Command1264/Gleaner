@@ -1107,21 +1107,45 @@ export class Organize {
    * 使用者同意了 clear_undo 的提案（#216）：Agent 已經把來源整理進卡片，清掉「已復原」紀錄。
    * 刪掉已復原的整理紀錄、整理狀態改成 done：之後再分享時，收件匣頁面不在了就建新頁面並排入併入（enqueueReshare），
    * 依卡片的「來源Key」找到 Agent 整理好的卡片。回覆重新打開，拿掉「已復原」那行與「重新整理」按鈕。
+   * 收件匣頁面還在（還沒有人整理，2026-12-17 驗收 E5）：頁面改回「待整理」並照「重新整理」的做法重新分類、整理成卡片；
+   * 不改的話頁面一直標著「不自動整理」，再分享也只會略過。
    */
-  clearUndo(key: string): { done: boolean; message: string } {
+  async clearUndo(key: string): Promise<{ done: boolean; message: string }> {
     const { host } = this;
     const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
       || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
     if (!undone) return { done: false, message: "這個來源已經沒有「已復原」紀錄了（可能已經按過「重新整理」）。" };
+    const page = host.sql.exec<{ notion_page_id: string | null }>("SELECT notion_page_id FROM sources WHERE key = ?", key)
+      .one().notion_page_id;
+    let kept = false;
+    if (page) {
+      try {
+        kept = !(await host.notion.pageFields(page)).gone;
+        if (kept) await host.notion.markNew(page);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) {
+          log("WARN", "organize_undo_clear_failed", { status: error instanceof ApiError ? error.status : 0 });
+          return { done: false, message: "收件匣頁面改不回「待整理」（Notion 暫時有問題），紀錄沒有清掉；請稍後再請 Agent 提出一次。" };
+        }
+        kept = false;
+      }
+    }
     host.storage.transactionSync(() => {
       host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
         JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
       host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
-      host.sql.exec(`UPDATE sources SET organize_state = 'done', organize_reason = NULL, organize_input = NULL
-        WHERE key = ? AND (organize_state IS NULL OR organize_state != 'pending')`, key);
+      if (kept) {
+        host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
+          classify_state = 'pending', classify_attempts = 0, classify_next_at = ?, classify_reason = 'reorganize',
+          classify_force = 1 WHERE key = ?`, host.clock(), key);
+      } else {
+        host.sql.exec(`UPDATE sources SET organize_state = 'done', organize_reason = NULL, organize_input = NULL
+          WHERE key = ? AND (organize_state IS NULL OR organize_state != 'pending')`, key);
+      }
     });
-    log("INFO", "organize_undo_cleared", {});
-    return { done: true, message: "已清掉「已復原」紀錄：之後再分享同一個網址，會照常自動併進卡片。" };
+    log("INFO", "organize_undo_cleared", { state: kept ? "queued" : "cleared" });
+    return { done: true, message: kept ? "已清掉「已復原」紀錄，收件匣頁面改回「待整理」，會重新整理成卡片。"
+      : "已清掉「已復原」紀錄：之後再分享同一個網址，會照常自動併進卡片。" };
   }
 
   private async runUndo(organizedId: number): Promise<string> {

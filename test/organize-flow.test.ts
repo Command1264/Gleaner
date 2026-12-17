@@ -2453,6 +2453,39 @@ describe("Agent 經 MCP 清掉「已復原」紀錄（#216）", () => {
     expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
   });
 
+  it("收件匣頁面還在（還沒有人整理）：同意時頁面改回「待整理」，照常重新分類並整理成卡片（2026-12-17 驗收 E5）", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await press(t, "undo:ok:1");
+    expect(t.notion.pages.get("page-1")!.status).toBe("不自動整理");
+    const got = await t.run((i) => i.agentClearUndo({ url: "https://example.com/tool" }, "r", "c"));
+    if (!got.ok) throw new Error(got.error);
+    await t.run((i) => i.proposalAction(got.proposal.id, "approve"));
+    await t.run((i) => i.agentAccess.step());
+    expect(await t.run((i) => i.agentProposal(got.proposal.id))).toMatchObject({ state: "applied",
+      message: "已清掉「已復原」紀錄，收件匣頁面改回「待整理」，會重新整理成卡片。" });
+    expect(t.notion.pages.get("page-1")!.status).toBe("待整理");
+    await t.drain();
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+    expect(t.telegram.edits.at(-1)!.text).toMatch(/^已存入 Notion 收件匣。\n已整理成卡片〈/u);
+  });
+
+  it("收件匣頁面還在、改 Notion 失敗：提案記成失敗並說明，紀錄不動", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await press(t, "undo:ok:1");
+    const got = await t.run((i) => i.agentClearUndo({ url: "https://example.com/tool" }, "r", "c"));
+    if (!got.ok) throw new Error(got.error);
+    await t.run((i) => i.proposalAction(got.proposal.id, "approve"));
+    t.notion.markNewFails = 1;
+    await t.run((i) => i.agentAccess.step());
+    expect(await t.run((i) => i.agentProposal(got.proposal.id))).toMatchObject({ state: "failed",
+      message: "收件匣頁面改不回「待整理」（Notion 暫時有問題），紀錄沒有清掉；請稍後再請 Agent 提出一次。" });
+    expect(await t.sql("SELECT count(*) AS n FROM organized WHERE undone_at IS NOT NULL")).toEqual([{ n: 1 }]);
+  });
+
   it("找不到來源、沒有復原過：直接回錯誤，不建立提案；可以用分享的網址找", async () => {
     const t = await setup();
     await t.share("https://example.com/tool");
