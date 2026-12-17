@@ -86,6 +86,9 @@ function errorState(error: unknown): string {
   return String(code ?? name ?? "error").slice(0, 60);
 }
 
+/** 通道做完時最多送幾則回覆（#227）：一個來源通常只有一兩則批次回覆。 */
+const LANE_REPLY_LIMIT = 2;
+
 export class InboxDO extends DurableObject<InboxEnv> {
   readonly storage: DurableObjectStorage;
   readonly meter: Meter;
@@ -574,11 +577,29 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async runJob(key: string, lane: number): Promise<void> {
     const started = Date.now();
     try {
-      await this.lanes.run(key, lane);
+      try {
+        await this.lanes.run(key, lane);
+      } finally {
+        await this.repliesAfterJob();
+      }
     } finally {
       this.meter.request(Date.now() - started);
       this.governor.recordModelUsage();
       this.meter.flush(this.clock());
+    }
+  }
+
+  /**
+   * 通道做完就依新的狀態改回覆（#227）。同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 scheduleNext
+   * 找不到要醒來的事、把通道排的 alarm 刪掉；不在這裡改，回覆會一直停在「正在整理成卡片…」。失敗只記 log，留給下一次 alarm。
+   */
+  private async repliesAfterJob(): Promise<void> {
+    try {
+      this.replies.refreshReplies();
+      // 通道這一次的 subrequest 大多給了分類或整理：只送這個來源的回覆需要的幾則，其他留給 alarm。
+      await this.replies.flushReplies({ limit: LANE_REPLY_LIMIT });
+    } catch (error) {
+      log("WARN", "lane_reply_failed", { state: errorState(error) });
     }
   }
 
