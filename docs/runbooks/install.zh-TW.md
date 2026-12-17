@@ -108,18 +108,20 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 欄位與選項；型別不對的欄位要自己改。
 
 最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
-還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket
-並執行 `node scripts/vault-key.ts`。
+還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket，
+加密密碼可以執行 `node scripts/vault-key.ts`，或在管理畫面輸入。
 
 ## 另一種方式：Deploy to Cloudflare 按鈕
 
 這個按鈕不需要 Node.js、Git 或終端機就能部署 Gleaner。憑證只輸入在 Cloudflare 自己的頁面，存成 Worker 的 secret，
 不會存在妳的電腦上。
 
-按鈕有兩個版本（README 的「安裝與升級」有表格）。兩個版本的程式相同，只差按鈕頁會問哪些欄位：
+按鈕有三個版本（README 的「安裝與升級」有表格）。三個版本的程式相同，只差按鈕頁會問哪些欄位與綁定：
 
 - 基本版：收件與自動分類。`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/basic`
 - 完整版：再加自動整理成卡片，多問卡片資料庫與選用的 key。`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/full`
+- Obsidian 版：完整版再加同步到 Obsidian，綁定 R2、多問 vault 資料夾與自動稽核。Cloudflare 帳戶要先開通 R2（開通時可能要填付款方式）。
+  `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/obsidian`
 
 複本記得自己是哪個版本，之後可以在「更新 Gleaner」換版本（見[升級](release.zh-TW.md#升級使用者)）。
 
@@ -138,12 +140,19 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 
 目前的限制：
 
-- 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
+- 基本版與完整版不開 Obsidian 同步（不綁 R2，所以不需要開通 R2）。
 - 複本不會自己跟上新版本：有新版本時 Bot 會提醒，到複本的 **Actions** 分頁執行「更新 Gleaner」。複本不含 `.github` 資料夾，第一次升級前要先加入這個 workflow（見[升級](release.zh-TW.md#升級使用者)）。
 
 基本版不問選用的 key（Anthropic、YouTube、Exa、Gemini）；完整版會問，用不到就填 `-`。之後要加或換 key 的話，在 Cloudflare 後台打開這個 Worker，到
 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 或 `GEMINI_API_KEY`。
 在 Telegram 傳 `/status` 可以看到還缺哪些 key。
+
+Obsidian 版部署完成後，還要做這幾步，卡片才會匯出到 Obsidian：
+
+1. 照[第 9 步](#9-加上管理畫面選用)加上管理畫面，在「設定」分頁的「Obsidian 加密密碼」輸入兩次密碼（之後 Remotely Save 也用同一個密碼）。
+   按鈕頁不問密碼：Worker 由密碼算出金鑰，只存金鑰。
+2. 在 Cloudflare 後台的 R2 建立 R2 API token 給 Remotely Save 使用。
+3. 照[第 7 步](#7-開啟-obsidian-同步選用)的第 4 點設定電腦與手機的 Remotely Save，Remote Base Directory 填 `GLEANER_VAULT_BASE`。
 
 ### 按鈕頁的欄位
 
@@ -186,7 +195,7 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 #### GLEANER_AUTO_AUDIT
 
 `1` 開啟自動稽核：定期檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有卡片被改時靜音通知，附「全部復原」。
-需要 Anthropic API key 與 Obsidian 同步。按鈕的兩個版本都還不能開 Obsidian 同步，所以沒有這個欄位。
+需要 Anthropic API key 與 Obsidian 同步，會花 API 費用。只有 Obsidian 版的按鈕會問，預設 `0`（關閉）。
 
 #### GLEANER_AUTO_AUDIT_DAYS
 
@@ -246,6 +255,17 @@ integration 也要能存取這個資料庫。這一欄一定要填，自動整�
 
 在 [aistudio.google.com](https://aistudio.google.com) 建立。沒有字幕的公開 YouTube 影片請 Gemini 看影片，寫出帶時間點的重點。
 免費層就夠用；免費層的輸入與輸出可能被 Google 用來改進產品，Gleaner 只送影片網址與固定提示詞。填 `-` 就不用。
+
+以下欄位只有 Obsidian 版的按鈕會問。
+
+#### GLEANER_VAULT_BASE
+
+R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely Save 要填的 Remote Base Directory。保持預設 `Gleaner` 即可。
+
+#### VAULT_BUCKET
+
+放 Obsidian 卡片的 R2 bucket，部署時建立。請保持預設 `gleaner-vault`，先不要改名：改了名稱之後重新部署會不會綁回同一個 bucket，
+還沒有實測（升級時會保留複本 `wrangler.jsonc` 裡的名稱）。Cloudflare 帳戶要先開通 R2。
 
 ## 4. 填寫憑證檔
 
@@ -313,6 +333,12 @@ Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網
    node scripts/vault-key.ts
    ```
 
+   也可以先跳過這一步：做完第 3 步與[第 9 步](#9-加上管理畫面選用)後，在管理畫面「設定」分頁的「Obsidian 加密密碼」輸入兩次密碼，
+   由 Worker 算出金鑰，只存金鑰、不存密碼。R2 上已經有檔案時，密碼對不上就不會設定。
+   推導約需 60 ms CPU，超過 Workers 免費方案的 10 ms 上限，偶爾可能被 Cloudflare 中止；一直失敗就改用上面的腳本。
+   R2 的 vault 資料夾是空的時（還沒匯出過，或清空之後）可以在同一個地方重新設定。部署設定的金鑰（腳本設定的）優先使用。用管理畫面設定時，Cloudflare 資料庫額度用完那段期間，分享不能先暫存在 R2，
+   會改由 Telegram 稍後重送。
+
 3. 設定檔改成 `"obsidianSync": true`，重新部署。
 4. 在電腦與手機的 Obsidian 安裝 Remotely Save，選 S3 相容儲存、填 R2 的端點與 token，Remote Base Directory 填 `vaultBase`，
    開啟加密並填同一個密碼。細節見 [ADR 0003](../adr/0003-obsidian-sync-via-remotely-save-r2.md) 與 [ADR 0004](../adr/0004-worker-exports-cards-to-r2.md)。
@@ -329,7 +355,7 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 ## 9. 加上管理畫面（選用）
 
 管理畫面是 Telegram 裡的一個頁面（Mini App），可以看狀態、用量圖表、目前設定、讀不到的網站與白名單，以及 `/audit` 的稽核紀錄。
-目前只能看、不能改。只有妳看得到資料：Worker 會檢查 Telegram 的簽章與妳的使用者 ID。
+在「設定」分頁可以輸入 Obsidian 加密密碼。只有妳看得到資料：Worker 會檢查 Telegram 的簽章與妳的使用者 ID。
 
 1. 在 Telegram 打開 @BotFather，傳 `/mybots`，選妳的 Bot，再選 **Bot Settings** → **Menu Button**。
 2. 傳網址 `https://gleaner.<子網域>.workers.dev/app`，再傳按鈕名稱，例如 `管理`。

@@ -308,7 +308,8 @@ describe("/status 的匯出狀態", () => {
   it("沒設定時說還沒設定；沒有 VaultDO 時不顯示", () => {
     const base = { events: {}, repliesNeedingCheck: 0, notion: { state: "ok" }, lastWrittenSeconds: null, oldestWaitingSeconds: null };
     expect(statusText({ ...base, vault: { ready: false, missing: ["VAULT_BUCKET", "GLEANER_VAULT_KEY"] } }))
-      .toContain("匯出到 Obsidian\n還沒設定好（缺 VAULT_BUCKET、GLEANER_VAULT_KEY）");
+      .toContain("匯出到 Obsidian\n還沒設定好（缺 VAULT_BUCKET、GLEANER_VAULT_KEY）；加密密碼可以在管理畫面「設定」分頁輸入");
+    expect(statusText({ ...base, vault: { ready: false, missing: ["VAULT_BUCKET"] } })).not.toContain("加密密碼");
     expect(statusText(base)).not.toContain("匯出到 Obsidian");
   });
 });

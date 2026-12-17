@@ -619,7 +619,8 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   指令回 200、不會重送，所以一律回覆。
 - **額度用完時的分享暫存（2026-12-01 使用者選擇 R2，`src/overflow.ts`）**：暫存在現有的 `gleaner-vault` bucket 的
   `_gleaner-overflow/` 資料夾（Remotely Save 的遠端資料夾設成 `GLEANER_VAULT_BASE`，所以不會同步這裡；vault 資料夾也不准設成這個名字），內容是 Telegram 解析後的分享
-  （含原文與網址），用 `GLEANER_VAULT_KEY` 加密；key 是補零的 update_id，補存時照原本的順序。每 15 分鐘的排程
+  （含原文與網址），用 vault 金鑰加密（部署設定的 `GLEANER_VAULT_KEY`，或管理畫面設定、存在 VaultDO 的金鑰；後者在 Durable Objects
+  額度用完時拿不到，就不暫存、照舊回 500 讓 Telegram 重送）；key 是補零的 update_id，補存時照原本的順序。每 15 分鐘的排程
   （`index.ts` 的 `scheduled`）一次最多補存 10 筆：交給 `InboxDO.ingest`（用原本的 update_id，重複的只記一次），
   成功才刪暫存；額度還沒恢復或存入後才出錯就停下，下次再試；其他錯誤記下次數、繼續下一筆，失敗 5 次或讀不出來的
   移到 `_gleaner-overflow-failed/`（保留給人工檢查，記 ERROR log），不擋後面的暫存。同一次補存的幾筆會併成一則批次回覆。
@@ -746,11 +747,13 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     （例如 `2026-12-04T15:30:12+08:00`），但 Notion 日期欄位會捨去秒數、改存 UTC（2026-12-04 實測讀回 `…T09:24:00.000Z`）；
     內文的「分享時間」是文字，保留秒數。frontmatter 寫該時區的 `YYYY-MM-DDTHH:mm:ss`：`建立` 在頁面自己的建立時間
     （`created_time`，有秒數）和建立日期同一天時用它，否則照欄位；`更新` 照欄位，秒數是 00。
-  - 內文的「來源」每一筆：網址（原作者）、轉載者（不是轉載或讀不到就不寫，不猜）、補充（事件的備註與分享時間；同一個來源分享多次時每次一行）。
+  - 內文的「來源」每一筆：連結（有來源標題時寫「[標題](網址) — 作者・網域」，沒有時寫「作者：網址」，#199）、轉載者（不是轉載或讀不到就不寫，不猜）、
+    補充（事件的備註與分享時間；同一個來源分享多次時每次一行）、原文提到的資源（#200：只取原文裡真的出現的網址，最多 8 個；
+    Worker 寫成這個來源底下的收合區塊「文中提到的資源（N）」，匯出到 Obsidian 時是子清單，資源名稱也加進 `/find` 與卡片向量的文字）。
     媒體分享（截圖、影片檔）沒有網址，寫「Telegram 分享的媒體」，不連到之後會刪除的收件匣頁面。
   - 內文：最上面一行提示「本卡片由 Gleaner 維護，想法請寫在想法筆記」；接著是一段摘要、3～5 個重點、來源連結；
     有「可能同主題」時，最後列出那些卡片的 `[[Gleaner/卡片/…]]`（還沒匯出的不連）。
-  - 逐字稿與畫面描述不放進 Obsidian 卡片，只放在 Notion 卡片頁的收合區塊。
+  - 逐字稿與畫面描述不放進 Obsidian 卡片，只放在 Notion 卡片頁的收合區塊（最上層的收合區塊匯出時不讀；來源底下的資源區塊照讀）。
 - **圖片與影片**：圖片重新上傳到 Notion 卡片頁（`notion-get-file-download-urls` 取得短期下載網址，交給
   `notion-create-attachment` 的 `source_url`；不經手 Notion token，2026-11-30 實測可用）；匯出時 Worker 再把圖片存到 vault 的
   `Gleaner/附件/`，卡片用 `![[...]]` 嵌入；
@@ -783,7 +786,9 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 正式卡片寫到 `Gleaner/`，測試卡片寫到 `gleaner-test/`（`GLEANER_VAULT_BASE`，即 Remotely Save 的 Remote Base Directory）；
     卡片的寫法改變時（`RENDER_VERSION`），已匯出的卡片重新讀 Notion 並重寫一次，路徑不變。
   - 加密：RClone Crypt（`@fyears/rclone-crypt`，檔名 base64、每層資料夾各自加密，與 Remotely Save 相同；`src/vault-crypt.ts`）。
-    Worker 只存推導好的金鑰 `GLEANER_VAULT_KEY`（`scripts/vault-key.ts` 在使用者電腦推導並設定）；金鑰、bucket、卡片資料庫或
+    Worker 只存推導好的金鑰，不存密碼：部署設定 `GLEANER_VAULT_KEY`（`scripts/vault-key.ts` 在使用者電腦推導並設定）優先；
+    沒有時用管理畫面「設定」分頁輸入密碼：`/app/api/vault-key` 的請求推導金鑰，VaultDO 核對 R2 上現有檔名後存在 `vault_meta`（#194，ADR 0004 補充）。
+    Worker 暫存分享與補存時用 `workerVaultKey` 取得同一把金鑰。金鑰、bucket、卡片資料庫或
     vault 資料夾缺一項就不匯出，絕不寫明文（Remotely Save 會解不開，內容也會外洩）。
   - 圖片：每次重新讀圖片區塊取得 Notion 的短期網址，只收 https 的 png／jpeg／gif／webp、5 MiB 以內。開始前先記「處理中」並計一次嘗試，
     CPU 超限被中止時下一次執行看到還在處理中就算失敗；3 次後降級成只在 Notion 卡片頁，每天重試一次，`/export` 立即重試；

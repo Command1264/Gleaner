@@ -9,6 +9,15 @@ import { DEFAULT_TAXONOMY, type Taxonomy, cardCategoryNames, cardTagNames } from
 /** 同一個來源的一次分享（重新分享併入時每次一筆）。 */
 export interface CardShare { note?: string | null; sharedAt?: string | null }
 
+/** 來源原文裡提到的資源（#200）：GitHub repo、官網、App 頁面等。 */
+export interface CardResource { url: string; name: string; note?: string | null }
+
+/** 來源底下收合資源的那一行（Worker 寫成收合區塊，匯出時照清單寫出）。 */
+export const resourcesLabel = (count: number): string => `文中提到的資源（${count}）`;
+export const RESOURCES_LABEL = /^文中提到的資源（\d+）$/u;
+/** Notion 連結網址的上限（平台查證 C9）：超過的資源不放，避免整張卡片寫入失敗。 */
+export const MAX_LINK_URL = 2000;
+
 /** 卡片的一個來源。沒有 url 代表媒體分享（截圖、影片檔）。 */
 export interface CardSource {
   key: string;
@@ -18,6 +27,10 @@ export interface CardSource {
   note?: string | null;
   sharedAt?: string | null;
   shares?: CardShare[];
+  /** 來源的標題（#199）：原文標題，沒有時是模型寫的描述標題。沒有時來源行照舊寫「作者：網址」。 */
+  title?: string | null;
+  /** 原文裡提到的資源（#200）；沒有時不寫那個收合區塊。 */
+  resources?: CardResource[];
 }
 
 export interface CardImage { file: string }
@@ -61,7 +74,7 @@ interface RawCard {
   updated?: unknown;
   linkStatus?: unknown;
 }
-interface RawSource { key?: unknown; url?: unknown; shares?: unknown }
+interface RawSource { key?: unknown; url?: unknown; shares?: unknown; title?: unknown; resources?: unknown }
 interface RawShare { sharedAt?: unknown }
 interface RawImage { file?: unknown }
 
@@ -151,6 +164,9 @@ export function validateCard(card: RawCard | null | undefined, taxonomy: Taxonom
   if (c.details !== undefined && (!Array.isArray(c.details) || !c.details.every(text))) bad.push("details");
   const validSource = (s: RawSource | null | undefined): boolean => text(s?.key)
     && (!s?.url || (typeof s.url === "string" && /^https?:\/\//u.test(s.url)))
+    && (s?.title === undefined || s.title === null || typeof s.title === "string")
+    && (s?.resources === undefined || (Array.isArray(s.resources) && (s.resources as Array<Record<string, unknown> | null>)
+      .every((r) => typeof r?.url === "string" && /^https?:\/\//u.test(r.url) && r.url.length <= MAX_LINK_URL && text(r?.name))))
     && (s?.shares === undefined || (Array.isArray(s?.shares)
       && (s.shares as Array<RawShare | null | undefined>).every((h) => isDate(h?.sharedAt ?? ""))));
   if (!Array.isArray(c.sources) || c.sources.length === 0
@@ -184,7 +200,11 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
   for (const s of sources) {
     // 媒體分享（截圖、影片檔）沒有網址：只寫來源種類，不連到之後會被刪除的收件匣頁面。
     if (!s.url) lines.push(`- ${s.author ? `${oneLine(s.author)}：` : ""}Telegram 分享的媒體`);
-    else {
+    else if (oneLine(s.title)) {
+      // 有標題（#199）：連結文字是標題，作者與網域放在後面，只看網址也認得出是哪個來源。
+      const after = [oneLine(s.author), hostOf(s.url)].filter(Boolean).join("・");
+      lines.push(`- [${sourceTitle(s.title)}](${mdUrl(s.url)})${after ? ` — ${text(after)}` : ""}`);
+    } else {
       const label = s.author ? `${oneLine(s.author)}：${s.url}` : s.url;
       lines.push(`- [${label.replace(/[[\]]/gu, "")}](${mdUrl(s.url)})`);
     }
@@ -194,9 +214,29 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
       const line = shareText(share, text);
       if (line) lines.push(`  - ${line}`);
     }
+    // 文中提到的資源（#200，2026-12-16 使用者決定）：放在這個來源底下，Worker 寫成收合區塊。媒體分享沒有原文網址，不放。
+    const resources = s.url ? s.resources ?? [] : [];
+    if (resources.length) {
+      lines.push(`  - ${resourcesLabel(resources.length)}`);
+      for (const r of resources) {
+        const note = text(oneLine(r.note));
+        lines.push(`    - [${sourceTitle(r.name)}](${mdUrl(r.url)})${note ? `：${note}` : ""}`);
+      }
+    }
   }
   return lines;
 }
+
+/** 來源標題最多幾個字（#199），超過的截斷加「…」。 */
+export const SOURCE_TITLE_MAX = 60;
+const sourceTitle = (title: unknown): string => {
+  const chars = [...oneLine(title).replace(/[[\]]/gu, "")];
+  return chars.length > SOURCE_TITLE_MAX ? `${chars.slice(0, SOURCE_TITLE_MAX).join("")}…` : chars.join("");
+};
+/** 來源的網域（去掉 www.）；網址看不懂時回空字串。 */
+const hostOf = (url: string): string => {
+  try { return new URL(url).hostname.replace(/^www\./u, ""); } catch { return ""; }
+};
 
 /** 一次分享的紀錄（來源底下的一行）；沒有備註也沒有日期時回空字串。 */
 function shareText(share: CardShare, text: (s: string) => string): string {
@@ -450,7 +490,7 @@ function scrub(text: string | null | undefined): string | null | undefined {
   return typeof text === "string" ? text.replace(/https?:\/\/[^\s<>"'）)\]]+/gu, (url) => safeUrl(url)) : text;
 }
 
-/** 卡片寫進 Notion 前去掉網址裡的憑證：來源網址、備註、摘要與重點。 */
+/** 卡片寫進 Notion 前去掉網址裡的憑證：來源網址、來源標題、資源、備註、摘要與重點。 */
 export function cleanCard<T extends Card>(card: T): T {
   const list = (v: unknown): unknown => (Array.isArray(v) ? v.map((p) => scrub(p)) : v);
   // 主題卡（重整用）的每個小節也一樣。
@@ -458,6 +498,8 @@ export function cleanCard<T extends Card>(card: T): T {
   return { ...card, summary: scrub(card.summary), points: Array.isArray(card.points) ? card.points.map((p) => scrub(p)) : card.points,
     ...(Array.isArray(sections) ? { sections: sections.map((s) => ({ ...s, summary: scrub(s.summary), points: list(s.points), details: list(s.details) })) } : {}),
     sources: Array.isArray(card.sources) ? card.sources.map((s) => ({ ...s, url: scrub(s.url), note: scrub(s.note),
+      ...(s.title ? { title: scrub(s.title) } : {}),
+      ...(Array.isArray(s.resources) ? { resources: s.resources.map((r) => ({ ...r, url: safeUrl(r.url), name: scrub(r.name), note: scrub(r.note) })) } : {}),
       ...(Array.isArray(s.shares) ? { shares: s.shares.map((sh) => ({ ...sh, note: scrub(sh.note) })) } : {}) })) : card.sources };
 }
 

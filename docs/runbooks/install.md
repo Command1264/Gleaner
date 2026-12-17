@@ -123,18 +123,22 @@ options; fix a column with the wrong type yourself.
 
 At the end it asks whether to deploy now and set the webhook. If you answer yes, it runs the same commands as steps 6
 and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.
-Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`.
+Obsidian sync (step 7) still needs the R2 bucket. For the encryption password, run `node scripts/vault-key.ts` or
+enter it on the management screen.
 
 ## Other way: the Deploy to Cloudflare button
 
 The button deploys Gleaner without Node.js, Git or a terminal. You type the credentials only on Cloudflare's own page;
 they are stored as Worker secrets and are not saved on your computer.
 
-The button comes in two versions (the README has a table under "Install and upgrade"). Both run the same code; they differ
-only in which fields the button page asks for:
+The button comes in three versions (the README has a table under "Install and upgrade"). All run the same code; they differ
+only in which fields the button page asks for and what they bind:
 
 - Basic: shares and automatic classification. `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/basic`
 - Full: also automatic organizing into cards; it also asks for the cards database and the optional keys. `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/full`
+- Obsidian: the full version plus sync to Obsidian. It binds R2 and also asks for the vault folder and automatic audits. Turn on R2
+  in your Cloudflare account first (it may ask for a payment method).
+  `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/obsidian`
 
 Your copy remembers its version, and you can switch later with 「更新 Gleaner」 (see [Upgrade](release.md#upgrade-users)).
 
@@ -155,7 +159,7 @@ You do not need `TELEGRAM_WEBHOOK_SECRET` for the button: the Worker derives one
 
 Limits for now:
 
-- Obsidian sync is off (the button does not bind R2, so you do not need an R2 subscription).
+- The basic and full versions do not sync to Obsidian (they do not bind R2, so you do not need to turn on R2).
 - Your copy does not follow new versions by itself. When a new version is out, the bot tells you; run 「更新 Gleaner」
   (Update Gleaner) in the **Actions** tab of your copy. The copy has no `.github` folder, so add this workflow once before
   your first upgrade (see [Upgrade](release.md#upgrade-users)).
@@ -163,6 +167,15 @@ Limits for now:
 The basic version does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini); the full version does, and you type `-` for the ones you do not use. To add or change one later, open the Worker in the
 Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
 name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` or `GEMINI_API_KEY`. Send `/status` to the bot to see which keys are missing.
+
+After you deploy the Obsidian version, do these steps so that cards are exported to Obsidian:
+
+1. Add the management screen as in [step 9](#9-add-the-management-screen-optional). In the 「設定」 (Settings) tab, enter the
+   password twice in 「Obsidian 加密密碼」 (Obsidian encryption password); Remotely Save uses the same password later.
+   The button page does not ask for the password: the Worker derives a key from it and stores only the key.
+2. In R2 in the Cloudflare dashboard, create an R2 API token for Remotely Save.
+3. Set up Remotely Save on your computer and phone as in item 4 of [step 7](#7-turn-on-obsidian-sync-optional), with
+   `GLEANER_VAULT_BASE` as the Remote Base Directory.
 
 ### Fields on the button page
 
@@ -208,7 +221,7 @@ It needs an Anthropic API key, `GLEANER_CLASSIFY` set to `1` and a cards databas
 
 `1` turns on automatic audits: the Worker regularly checks the tags and categories of all cards and applies Claude's suggestions.
 When cards change, it sends a silent notice with an "undo all" button. It needs an Anthropic API key and Obsidian sync.
-Neither button version can turn on Obsidian sync yet, so they do not have this field.
+It costs API fees. Only the button for the Obsidian version asks for it; the default is `0` (off).
 
 #### GLEANER_AUTO_AUDIT_DAYS
 
@@ -274,6 +287,19 @@ YouTube captions and full Threads posts. It costs Exa credit. With `-`, unreadab
 Create it at [aistudio.google.com](https://aistudio.google.com). For public YouTube videos without captions, Gemini watches the video and
 writes key points with timestamps. The free tier is enough; Google may use free-tier input and output to improve its products, and Gleaner
 sends only the video address and a fixed prompt. Type `-` if you do not use it.
+
+Only the button for the Obsidian version asks for the fields below.
+
+#### GLEANER_VAULT_BASE
+
+The folder in R2 that holds the Obsidian cards. It is also the Remote Base Directory for Remotely Save on your computer and
+phone. Keep the default `Gleaner`.
+
+#### VAULT_BUCKET
+
+The R2 bucket that holds the Obsidian cards; the deploy creates it. Keep the default `gleaner-vault` and do not rename it for now:
+whether later deploys bind the same bucket after a rename is not tested yet (upgrades keep the name in your copy's `wrangler.jsonc`).
+Turn on R2 in your Cloudflare account first.
 
 ## 4. Fill in the credentials file
 
@@ -349,6 +375,15 @@ After the deploy, put the URL it shows in `workerUrl` in the config file.
    node scripts/vault-key.ts
    ```
 
+   You can also skip this step: after step 3 and [step 9](#9-add-the-management-screen-optional), open the management screen, go to the
+   「設定」 (Settings) tab and enter the password twice in 「Obsidian 加密密碼」 (Obsidian encryption password).
+   The Worker derives the key and stores only the key, not the password. If R2 already has files, a password that
+   does not match them is refused. The derivation takes about 60 ms of CPU, more than the 10 ms limit of the Workers
+   Free plan, so Cloudflare can sometimes stop it; if it keeps failing, use the script above. While the vault folder in
+   R2 is empty (nothing exported yet, or after you empty it), you can set it again in the same place. A key set by the
+   script (the deploy setting) takes priority. With a key set on the management screen, shares cannot be held in R2 while the
+   Cloudflare database quota is used up; Telegram sends them again later instead.
+
 3. Set `"obsidianSync": true` in the config file and deploy again.
 4. Install Remotely Save in Obsidian on your computer and phone. Choose S3-compatible storage, enter the R2 endpoint
    and token, set Remote Base Directory to `vaultBase`, turn on encryption and enter the same password.
@@ -367,7 +402,7 @@ Forward a link: the bot replies 「已存入」 (saved), and a new page appears 
 ## 9. Add the management screen (optional)
 
 The management screen is a page inside Telegram (a Mini App) that shows the status, usage charts, current settings,
-the blocked and allowed sites, and the `/audit` history. It is read-only. Only you can see its data: the Worker checks
+the blocked and allowed sites, and the `/audit` history. You can enter the Obsidian encryption password in the 「設定」 (Settings) tab. Only you can see its data: the Worker checks
 the Telegram signature and your user ID.
 
 1. In Telegram, open @BotFather and send `/mybots`. Select your bot, then **Bot Settings** → **Menu Button**.

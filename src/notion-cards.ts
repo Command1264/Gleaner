@@ -117,7 +117,8 @@ export class NotionCards extends Notion {
       if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
     } while (cursor);
     for (const block of out) {
-      const wanted = block.has_children && block.type !== "toggle";
+      // 最上層的收合區塊（逐字稿）不讀，省 API 次數；清單項目底下的（來源的「文中提到的資源」，#200）要匯出，照讀。
+      const wanted = block.has_children && (block.type !== "toggle" || depth > 0);
       if (wanted && depth >= MAX_DEPTH) state.truncated = true;
       block.children = wanted && depth < MAX_DEPTH ? await this.readBlocks(block.id, depth + 1, state) : [];
     }

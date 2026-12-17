@@ -14,6 +14,7 @@ import { timeZoneFromEnv } from "./core/time.ts";
 import type { ParsedShare } from "./core/message.ts";
 import { stashShare } from "./overflow.ts";
 import { vaultCipher } from "./vault-crypt.ts";
+import { workerVaultKey } from "./vault-do.ts";
 import { released } from "./rpc.ts";
 
 export const WEBHOOK_PATH = "/telegram/webhook";
@@ -151,8 +152,9 @@ export async function handleWebhook(request: Request, env: Env & AcceptanceVars,
 
 /** 把分享加密暫存到 R2；沒有 R2 或 vault 金鑰、或寫入失敗時回 false（改回 500，讓 Telegram 重送）。 */
 async function stash(env: Env, updateId: number, share: ParsedShare, receivedAt: string): Promise<boolean> {
-  const cipher = vaultCipher(env.GLEANER_VAULT_KEY);
-  if (!env.VAULT_BUCKET || !cipher) return false;
+  if (!env.VAULT_BUCKET) return false;
+  const cipher = vaultCipher(await workerVaultKey(env));
+  if (!cipher) return false;
   try {
     await stashShare(env.VAULT_BUCKET, cipher, { updateId, share, receivedAt });
     log("INFO", "overflow_stashed");

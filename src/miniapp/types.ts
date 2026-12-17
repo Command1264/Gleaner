@@ -187,8 +187,18 @@ export interface SettingItem { label: string; value: string }
 export interface SettingGroup { title: string; items: SettingItem[] }
 
 /** GET /app/api/dashboard 的回應。 */
+/** Obsidian 加密密碼最長幾個字（Remotely Save 沒有上限；這裡只擋明顯不對的請求，#194）。 */
+export const MAX_VAULT_PASSWORD = 1024;
+
+/** 「Obsidian 加密密碼」卡片的狀態（#194）：deploy＝部署設定的金鑰、app＝管理畫面設定的金鑰、none＝還沒有；bucket＝有沒有開 Obsidian 同步。 */
+export interface VaultKeyState { source: "deploy" | "app" | "none"; bucket: boolean }
+export interface VaultKeyResult { done: boolean; message: string }
+export type VaultKeyResponse =
+  | { ok: true; result: VaultKeyResult }
+  | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "vault_key_failed" | string };
+
 export type DashboardResponse =
-  | { ok: true; data: DashboardData & { settings: SettingGroup[] } }
+  | { ok: true; data: DashboardData & { settings: SettingGroup[]; vaultKey: VaultKeyState | null } }
   | { ok: false; error: "unauthorized" | "expired" | "unavailable" | string };
 
 /**
