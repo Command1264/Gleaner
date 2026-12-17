@@ -564,6 +564,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
         slots += used;
       }
       if (!slots) return;
+      if (this.organize.ready()) await this.cardsSetup.checkOnShare(this.clock());
       this.replies.refreshReplies();
       await this.replies.flushReplies();
     } catch (error) {

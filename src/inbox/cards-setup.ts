@@ -8,6 +8,8 @@ import { MISSING_FIELDS, type NotionCheck, problemCode } from "../core/notion-ch
 import type { InboxHost } from "./host.ts";
 
 export const CARDS_RECHECK_SECONDS = 600;
+/** 收到分享時檢查卡片資料庫的最短間隔：一次轉傳很多則時只檢查一次。 */
+export const CARDS_SHARE_CHECK_SECONDS = 60;
 
 export class CardsSetup {
   private readonly host: InboxHost;
@@ -46,6 +48,7 @@ export class CardsSetup {
     if (!cards?.check) return null;
     try {
       const result = await cards.check();
+      this.host.store.setMeta("cards_checked_at", this.host.clock());
       this.record(problemCode(result), result.state === "missing_fields" ? result.fields : []);
       return result;
     } catch (error) {
@@ -73,6 +76,20 @@ export class CardsSetup {
   /** 卡片資料庫有問題、還沒到重新檢查的時間：自動整理先不做（通道也不派，否則會反覆派出又馬上返回）。 */
   paused(now: number): boolean {
     return this.problem() !== 0 && this.recheckAt() > now;
+  }
+
+  /**
+   * 收到分享、寫進收件匣之後，送出第一則回覆之前：檢查卡片資料庫（使用者 2026-12-18 驗收回饋）。
+   * 有問題時第一則回覆就說明暫停，不先寫「排隊中」；修好了也能馬上恢復，不必等重新檢查的時間。
+   * 一分鐘內檢查過就不再檢查；失敗只記 log，不影響回覆。
+   */
+  async checkOnShare(now: number): Promise<void> {
+    if (now - this.host.store.meta("cards_checked_at") < CARDS_SHARE_CHECK_SECONDS) return;
+    try {
+      await this.check();
+    } catch (error) {
+      log("WARN", "cards_share_check_failed", { state: error instanceof Error ? error.name : "unknown" });
+    }
   }
 
   /** 下次重新檢查的時間；沒有問題時為 0。 */
