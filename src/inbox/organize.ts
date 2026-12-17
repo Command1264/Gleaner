@@ -60,8 +60,12 @@ export const UNDO_PREFIX = "undo:";
 /** undoCheck 的「正在復原」與 cancelUndo 的「已取消」：按鈕不跳提示（#213）。 */
 export const UNDO_IN_PROGRESS = "正在復原，請稍候。";
 export const UNDO_CANCELLED = "已取消，沒有復原。";
+/** undoCheck 的「已經復原過」：按鈕不跳提示，回覆重新整理成目前的狀態（2026-12-17）。 */
+export const UNDO_DONE = "已經復原過了。";
 /** redoCheck 的「正在重新整理」：按鈕不跳提示，回覆上的「⏳ 整理中…」就是回饋（#215）。 */
 export const REDO_IN_PROGRESS = "正在重新整理，請稍候。";
+/** redoCheck 的「紀錄已經不在」：重新整理做完後連按，不跳提示（2026-12-17）。 */
+export const REDO_GONE_RECORD = "找不到這次整理的紀錄。";
 /** 「重新整理」的有效期：從復原的時間算 30 天，和「復原」相同（#215）。 */
 export const REDO_SECONDS = 30 * 86400;
 /** 讀到的內容依保留期清掉之後不能重新分類（classify 的 reading_pruned），也就不能自動重新整理。 */
@@ -88,7 +92,12 @@ export type OrganizeStatus =
   | { kind: "needs_info"; reason?: string }
   | { kind: "incomplete" }
   | { kind: "reading" }
-  | { kind: "fallback" };
+  | { kind: "fallback" }
+  | { kind: "redo_gone" };
+
+/** 按「重新整理」時收件匣頁面已經不在（#215）：記在 sources.organize_reason（organize_state 留空，不排整理）；
+ * 再分享、分類完成排入整理時（enqueue）清掉。 */
+export const REDO_GONE_REASON = "redo_gone";
 
 /** 分類當下存下的整理素材（organize_input）；分享日期與多次分享在整理時從事件算。 */
 export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today">;
@@ -897,6 +906,7 @@ export class Organize {
           : { kind: "needs_info" };
       }
       if (s.organize_state === "blocked") return { kind: "fallback" };
+      if (s.organize_state === null && s.organize_reason === REDO_GONE_REASON) return { kind: "redo_gone" };
       // 沒排整理（開關打開前的來源、人工分類過的頁面）、使用者自己整理掉或標「不自動整理」：回覆不提整理。
       return null;
     }).filter((status): status is OrganizeStatus => status !== null);
@@ -980,7 +990,7 @@ export class Organize {
   }
 
   /** 重新打開這次整理的來源的批次回覆，讓 refreshReplies 依目前的狀態編輯（文字與按鈕）。 */
-  private reopenReplies(organizedId: number): void {
+  reopenReplies(organizedId: number): void {
     this.host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
       JOIN messages m ON m.id = e.message_id WHERE e.source_key = (SELECT source_key FROM organized WHERE id = ?))`, organizedId);
   }
@@ -995,7 +1005,8 @@ export class Organize {
       "SELECT source_key, card_page_id, action, at, undone_at FROM organized WHERE id = ?", organizedId).toArray()[0];
     if (!row) return "找不到這次整理的紀錄。";
     if (this.undoing.has(organizedId)) return UNDO_IN_PROGRESS;
-    if (row.undone_at !== null) return "已經復原過了。";
+    // 已經復原過（畫面還沒換掉的按鈕、連按「確定復原」）：不跳提示，呼叫端重新整理回覆（2026-12-17）。
+    if (row.undone_at !== null) return UNDO_DONE;
     if (host.clock() - row.at >= UNDO_SECONDS) return "已超過 30 天，Notion 垃圾桶已清空，無法復原。";
     if (host.store.pausedUntil("notion_pause") > host.clock()) return "Notion 暫時限流，請過幾分鐘再按一次。";
     const keys = [row.source_key, ...(row.action === "merge" ? [] : host.sql.exec<{ source_key: string }>(
@@ -1015,7 +1026,8 @@ export class Organize {
     const { host } = this;
     const row = host.sql.exec<{ source_key: string; undone_at: number | null }>(
       "SELECT source_key, undone_at FROM organized WHERE id = ?", organizedId).toArray()[0];
-    if (!row) return "找不到這次整理的紀錄。";
+    // 紀錄已經不在：重新整理做完了（或 clear_undo 清掉了），畫面上的按鈕還沒換掉。不跳提示（2026-12-17）。
+    if (!row) return REDO_GONE_RECORD;
     if (this.redoing.has(organizedId)) return REDO_IN_PROGRESS;
     if (row.undone_at === null) return "這次整理沒有復原，不用重新整理。";
     if (!host.cardWriter || !host.cards) return "自動整理沒有打開，無法重新整理。";
@@ -1057,8 +1069,8 @@ export class Organize {
           JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
         host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
         if (gone) {
-          host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
-            classify_state = NULL, classify_reason = NULL WHERE key = ?`, key);
+          host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = ?, organize_input = NULL,
+            classify_state = NULL, classify_reason = NULL WHERE key = ?`, REDO_GONE_REASON, key);
         } else {
           host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
             classify_state = 'pending', classify_attempts = 0, classify_next_at = ?, classify_reason = 'reorganize',
