@@ -108,8 +108,8 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 欄位與選項；型別不對的欄位要自己改。
 
 最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
-還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket
-並執行 `node scripts/vault-key.ts`。
+還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket，
+加密密碼可以執行 `node scripts/vault-key.ts`，或在管理畫面輸入。
 
 ## 另一種方式：Deploy to Cloudflare 按鈕
 
@@ -312,6 +312,12 @@ Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網
    ```sh
    node scripts/vault-key.ts
    ```
+
+   也可以先跳過這一步：做完第 3 步與[第 9 步](#9-加上管理畫面選用)後，在管理畫面「設定」分頁的「Obsidian 加密密碼」輸入兩次密碼，
+   由 Worker 算出金鑰，只存金鑰、不存密碼。R2 上已經有檔案時，密碼對不上就不會設定。
+   推導約需 60 ms CPU，超過 Workers 免費方案的 10 ms 上限，偶爾可能被 Cloudflare 中止；一直失敗就改用上面的腳本。
+   R2 的 vault 資料夾是空的時（還沒匯出過，或清空之後）可以在同一個地方重新設定。部署設定的金鑰（腳本設定的）優先使用。用管理畫面設定時，Cloudflare 資料庫額度用完那段期間，分享不能先暫存在 R2，
+   會改由 Telegram 稍後重送。
 
 3. 設定檔改成 `"obsidianSync": true`，重新部署。
 4. 在電腦與手機的 Obsidian 安裝 Remotely Save，選 S3 相容儲存、填 R2 的端點與 token，Remote Base Directory 填 `vaultBase`，

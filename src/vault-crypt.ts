@@ -1,5 +1,6 @@
 // R2 上的 vault 檔案加密（ADR 0004）：RClone Crypt，檔名 base64，與 Remotely Save 的 RClone Crypt 模式相同（平台能力 F6a）。
-// Worker 只拿推導好的金鑰（GLEANER_VAULT_KEY），不拿密碼，也不在 Worker 上跑 scrypt（Workers 上約 58 ms CPU）。
+// Worker 平常只拿推導好的金鑰（部署設定 GLEANER_VAULT_KEY，或管理畫面設定、存在 VaultDO 的金鑰），不存密碼。
+// scrypt 在 Workers 上約 58 ms CPU，只在管理畫面設定密碼的那次請求跑一次（#194，ADR 0004 補充）。
 import { Cipher } from "@fyears/rclone-crypt";
 
 // dataKey 32 bytes + nameKey 32 bytes + nameTweak 16 bytes，base64。
@@ -19,7 +20,7 @@ function fromBase64(text: unknown): Uint8Array {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
-/** 由密碼推導 GLEANER_VAULT_KEY（只在使用者電腦上的設定腳本執行）。salt 留空＝rclone 的預設 salt，與 Remotely Save 相同。 */
+/** 由密碼推導 GLEANER_VAULT_KEY（電腦上的設定腳本，或管理畫面設定密碼的請求）。salt 留空＝rclone 的預設 salt，與 Remotely Save 相同。 */
 export async function deriveVaultKey(password: unknown): Promise<string> {
   if (typeof password !== "string" || password.length === 0) throw new Error("empty_password");
   const cipher = await new Cipher("base64").key(password, "");

@@ -123,7 +123,8 @@ options; fix a column with the wrong type yourself.
 
 At the end it asks whether to deploy now and set the webhook. If you answer yes, it runs the same commands as steps 6
 and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.
-Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`.
+Obsidian sync (step 7) still needs the R2 bucket. For the encryption password, run `node scripts/vault-key.ts` or
+enter it on the management screen.
 
 ## Other way: the Deploy to Cloudflare button
 
@@ -348,6 +349,15 @@ After the deploy, put the URL it shows in `workerUrl` in the config file.
    ```sh
    node scripts/vault-key.ts
    ```
+
+   You can also skip this step: after step 3 and [step 9](#9-add-the-management-screen-optional), open the management screen, go to the
+   「設定」 (Settings) tab and enter the password twice in 「Obsidian 加密密碼」 (Obsidian encryption password).
+   The Worker derives the key and stores only the key, not the password. If R2 already has files, a password that
+   does not match them is refused. The derivation takes about 60 ms of CPU, more than the 10 ms limit of the Workers
+   Free plan, so Cloudflare can sometimes stop it; if it keeps failing, use the script above. While the vault folder in
+   R2 is empty (nothing exported yet, or after you empty it), you can set it again in the same place. A key set by the
+   script (the deploy setting) takes priority. With a key set on the management screen, shares cannot be held in R2 while the
+   Cloudflare database quota is used up; Telegram sends them again later instead.
 
 3. Set `"obsidianSync": true` in the config file and deploy again.
 4. Install Remotely Save in Obsidian on your computer and phone. Choose S3-compatible storage, enter the R2 endpoint
