@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseJsonc } from "../deploy/config.ts";
-import { VARIANTS, readVariant, variantFiles } from "./variants.ts";
+import { VARIANTS, readVariant, variantFiles, variantWrangler } from "./variants.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const repo = {
@@ -15,7 +15,7 @@ const repo = {
   packageJson: readFileSync(join(root, "package.json"), "utf8"),
 };
 
-type Wrangler = { vars: Record<string, string>; secrets: { required: string[] }; r2_buckets?: unknown };
+type Wrangler = { vars: Record<string, string>; secrets: { required: string[] }; r2_buckets?: { binding: string; bucket_name?: string }[] };
 type Package = { gleaner?: { variant?: string }; cloudflare: { bindings: Record<string, { description?: string }> } };
 const envNames = (text: string): string[] =>
   text.split(/\r?\n/u).filter((line) => /^[A-Z][A-Z0-9_]*=/u.test(line)).map((line) => line.split("=")[0]);
@@ -50,6 +50,32 @@ test("完整版：卡片資料庫排在設定的第一個並且要填；自動�
   // .env.example 只列名稱，不帶值（AGENTS.md）。
   assert.ok(files.envExample.split(/\r?\n/u).filter((line) => /^[A-Z]/u.test(line)).every((line) => line.endsWith("=")));
   assert.equal((JSON.parse(files.packageJson) as Package).gleaner?.variant, "full");
+});
+
+test("Obsidian 版：完整版加上 R2 綁定與 vault 資料夾；自動稽核可以選但預設關；不問加密密碼（管理畫面輸入）", () => {
+  const files = variantFiles(repo, "obsidian");
+  const wrangler = parseJsonc(files.wrangler) as Wrangler;
+  const full = parseJsonc(variantFiles(repo, "full").wrangler) as Wrangler;
+  assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "gleaner-vault" }]);
+  assert.equal(wrangler.vars.GLEANER_VAULT_BASE, "Gleaner");
+  assert.equal(wrangler.vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
+  assert.equal(wrangler.vars.GLEANER_AUTO_ORGANIZE, "1");
+  assert.equal(wrangler.vars.GLEANER_AUTO_AUDIT, "0");
+  assert.equal(wrangler.vars.GLEANER_AUTO_AUDIT_DAYS, "7");
+  assert.deepEqual(wrangler.secrets.required, full.secrets.required);
+  assert.ok(!wrangler.secrets.required.includes("GLEANER_VAULT_KEY"), "按鈕頁不問密碼，部署後在管理畫面輸入（#194 Q2）");
+  assert.deepEqual(envNames(files.envExample), envNames(variantFiles(repo, "full").envExample));
+  assert.equal((JSON.parse(files.packageJson) as Package).gleaner?.variant, "obsidian");
+});
+
+test("換版本時 R2 綁定跟著加上或拿掉（variantWrangler）", () => {
+  const obsidian = variantFiles(repo, "obsidian").wrangler;
+  const toFull = parseJsonc(variantWrangler(obsidian, "full")) as Wrangler;
+  assert.equal(toFull.r2_buckets, undefined);
+  assert.ok(!("GLEANER_VAULT_BASE" in toFull.vars));
+  const back = parseJsonc(variantWrangler(variantFiles(repo, "full").wrangler, "obsidian")) as Wrangler;
+  assert.deepEqual(back.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "gleaner-vault" }]);
+  assert.equal(back.vars.GLEANER_AUTO_AUDIT, "0");
 });
 
 test("每個版本按鈕頁會問的欄位都有說明（說明與安裝文件的段落由 config.test.ts 檢查）", () => {

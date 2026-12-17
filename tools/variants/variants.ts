@@ -6,7 +6,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { parseJsonc } from "../deploy/config.ts";
 
-export const VARIANTS = ["basic", "full"] as const;
+export const VARIANTS = ["basic", "full", "obsidian"] as const;
 export type Variant = (typeof VARIANTS)[number];
 
 export interface VariantFiles { wrangler: string; envExample: string; packageJson: string }
@@ -14,6 +14,9 @@ export interface VariantFiles { wrangler: string; envExample: string; packageJso
 /** 完整版多問的選用 key：按鈕頁不能留空，填 "-" 就是不用（src/config.ts 的 cleanEnv）。 */
 const OPTIONAL_KEYS = ["ANTHROPIC_API_KEY", "YOUTUBE_API_KEY", "EXA_API_KEY", "GEMINI_API_KEY"];
 const CARDS = "GLEANER_CARDS_DATA_SOURCE_ID";
+const VAULT_BASE = "GLEANER_VAULT_BASE";
+/** Obsidian 版綁定的 R2 bucket：按鈕頁會建立這個名稱的 bucket（可以改名）；升級時保留使用者的名稱（tools/upgrade/apply.ts）。 */
+export const VAULT_BUCKET = { binding: "VAULT_BUCKET", bucket_name: "gleaner-vault" } as const;
 
 interface Rule {
   /** 沒有這個設定時才加上的預設值，已經有的值不動（例如使用者填的卡片資料庫）。加在 vars 的最前面：按鈕頁依 vars 的順序列出欄位。 */
@@ -22,21 +25,45 @@ interface Rule {
   set: Record<string, string>;
   remove: string[];
   secrets: string[];
+  /** 綁定 R2（VAULT_BUCKET）：卡片加密匯出到 Obsidian。 */
+  r2: boolean;
 }
 
 const RULES: Record<Variant, Rule> = {
   // 收件＋自動分類（沒有 Claude key 時只用免費的 Workers AI）。
-  basic: { defaults: {}, set: { GLEANER_CLASSIFY: "1" }, remove: ["GLEANER_AUTO_ORGANIZE", "GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", CARDS],
-    secrets: [] },
+  basic: { defaults: {}, set: { GLEANER_CLASSIFY: "1" },
+    remove: ["GLEANER_AUTO_ORGANIZE", "GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", CARDS, VAULT_BASE], secrets: [], r2: false },
   // 加上自動整理成卡片；卡片資料庫要填（預設空白）。自動稽核要 Obsidian 同步，這一版沒有。
-  full: { defaults: { [CARDS]: "" }, set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" }, remove: ["GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS"],
-    secrets: OPTIONAL_KEYS },
+  full: { defaults: { [CARDS]: "" }, set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" },
+    remove: ["GLEANER_AUTO_AUDIT", "GLEANER_AUTO_AUDIT_DAYS", VAULT_BASE], secrets: OPTIONAL_KEYS, r2: false },
+  // 完整版加上 Obsidian 同步：綁定 R2、問 vault 資料夾；加密密碼部署後在管理畫面輸入（#194 Q2，2026-12-16）。
+  // 自動稽核會花 Claude 費用，欄位留給使用者自己開（預設關）。
+  obsidian: { defaults: { [CARDS]: "", [VAULT_BASE]: "Gleaner", GLEANER_AUTO_AUDIT: "0", GLEANER_AUTO_AUDIT_DAYS: "7" },
+    set: { GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1" }, remove: [], secrets: OPTIONAL_KEYS, r2: true },
 };
 
 const STRING = String.raw`"(?:[^"\\]|\\.)*"`;
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
-type WranglerShape = { vars?: Record<string, string>; secrets?: { required?: string[] } };
+type Bucket = { binding?: string; bucket_name?: string };
+type WranglerShape = { vars?: Record<string, string>; secrets?: { required?: string[] }; r2_buckets?: Bucket[] };
+
+/** 加上或拿掉 VAULT_BUCKET 綁定。已經有的綁定不動（bucket 名稱可能是使用者改過的）。 */
+function editBuckets(text: string, before: WranglerShape, r2: boolean, eol: string): string {
+  const buckets = before.r2_buckets ?? [];
+  const bound = buckets.some((b) => b.binding === VAULT_BUCKET.binding);
+  if (r2 === bound) return text;
+  const line = /^[ \t]*"r2_buckets"\s*:\s*\[[^\r\n]*\]\s*,?[ \t]*\r?\n/mu;
+  if (r2) {
+    if (buckets.length) throw new Error("wrangler.jsonc 已經有其他 R2 綁定，沒有自動加上 VAULT_BUCKET。");
+    const anchor = /^([ \t]*)"kv_namespaces"\s*:[^\r\n]*\r?\n/mu;
+    onlyOnce(text, anchor, "kv_namespaces");
+    return text.replace(anchor, (all, indent: string) => `${all}${indent}"r2_buckets": [{ "binding": "${VAULT_BUCKET.binding}", "bucket_name": "${VAULT_BUCKET.bucket_name}" }],${eol}`);
+  }
+  if (buckets.length !== 1) throw new Error("wrangler.jsonc 的 R2 綁定不只 VAULT_BUCKET，沒有自動拿掉。");
+  onlyOnce(text, line, "r2_buckets");
+  return text.replace(line, "");
+}
 
 function onlyOnce(text: string, pattern: RegExp, what: string): void {
   const count = (text.match(new RegExp(pattern.source, `${pattern.flags.replace("g", "")}g`)) ?? []).length;
@@ -80,6 +107,7 @@ function editWrangler(text: string, rule: Rule): string {
     onlyOnce(out, pattern, `secrets.required 的 ${last}`);
     out = out.replace(pattern, (all) => `${all},${eol}      ${missing.map((n) => JSON.stringify(n)).join(`,${eol}      `)}`);
   }
+  out = editBuckets(out, before, rule.r2, eol);
 
   // 核對：只動了規則裡的設定與 secret。
   const after = parseJsonc(out) as WranglerShape;
@@ -87,7 +115,8 @@ function editWrangler(text: string, rule: Rule): string {
   for (const [name, value] of Object.entries({ ...rule.defaults, ...rule.set })) if (!(name in vars)) expectedVars[name] = value;
   for (const [name, value] of Object.entries(vars)) if (!rule.remove.includes(name)) expectedVars[name] = name in rule.set ? rule.set[name] : value;
   const expectedRequired = [...required, ...missing];
-  if (!isDeepStrictEqual(after.vars, expectedVars) || !isDeepStrictEqual(after.secrets?.required ?? [], expectedRequired)) {
+  const bound = (after.r2_buckets ?? []).some((b) => b.binding === VAULT_BUCKET.binding);
+  if (!isDeepStrictEqual(after.vars, expectedVars) || !isDeepStrictEqual(after.secrets?.required ?? [], expectedRequired) || bound !== rule.r2) {
     throw new Error("產生的 wrangler.jsonc 和預期不同。");
   }
   return out;

@@ -2,7 +2,7 @@
 // Claude Code 備援用 Notion 連接器寫 Markdown（cards.ts 的 notionContent）；Worker 用區塊 API 寫同樣的內容。
 // 兩者共用 noAutoLink 與 sourceLines，test/organize-core.test.ts 比對匯出後的 Markdown 相同。
 // 圖片：Worker 先把圖片上傳到 Notion（file_uploads），這裡只放上傳 ID 的圖片區塊（第 3 段）。
-import { linkLine, noAutoLink, oneLine, sourceLines } from "./cards.ts";
+import { RESOURCES_LABEL, linkLine, noAutoLink, oneLine, sourceLines } from "./cards.ts";
 import type { Card } from "./cards.ts";
 import { chunk, paragraphs } from "./notion-text.ts";
 import type { NotionBlock } from "./notion-text.ts";
@@ -40,15 +40,24 @@ export function inlineRich(text: string): InlinePart[] {
 const block = (type: string, text: string, children?: NotionBlock[]): NotionBlock =>
   ({ object: "block", type, [type]: { rich_text: inlineRich(text), ...(children?.length ? { children } : {}) } });
 
-/** sourceLines 的 Markdown 行（「- 」第一層、「  - 」第二層）→ 清單區塊。 */
+/**
+ * sourceLines 的 Markdown 行（「- 」第一層、「  - 」第二層、「    - 」第三層）→ 清單區塊。
+ * 第二層的「文中提到的資源（N）」寫成收合區塊（#200），第三層是它底下的資源。
+ */
 function sourceBlocks(lines: string[]): NotionBlock[] {
-  const out: Array<{ text: string; children: NotionBlock[] }> = [];
+  type Item = { text: string; children: Item[] };
+  const out: Item[] = [];
   for (const line of lines) {
-    const nested = /^ {2}- (.*)$/u.exec(line);
-    if (nested && out.length) out.at(-1)!.children.push(block("bulleted_list_item", nested[1]));
+    const third = /^ {4}- (.*)$/u.exec(line);
+    const second = /^ {2}- (.*)$/u.exec(line);
+    const parent = out.at(-1);
+    if (third && parent?.children.length) parent.children.at(-1)!.children.push({ text: third[1], children: [] });
+    else if (second && parent) parent.children.push({ text: second[1], children: [] });
     else out.push({ text: line.replace(/^- /u, ""), children: [] });
   }
-  return out.map((s) => block("bulleted_list_item", s.text, s.children));
+  const toBlock = (item: Item): NotionBlock =>
+    block(RESOURCES_LABEL.test(item.text) ? "toggle" : "bulleted_list_item", item.text, item.children.map(toBlock));
+  return out.map(toBlock);
 }
 
 /** 主題卡併入（ADR 0009 Q70）：新來源在「來源」清單的項目（和建立卡片時的寫法相同，再分享時 appendShare 找得到）。 */

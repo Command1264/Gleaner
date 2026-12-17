@@ -7,6 +7,7 @@ import {
 } from "../src/core/cards.ts";
 import type { Card, CardShare } from "../src/core/cards.ts";
 import { CATEGORIES, UNKNOWN_CATEGORY } from "../src/core/classify.ts";
+import { topicSourceBlocks } from "../src/core/card-blocks.ts";
 
 const card = (over: Partial<Card> = {}) => ({
   title: "Claude Code 的 hooks 用法",
@@ -67,6 +68,36 @@ describe("validateCard", () => {
     expect(validateCard(card({ images: [{ file: "../外面.png" }] }))).toContain("images");
     expect(validateCard(card({ sources: [{ url: "javascript:alert(1)", key: "k" }] }))).toContain("sources");
     expect(validateCard(card({ sources: [{ url: "", key: "k" }] }))).toEqual([]);
+  });
+});
+
+describe("來源標題（#199）", () => {
+  const titled = (over: Record<string, unknown> = {}) => card({ sources: [{ url: "https://www.example.com/post", key: "k1",
+    author: "某作者", reposter: "", note: "", sharedAt: "2026-11-30", title: "Hooks 入門", ...over }] });
+  it("有標題時連結文字是標題，作者與網域放在後面", () => {
+    expect(notionContent(titled())).toContain("- [Hooks 入門](https://www.example.com/post) — 某作者・`example.com`");
+  });
+  it("沒有作者時只放網域", () => {
+    expect(notionContent(titled({ author: "" }))).toContain("- [Hooks 入門](https://www.example.com/post) — `example.com`");
+  });
+  it("標題超過 60 字截斷加「…」，方括號拿掉", () => {
+    const long = "長".repeat(70);
+    expect(notionContent(titled({ title: `[${long}]` }))).toContain(`- [${"長".repeat(60)}…](https://www.example.com/post)`);
+  });
+  it("沒有標題時維持「作者：網址」；媒體分享照舊寫 Telegram 分享的媒體", () => {
+    expect(notionContent(titled({ title: "" }))).toContain("- [某作者：https://www.example.com/post](https://www.example.com/post)");
+    expect(notionContent(titled({ url: "" }))).toContain("- 某作者：Telegram 分享的媒體");
+  });
+  it("Worker 的區塊：連結文字是標題，後面的作者與網域是一般文字（網域是行內程式碼）", () => {
+    const [item] = topicSourceBlocks(titled()) as unknown as Array<{ bulleted_list_item: { rich_text: Array<{ text: { content: string; link?: { url: string } }; annotations?: unknown }> } }>;
+    const rich = item.bulleted_list_item.rich_text;
+    expect(rich[0]).toMatchObject({ text: { content: "Hooks 入門", link: { url: "https://www.example.com/post" } } });
+    expect(rich.map((r) => r.text.content).join("")).toBe("Hooks 入門 — 某作者・example.com");
+    expect(rich.at(-1)).toMatchObject({ text: { content: "example.com" }, annotations: { code: true } });
+  });
+  it("來源標題不是字串時卡片不合格", () => {
+    expect(validateCard(titled({ title: 3 }))).toContain("sources");
+    expect(validateCard(titled())).toEqual([]);
   });
 });
 

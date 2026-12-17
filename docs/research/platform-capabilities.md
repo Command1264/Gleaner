@@ -166,6 +166,18 @@
 - Workers：請求 10 萬次／日（超過回 Error 1027）、CPU 每次 10 ms、subrequest 每次 50、Cron Trigger 每帳號 5 個。
   來源：https://developers.cloudflare.com/workers/platform/limits/ （頁面更新 2026-11-25）
 
+### B10. Deploy to Cloudflare 按鈕的 R2 綁定（2026-12-16 查證，#194）
+- 來源：<https://developers.cloudflare.com/workers/platform/deploy-buttons/>、
+  <https://developers.cloudflare.com/workers/wrangler/configuration/>（Automatic provisioning、R2 buckets 兩節）。
+- 按鈕頁：讀來源 repo 的 Wrangler 設定，「Any required resources are automatically provisioned」，R2 buckets 列在自動建立的資源裡；
+  設定頁可以改「required resource names」，但沒有描述 R2 的欄位長什麼樣子。文件建議 repo 為每個綁定放好預設的資源名稱。
+- Wrangler：綁定不寫 ID（R2 是不寫 `bucket_name`）時 `wrangler deploy` 自動建立資源，名稱以 Worker 名稱開頭；有寫 `bucket_name` 時沒有說會建立。
+- 寫回設定檔：兩頁說法矛盾。按鈕頁說部署時會「update the Wrangler configuration where applicable」（舉例是資料庫與 namespace 的 ID）；
+  設定頁說從後台（例如 GitHub）部署時，建立的資源 ID「will not be written back to your repository」。R2 bucket 名稱會不會寫回複本，文件沒有寫。
+- 開通 R2 是否要先綁付款方式：兩頁都沒寫（B6 的定價頁也沒寫）。#54 用按鈕部署時，綁了 R2 會要求先開通 R2。
+- **待實測**（發版前的 Obsidian 版按鈕測試）：設定頁有沒有 bucket 名稱欄位、改名後名稱會不會寫回複本的 `wrangler.jsonc`、
+  之後推送與「更新 Gleaner」是否仍綁同一個 bucket、換成 Obsidian 版時沒有 `gleaner-vault` bucket 會不會部署失敗。
+
 ## C. Notion API
 
 ### C1. 速率與大小
@@ -262,6 +274,16 @@
     勾選後用 internal connection 的 token 讀取頁面、讀取資料庫、在資料庫新增一列都回 200（含建在那個頁面底下的資料庫）。
   - 設計含意：設定精靈可以提供「建在最上層」：請使用者建一個 7 天、只勾 Notion API 的 PAT，只在本機用來建資料庫、不存進 Worker，
     用完撤銷；再請使用者在 internal connection 的內容存取權限勾選新資料庫。Worker 執行時仍只用權限最小的 internal connection。
+
+### C9. 巢狀區塊與連結長度（2026-12-16 查證，#200）
+- 來源：<https://developers.notion.com/reference/request-limits>、<https://developers.notion.com/reference/patch-block-children>、
+  <https://developers.notion.com/reference/block>。
+- 一次請求最多兩層巢狀子區塊（append block children 頁面）；request-limits 頁只說有限制，沒寫數字；建立頁面的頁面沒另外寫。
+  卡片來源的「來源項目 → 收合區塊 → 資源」剛好兩層。
+- 一次最多附加 100 個子區塊；整個請求最多 1,000 個區塊、500 KB。rich text 的 `text.content` 與 `text.link.url` 各 2,000 字元，
+  任何網址也是 2,000 字元，超過回 400 `validation_error`。
+- 附加子區塊可以用 `position`（`end`、`start`、`after_block`）指定位置；舊的 `after` 參數已不建議使用。
+- 文件沒寫收合區塊（toggle）能不能放在清單項目底下；兩者都列在「可以有子區塊」的類型裡，限制只列了 column 與 tab。**待實測**（PR 驗收時）。
 
 ### C8. Notion MCP 的 OAuth 實測（2026-12-15，#72）
 

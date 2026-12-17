@@ -1,4 +1,4 @@
-# 更新部署按鈕的版本分支（#194）：發布 GitHub Release 時，把 deploy/basic、deploy/full 換成這個版本的檔案，
+# 更新部署按鈕的版本分支（#194）：發布 GitHub Release 時，把 deploy/basic、deploy/full、deploy/obsidian 換成這個版本的檔案，
 # 再用 scripts/variant.ts 改成各版本的欄位設定（規則在 tools/variants/variants.ts，升級也用同一份）。
 # 每次在分支上加一個新 commit，不 force push。分支還不存在時，從這個版本的 tag 開出來。
 # 發 Release 由擁有者決定（L4）；這個 workflow 只跟著已經發布的版本走。
@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: 更新 deploy/basic、deploy/full
+      - name: 更新 deploy/basic、deploy/full、deploy/obsidian
         env:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
@@ -43,7 +43,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           tools="$RUNNER_TEMP/gleaner-tag"
           git worktree add --detach "$tools" "$TAG"
-          for variant in basic full; do
+          for variant in basic full obsidian; do
             branch="deploy/$variant"
             if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null; then
               git checkout -q -B "$branch" "origin/$branch"
