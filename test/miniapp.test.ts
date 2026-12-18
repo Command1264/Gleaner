@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { INIT_DATA_MAX_AGE_SECONDS, verifyInitData } from "../src/miniapp/auth.ts";
-import { INIT_DATA_HEADER, handleMiniApp, settingGroups } from "../src/miniapp/routes.ts";
+import { INIT_DATA_HEADER, handleMiniApp, pageHtml, settingGroups } from "../src/miniapp/routes.ts";
 import { usageSeries } from "../src/core/usage.ts";
 import type { AuditActionResponse, CommandActionResponse, DashboardResponse, DomainActionResponse, ProgressResponse } from "../src/miniapp/types.ts";
 
@@ -294,6 +294,28 @@ describe("管理畫面的資料", () => {
     expect(series.days[0].top).toBeNull();
     expect(series.months[11].period).toBe(month);
     expect(series.months[11].claudeUsd).toEqual({ classify: 0.5, organize: 1.25, audit: 0 });
+  });
+
+  it("版本區塊列出打開的 Worker 網址、版本 ID 前 8 碼與建立時間（#234）", () => {
+    const meta = { id: "be690eb8-0171-431f-9d06-45d14d2c0c7e", tag: "", timestamp: "2026-12-18T07:13:28.000Z" };
+    const groups = settingGroups({ ...env, GLEANER_TIMEZONE: "Asia/Taipei", CF_VERSION_METADATA: meta } as typeof env,
+      "https://gleaner-release-test.example.workers.dev");
+    const version = groups.find((g) => g.title === "版本")!;
+    const flat = Object.fromEntries(version.items.map((i) => [i.label, i.value]));
+    expect(flat["Worker 網址"]).toBe("gleaner-release-test.example.workers.dev");
+    expect(flat["Worker 版本"]).toBe("be690eb8（12/18 15:13 建立）");
+    // 沒有 Version metadata 或網址時不猜。
+    const bare = Object.fromEntries(settingGroups({ ...env, CF_VERSION_METADATA: undefined } as unknown as typeof env).find((g) => g.title === "版本")!.items.map((i) => [i.label, i.value]));
+    expect(bare["Worker 網址"]).toBe("--");
+    expect(bare["Worker 版本"]).toBe("--");
+  });
+
+  it("畫面記下載入時的 Worker 版本，前端拿來和資料的版本比對，看得出是不是快取的舊畫面（#234）", () => {
+    const html = pageHtml("be690eb8-0171-431f-9d06-45d14d2c0c7e");
+    expect(html).toContain('<meta name="gleaner-version" content="be690eb8-0171-431f-9d06-45d14d2c0c7e">');
+    expect(html).toContain("/app/app.js?v=be690eb8");
+    // 版本 ID 只接受英數與連字號，其他字元不會進 HTML。
+    expect(pageHtml('"><script>')).toContain('<meta name="gleaner-version" content="">');
   });
 
   it("設定只列開關、數字與有沒有設定", () => {

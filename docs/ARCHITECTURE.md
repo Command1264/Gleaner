@@ -1010,6 +1010,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 第二版加上網域名單的增刪（同 `/block` 的加入、移除、`allow`、`unallow` 與「確定封鎖」）。第三版在「狀態」分頁加上動作按鈕
 （`/retry`、`/export`、`/backfill`），第四版讓匯出與補讀的進度在畫面上自動更新，第五版在稽核紀錄上套用或不套用建議，第六版在「設定」分頁直接改不用部署的設定。
 
+- 版本（#234，2026-12-18 使用者決定）：「設定」分頁的「版本」列出打開的 Worker 網址（請求的網址）、版本 ID 前 8 碼與建立時間；
+  `/status` 的「連線」第一行寫同樣的資訊（網址用 InboxDO 記下的 `worker_origin`）。`GET /app` 在 `<meta name="gleaner-version">`
+  記下產生畫面的 Worker 版本，前端和 dashboard 回傳的 `workerVersion` 比對，不同就是 Telegram 快取的舊畫面，頂端提示關掉重開；
+  前端網址帶 `?v=<版本前 8 碼>`，換版後不會拿到舊的 JS 與 CSS。
 - 路由（`src/miniapp/routes.ts`）：`GET /app` 是畫面本身，不含任何資料，誰都能打開；`/app/app.js`、`/app/app.css` 是前端；
   `GET /app/api/dashboard` 回資料，標頭 `X-Telegram-Init-Data` 帶 `Telegram.WebApp.initData`。回應一律 `no-store`。
   第二版的 `POST /app/api/domains` 收 JSON `{action, host}`（`block`、`unblock`、`allow`、`unallow`、`forceblock`），

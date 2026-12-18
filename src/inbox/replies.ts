@@ -1,7 +1,7 @@
 // Bot 回覆：批次回覆、指令的立刻回覆、/status、/usage、/export 與進度條（架構第 1 節 #6；issue #53 從 InboxDO 拆出）。
 import { FIND_LIMIT, type FindOutcome, findQuery, findText } from "../core/find.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
-import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText } from "../core/status-text.ts";
+import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText, workerLine } from "../core/status-text.ts";
 import { type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
 import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, backfillConfirmButton,
@@ -15,6 +15,7 @@ import { type AtRow, BATCH_EVENTS_SQL, BATCH_KINDS, type CountRow, MAX_ATTEMPTS,
   REPLIES_NEEDING_CHECK_SQL, retryDelay, statusOf } from "./store.ts";
 import type { NotionHealth } from "./writer.ts";
 import { released } from "../rpc.ts";
+import { ORIGIN_KEY } from "./taxonomy-suggest.ts";
 
 export const REPLIES_PER_RUN = 5;
 // 首次發送結果不明（review）之後至少等這麼久才自動補發：Telegram 逾時常連續發生，馬上重送多半也會逾時。
@@ -441,7 +442,8 @@ export class Replies {
     const notion = await host.writer.notionHealth();
     // 卡片資料庫（#224）：有設定才檢查；收件匣的權杖已經失效時不重複說。
     const cards = host.cards && notion.state !== "unauthorized" ? await host.cardsSetup.check() : null;
-    return statusText({ ...this.statusCounts(notion), cards, vault, now: host.clock(),
+    const worker = workerLine(host.store.metaText(ORIGIN_KEY), host.workerVersion?.() ?? null, host.timeZone);
+    return statusText({ ...this.statusCounts(notion), cards, vault, now: host.clock(), worker,
       usageLine: usageSummaryLine(usage, at), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
   }
 

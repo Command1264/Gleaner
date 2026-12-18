@@ -11,6 +11,10 @@ import { Tabs } from "./components.tsx";
 import { confirmBox, webApp } from "./webapp.ts";
 import { TaxonomyTab } from "./taxonomy.tsx";
 import { type AgentList, type Dashboard, ListsView, type Notice, NoticeDialog, SettingsView, StatusView, UsageView } from "./views.tsx";
+import { isStalePage, pageVersion } from "./version.ts";
+
+/** 這個畫面載入時的 Worker 版本（#234），和資料的版本比對，看得出是不是快取的舊畫面。 */
+const PAGE_VERSION = pageVersion(document);
 
 type TabId = "status" | "usage" | "settings" | "lists" | "taxonomy";
 const TABS: Array<{ id: TabId; label: string }> = [
@@ -500,6 +504,8 @@ function App() {
           重新整理
         </button>
       </header>
+      {isStalePage(PAGE_VERSION, data?.workerVersion)
+        ? <p class="stale" role="status">畫面不是最新版：請關掉管理畫面再重新打開。</p> : null}
       <NoticeDialog notice={notice} close={() => setNotice(null)} />
       <Tabs tabs={TABS} current={tab} onSelect={setTab} />
       <div class="content" role="tabpanel">

@@ -26,6 +26,8 @@ h1 { font-size: 20px; margin: 0; }
 h2 { font-size: 15px; margin: 0 0 8px; }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .top p { margin: 0; font-size: 13px; }
+/* 快取的舊畫面（#234）：只在版本不同時出現。 */
+.stale { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 8px; font-size: 14px; }
 .refresh { min-width: 96px; padding: 8px 12px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-text);
   font: inherit; cursor: pointer; }
 .refresh:disabled { opacity: 0.6; cursor: default; }
