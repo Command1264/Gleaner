@@ -55,10 +55,10 @@ describe("第 2 段：/usage 與驗收模式", () => {
   it("驗收模式只寫測試卡片資料庫；沒設定時不自動整理（卡片資料庫清空）", async () => {
     const { runtimeEnv } = await import("../src/config.ts");
     const base = { GLEANER_ACCEPTANCE: "1", GLEANER_DEV_ROUTES: "1", GLEANER_ACCEPTANCE_DATA_SOURCE_ID: "11111111-1111-4111-8111-111111111111",
-      GLEANER_CARDS_DATA_SOURCE_ID: "44444444-4444-4444-8444-444444444444" };
-    expect(runtimeEnv({ ...base }).GLEANER_CARDS_DATA_SOURCE_ID).toBe("");
+      NOTION_CARDS_DATA_SOURCE_ID: "44444444-4444-4444-8444-444444444444" };
+    expect(runtimeEnv({ ...base }).NOTION_CARDS_DATA_SOURCE_ID).toBe("");
     expect(runtimeEnv({ ...base, GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID: "22222222-2222-4222-8222-222222222222" })
-      .GLEANER_CARDS_DATA_SOURCE_ID).toBe("22222222-2222-4222-8222-222222222222");
+      .NOTION_CARDS_DATA_SOURCE_ID).toBe("22222222-2222-4222-8222-222222222222");
   });
 });
 

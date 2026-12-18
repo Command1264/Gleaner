@@ -270,6 +270,8 @@ describe("/status 的 Notion 檢查", () => {
     const cases: [ApiError, string][] = [
       [new ApiError("remote_error", 401), "Notion：權杖失效"],
       [new ApiError("remote_error", 404), "Notion：找不到收件匣"],
+      // ID 格式不對時 Notion 回 400（#194）：以前只顯示「沒有回應」，現在說明要貼收件匣資料庫的網址。
+      [new ApiError("remote_error", 400), "NOTION_INBOX_DATA_SOURCE_ID"],
       [new ApiError("remote_error", 429, 120), "Notion：限流中"],
       [new ApiError("network"), "Notion：沒有回應"],
     ];

@@ -108,23 +108,29 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 欄位與選項；型別不對的欄位要自己改。
 
 最後會問要不要現在部署並設定 webhook。回答要的話，它執行和第 6、8 步相同的指令。設定 webhook 後，
-還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket
-並執行 `node scripts/vault-key.ts`。
+還在輪詢這個 Bot 的舊程式會收不到訊息，請先停止它。Obsidian 同步（第 7 步）仍要自己建立 R2 bucket，
+加密密碼可以執行 `node scripts/vault-key.ts`，或在管理畫面輸入。
 
 ## 另一種方式：Deploy to Cloudflare 按鈕
 
 這個按鈕不需要 Node.js、Git 或終端機就能部署 Gleaner。憑證只輸入在 Cloudflare 自己的頁面，存成 Worker 的 secret，
 不會存在妳的電腦上。
 
-按鈕網址（它複製預設分支，所以下一個正式版本起才包含這些修正）：
-`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+按鈕有三個版本（README 的「安裝與升級」有表格）。三個版本的程式相同，只差按鈕頁會問哪些欄位與綁定：
+
+- 基本版：收件與自動分類。`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/basic`
+- 完整版：再加自動整理成卡片，多問卡片資料庫與選用的 key。`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/full`
+- Obsidian 版：完整版再加同步到 Obsidian，綁定 R2、多問 vault 資料夾與自動稽核。Cloudflare 帳戶要先開通 R2（開通時可能要填付款方式）。
+  `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/obsidian`
+
+複本記得自己是哪個版本，之後可以在「更新 Gleaner」換版本（見[升級](release.zh-TW.md#升級使用者)）。
 
 流程：
 
 1. 選擇 Cloudflare 帳戶並連結 GitHub。Cloudflare 會在妳的 GitHub 建立一份 Gleaner 的複本（可以設成私人），
    用 Workers Builds 建置並部署。之後每次推送到這份複本都會重新部署。
-2. 填寫欄位，每個欄位都有簡短說明。需要第 1 步表格裡標「必要」的項目，以及第 3 步建立的 Notion 收件匣。
-   設定值（`GLEANER_*`）不確定就保留預設值。
+2. 填寫欄位，每個欄位都有一句說明，細節見下面的「按鈕頁的欄位」。需要第 1 步表格裡標「必要」的項目，以及第 3 步建立的
+   Notion 收件匣（貼資料庫網址即可）。設定值（`GLEANER_*`）不確定就保留預設值。
 3. 按 **部署**。
 4. 建置完成後打開 Worker 的網址（例如 `https://gleaner.<妳的子網域>.workers.dev`）。首頁會顯示哪些設定已經填了
    （不顯示值）；Bot 還沒有 webhook 時，首頁會把它設成這個 Worker。接著在 Telegram 傳 `/status` 給 Bot。
@@ -134,17 +140,142 @@ PAT 的權限等於妳本人，所以精靈只在建立資料庫時使用，不�
 
 目前的限制：
 
-- 不開 Obsidian 同步（按鈕不綁 R2，所以不需要訂閱 R2）。
+- 基本版與完整版不開 Obsidian 同步（不綁 R2，所以不需要開通 R2）。
 - 複本不會自己跟上新版本：有新版本時 Bot 會提醒，到複本的 **Actions** 分頁執行「更新 Gleaner」。複本不含 `.github` 資料夾，第一次升級前要先加入這個 workflow（見[升級](release.zh-TW.md#升級使用者)）。
 
-按鈕不會問選用的 key（Anthropic、YouTube、Exa、Gemini）。之後要加的話，在 Cloudflare 後台打開這個 Worker，到
+基本版不問選用的 key（Anthropic、YouTube、Exa、Gemini）；完整版會問，用不到就填 `-`。之後要加或換 key 的話，在 Cloudflare 後台打開這個 Worker，到
 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，名稱填 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY` 或 `GEMINI_API_KEY`。
 在 Telegram 傳 `/status` 可以看到還缺哪些 key。
+
+Obsidian 版部署完成後，還要做這幾步，卡片才會匯出到 Obsidian：
+
+1. 照[第 9 步](#9-加上管理畫面選用)加上管理畫面，在「設定」分頁的「Obsidian 加密密碼」輸入兩次密碼（之後 Remotely Save 也用同一個密碼）。
+   按鈕頁不問密碼：Worker 由密碼算出金鑰，只存金鑰。
+2. 在 Cloudflare 後台的 R2 建立 R2 API token 給 Remotely Save 使用。
+3. 照[第 7 步](#7-開啟-obsidian-同步選用)的第 4 點設定電腦與手機的 Remotely Save，Remote Base Directory 填 `GLEANER_VAULT_BASE`。
+
+### 按鈕頁的欄位
+
+按鈕頁的每個欄位都有一句說明，按「詳細步驟」會連到這裡。欄位不能留空：用不到的設定填 `-`，Gleaner 會當成沒設定。
+
+#### TELEGRAM_BOT_TOKEN
+
+在 Telegram 打開 [@BotFather](https://t.me/BotFather)，傳 `/newbot`，照指示取名，最後收到的那串 token 就是。
+同一個 Bot 不能同時給其他程式輪詢（例如舊的 Bot 程式），否則 Gleaner 收不到訊息。
+
+#### TELEGRAM_ALLOWED_USER_ID
+
+妳自己的 Telegram 使用者 ID，是一串數字，不是 `@` 開頭的帳號名稱。Bot 只處理這個帳號傳來的訊息。
+可以在 Telegram 傳任意訊息給 [@userinfobot](https://t.me/userinfobot) 這類查詢 ID 的 Bot，它回覆的 `Id` 就是。
+
+#### NOTION_TOKEN
+
+1. 打開 [My integrations](https://www.notion.so/profile/integrations)，建立一個內部 integration。
+2. 權限只開「讀取內容」（**Read content**）、「更新內容」（**Update content**）與「插入內容」（**Insert content**）；
+   使用者資訊選 **No user information**，留言權限不要開。
+3. 複製 **Internal Integration Secret**，填進這個欄位。
+4. 到 integration 的「**Content access**」分頁按「Edit access」，勾選收件匣，或收件匣所在的頁面。權限只往下繼承。
+
+#### NOTION_INBOX_DATA_SOURCE_ID
+
+<a id="notion_data_source_id"></a>
+1.4.0 以前叫 `NOTION_DATA_SOURCE_ID`；已經部署的不用改名，舊名稱照樣能用。
+
+用瀏覽器打開第 3 步建立的收件匣資料庫，從網址列複製整個網址貼上。網址後面的 `?v=…` 留著也沒關係。
+也可以填 data source ID（資料庫設定的 **Manage data sources** → **Copy data source ID**）。
+填錯時，在 Telegram 傳 `/status` 會看到「找不到收件匣」。
+
+#### NOTION_CARDS_DATA_SOURCE_ID
+
+<a id="gleaner_cards_data_source_id"></a>
+只有完整版與 Obsidian 版的按鈕會問，排在收件匣下面。用瀏覽器打開卡片資料庫（第 3 步的第二張表），從網址列複製整個網址貼上；
+也可以填 data source ID。integration 也要能存取這個資料庫。這一欄一定要填，自動整理才會執行。
+1.4.0 開發中的版本叫 `GLEANER_CARDS_DATA_SOURCE_ID`，舊名稱照樣能用。
+
+#### GLEANER_CLASSIFY
+
+`1` 開啟自動分類：收到的連結會自動填「分類」「建議」「摘要」與「標籤」。收件匣要先有第 3 步表格裡「開啟自動分類」的欄位，
+缺欄位時 `/status` 會列出來。沒有 Anthropic API key 也能用，會改用免費的 Workers AI。
+
+#### GLEANER_AUTO_ORGANIZE
+
+`1` 開啟自動整理：分類好的頁面由 Claude 寫成卡片資料庫裡的卡片，再刪除收件匣頁面。
+需要 Anthropic API key、`GLEANER_CLASSIFY` 是 `1`，以及卡片資料庫。完整版預設 `1`；基本版沒有這個欄位。
+
+#### GLEANER_AUTO_AUDIT
+
+`1` 開啟自動稽核：定期檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有卡片被改時靜音通知，附「全部復原」。
+需要 Anthropic API key 與 Obsidian 同步，會花 API 費用。只有 Obsidian 版的按鈕會問，預設 `0`（關閉）。
+
+#### GLEANER_AUTO_AUDIT_DAYS
+
+自動稽核每幾天跑一次，`1` 到 `90`，預設 `7`。
+
+#### GLEANER_CLASSIFY_MODELS
+
+分類模型的嘗試順序，用逗號分隔的「供應者:模型」，前一個失敗就換下一個。`anthropic:` 開頭的要 Anthropic API key，
+沒有 key 時自動略過，只用 `workers-ai:` 開頭的免費模型。保持預設即可。
+
+#### GLEANER_MONTHLY_BUDGET_USD
+
+每月 Claude 花費上限（美元，分類與自動整理合計）。到上限後分類只用免費模型，自動整理暫停，下個月自動恢復。
+
+#### GLEANER_BUDGET_RESET_DAY
+
+每月哪一天重新計算 Claude 預算（`1` 到 `28`，UTC 00:00）。設成 API 額度入帳的日子，預算週期就和實際能用的額度一致。
+
+#### GLEANER_TIMEZONE
+
+Bot 顯示時間（例如額度重置時間、媒體頁面的名稱）用的時區，填 IANA 名稱，例如 `Asia/Taipei`、`Asia/Tokyo`。
+
+#### GLEANER_LANES
+
+同時分類與整理幾則分享，`0` 到 `3`。`0` 是一則一則處理。保持預設即可。
+
+#### GLEANER_AUTO_WEBHOOK
+
+`1`：打開 Worker 首頁時，如果 Bot 還沒有 webhook，就自動設成這個 Worker。保持 `1`，部署完打開首頁就能用。
+
+#### GLEANER_UPDATE_CHECK
+
+`1`：每天查一次 GitHub 上有沒有新的正式版本，有就在 Telegram 提醒妳更新。`0` 關掉提醒。
+
+以下欄位只有完整版的按鈕會問。
+
+#### ANTHROPIC_API_KEY
+
+在 [platform.claude.com](https://platform.claude.com) 的 **API Keys** 頁面建立。用來以 Claude 分類、自動整理成卡片與 `/audit`，會花 API 費用，
+每月上限見 `GLEANER_MONTHLY_BUDGET_USD`。填 `-` 時分類改用免費的 Workers AI，自動整理不會執行。
+
+#### YOUTUBE_API_KEY
+
+在 Google Cloud Console 啟用 YouTube Data API v3 後建立 API key。用來讀影片的說明與章節。填 `-` 時只讀得到標題與作者。
+
+#### EXA_API_KEY
+
+在 [dashboard.exa.ai](https://dashboard.exa.ai) 建立。網站擋掉讀取時改向 Exa 拿內容，也補讀 YouTube 字幕與 Threads 全文，會花 Exa 額度。
+填 `-` 時讀不到的網站標「待人工補充」。
+
+#### GEMINI_API_KEY
+
+在 [aistudio.google.com](https://aistudio.google.com) 建立。沒有字幕的公開 YouTube 影片請 Gemini 看影片，寫出帶時間點的重點。
+免費層就夠用；免費層的輸入與輸出可能被 Google 用來改進產品，Gleaner 只送影片網址與固定提示詞。填 `-` 就不用。
+
+以下欄位只有 Obsidian 版的按鈕會問。
+
+#### GLEANER_VAULT_BASE
+
+R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely Save 要填的 Remote Base Directory。保持預設 `Gleaner` 即可。
+
+#### VAULT_BUCKET
+
+放 Obsidian 卡片的 R2 bucket，部署時建立。請保持預設 `gleaner-vault`，先不要改名：改了名稱之後重新部署會不會綁回同一個 bucket，
+還沒有實測（升級時會保留複本 `wrangler.jsonc` 裡的名稱）。Cloudflare 帳戶要先開通 R2。
 
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
-   `NOTION_DATA_SOURCE_ID` 不用填（部署時用設定檔的值）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步）。
+   `NOTION_INBOX_DATA_SOURCE_ID` 不用填（部署時用設定檔的值，卡片資料庫也是）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步）。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
    ```sh
@@ -207,6 +338,12 @@ Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網
    node scripts/vault-key.ts
    ```
 
+   也可以先跳過這一步：做完第 3 步與[第 9 步](#9-加上管理畫面選用)後，在管理畫面「設定」分頁的「Obsidian 加密密碼」輸入兩次密碼，
+   由 Worker 算出金鑰，只存金鑰、不存密碼。R2 上已經有檔案時，密碼對不上就不會設定。
+   推導約需 60 ms CPU，超過 Workers 免費方案的 10 ms 上限，偶爾可能被 Cloudflare 中止；一直失敗就改用上面的腳本。
+   R2 的 vault 資料夾是空的時（還沒匯出過，或清空之後）可以在同一個地方重新設定。部署設定的金鑰（腳本設定的）優先使用。用管理畫面設定時，Cloudflare 資料庫額度用完那段期間，分享不能先暫存在 R2，
+   會改由 Telegram 稍後重送。
+
 3. 設定檔改成 `"obsidianSync": true`，重新部署。
 4. 在電腦與手機的 Obsidian 安裝 Remotely Save，選 S3 相容儲存、填 R2 的端點與 token，Remote Base Directory 填 `vaultBase`，
    開啟加密並填同一個密碼。細節見 [ADR 0003](../adr/0003-obsidian-sync-via-remotely-save-r2.md) 與 [ADR 0004](../adr/0004-worker-exports-cards-to-r2.md)。
@@ -223,7 +360,7 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 ## 9. 加上管理畫面（選用）
 
 管理畫面是 Telegram 裡的一個頁面（Mini App），可以看狀態、用量圖表、目前設定、讀不到的網站與白名單，以及 `/audit` 的稽核紀錄。
-目前只能看、不能改。只有妳看得到資料：Worker 會檢查 Telegram 的簽章與妳的使用者 ID。
+在「設定」分頁可以輸入 Obsidian 加密密碼。只有妳看得到資料：Worker 會檢查 Telegram 的簽章與妳的使用者 ID。
 
 1. 在 Telegram 打開 @BotFather，傳 `/mybots`，選妳的 Bot，再選 **Bot Settings** → **Menu Button**。
 2. 傳網址 `https://gleaner.<子網域>.workers.dev/app`，再傳按鈕名稱，例如 `管理`。

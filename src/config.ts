@@ -6,8 +6,17 @@ export const REQUIRED_VARS = Object.freeze([
   "TELEGRAM_BOT_TOKEN",
   "TELEGRAM_ALLOWED_USER_ID",
   "NOTION_TOKEN",
-  "NOTION_DATA_SOURCE_ID",
+  "NOTION_INBOX_DATA_SOURCE_ID",
 ] as const);
+
+/**
+ * 舊名稱（#223，1.4.0 改名）：新名稱沒有值時改用舊名稱的值，已經部署的安裝不必改設定。
+ * NOTION_DATA_SOURCE_ID 是 1.4.0 以前的收件匣 secret；GLEANER_CARDS_DATA_SOURCE_ID 是 npm run deploy 以前寫的卡片資料庫 var。
+ */
+export const LEGACY_NAMES = Object.freeze({
+  NOTION_INBOX_DATA_SOURCE_ID: "NOTION_DATA_SOURCE_ID",
+  NOTION_CARDS_DATA_SOURCE_ID: "GLEANER_CARDS_DATA_SOURCE_ID",
+} as const);
 
 /** 只在本機驗收模式使用的變數（部署的 Worker 沒有；不在 wrangler 產生的 Env 裡）。 */
 export interface AcceptanceVars {
@@ -65,9 +74,57 @@ export function ownerId(env: Partial<Env> | null | undefined): number | null {
 export const ACCEPTANCE_OWNER = "1000000001";
 export const ACCEPTANCE_WEBHOOK_SECRET = "gleaner-local-acceptance";
 const DATA_SOURCE_ID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/iu;
+// 網址或 ID 裡的 Notion ID：32 個十六進位字元，可以有連字號。取最後一個（網址前面的段落是工作區或標題）。
+const NOTION_ID_IN_TEXT = /[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}/giu;
+/** 可以貼資料庫網址的設定（#194）。 */
+const NOTION_ID_VARS = ["NOTION_INBOX_DATA_SOURCE_ID", "NOTION_CARDS_DATA_SOURCE_ID"] as const;
+/** 部署按鈕的欄位不能留空：填 "-" 代表不使用（#194）。 */
+const UNSET = "-";
 
-/** 回傳程式實際使用的設定。驗收模式設定不完整時丟錯，不退回正式設定。 */
-export function runtimeEnv<T extends Partial<Env> & AcceptanceVars>(env: T): T {
+/**
+ * 從 data source ID、collection://ID 或資料庫網址取出 Notion ID，轉成小寫、有連字號的寫法；看不懂時回 null。
+ * 網址的查詢參數與 # 之後不算：`?v=` 後面是檢視（view）的 ID，不是資料庫。
+ */
+export function notionId(value: string): string | null {
+  const text = value.trim().split(/[?#]/u)[0] ?? "";
+  const found = text.match(NOTION_ID_IN_TEXT)?.at(-1)?.replaceAll("-", "").toLowerCase();
+  if (!found) return null;
+  return `${found.slice(0, 8)}-${found.slice(8, 12)}-${found.slice(12, 16)}-${found.slice(16, 20)}-${found.slice(20)}`;
+}
+
+/**
+ * 整理部署按鈕填進來的設定（#194）：值是 "-" 的當成沒設定（空字串）；Notion 欄位貼網址時換成 ID。
+ * 看起來是網址卻找不到 ID 的 Notion 欄位清空，/status 會顯示設定缺漏；其他寫法原樣保留。
+ * 新名稱沒有值時用舊名稱的值（LEGACY_NAMES，#223）。沒有要改的值時回傳同一個物件。binding（非字串）不動。
+ */
+export function cleanEnv<T extends object>(env: T): T {
+  const changes: Record<string, string> = {};
+  const values = env as Record<string, unknown>;
+  const filled = (value: unknown): value is string => typeof value === "string" && value !== "" && value.trim() !== UNSET;
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value === "string" && value.trim() === UNSET) changes[name] = "";
+  }
+  // 舊名稱的值搬到新名稱後清空：再整理一次結果不變（index.ts 先 cleanEnv，webhook 與驗收再經過 runtimeEnv）。
+  for (const [name, legacy] of Object.entries(LEGACY_NAMES)) {
+    const old = values[legacy];
+    if (typeof old !== "string" || old === "") continue;
+    if (!filled(values[name]) && filled(old)) changes[name] = old;
+    changes[legacy] = "";
+  }
+  for (const name of NOTION_ID_VARS) {
+    const value = name in changes ? changes[name] : values[name];
+    if (!filled(value)) continue;
+    const id = notionId(value);
+    const fixed = id ?? (value.includes("/") ? "" : value);
+    if (fixed !== value) changes[name] = fixed;
+  }
+  const unchanged = Object.entries(changes).every(([name, value]) => values[name] === value);
+  return unchanged ? env : Object.assign({}, env, changes);
+}
+
+/** 回傳程式實際使用的設定（先經過 cleanEnv）。驗收模式設定不完整時丟錯，不退回正式設定。 */
+export function runtimeEnv<T extends Partial<Env> & AcceptanceVars>(rawEnv: T): T {
+  const env = cleanEnv(rawEnv);
   if (env?.GLEANER_ACCEPTANCE !== "1") return env;
   if (env.GLEANER_DEV_ROUTES !== "1" || !DATA_SOURCE_ID.test(env.GLEANER_ACCEPTANCE_DATA_SOURCE_ID ?? "")) {
     throw new Error("acceptance_misconfigured");
@@ -76,8 +133,11 @@ export function runtimeEnv<T extends Partial<Env> & AcceptanceVars>(env: T): T {
     TELEGRAM_BOT_TOKEN: "",
     TELEGRAM_ALLOWED_USER_ID: ACCEPTANCE_OWNER,
     TELEGRAM_WEBHOOK_SECRET: ACCEPTANCE_WEBHOOK_SECRET,
-    NOTION_DATA_SOURCE_ID: env.GLEANER_ACCEPTANCE_DATA_SOURCE_ID,
-    GLEANER_CARDS_DATA_SOURCE_ID: DATA_SOURCE_ID.test(env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID ?? "")
+    NOTION_INBOX_DATA_SOURCE_ID: env.GLEANER_ACCEPTANCE_DATA_SOURCE_ID,
+    // 舊名稱也清空：之後再經過 cleanEnv 不會退回正式的 ID。
+    NOTION_DATA_SOURCE_ID: "",
+    GLEANER_CARDS_DATA_SOURCE_ID: "",
+    NOTION_CARDS_DATA_SOURCE_ID: DATA_SOURCE_ID.test(env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID ?? "")
       ? env.GLEANER_ACCEPTANCE_CARDS_DATA_SOURCE_ID : "",
   });
 }

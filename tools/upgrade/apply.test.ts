@@ -108,3 +108,197 @@ test("新版沒有 wrangler.jsonc 時停下來，什麼都不改", () => {
     rmSync(to, { recursive: true, force: true });
   }
 });
+
+// 部署按鈕的各版本（#194）：升級時保留複本的版本，也可以換版本。
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const upstream = (): Record<string, string> => ({
+  "wrangler.jsonc": readFileSync(join(ROOT, "wrangler.jsonc"), "utf8"),
+  ".env.example": readFileSync(join(ROOT, ".env.example"), "utf8"),
+  "package.json": readFileSync(join(ROOT, "package.json"), "utf8"),
+});
+type Vars = { vars: Record<string, string>; secrets: { required: string[] } };
+const readVars = (dir: string): Vars => parseJsonc(readFileSync(join(dir, "wrangler.jsonc"), "utf8")) as Vars;
+const variantOf = (dir: string): unknown => (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { gleaner?: { variant?: unknown } }).gleaner?.variant;
+const TRACKED = ["wrangler.jsonc", ".env.example", "package.json"];
+
+test("完整版的複本升級後還是完整版：開關保留，卡片資料庫是接在收件匣後面的 secret", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" }); // 先做出一份完整版的複本
+    const wrangler = readFileSync(join(to, "wrangler.jsonc"), "utf8").replace(/("GLEANER_AUTO_ORGANIZE"\s*:\s*)"1"/u, `$1"0"`);
+    writeFileSync(join(to, "wrangler.jsonc"), wrangler);
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    const vars = readVars(to).vars;
+    assert.equal(vars.GLEANER_AUTO_ORGANIZE, "0");
+    const required = readVars(to).secrets.required;
+    assert.equal(required[required.indexOf("NOTION_INBOX_DATA_SOURCE_ID") + 1], "NOTION_CARDS_DATA_SOURCE_ID");
+    assert.equal(variantOf(to), "full");
+    assert.match(readFileSync(join(to, ".env.example"), "utf8"), /^ANTHROPIC_API_KEY=$/mu);
+    assert.ok(readVars(to).secrets.required.includes("ANTHROPIC_API_KEY"));
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("基本版換成完整版：功能開關換成完整版的，多出要填的卡片資料庫", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    assert.equal(variantOf(to), "basic");
+    syncFiles({ from, to, tracked: TRACKED, variant: "full", switchFrom: "basic" });
+    const vars = readVars(to).vars;
+    assert.equal(variantOf(to), "full");
+    assert.ok(readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+    assert.equal(vars.GLEANER_AUTO_ORGANIZE, "1");
+    assert.equal(vars.GLEANER_CLASSIFY, "1");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("完整版換成基本版：拿掉卡片資料庫與自動整理的設定", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic", switchFrom: "full" });
+    const vars = readVars(to).vars;
+    assert.equal(variantOf(to), "basic");
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+    assert.ok(!("GLEANER_AUTO_ORGANIZE" in vars));
+    assert.doesNotMatch(readFileSync(join(to, ".env.example"), "utf8"), /^ANTHROPIC_API_KEY=/mu);
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("Obsidian 版升級：保留使用者的 R2 bucket 名稱（按鈕頁可以改名，改綁到空的 bucket 會像資料不見）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const renamed = readFileSync(join(to, "wrangler.jsonc"), "utf8").replace(/("bucket_name"\s*:\s*)"gleaner-vault"/u, `$1"my-vault"`);
+    writeFileSync(join(to, "wrangler.jsonc"), renamed);
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const wrangler = readVars(to) as Vars & { r2_buckets?: unknown };
+    assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "my-vault" }]);
+    assert.equal(variantOf(to), "obsidian");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("Obsidian 版換成完整版再換回來：R2 綁定拿掉又加回，使用者的設定值保留", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian" });
+    const edited = readFileSync(join(to, "wrangler.jsonc"), "utf8")
+      .replace(/("bucket_name"\s*:\s*)"gleaner-vault"/u, `$1"my-vault"`)
+      .replace(/("GLEANER_VAULT_BASE"\s*:\s*)"Gleaner"/u, `$1"MyVault"`)
+      .replace(/("GLEANER_AUTO_AUDIT"\s*:\s*)"0"/u, `$1"1"`);
+    writeFileSync(join(to, "wrangler.jsonc"), edited);
+
+    syncFiles({ from, to, tracked: TRACKED, variant: "full", switchFrom: "obsidian" });
+    const full = readVars(to) as Vars & { r2_buckets?: unknown };
+    assert.equal(variantOf(to), "full");
+    assert.equal(full.r2_buckets, undefined);
+    assert.ok(!("GLEANER_VAULT_BASE" in full.vars));
+    assert.ok(!("GLEANER_AUTO_AUDIT" in full.vars));
+
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian", switchFrom: "full" });
+    const back = readVars(to) as Vars & { r2_buckets?: unknown };
+    assert.equal(variantOf(to), "obsidian");
+    // 完整版沒有 bucket，換回來是預設名稱（文件請使用者先建立 gleaner-vault）；vault 資料夾與稽核回到預設值。
+    assert.deepEqual(back.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "gleaner-vault" }]);
+    assert.equal(back.vars.GLEANER_VAULT_BASE, "Gleaner");
+    assert.equal(back.vars.GLEANER_AUTO_AUDIT, "0");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("沒有版本記號的舊複本（1.3.0 以前）照基本版升級：原本的設定值都保留", () => {
+  const from = tree(upstream());
+  const to = tree(upstream()); // 舊複本 = 現在 main 的檔案，沒有 gleaner.variant
+  try {
+    const before = readVars(to).vars;
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    const after = readVars(to).vars;
+    for (const [name, value] of Object.entries(before)) assert.equal(after[name], value, `${name} 被改掉了`);
+    assert.equal(variantOf(to), "basic");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("1.4.0 以前的複本（收件匣 secret 叫 NOTION_DATA_SOURCE_ID）：升級後必填的 secret 沿用舊名稱，Cloudflare 重新部署不會缺 secret（#223）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    const old = readFileSync(join(to, "wrangler.jsonc"), "utf8").replace('"NOTION_INBOX_DATA_SOURCE_ID"', '"NOTION_DATA_SOURCE_ID"');
+    writeFileSync(join(to, "wrangler.jsonc"), old);
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    const required = readVars(to).secrets.required;
+    assert.ok(required.includes("NOTION_DATA_SOURCE_ID"));
+    assert.ok(!required.includes("NOTION_INBOX_DATA_SOURCE_ID"));
+    // 再換成完整版：卡片資料庫接在舊名稱的收件匣後面。
+    syncFiles({ from, to, tracked: TRACKED, variant: "full", switchFrom: "basic" });
+    const full = readVars(to).secrets.required;
+    assert.equal(full[full.indexOf("NOTION_DATA_SOURCE_ID") + 1], "NOTION_CARDS_DATA_SOURCE_ID");
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("新名稱的複本升級：照新版，不換回舊名稱（#223）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic" });
+    assert.ok(readVars(to).secrets.required.includes("NOTION_INBOX_DATA_SOURCE_ID"));
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_DATA_SOURCE_ID"));
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});
+
+test("卡片資料庫還是 var 的完整版複本（1.4.0 開發中部署）：升級後保留 var、不要求新的卡片 secret（#223）", () => {
+  const from = tree(upstream());
+  const to = tree(upstream());
+  const cards = "https://www.notion.so/me/Cards-1a2b3c4d5e6f4a1b8c2d3e4f5a6b7c8d";
+  try {
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    // 做出舊的樣子：卡片資料庫是 var，secrets.required 沒有卡片。
+    const old = readFileSync(join(to, "wrangler.jsonc"), "utf8")
+      .replace(/,(\s*)"NOTION_CARDS_DATA_SOURCE_ID"/u, "")
+      .replace(/("vars"\s*:\s*\{)/u, `$1\n    "GLEANER_CARDS_DATA_SOURCE_ID": ${JSON.stringify(cards)},`);
+    writeFileSync(join(to, "wrangler.jsonc"), old);
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+
+    syncFiles({ from, to, tracked: TRACKED, variant: "full" });
+    assert.equal(readVars(to).vars.GLEANER_CARDS_DATA_SOURCE_ID, cards);
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+    assert.ok(readVars(to).secrets.required.includes("ANTHROPIC_API_KEY"));
+
+    // 換成 Obsidian 版也一樣；換成基本版時拿掉舊的 var。
+    syncFiles({ from, to, tracked: TRACKED, variant: "obsidian", switchFrom: "full" });
+    assert.equal(readVars(to).vars.GLEANER_CARDS_DATA_SOURCE_ID, cards);
+    assert.ok(!readVars(to).secrets.required.includes("NOTION_CARDS_DATA_SOURCE_ID"));
+    syncFiles({ from, to, tracked: TRACKED, variant: "basic", switchFrom: "obsidian" });
+    assert.ok(!("GLEANER_CARDS_DATA_SOURCE_ID" in readVars(to).vars));
+  } finally {
+    rmSync(from, { recursive: true, force: true });
+    rmSync(to, { recursive: true, force: true });
+  }
+});

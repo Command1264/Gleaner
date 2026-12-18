@@ -196,7 +196,7 @@ describe("第二批：自動分類與模型", () => {
     expect(byKey(model.editable, "GLEANER_ORGANIZE_MODEL").options).toContain("claude-opus-5-5");
     await runInDurableObject(stub, (instance) => {
       redeploy(instance, { ANTHROPIC_API_KEY: "sk-ant-fake-for-test", GLEANER_AUTO_ORGANIZE: "1",
-        GLEANER_CARDS_DATA_SOURCE_ID: "cards-test" });
+        NOTION_CARDS_DATA_SOURCE_ID: "cards-test" });
       expect(instance.cardWriter?.name).toBe("anthropic:claude-haiku-5-5");
     });
   });

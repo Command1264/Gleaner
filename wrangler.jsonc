@@ -14,7 +14,10 @@
       "TELEGRAM_BOT_TOKEN",
       "TELEGRAM_ALLOWED_USER_ID",
       "NOTION_TOKEN",
-      "NOTION_DATA_SOURCE_ID"
+      "NOTION_INBOX_DATA_SOURCE_ID"
+      // 收件匣與卡片資料庫的 ID 是 secret（#223，2026-12-17 使用者決定）：按鈕頁的 secret 依這裡的順序列出，兩個 ID 接在
+      // NOTION_TOKEN 下面（secret 區排在設定區前面是推測，待實測）。卡片資料庫 NOTION_CARDS_DATA_SOURCE_ID 只在完整版與 Obsidian 版加在收件匣後面
+      // （tools/variants/variants.ts）；npm run deploy 有設定卡片資料庫時才上傳。1.4.0 以前叫 NOTION_DATA_SOURCE_ID，仍然認得（src/config.ts）。
       // TELEGRAM_WEBHOOK_SECRET 是選用：沒設定時由 Bot token 推導（src/config.ts 的 webhookSecret，#54）。
       // 匯出到 R2 的加密金鑰 GLEANER_VAULT_KEY（ADR 0004）不列在這裡：部署按鈕（#54）會把這裡每一項都當成必填，
       // Obsidian 同步開啟時才由 npm run deploy 加上（tools/deploy/config.ts），值用 scripts/vault-key.ts 設定。
@@ -28,8 +31,9 @@
   // 遠端 MCP 的 OAuth 資料（#133 第 4 步）：client、grant、token 的雜湊，由 @cloudflare/workers-oauth-provider 管理。
   // 不寫 id：第一次部署時 Wrangler 自動建立這個 KV namespace（之後沿用）。免費方案每天寫入 1,000 次，一個人用很夠。
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
-  // 卡片匯出到 R2（ADR 0004）的 VAULT_BUCKET 不綁在這裡：部署按鈕（#54）會要求先訂閱 R2。
-  // Obsidian 同步開啟時，npm run deploy 依 gleaner.config.json 的 r2Bucket 加上綁定（tools/deploy/config.ts）。
+  // 卡片匯出到 R2（ADR 0004）的 VAULT_BUCKET 不綁在這裡：綁了 R2，部署按鈕（#54）會要求先開通 R2。
+  // Obsidian 同步開啟時，npm run deploy 依 gleaner.config.json 的 r2Bucket 加上綁定（tools/deploy/config.ts）；
+  // 部署按鈕的 Obsidian 版由 tools/variants/variants.ts 加在這一行之前的 kv_namespaces 後面（#194）。
   // 每 15 分鐘掃描一次 Notion 卡片資料庫（Telegram /export 可以立即匯出）。
   "triggers": { "crons": ["*/15 * * * *"] },
   // 自動分類（階段 (b)）用的 Workers AI；每日 10,000 Neurons 免費，超過要 Paid 方案（查證文件 B6）。
@@ -65,7 +69,7 @@
     "GLEANER_BUDGET_RESET_DAY": "1",
     // 使用者看得到的時間（重置時間、媒體頁面名稱、額度用完的回覆）用的時區，IANA 名稱，例如 Asia/Tokyo（core/time.ts）。
     "GLEANER_TIMEZONE": "Asia/Taipei",
-    // 卡片資料庫 GLEANER_CARDS_DATA_SOURCE_ID 與 R2 上的 vault 資料夾 GLEANER_VAULT_BASE（ADR 0004）不寫在這裡：
+    // R2 上的 vault 資料夾 GLEANER_VAULT_BASE（ADR 0004）不寫在這裡：
     // 沒設定＝不整理、不匯出；部署時由 npm run deploy 依 gleaner.config.json 傳入（部署按鈕的頁面不能留空白，#54）。
     // 同時分類與整理幾則（#86 第二段，ADR 0006）：0＝沿用 alarm 裡一則一則做（回退用），最多 3。
     "GLEANER_LANES": "3",

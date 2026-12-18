@@ -74,6 +74,28 @@ export class Replies {
     return withOrganize(base, this.host.organize.batchStatus(batchId), UNDO_PREFIX);
   }
 
+  /**
+   * 立刻依目前的狀態編輯這次整理的來源的批次回覆（#213：按「確定復原」後按鈕原地變成「⏳ 正在復原…」）。
+   * 只改已經送出的回覆；失敗只記 log（之後 alarm 的編輯會再送一次最新的樣子）。
+   */
+  async showBatchNow(organizedId: number): Promise<void> {
+    const { host } = this;
+    if (!host.telegram.token || host.store.pausedUntil("telegram_pause") > host.clock()) return;
+    const rows = host.sql.exec<{ message_id: string; chat_id: number; telegram_id: number }>(`SELECT r.message_id, r.chat_id, r.telegram_id
+      FROM replies r WHERE r.telegram_id IS NOT NULL AND r.state != 'sending' AND r.message_id IN (SELECT m.batch_id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.source_key = (SELECT source_key FROM organized WHERE id = ?))`, organizedId).toArray();
+    for (const row of rows) {
+      const reply = this.batchReply(row.message_id);
+      if (reply.text === null) continue;
+      try {
+        await host.telegram.edit(row.chat_id, reply.text, row.telegram_id, reply.buttons);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 429) host.store.setMeta("telegram_pause", host.clock() + (error.retryAfter ?? retryDelay(1)));
+        log("WARN", "reply_busy_edit_failed", { status: statusOf(error) });
+      }
+    }
+  }
+
   storeReply(batchId: string): ReturnType<typeof batchReplyText> {
     const { host } = this;
     const size = host.sql.exec<{ n: number; none: number; note: string | null }>(`SELECT count(*) AS n,
@@ -416,7 +438,10 @@ export class Replies {
   /** /status 的文字（管理畫面 #52 也用）：實際檢查一次 Notion。 */
   async statusFor(usage: UsageRow[], vault: VaultStats | null, at: TimeContext): Promise<string> {
     const { host } = this;
-    return statusText({ ...this.statusCounts(await host.writer.notionHealth()), vault, now: host.clock(),
+    const notion = await host.writer.notionHealth();
+    // 卡片資料庫（#224）：有設定才檢查；收件匣的權杖已經失效時不重複說。
+    const cards = host.cards && notion.state !== "unauthorized" ? await host.cardsSetup.check() : null;
+    return statusText({ ...this.statusCounts(notion), cards, vault, now: host.clock(),
       usageLine: usageSummaryLine(usage, at), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
   }
 

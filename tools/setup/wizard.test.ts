@@ -16,7 +16,7 @@ const YOUTUBE = "yt-secret";
 const SECRETS = [TOKEN, NOTION, ANTHROPIC, YOUTUBE, "generated-webhook-secret"];
 const props = (fields: Record<string, string>) => Object.fromEntries(Object.entries(fields).map(([k, type]) => [k, { type }]));
 const TEMPLATE = "# 只列變數名稱\nTELEGRAM_BOT_TOKEN=\nTELEGRAM_ALLOWED_USER_ID=\nTELEGRAM_WEBHOOK_SECRET=\nANTHROPIC_API_KEY=\n" +
-  "YOUTUBE_API_KEY=\nEXA_API_KEY=\nNOTION_TOKEN=\nNOTION_DATA_SOURCE_ID=\n";
+  "YOUTUBE_API_KEY=\nEXA_API_KEY=\nNOTION_TOKEN=\nNOTION_INBOX_DATA_SOURCE_ID=\n";
 
 function setup({ answers = [] as string[], secrets = [] as string[], files = {} as Record<string, string>,
   routes = {} as Record<string, [number, unknown]> } = {}) {

@@ -123,22 +123,32 @@ options; fix a column with the wrong type yourself.
 
 At the end it asks whether to deploy now and set the webhook. If you answer yes, it runs the same commands as steps 6
 and 8. The webhook switches the bot away from any old program that still polls it, so stop that program first.
-Obsidian sync (step 7) still needs the R2 bucket and `node scripts/vault-key.ts`.
+Obsidian sync (step 7) still needs the R2 bucket. For the encryption password, run `node scripts/vault-key.ts` or
+enter it on the management screen.
 
 ## Other way: the Deploy to Cloudflare button
 
 The button deploys Gleaner without Node.js, Git or a terminal. You type the credentials only on Cloudflare's own page;
 they are stored as Worker secrets and are not saved on your computer.
 
-Button address (it copies the default branch, so it has these fixes from the next release on):
-`https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner`
+The button comes in three versions (the README has a table under "Install and upgrade"). All run the same code; they differ
+only in which fields the button page asks for and what they bind:
+
+- Basic: shares and automatic classification. `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/basic`
+- Full: also automatic organizing into cards; it also asks for the cards database and the optional keys. `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/full`
+- Obsidian: the full version plus sync to Obsidian. It binds R2 and also asks for the vault folder and automatic audits. Turn on R2
+  in your Cloudflare account first (it may ask for a payment method).
+  `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/deploy/obsidian`
+
+Your copy remembers its version, and you can switch later with 「更新 Gleaner」 (see [Upgrade](release.md#upgrade-users)).
 
 What happens:
 
 1. Choose your Cloudflare account and connect GitHub. Cloudflare creates a copy of Gleaner in your GitHub account
    (you can make it private) and builds it with Workers Builds. Each push to that copy deploys again.
-2. Fill in the fields. Each field has a short description. You need the items marked "Yes" in step 1 and the Notion inbox
-   from step 3. Leave the settings (`GLEANER_*`) at their defaults if you are not sure.
+2. Fill in the fields. Each field has a one-line description; see "Fields on the button page" below for details. You need the
+   items marked "Yes" in step 1 and the Notion inbox from step 3 (its database address is enough). Leave the settings
+   (`GLEANER_*`) at their defaults if you are not sure.
 3. Select **Deploy**.
 4. When the build finishes, open the Worker address (for example `https://gleaner.<your-subdomain>.workers.dev`).
    The home page shows which settings are filled in (never their values). If the bot has no webhook yet, the page
@@ -149,19 +159,158 @@ You do not need `TELEGRAM_WEBHOOK_SECRET` for the button: the Worker derives one
 
 Limits for now:
 
-- Obsidian sync is off (the button does not bind R2, so you do not need an R2 subscription).
+- The basic and full versions do not sync to Obsidian (they do not bind R2, so you do not need to turn on R2).
 - Your copy does not follow new versions by itself. When a new version is out, the bot tells you; run 「更新 Gleaner」
   (Update Gleaner) in the **Actions** tab of your copy. The copy has no `.github` folder, so add this workflow once before
   your first upgrade (see [Upgrade](release.md#upgrade-users)).
 
-The button does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini). To add one later, open the Worker in the
+The basic version does not ask for the optional keys (Anthropic, YouTube, Exa, Gemini); the full version does, and you type `-` for the ones you do not use. To add or change one later, open the Worker in the
 Cloudflare dashboard, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**, and use the
 name `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` or `GEMINI_API_KEY`. Send `/status` to the bot to see which keys are missing.
+
+After you deploy the Obsidian version, do these steps so that cards are exported to Obsidian:
+
+1. Add the management screen as in [step 9](#9-add-the-management-screen-optional). In the 「設定」 (Settings) tab, enter the
+   password twice in 「Obsidian 加密密碼」 (Obsidian encryption password); Remotely Save uses the same password later.
+   The button page does not ask for the password: the Worker derives a key from it and stores only the key.
+2. In R2 in the Cloudflare dashboard, create an R2 API token for Remotely Save.
+3. Set up Remotely Save on your computer and phone as in item 4 of [step 7](#7-turn-on-obsidian-sync-optional), with
+   `GLEANER_VAULT_BASE` as the Remote Base Directory.
+
+### Fields on the button page
+
+Each field on the button page has a one-line description in Chinese; its "English" link opens the matching part of this section.
+No field can be empty: type `-` for a setting you do not use, and Gleaner treats it as not set.
+
+#### TELEGRAM_BOT_TOKEN
+
+In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` and follow the steps. The token it sends at the end is the value.
+No other program may poll the same bot (for example an old bot program), or Gleaner does not receive messages.
+
+#### TELEGRAM_ALLOWED_USER_ID
+
+Your own Telegram user ID: a number, not the `@` username. The bot handles messages only from this account.
+To find it, send any message to an ID bot such as [@userinfobot](https://t.me/userinfobot); the `Id` it replies with is the value.
+
+#### NOTION_TOKEN
+
+1. Open [My integrations](https://www.notion.so/profile/integrations) and create an internal integration.
+2. Turn on only **Read content**, **Update content** and **Insert content**. For user information choose **No user information**,
+   and leave the comment permissions off.
+3. Copy the **Internal Integration Secret** into this field.
+4. In the integration's **Content access** tab, select **Edit access** and check the inbox, or the page that holds it. Access only passes down.
+
+#### NOTION_INBOX_DATA_SOURCE_ID
+
+<a id="notion_data_source_id"></a>
+Before 1.4.0 this was `NOTION_DATA_SOURCE_ID`. Existing installs do not need to rename it; the old name still works.
+
+Open the inbox database from step 3 in a browser and paste the whole address from the address bar. A `?v=…` at the end is fine.
+You can also enter the data source ID (database settings → **Manage data sources** → **Copy data source ID**).
+If the value is wrong, `/status` in Telegram says it cannot find the inbox.
+
+#### NOTION_CARDS_DATA_SOURCE_ID
+
+<a id="gleaner_cards_data_source_id"></a>
+Only the buttons for the full and Obsidian versions ask for it, right below the inbox. Open the cards database (the second table
+in step 3) in a browser and paste the whole address from the address bar; you can also enter the data source ID. The integration
+needs access to this database too. This field is required for automatic organizing.
+Development builds of 1.4.0 called it `GLEANER_CARDS_DATA_SOURCE_ID`; the old name still works.
+
+#### GLEANER_CLASSIFY
+
+`1` turns on automatic classification: new shares get a category, a suggestion, a summary and tags. The inbox needs the
+columns marked "classification" in the step 3 table; `/status` lists any that are missing. It works without an Anthropic API key
+by using the free Workers AI models.
+
+#### GLEANER_AUTO_ORGANIZE
+
+`1` turns on automatic organizing: Claude writes classified pages into cards in the cards database and then deletes the inbox page.
+It needs an Anthropic API key, `GLEANER_CLASSIFY` set to `1` and a cards database. The full version defaults to `1`; the basic version does not have this field.
+
+#### GLEANER_AUTO_AUDIT
+
+`1` turns on automatic audits: the Worker regularly checks the tags and categories of all cards and applies Claude's suggestions.
+When cards change, it sends a silent notice with an "undo all" button. It needs an Anthropic API key and Obsidian sync.
+It costs API fees. Only the button for the Obsidian version asks for it; the default is `0` (off).
+
+#### GLEANER_AUTO_AUDIT_DAYS
+
+Days between automatic audits, `1` to `90`. The default is `7`.
+
+#### GLEANER_CLASSIFY_MODELS
+
+The classification models in the order they are tried, as comma-separated `provider:model`; if one fails, the next is used.
+`anthropic:` models need an Anthropic API key and are skipped without one, so only the free `workers-ai:` models run. Keep the default.
+
+#### GLEANER_MONTHLY_BUDGET_USD
+
+Monthly limit for Claude spending in US dollars (classification and organizing together). At the limit, classification uses only
+the free models and organizing pauses until the next month.
+
+#### GLEANER_BUDGET_RESET_DAY
+
+Day of the month (`1` to `28`, at 00:00 UTC) when the Claude budget starts again. Set it to the day your API credit renews.
+
+#### GLEANER_TIMEZONE
+
+The time zone for times the bot shows (for example the reset time and media page names), as an IANA name such as `Asia/Taipei`
+or `Europe/London`.
+
+#### GLEANER_LANES
+
+How many shares are classified and organized at the same time, `0` to `3`. `0` handles them one at a time. Keep the default.
+
+#### GLEANER_AUTO_WEBHOOK
+
+`1`: when you open the Worker's home page and the bot has no webhook yet, point the webhook at this Worker. Keep `1` so the bot
+works after you open the home page once.
+
+#### GLEANER_UPDATE_CHECK
+
+`1`: once a day, check GitHub for a newer Gleaner release and tell you in Telegram. `0` turns the reminder off.
+
+Only the button for the full version asks for the fields below.
+
+#### ANTHROPIC_API_KEY
+
+Create it on the **API Keys** page of [platform.claude.com](https://platform.claude.com). Gleaner uses it for Claude classification,
+automatic organizing into cards and `/audit`; it costs API credit, up to `GLEANER_MONTHLY_BUDGET_USD` a month.
+With `-`, classification uses the free Workers AI models and automatic organizing does not run.
+
+#### YOUTUBE_API_KEY
+
+Turn on the YouTube Data API v3 in the Google Cloud Console and create an API key. Gleaner uses it to read video descriptions and chapters.
+With `-`, it reads only the title and the author.
+
+#### EXA_API_KEY
+
+Create it at [dashboard.exa.ai](https://dashboard.exa.ai). When a site blocks reading, Gleaner gets the content from Exa; it also reads
+YouTube captions and full Threads posts. It costs Exa credit. With `-`, unreadable sites are marked for manual input.
+
+#### GEMINI_API_KEY
+
+Create it at [aistudio.google.com](https://aistudio.google.com). For public YouTube videos without captions, Gemini watches the video and
+writes key points with timestamps. The free tier is enough; Google may use free-tier input and output to improve its products, and Gleaner
+sends only the video address and a fixed prompt. Type `-` if you do not use it.
+
+Only the button for the Obsidian version asks for the fields below.
+
+#### GLEANER_VAULT_BASE
+
+The folder in R2 that holds the Obsidian cards. It is also the Remote Base Directory for Remotely Save on your computer and
+phone. Keep the default `Gleaner`.
+
+#### VAULT_BUCKET
+
+The R2 bucket that holds the Obsidian cards; the deploy creates it. Keep the default `gleaner-vault` and do not rename it for now:
+whether later deploys bind the same bucket after a rename is not tested yet (upgrades keep the name in your copy's `wrangler.jsonc`).
+Turn on R2 in your Cloudflare account first.
 
 ## 4. Fill in the credentials file
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
-   Leave `NOTION_DATA_SOURCE_ID` empty (the deploy uses the value in the config file). The optional keys are not in the
+   Leave `NOTION_INBOX_DATA_SOURCE_ID` empty (the deploy uses the value in the config file, and so does the cards database). The optional keys are not in the
    file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=`, `GEMINI_API_KEY=` (see step 1).
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
@@ -232,6 +381,15 @@ After the deploy, put the URL it shows in `workerUrl` in the config file.
    node scripts/vault-key.ts
    ```
 
+   You can also skip this step: after step 3 and [step 9](#9-add-the-management-screen-optional), open the management screen, go to the
+   「設定」 (Settings) tab and enter the password twice in 「Obsidian 加密密碼」 (Obsidian encryption password).
+   The Worker derives the key and stores only the key, not the password. If R2 already has files, a password that
+   does not match them is refused. The derivation takes about 60 ms of CPU, more than the 10 ms limit of the Workers
+   Free plan, so Cloudflare can sometimes stop it; if it keeps failing, use the script above. While the vault folder in
+   R2 is empty (nothing exported yet, or after you empty it), you can set it again in the same place. A key set by the
+   script (the deploy setting) takes priority. With a key set on the management screen, shares cannot be held in R2 while the
+   Cloudflare database quota is used up; Telegram sends them again later instead.
+
 3. Set `"obsidianSync": true` in the config file and deploy again.
 4. Install Remotely Save in Obsidian on your computer and phone. Choose S3-compatible storage, enter the R2 endpoint
    and token, set Remote Base Directory to `vaultBase`, turn on encryption and enter the same password.
@@ -250,7 +408,7 @@ Forward a link: the bot replies 「已存入」 (saved), and a new page appears 
 ## 9. Add the management screen (optional)
 
 The management screen is a page inside Telegram (a Mini App) that shows the status, usage charts, current settings,
-the blocked and allowed sites, and the `/audit` history. It is read-only. Only you can see its data: the Worker checks
+the blocked and allowed sites, and the `/audit` history. You can enter the Obsidian encryption password in the 「設定」 (Settings) tab. Only you can see its data: the Worker checks
 the Telegram signature and your user ID.
 
 1. In Telegram, open @BotFather and send `/mybots`. Select your bot, then **Bot Settings** → **Menu Button**.

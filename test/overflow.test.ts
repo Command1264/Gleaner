@@ -111,7 +111,7 @@ describe("暫存與補存", () => {
   });
 
   it("vault 資料夾不能設成暫存資料夾（否則暫存會被同步或被當成卡片處理）", () => {
-    const env = { GLEANER_VAULT_BASE: "_gleaner-overflow", VAULT_BUCKET: {}, GLEANER_CARDS_DATA_SOURCE_ID: "x" } as unknown as Env; // 只看資料夾檢查
+    const env = { GLEANER_VAULT_BASE: "_gleaner-overflow", VAULT_BUCKET: {}, NOTION_CARDS_DATA_SOURCE_ID: "x" } as unknown as Env; // 只看資料夾檢查
     expect(vaultConfig(env).missing).toContain("GLEANER_VAULT_BASE");
   });
 });
@@ -126,13 +126,18 @@ function request(update: unknown): Request {
 function update(id: number, text: string) {
   return { update_id: id, message: { message_id: id, date: NOW, from: { id: OWNER }, chat: { id: OWNER, type: "private" }, text } };
 }
-async function setup({ key = true, bucket = new FakeBucket() } = {}) {
+async function setup({ key = true, bucket = new FakeBucket(), appKey = null as string | null, vaultDown = false } = {}) {
   const sent: string[] = [];
   const env = {
     TELEGRAM_BOT_TOKEN: "fake-token", TELEGRAM_ALLOWED_USER_ID: String(OWNER), TELEGRAM_WEBHOOK_SECRET: SECRET,
-    NOTION_TOKEN: "fake", NOTION_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
+    NOTION_TOKEN: "fake", NOTION_INBOX_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
     GLEANER_VAULT_KEY: key ? await testKey() : "", VAULT_BUCKET: bucket,
     INBOX: { idFromName: () => "inbox", get: () => ({ ingest: async () => { throw QUOTA; } }) },
+    // 管理畫面設定的金鑰存在 VaultDO（#194）。
+    VAULT: { idFromName: () => "vault", get: () => ({ storedVaultKey: async () => {
+      if (vaultDown) throw QUOTA;
+      return appKey;
+    } }) },
   } as unknown as Env; // 測試只用到上面這些欄位
   const telegram = { send: async (_chat: number, text: string) => { sent.push(text); return 1; } };
   const call = (u: unknown) => handleWebhook(request(u), env, () => NOW * 1000, { telegram, notified: new Set() });
@@ -157,6 +162,18 @@ describe("webhook：額度用完時暫存分享", () => {
     bucket.failPut = true;
     const down = await setup({ bucket });
     expect((await down.call(update(22, "https://example.com/z"))).status).toBe(500);
+  });
+
+  it("部署設定沒有金鑰時，用管理畫面設定、存在 VaultDO 的金鑰暫存（#194）", async () => {
+    const t = await setup({ key: false, appKey: await testKey() });
+    expect((await t.call(update(25, "https://example.com/app-key"))).status).toBe(200);
+    expect([...t.bucket.objects.keys()]).toEqual([overflowKey(25)]);
+  });
+
+  it("部署設定沒有金鑰、VaultDO 也叫不到（Durable Objects 額度用完）：不暫存，照舊回 500 讓 Telegram 重送", async () => {
+    const t = await setup({ key: false, appKey: await testKey(), vaultDown: true });
+    expect((await t.call(update(26, "https://example.com/no-vault"))).status).toBe(500);
+    expect(t.bucket.objects.size).toBe(0);
   });
 
   it("不是擁有者的訊息（陌生人、群組）：本來就不保存內容，回 200，不擋 Telegram 的佇列（egm 審查）", async () => {

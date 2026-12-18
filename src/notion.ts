@@ -97,17 +97,61 @@ export class Notion {
   declare wait: (ms: number) => Promise<void>;
   /** 新頁面預設名稱裡的時間用這個時區（GLEANER_TIMEZONE）。 */
   declare timeZone: string;
+  /** 已經查過 source 是不是資料庫 ID（#194）；查過就不再查。 */
+  sourceChecked = false;
 
   constructor(token: string, source: string, { fetcher = (...args: Parameters<typeof fetch>) => fetch(...args), wait = sleep,
     timeZone = DEFAULT_TIME_ZONE }: { fetcher?: typeof fetch; wait?: (ms: number) => Promise<void>; timeZone?: string } = {}) {
     Object.assign(this, { token, source, fetcher, wait, timeZone });
   }
 
+  /** 錯誤上標記的來源（#224）：自動整理分得出是 Notion 而不是 Claude 的 401／403，也分得出是哪個資料庫。 */
+  get service(): "notion" | "notion_cards" {
+    return "notion";
+  }
+
   async call<T = ApiBody>(path: string, method = "GET", body?: unknown): Promise<T> {
+    try {
+      return await this.sendOrResolve<T>(path, method, body);
+    } catch (error) {
+      if (error instanceof ApiError && !error.service) error.service = this.service;
+      throw error;
+    }
+  }
+
+  private async sendOrResolve<T>(path: string, method: string, body?: unknown): Promise<T> {
+    try {
+      return await this.send<T>(path, method, body);
+    } catch (error) {
+      // 設定填的是資料庫 ID（貼了資料庫網址，#194）：查出資料庫裡唯一的 data source，換成它再送一次。只查一次。
+      const prefix = `data_sources/${this.source}`;
+      if (this.sourceChecked || !(error instanceof ApiError) || error.status !== 404 || !path.startsWith(prefix)) throw error;
+      this.sourceChecked = true;
+      const found = await this.databaseSource(this.source);
+      if (!found) throw error;
+      this.source = found;
+      return this.send<T>(`data_sources/${found}${path.slice(prefix.length)}`, method, body);
+    }
+  }
+
+  private async send<T>(path: string, method: string, body?: unknown): Promise<T> {
     await this.wait(400); // 約每秒 2.5 次，低於 Notion 的平均 3 次／秒
     return request<T>(`https://api.notion.com/v1/${path}`, {
       method, body, headers: { Authorization: `Bearer ${this.token}`, "Notion-Version": NOTION_VERSION },
     }, this.fetcher);
+  }
+
+  /** 資料庫只有一個 data source 時回傳它的 ID；不是資料庫、讀不到或有好幾個時回 null（不猜）。 */
+  private async databaseSource(database: string): Promise<string | null> {
+    try {
+      const data = await this.send<{ data_sources?: Array<{ id?: unknown } | null> }>(`databases/${database}`, "GET");
+      const sources = data?.data_sources ?? [];
+      const id = sources.length === 1 ? sources[0]?.id : null;
+      return typeof id === "string" && id ? id : null;
+    } catch (error) {
+      if (error instanceof ApiError) return null;
+      throw error;
+    }
   }
 
   /**
@@ -405,6 +449,11 @@ export class Notion {
   /** 收件匣頁面的 Status 標成「不自動整理」（使用者按了「復原」；自動整理與 Claude Code 備援都跳過，ADR 0005）。 */
   async markOptOut(page: string): Promise<void> {
     await this.call(`pages/${page}`, "PATCH", { properties: { Status: { select: { name: STATUS_OPT_OUT } } } });
+  }
+
+  /** 收件匣頁面的 Status 改回「待整理」（使用者在已復原的回覆按了「重新整理」，#215）。 */
+  async markNew(page: string): Promise<void> {
+    await this.call(`pages/${page}`, "PATCH", { properties: { Status: { select: { name: STATUS_NEW } } } });
   }
 
   /** 從垃圾桶還原頁面（Notion 垃圾桶保留 30 天）。 */

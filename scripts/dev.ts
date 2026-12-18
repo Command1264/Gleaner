@@ -12,7 +12,7 @@
 //   --secrets-file <路徑>     憑證檔。預設依序是環境變數 GLEANER_SECRETS_FILE、<專案資料夾>/secrets/gleaner.env
 //                            （專案資料夾 = 主要 checkout repo/ 的上一層）。
 //   --acceptance              本機驗收模式：關掉 Telegram（不發回覆與通知），Notion 只寫進 --acceptance-data-source，
-//                            不使用憑證檔裡的 NOTION_DATA_SOURCE_ID。合成更新用 src/config.ts 的本機假擁有者與假 webhook secret。
+//                            不使用憑證檔裡的 NOTION_INBOX_DATA_SOURCE_ID。合成更新用 src/config.ts 的本機假擁有者與假 webhook secret。
 //   --acceptance-data-source <ID>   驗收模式寫入的測試 data source ID（必填）。
 //   --classify                開啟自動分類。測試預設只用免費的 Workers AI（Gemma 4 → Qwen3.8），不花 Claude API 額度
 //                            （2026-11-29 使用者決定）；要測 Claude 時加 --use-claude，照 wrangler.jsonc 的正式順序。
@@ -31,8 +31,10 @@ import { devWrangler } from "../tools/deploy/config.ts";
 import { defaultSecretsFile, projectRoot, runMain, runWrangler, wranglerEnv } from "../tools/deploy/runtime.ts";
 
 // 本機開發一定要的項目：wrangler.jsonc 的 secrets.required，加上 TELEGRAM_WEBHOOK_SECRET（部署按鈕可以不填，本機要用憑證檔的值）。
-const EXPECTED = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_WEBHOOK_SECRET", "NOTION_TOKEN",
-  "NOTION_DATA_SOURCE_ID"];
+// 收件匣 1.4.0 以前叫 NOTION_DATA_SOURCE_ID（#223）：憑證檔用舊名稱也可以，Worker 兩個都認得（src/config.ts）。
+const INBOX = "NOTION_INBOX_DATA_SOURCE_ID";
+const LEGACY_INBOX = "NOTION_DATA_SOURCE_ID";
+const EXPECTED = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "TELEGRAM_WEBHOOK_SECRET", "NOTION_TOKEN", INBOX];
 
 async function main(): Promise<number> {
   const args = parseDevArgs(process.argv.slice(2));
@@ -58,7 +60,8 @@ async function main(): Promise<number> {
 
   // 只檢查格式與變數名稱；值不保存、不輸出。
   const { filled } = scanEnvFile(readFileSync(secretsFile, "utf8"));
-  const missing = EXPECTED.filter((name) => !filled.includes(name));
+  const legacyInbox = !filled.includes(INBOX) && filled.includes(LEGACY_INBOX);
+  const missing = EXPECTED.filter((name) => !filled.includes(name) && !(name === INBOX && legacyInbox));
   console.log(`憑證檔：${secretsFile}`);
   console.log(`已填寫：${filled.length ? filled.join(", ") : "（無）"}`);
   console.log(`缺少：${missing.length ? missing.join(", ") : "（無）"}`);
@@ -99,8 +102,14 @@ async function main(): Promise<number> {
   const configHome = existsSync(shared) && statSync(shared).isDirectory() ? shared : join(projectRoot, ".wrangler", "xdg-config");
   // 選用的 secret 與 TELEGRAM_WEBHOOK_SECRET（#54）不在 wrangler.jsonc 的 secrets.required：有填的加進暫時的設定檔，Worker 才拿得到；結束時刪除。
   const generated = join(projectRoot, "wrangler.dev.json");
-  writeFileSync(generated, `${JSON.stringify(devWrangler(readFileSync(join(projectRoot, "wrangler.jsonc"), "utf8"),
-    ["TELEGRAM_WEBHOOK_SECRET", ...OPTIONAL_SECRETS].filter((name) => filled.includes(name))), null, 2)}\n`, "utf8");
+  const dev = devWrangler(readFileSync(join(projectRoot, "wrangler.jsonc"), "utf8"),
+    ["TELEGRAM_WEBHOOK_SECRET", ...OPTIONAL_SECRETS].filter((name) => filled.includes(name)));
+  // 憑證檔只有舊名稱：清單改成舊名稱，Wrangler 才會載入它。
+  if (legacyInbox) {
+    const secrets = dev.secrets as { required: string[] };
+    secrets.required = secrets.required.map((name) => (name === INBOX ? LEGACY_INBOX : name));
+  }
+  writeFileSync(generated, `${JSON.stringify(dev, null, 2)}\n`, "utf8");
   const remove = () => rmSync(generated, { force: true });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { remove(); process.exit(130); });
   try {

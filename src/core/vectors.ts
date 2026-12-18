@@ -14,6 +14,7 @@ const NEURONS_PER_MILLION_TOKENS = 1075;
 /**
  * 要轉成向量的文字：標題、摘要與「重點」的每一點（含「細節」底下的子項目）。
  * 不含來源、逐字稿與圖片：逐字稿太長、雜訊多（2026-12-04 使用者同意）。
+ * 例外：來源底下「文中提到的資源」的名稱加在最後一行（#200，2026-12-16 使用者同意 /find 能用資源名稱找到卡片）。
  */
 export function embedText(title: string, body: string): string {
   const sections = body.split(/\n(?=## )/u);
@@ -27,7 +28,10 @@ export function embedText(title: string, body: string): string {
     ...(sourceSection ? paragraphs(topOnly(sourceSection)) : [])].join("\n");
   const points = (sections.find((s) => s.startsWith("## 重點")) ?? "").split("\n")
     .map((l) => l.trim()).filter((l) => l.startsWith("- ")).map((l) => l.slice(2).trim());
-  return [title.trim(), summary, ...points].filter(Boolean).join("\n").slice(0, EMBED_TEXT_MAX);
+  // 來源底下「文中提到的資源」的名稱（#200）：/find 用 repo 或工具名稱也找得到卡片。
+  const resources = [...(sourceSection ?? "").matchAll(/^ {4}- \[([^\]\n]+)\]\(/gmu)].map((m) => m[1].replace(/\\(.)/gu, "$1").trim());
+  return [title.trim(), summary, ...points, ...(resources.length ? [`提到的資源：${resources.join("、")}`] : [])]
+    .filter(Boolean).join("\n").slice(0, EMBED_TEXT_MAX);
 }
 
 /** 估算這批文字用掉的 Neurons：中文一個字約一個 token，以字元數當 token 數（偏高、偏安全）。 */

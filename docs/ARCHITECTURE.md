@@ -144,8 +144,12 @@ Webhook 細節（步驟 3，2026-11-24 實作）：
   兩次通知至少相隔 1 小時。暫時性錯誤會先重試 12 次（間隔 2、4、8…秒倍增，合計約 68 分鐘）才轉人工檢查；
   Notion 明確拒絕（4xx，429 與 408 除外）立刻轉。
 - **`/status` 的 Notion 檢查**：收到 `/status` 時讀一次收件匣 data source 的設定（`GET /v1/data_sources/{id}`，不寫入），
-  顯示正常、權杖失效（401）、找不到收件匣（403／404）、限流中（429，並暫停 Notion 寫入）、沒有回應（其他）；
-  Notion 已在限流暫停時不再呼叫。另顯示最後一次成功寫入距今多久、最早一則等待中的分享已等多久。
+  顯示正常、權杖失效（401）、沒有權限（403）、找不到收件匣（404，附連上 integration 的步驟）、限流中（429，並暫停 Notion 寫入）、
+  沒有回應（其他）；Notion 已在限流暫停時不再呼叫。另顯示最後一次成功寫入距今多久、最早一則等待中的分享已等多久。
+  有卡片資料庫時另讀一次卡片資料庫，多一行「卡片資料庫：…」：讀不到時說明修法，欄位缺少或型別不對時列出欄位（#224）。
+  Worker 首頁（`GET /`）與管理畫面也顯示同樣的檢查；首頁經 InboxDO 取得，最多每分鐘實際呼叫 Notion 一次。
+  寫入權限只在實際寫入時知道：Notion 沒有不寫入就能檢查的方法（[平台查證](research/platform-capabilities.md) Notion 權限），
+  所以不建立測試頁，寫入被拒（403）時才判斷是權限問題。
 
 Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（2026-11-25 經使用者同意，來自無背景子代理審查）：
 
@@ -244,6 +248,8 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   避免相簿（多個附件）加上分類與整理在同一次執行裡超過 50 個 subrequest（每次 RPC 的額度見 ADR 0006，未查證）。
   通道已關掉（回退到 `GLEANER_LANES=0`）或同一個來源正在別的通道跑時，遲到的回呼不做事並收回租約。
   正在跑的回覆寫「正在整理成卡片…」，還沒輪到的寫「排隊中，前面還有 N 則」。`GLEANER_LANES=0` 時沿用下一段的排隊說明。
+  回呼做完時立刻重算並送出回覆（最多 2 則，#227）：同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 `scheduleNext`
+  找不到要醒來的事、把回呼排的 alarm 刪掉，回覆就會一直停在「正在整理成卡片…」（2026-12-17 測試 Worker 實際發生）。
   通道數：`wrangler.jsonc` 預設 3、`npm run deploy -- --lanes` 每次部署都會設定；變數完全沒設定時（例如測試）程式當成 0（`src/inbox-do.ts`）。
 - **排隊說明**（#86）：自動整理還在等的分享回覆寫「正在整理成卡片…（前面還有 N 則）」，N 是第一次分享比它早、還在等分類或整理的來源數；
   不估計時間（讀影片與模型時間差很多）。
@@ -417,6 +423,15 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   記成 `claude_auth = 402`，暫停付費模型 `CREDIT_RETRY_SECONDS`（6 小時，`claude_credit_retry_at`）：分類改用免費模型，
   自動整理暫停（這一則留在 pending，不算失敗次數；回覆說明何時再試），失敗通知送一次（儲值或等下次入帳）。
   到期時再試一次付費模型，成功就恢復（`claude_auth` 回 0），還是用完就再暫停 6 小時。
+  Notion 的 401／403 不算在這裡：Notion 的錯誤標記了來源（`ApiError.service`），不會被當成 Claude key 的問題（#224）。
+- **卡片資料庫的設定問題**（#224，2026-12-18）：自動整理碰卡片資料庫時收到 401／403／404，先讀一次卡片資料庫確認：
+  讀不到、欄位不對，或讀得到卻不能寫（403）就是設定問題，記在 `cards_problem`。這一則留在 pending、不算失敗次數，
+  自動整理暫停 10 分鐘（`cards_recheck_at`）後再檢查，修好就自動繼續（`/status` 會立即檢查，修好時暫停的分享立刻排回去）；
+  失敗通知送一次，說明是卡片資料庫的哪個問題與修法。讀得到卡片資料庫時，單一頁面的 404（卡片被刪）照一般失敗處理。
+  暫停期間通道不派整理（`CardsSetup.paused`），等著整理的來源在重新檢查的時間醒來一次；不然通道會反覆派出又馬上返回。
+  回覆寫「卡片資料庫無法使用，自動整理暫停；修好後會自動繼續」，不寫「正在整理成卡片…」。
+  收到分享、寫進收件匣後、送第一則回覆前，先讀一次卡片資料庫（一分鐘內檢查過就跳過，`CardsSetup.checkOnShare`），
+  所以第一則回覆就說明暫停，不先寫「排隊中」；修好後的下一則分享也會馬上恢復。分類照常進行。
   Workers AI 免費額度內記為 0。
 - **`/status`**：開啟時多兩行：各分類狀態的筆數，以及本月分類費用與上限。
 - **試分類**：本機開發路由 `GET /__dev/classify-preview?url=…&text=…&model=…&tags=…` 只抓標題、呼叫模型，
@@ -619,7 +634,8 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   指令回 200、不會重送，所以一律回覆。
 - **額度用完時的分享暫存（2026-12-01 使用者選擇 R2，`src/overflow.ts`）**：暫存在現有的 `gleaner-vault` bucket 的
   `_gleaner-overflow/` 資料夾（Remotely Save 的遠端資料夾設成 `GLEANER_VAULT_BASE`，所以不會同步這裡；vault 資料夾也不准設成這個名字），內容是 Telegram 解析後的分享
-  （含原文與網址），用 `GLEANER_VAULT_KEY` 加密；key 是補零的 update_id，補存時照原本的順序。每 15 分鐘的排程
+  （含原文與網址），用 vault 金鑰加密（部署設定的 `GLEANER_VAULT_KEY`，或管理畫面設定、存在 VaultDO 的金鑰；後者在 Durable Objects
+  額度用完時拿不到，就不暫存、照舊回 500 讓 Telegram 重送）；key 是補零的 update_id，補存時照原本的順序。每 15 分鐘的排程
   （`index.ts` 的 `scheduled`）一次最多補存 10 筆：交給 `InboxDO.ingest`（用原本的 update_id，重複的只記一次），
   成功才刪暫存；額度還沒恢復或存入後才出錯就停下，下次再試；其他錯誤記下次數、繼續下一筆，失敗 5 次或讀不出來的
   移到 `_gleaner-overflow-failed/`（保留給人工檢查，記 ERROR log），不擋後面的暫存。同一次補存的幾筆會併成一則批次回覆。
@@ -746,11 +762,13 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     （例如 `2026-12-04T15:30:12+08:00`），但 Notion 日期欄位會捨去秒數、改存 UTC（2026-12-04 實測讀回 `…T09:24:00.000Z`）；
     內文的「分享時間」是文字，保留秒數。frontmatter 寫該時區的 `YYYY-MM-DDTHH:mm:ss`：`建立` 在頁面自己的建立時間
     （`created_time`，有秒數）和建立日期同一天時用它，否則照欄位；`更新` 照欄位，秒數是 00。
-  - 內文的「來源」每一筆：網址（原作者）、轉載者（不是轉載或讀不到就不寫，不猜）、補充（事件的備註與分享時間；同一個來源分享多次時每次一行）。
+  - 內文的「來源」每一筆：連結（有來源標題時寫「[標題](網址) — 作者・網域」，沒有時寫「作者：網址」，#199）、轉載者（不是轉載或讀不到就不寫，不猜）、
+    補充（事件的備註與分享時間；同一個來源分享多次時每次一行）、原文提到的資源（#200：只取原文裡真的出現的網址，最多 8 個；
+    Worker 寫成這個來源底下的收合區塊「文中提到的資源（N）」，匯出到 Obsidian 時是子清單，資源名稱也加進 `/find` 與卡片向量的文字）。
     媒體分享（截圖、影片檔）沒有網址，寫「Telegram 分享的媒體」，不連到之後會刪除的收件匣頁面。
   - 內文：最上面一行提示「本卡片由 Gleaner 維護，想法請寫在想法筆記」；接著是一段摘要、3～5 個重點、來源連結；
     有「可能同主題」時，最後列出那些卡片的 `[[Gleaner/卡片/…]]`（還沒匯出的不連）。
-  - 逐字稿與畫面描述不放進 Obsidian 卡片，只放在 Notion 卡片頁的收合區塊。
+  - 逐字稿與畫面描述不放進 Obsidian 卡片，只放在 Notion 卡片頁的收合區塊（最上層的收合區塊匯出時不讀；來源底下的資源區塊照讀）。
 - **圖片與影片**：圖片重新上傳到 Notion 卡片頁（`notion-get-file-download-urls` 取得短期下載網址，交給
   `notion-create-attachment` 的 `source_url`；不經手 Notion token，2026-11-30 實測可用）；匯出時 Worker 再把圖片存到 vault 的
   `Gleaner/附件/`，卡片用 `![[...]]` 嵌入；
@@ -783,7 +801,9 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 正式卡片寫到 `Gleaner/`，測試卡片寫到 `gleaner-test/`（`GLEANER_VAULT_BASE`，即 Remotely Save 的 Remote Base Directory）；
     卡片的寫法改變時（`RENDER_VERSION`），已匯出的卡片重新讀 Notion 並重寫一次，路徑不變。
   - 加密：RClone Crypt（`@fyears/rclone-crypt`，檔名 base64、每層資料夾各自加密，與 Remotely Save 相同；`src/vault-crypt.ts`）。
-    Worker 只存推導好的金鑰 `GLEANER_VAULT_KEY`（`scripts/vault-key.ts` 在使用者電腦推導並設定）；金鑰、bucket、卡片資料庫或
+    Worker 只存推導好的金鑰，不存密碼：部署設定 `GLEANER_VAULT_KEY`（`scripts/vault-key.ts` 在使用者電腦推導並設定）優先；
+    沒有時用管理畫面「設定」分頁輸入密碼：`/app/api/vault-key` 的請求推導金鑰，VaultDO 核對 R2 上現有檔名後存在 `vault_meta`（#194，ADR 0004 補充）。
+    Worker 暫存分享與補存時用 `workerVaultKey` 取得同一把金鑰。金鑰、bucket、卡片資料庫或
     vault 資料夾缺一項就不匯出，絕不寫明文（Remotely Save 會解不開，內容也會外洩）。
   - 圖片：每次重新讀圖片區塊取得 Notion 的短期網址，只收 https 的 png／jpeg／gif／webp、5 MiB 以內。開始前先記「處理中」並計一次嘗試，
     CPU 超限被中止時下一次執行看到還在處理中就算失敗；3 次後降級成只在 Notion 卡片頁，每天重試一次，`/export` 立即重試；
@@ -947,10 +967,23 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     限流結束後由 alarm 再送；其他失敗或發送途中實例結束（`sending`）都記 `failed`、不補發（#93）。
   - 回覆（第 5 步）：收件全部確認後，同一則回覆加上整理結果；還在整理時回覆不收尾，整理完再編輯。
     整理成卡片或併入時附「復原」按鈕（callback_data `undo:<organized.id>`，30 天內有效，Notion 垃圾桶的保留期）。
+    按「復原」先不動 Notion：同一則回覆加一行「要復原〈標題〉嗎？…」，按鈕換成同一列各占一半的「確定復原」（`undo:ok:<ID>`，左）與「取消」（`undo:no:<ID>`，右；
+    肯定的在左，和「允許｜拒絕」「同意｜拒絕」一致，2026-12-17 使用者決定），
+    確定了才復原，取消就回到原本的按鈕（#213，2026-12-16 使用者誤觸後要求；詢問中的狀態記在 `organized.undo_asked_at`）。
+    這三個按鈕都不跳提示，回覆原地改變就是回饋；按「確定復原」後先把按鈕改成「⏳ 正在復原…」再動 Notion，處理中再按沒有作用。
+    已經復原過再按（連按、畫面還沒換掉的按鈕）也不跳提示，只把回覆重新整理成目前的狀態（2026-12-17）。
     復原新卡片時，之後併入同一張卡片的分享也一起還原收件匣頁面並記為已復原；整理還沒收尾（收件匣頁面還沒移到垃圾桶）時
     不能復原，請使用者稍後再按（避免和 alarm 的重試互相覆寫）。併入時每加一筆分享紀錄就記下區塊 ID，後續步驟失敗重試不再加一次（2026-12-02 審查）。
     復原：新卡片移到垃圾桶、併入刪掉這次加的分享紀錄區塊；兩者都把收件匣頁面從垃圾桶還原並把 `Status` 標「不自動整理」，
-    `organized.undone_at` 記下時間、來源的整理狀態改成 `skipped:undone`，回覆改成「已復原」並拿掉按鈕。
+    `organized.undone_at` 記下時間、來源的整理狀態改成 `skipped:undone`，回覆改成「已復原」，按鈕換成「重新整理」。
+    「重新整理」（`undo:re:<ID>`，#215，誤觸復原時自己救回來）：復原後 30 天內有效；自動整理關閉、讀到的內容已依保留期清掉時不出現。
+    按下不跳提示，按鈕原地改成「⏳ 整理中…」；收件匣頁面 `Status` 改回「待整理」，刪掉這個來源已復原的 `organized` 紀錄，
+    來源重新排入分類（`classify_force = 1`、原因 `reorganize`；整理素材在整理完成時已清掉，所以多一次分類），分類完成照常排入整理。
+    收件匣頁面已經不在時只清掉紀錄與分類狀態（`organize_reason` 記 `redo_gone`，再分享排入整理時清掉），原本的回覆改成
+    「收件匣頁面已經不在了，…把連結再傳一次給我…」，不另發訊息（另發的話原本的回覆退回「已存入」，兩則互相矛盾，2026-12-17）；
+    只有一個來源時拿掉開頭的「已存入 Notion 收件匣」，只留說明（2026-12-18 驗收）。
+    重新整理做完、紀錄已經刪掉之後再按（連按）不跳提示。
+    改 Notion 失敗時按鈕改回「重新整理」並另發訊息請使用者再按一次。
     按下按鈕時先回應（不用呼叫 Notion 就能回答的情況直接說明，例如已復原、過期、整理收尾中、Notion 限流；要復原時回「正在復原…」），
     再做 Notion 的步驟，結果顯示在回覆的編輯；途中再按一次回「正在復原，請稍候。」；失敗時另發一則訊息請使用者再按一次（#93）。第 5 步之前 Bot 的收件回覆仍是「已存入」。
   - 本機驗收：`npm run dev -- --acceptance --classify --auto-organize --acceptance-cards-data-source <測試卡片>`；
@@ -1102,7 +1135,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   瀏覽器送來的 `Origin` 不是 Worker 自己時回 403。沒有加 `agents` 套件（Q47）。
 - 工具（`src/core/agent-tools.ts`，Q45）：`get_taxonomy`（分類樹、說明、分組、卡片張數、Notion 選項用量、等同意的提案數）、
   `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，最多晚 15 分鐘，沒有 Obsidian
-  同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`。用法錯誤回 `isError` 的結果，
+  同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`、
+  `clear_undo`（#216：用來源 Key 或分享的網址，提出清掉來源的「已復原」紀錄；來源不存在或沒被復原過直接回錯誤）。用法錯誤回 `isError` 的結果，
   讓模型看得到原因。
 - `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），
   並照收件時的路重抓「來源網址」（網站或專門處理器；拒絕或在黑名單時改問 Exa；YouTube 字幕、Threads 全文向 Exa 補讀）。
@@ -1136,6 +1170,12 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   「待處理的建議」也列出（`POST /app/api/taxonomy` 的 `{kind: "proposal", id, action}`）。按「同意」同步認領，alarm 再用
   `InboxDO.taxonomyAction(edit, "agent:<編號>")` 套用（和使用者自己在管理畫面改的流程相同，改名、合併、刪除可以全部復原；
   前一個修改還在跑時等它做完）；套用時分類樹已經改了、套不上就記「套用失敗」與原因。結果寫回同一則通知。
+  `clear_undo` 的提案也記在 `agent_proposals`（`edit` 是 `{kind: "clearUndo", key, title}`），通知與同意流程相同、不附用量；
+  同意後不等分類樹的修改，`Organize.clearUndo(key)` 刪掉這個來源已復原的 `organized` 紀錄、整理狀態改成 `done` 並重新打開回覆
+  （「已復原」那行與「重新整理」按鈕拿掉）。之後再分享：收件匣頁面已刪就建新頁面並排入併入（`enqueueReshare`），
+  依卡片的「來源Key」找到 Agent 整理好的卡片；同意前使用者已經按了「重新整理」時記「套用失敗」並說明。
+  收件匣頁面還在（Agent 還沒整理，2026-12-17 驗收 E5）：同意時先把頁面的 Status 改回「待整理」，再照「重新整理」的做法
+  強制重新分類、整理成卡片；不改的話頁面一直標著「不自動整理」，再分享只會略過。改 Notion 失敗時記「套用失敗」、紀錄不動。
 - Telegram 的「允許」「拒絕」「同意」（2026-12-12 使用者要求）：按下時同步認領（連按只有一次成功），通知的 `notice` 先記
   `pressing`，立刻把同一則訊息的按鈕換成一顆「⏳ 允許中…」「⏳ 拒絕中…」「⏳ 套用中…」（其他按鈕收掉、文字不變），
   再回應 Telegram，不顯示提示；改完（或改不了）才把 `notice` 改成 `pending` 排 alarm 送結果，所以結果不會被「處理中」蓋回去。
@@ -1187,7 +1227,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 
 本機驗收模式（2026-11-24）：`npm run dev -- --acceptance --acceptance-data-source <測試 data source ID>`。
 
-- 關掉 Telegram（不發回覆與通知）；Notion 只寫入參數指定的測試 data source，不使用憑證檔裡的 `NOTION_DATA_SOURCE_ID`；
+- 關掉 Telegram（不發回覆與通知）；Notion 只寫入參數指定的測試 data source，不使用憑證檔裡的 `NOTION_INBOX_DATA_SOURCE_ID`；
   憑證檔裡只會用到 `NOTION_TOKEN`。設定不完整時 Worker 拒絕啟動，不退回正式設定（`src/config.ts` 的 `runtimeEnv`）。
 - 合成更新用 `node scripts/send-update.mjs --port <埠> --update <n> --text "<文字>"` 送進本機 Worker，
   使用本機專用的假擁有者 ID 與假 webhook secret；`--snapshot` 讀 `/__dev/config` 與 `/__dev/inbox` 的狀態。
@@ -1224,7 +1264,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
    直到使用者確認新系統穩定）。
 
 測試視窗的逐步做法、誰執行哪一步與回滾方式見 [正式 Bot 測試視窗](runbooks/bot-test-window.md)。
-部署用 `scripts/deploy.ts`（`npm run deploy`，從憑證檔上傳 6 個變數，`NOTION_DATA_SOURCE_ID` 由參數指定；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ts` 設定；回退用 `--rollback`，見 [回退](runbooks/rollback.zh-TW.md)），webhook 用 `scripts/telegram-webhook.ts`
+部署用 `scripts/deploy.ts`（`npm run deploy`，從憑證檔上傳 6 個變數，收件匣 `NOTION_INBOX_DATA_SOURCE_ID` 與卡片資料庫 `NOTION_CARDS_DATA_SOURCE_ID` 由設定檔或參數指定，舊名稱 `NOTION_DATA_SOURCE_ID` 用同一個值一起上傳給回退用；`GLEANER_VAULT_KEY` 另用 `scripts/vault-key.ts` 設定；回退用 `--rollback`，見 [回退](runbooks/rollback.zh-TW.md)），webhook 用 `scripts/telegram-webhook.ts`
 （只由使用者執行），webhook secret 用 `scripts/new-webhook-secret.ts` 產生。
 
 舊 SQLite 的資料不搬移：新系統以 Notion 頁面上的 `Key` 找到既有頁面並繼續追加，舊的完成紀錄留在舊資料庫。

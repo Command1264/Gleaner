@@ -44,9 +44,30 @@ folder, so your copy does not have this workflow (tested 2026-12-07).
    and within 15 minutes the bot tells you in Telegram what is new.
 
 The update replaces the files in your copy with the latest release. It keeps only the Worker name and the settings in
-`wrangler.jsonc` (`GLEANER_*`). Other files that you changed are replaced (the old content stays in the git history),
+`wrangler.jsonc` (`GLEANER_*`; the Obsidian version also keeps its R2 bucket name). Other files that you changed are replaced (the old content stays in the git history),
 and the `.github` folder is not updated (when 「更新 Gleaner」 itself changes, open `update.yml` in your copy, select edit,
 and paste the new content as above). Secrets (API keys) that you set in the Cloudflare dashboard do not change.
+
+Your copy remembers its version (basic, full or obsidian, in `gleaner.variant` in `package.json`) and stays on it when you upgrade.
+Copies made before 1.4.0 have no such mark; they upgrade as the basic version and keep all their settings.
+
+**Change a feature setting**: open `wrangler.jsonc` in your copy, select the pencil icon, change the value in `vars` (for example
+`"GLEANER_AUTO_ORGANIZE": "1"`), and select **Commit changes**. Cloudflare deploys again after the push. Do not change variables in
+the Cloudflare dashboard: the next deploy replaces them with the values in `wrangler.jsonc` (Cloudflare's Wrangler configuration
+docs, version of 2026-12-11). Change secrets (API keys) in the dashboard as before.
+
+**Switch versions** (for example from basic to full):
+
+1. In the Cloudflare dashboard, open the Worker, go to **Settings** → **Variables and Secrets** → **Add**, choose the type **Secret**,
+   and add the secrets the new version needs. The full version needs `NOTION_CARDS_DATA_SOURCE_ID` (the address of your cards
+   database), `ANTHROPIC_API_KEY`, `YOUTUBE_API_KEY`, `EXA_API_KEY` and `GEMINI_API_KEY`; type `-` for the keys you do not use.
+   Without them, the deploy in the next step fails.
+   To switch to the Obsidian version, also create an R2 bucket named `gleaner-vault` first: the config names the bucket, so Wrangler does not create it, and the deploy may fail without it (not tested yet).
+2. Run 「更新 Gleaner」 as in "Each upgrade". After **Run workflow**, choose `obsidian`, `full` or `basic` under the version field, then select the
+   green **Run workflow**. This field is new in 1.4.0: if your `update.yml` is older, replace its content as described above first.
+3. After switching to obsidian, set the password and Remotely Save as in "After you deploy the Obsidian version" in the
+   [install guide](install.md#other-way-the-deploy-to-cloudflare-button).
+   Switching sets automatic classification and organizing to the new version's defaults and keeps your other settings.
 
 ### If you deploy with npm run deploy
 
@@ -83,10 +104,16 @@ in the CHANGELOG. To release:
      (with 「### 重點」, 「### 新功能」 and 「### 修正」). Trim 「重點」 (highlights) of the new version to at most 5 lines,
      most important first: the deploy notice lists only the highlights and links to GitHub for the rest (#80).
    - Set the version in `package.json` and `package-lock.json` to X.Y.Z (`npm version X.Y.Z --no-git-tag-version`).
-   - If the deploy settings changed since the last release (`wrangler.jsonc`, `.env.example`, `cloudflare` in
-     `package.json`), first run the Deploy to Cloudflare button with
-     `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/develop` on a test account:
-     the deploy succeeds, the Worker home page sets the webhook, and `/status` answers. Use a different bot for the test.
+   - If the deploy settings (`wrangler.jsonc`, `.env.example`, `cloudflare` in `package.json`) or `tools/variants/` changed
+     since the last release, first run the button for the Obsidian version on a test account (#194: only the version with the
+     most fields is tested by hand; tests check the others):
+     1. From `develop`, create a temporary branch `agent/release-test-obsidian`, run `node scripts/variant.ts --variant obsidian --to .`,
+        commit and push.
+     2. Deploy with `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/agent/release-test-obsidian`
+        on the test account: every field shows its description, the deploy succeeds, the Worker home page sets the webhook,
+        and `/status` answers. Use the existing test bot. Then enter the encryption password on the management screen, select
+        「匯出」 (Export), and check that the vault folder in R2 has encrypted files.
+     3. Afterwards, delete the test Worker, the copy that the button created, and the temporary branch.
 2. After it is merged, open a PR that merges `develop` into `main`.
 3. Tag the merge commit on `main` and create a GitHub Release with that CHANGELOG section as the notes:
 
@@ -96,8 +123,11 @@ in the CHANGELOG. To release:
    gh release create vX.Y.Z --title "Gleaner X.Y.Z" --notes-file <file with that CHANGELOG section>
    ```
 
-4. Deploy to your own environment and check that the bot's notice title says 「已更新到 X.Y.Z」 (updated to X.Y.Z).
-5. If you have the button test copy from step 1, add 「更新 Gleaner」 as in "Upgrade (users)" and run it: the push
+4. In the **Actions** tab, check that 「更新部署按鈕分支」 (update the deploy button branches) succeeded: `deploy/basic`,
+   `deploy/full` and `deploy/obsidian` each have a new commit 「Gleaner vX.Y.Z（version）」. If it failed, fix it and select **Run workflow** on that
+   workflow with the same tag.
+5. Deploy to your own environment and check that the bot's notice title says 「已更新到 X.Y.Z」 (updated to X.Y.Z).
+6. If you have the button test copy from step 1, add 「更新 Gleaner」 as in "Upgrade (users)" and run it: the push
    succeeds, Workers Builds deploys again, and the Worker name and settings do not change (tested from 1.1.0, #54).
 
 Updating `main`, tagging and creating a Release are L4 actions: an AI agent must get the owner's approval

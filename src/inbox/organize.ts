@@ -57,6 +57,21 @@ const COLUMNS_MAX_AGE_SECONDS = 86400;
 export const UNDO_SECONDS = 30 * 86400;
 /** 回覆按鈕的 callback_data：undo:<organized.id>。 */
 export const UNDO_PREFIX = "undo:";
+/** undoCheck 的「正在復原」與 cancelUndo 的「已取消」：按鈕不跳提示（#213）。 */
+export const UNDO_IN_PROGRESS = "正在復原，請稍候。";
+export const UNDO_CANCELLED = "已取消，沒有復原。";
+/** undoCheck 的「已經復原過」：按鈕不跳提示，回覆重新整理成目前的狀態（2026-12-17）。 */
+export const UNDO_DONE = "已經復原過了。";
+/** redoCheck 的「正在重新整理」：按鈕不跳提示，回覆上的「⏳ 整理中…」就是回饋（#215）。 */
+export const REDO_IN_PROGRESS = "正在重新整理，請稍候。";
+/** redoCheck 的「紀錄已經不在」：重新整理做完後連按，不跳提示（2026-12-17）。 */
+export const REDO_GONE_RECORD = "找不到這次整理的紀錄。";
+/** 「重新整理」的有效期：從復原的時間算 30 天，和「復原」相同（#215）。 */
+export const REDO_SECONDS = 30 * 86400;
+/** 讀到的內容依保留期清掉之後不能重新分類（classify 的 reading_pruned），也就不能自動重新整理。 */
+/** Notion 限流中：按鈕說明稍後再按（按鈕照樣顯示）。 */
+const NOTION_PAUSED = "Notion 暫時限流，請過幾分鐘再按一次。";
+const PRUNED_NOTE = "讀到的內容已過保留期清掉，無法自動重新整理；可以用 Claude Code 的 /gleaner-organize 整理。";
 
 /** 一批分享裡某個來源的整理結果（回覆文字用）。 */
 export type OrganizeStatus =
@@ -66,14 +81,24 @@ export type OrganizeStatus =
   | { kind: "video_wait" }
   | { kind: "budget_wait"; resume: string }
   | { kind: "credit_wait"; resume: string; auth?: boolean }
+  | { kind: "setup_wait" }
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
     /** 併入的是同主題的另一張卡片（ADR 0009），不是同一個來源再分享。 */
-    topic?: boolean }
+    topic?: boolean;
+    /** 使用者按了「復原」、正在等「確定復原」或「取消」（#213）。 */
+    confirming?: boolean;
+    /** 正在復原（按了「確定復原」，#213）。 */
+    busy?: boolean }
   | { kind: "site_wait"; text: string }
   | { kind: "needs_info"; reason?: string }
   | { kind: "incomplete" }
   | { kind: "reading" }
-  | { kind: "fallback" };
+  | { kind: "fallback" }
+  | { kind: "redo_gone" };
+
+/** 按「重新整理」時收件匣頁面已經不在（#215）：記在 sources.organize_reason（organize_state 留空，不排整理）；
+ * 再分享、分類完成排入整理時（enqueue）清掉。 */
+export const REDO_GONE_REASON = "redo_gone";
 
 /** 分類當下存下的整理素材（organize_input）；分享日期與多次分享在整理時從事件算。 */
 export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today">;
@@ -125,6 +150,8 @@ export class Organize {
   private readonly host: InboxHost;
   /** 正在復原的整理紀錄 ID（途中再按一次「復原」時不重做，#93）。 */
   private readonly undoing = new Set<number>();
+  /** 正在「重新整理」的整理紀錄 ID（#215）：按下後到改完 Notion 之間，再按沒有作用。 */
+  private readonly redoing = new Set<number>();
 
   constructor(host: InboxHost) {
     this.host = host;
@@ -197,6 +224,8 @@ export class Organize {
     const { host } = this;
     const now = host.clock();
     if (!this.ready() || host.store.pausedUntil("notion_pause") > now) return false;
+    // 卡片資料庫沒連上、沒有權限或欄位不對（#224）：先不整理，到了重新檢查的時間再試。
+    if (!await host.cardsSetup.usable(now)) return false;
     const row = host.sql.exec<SourceRow>(`SELECT key, canonical, notion_page_id, organize_attempts, organize_input, organize_reason
       FROM sources WHERE organize_state = 'pending' AND organize_next_at <= ? AND notion_page_id IS NOT NULL
         AND (classify_state IS NULL OR classify_state != 'pending') AND (? IS NULL OR key = ?)
@@ -318,7 +347,8 @@ export class Organize {
     } catch (error) {
       // Claude API 額度用完（#151）：暫停付費模型，這一則等暫停到期再整理，不算失敗次數。
       // key 失效或沒有權限（401／403，#140）也一樣：暫停付費模型，不讓每一則各失敗 5 次。
-      const paidDown = error instanceof ApiError
+      // Notion 的 401／403 不是 Claude 的問題（#224）：error.service 標記了是 Notion。
+      const paidDown = error instanceof ApiError && !error.service
         && ((error.status === 402 && error.code === "credit_exhausted") || error.status === 401 || error.status === 403);
       if (paidDown) {
         host.governor.creditExhausted(error.status);
@@ -327,10 +357,29 @@ export class Organize {
         log("WARN", "organize_credit_exhausted", {});
         return true;
       }
+      // 卡片資料庫的權限或設定問題（#224）：先不算失敗，暫停整理、通知一次，修好後自動繼續。
+      if (await this.cardsSetupProblem(error)) {
+        finish("pending", `${step}:setup`, host.cardsSetup.recheckAt());
+        host.sql.exec("UPDATE sources SET organize_attempts = ? WHERE key = ?", attempt - 1, row.key);
+        return true;
+      }
       const { state, reason, nextAt } = this.failure(error, attempt, step, now);
       finish(state, reason, nextAt);
     }
     return true;
+  }
+
+  /**
+   * 卡片資料庫的呼叫被拒（401／403／404）時，讀一次資料庫確認是不是設定問題：讀不到或欄位不對就是；
+   * 讀得到卻不能寫（403）也是，integration 少了寫入能力。單一頁面不見的 404（卡片被刪）不是，照一般失敗處理。
+   */
+  private async cardsSetupProblem(error: unknown): Promise<boolean> {
+    if (!(error instanceof ApiError) || error.service !== "notion_cards" || ![400, 401, 403, 404].includes(error.status)) return false;
+    const setup = this.host.cardsSetup;
+    const result = await setup.check().catch(() => null);
+    if (!result || result.state === "rate_limited" || result.state === "unreachable") return false;
+    if (result.state === "ok" && error.status === 403) setup.record(403);
+    return setup.problem() !== 0;
   }
 
   /**
@@ -833,14 +882,18 @@ export class Organize {
       WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
     return sources.map((s): OrganizeStatus | null => {
       const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; inbox_page_id: string | null;
-        at: number; undone_at: number | null }>(
-        `SELECT id, action, card, card_page_id, inbox_page_id, at, undone_at FROM organized
+        at: number; undone_at: number | null; undo_asked_at: number | null }>(
+        `SELECT id, action, card, card_page_id, inbox_page_id, at, undone_at, undo_asked_at FROM organized
         WHERE source_key = ? AND json_extract(card, '$.lastSeq') >= ? ORDER BY id LIMIT 1`, s.key, s.seq).toArray()[0];
       if (row) {
         return { kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
           undoable: row.undone_at === null && now - row.at < UNDO_SECONDS,
           ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}),
           ...((JSON.parse(row.card) as OrganizedCard).topic ? { topic: true } : {}),
+          ...(row.undone_at === null && row.undo_asked_at !== null ? { confirming: true } : {}),
+          ...(row.undone_at === null && this.undoing.has(row.id) ? { busy: true } : {}),
+          ...(row.undone_at !== null && this.redoing.has(row.id) ? { redoing: true }
+            : row.undone_at !== null && [null, NOTION_PAUSED].includes(this.redoCheck(row.id)) ? { redoable: true } : {}),
           // X 長文或文章：收件匣頁面留著等原文（2026-12-06），回覆提醒貼上原文。
           ...(row.undone_at === null && this.awaitingSupplement(s.key, row.inbox_page_id) ? { incomplete: true } : {}) };
       }
@@ -864,6 +917,11 @@ export class Organize {
       if (s.organize_state === "pending" && host.governor.monthSpend() >= host.budgetUsd) {
         return { kind: "budget_wait", resume: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/") };
       }
+      // 卡片資料庫沒連上、沒有權限或欄位不對（#224）：說明暫停，不寫「正在整理」。
+      // 還在等分類、分類完會整理的也一樣：分類照常做，但先說明整理暫停（第一則回覆就不寫「排隊中」）。
+      if (host.cardsSetup.problem() && (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending" && host.organize.ready()))) {
+        return { kind: "setup_wait" };
+      }
       if (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending")) {
         // 有通道時（#86 第二段）：正在通道裡跑的寫「正在整理」，其他寫「排隊中，前面還有 N 則」（N 只算還沒開始的）。
         if (!host.laneClients?.length) return { kind: "waiting", ahead: this.waitingAhead(s.key) };
@@ -876,6 +934,7 @@ export class Organize {
           : { kind: "needs_info" };
       }
       if (s.organize_state === "blocked") return { kind: "fallback" };
+      if (s.organize_state === null && s.organize_reason === REDO_GONE_REASON) return { kind: "redo_gone" };
       // 沒排整理（開關打開前的來源、人工分類過的頁面）、使用者自己整理掉或標「不自動整理」：回覆不提整理。
       return null;
     }).filter((status): status is OrganizeStatus => status !== null);
@@ -934,10 +993,34 @@ export class Organize {
     // 第一個 await 之前就記下「復原中」：途中再按一次時 undoCheck 直接回「正在復原」，不會重做到一半報錯（#93）。
     this.undoing.add(organizedId);
     try {
+      // 動 Notion 之前先把回覆的按鈕原地改成「⏳ 正在復原…」（#213；改不了只記 log，照樣復原）。
+      await this.host.replies.showBatchNow(organizedId);
       return await this.runUndo(organizedId);
     } finally {
       this.undoing.delete(organizedId);
     }
+  }
+
+  /**
+   * 使用者按了「復原」（#213）：先不動 Notion，回覆換成「確定復原」「取消」。呼叫前先用 undoCheck 確認可以復原。
+   */
+  askUndo(organizedId: number): void {
+    this.host.sql.exec("UPDATE organized SET undo_asked_at = ? WHERE id = ? AND undone_at IS NULL", this.host.clock(), organizedId);
+    this.reopenReplies(organizedId);
+  }
+
+  /** 使用者在確認畫面按了「取消」（#213）：回覆改回原本的「復原」按鈕。回傳按鈕上方的提示。 */
+  cancelUndo(organizedId: number): string {
+    const cleared = this.host.sql.exec("UPDATE organized SET undo_asked_at = NULL WHERE id = ?", organizedId);
+    if (!cleared.rowsWritten) return "找不到這次整理的紀錄。";
+    this.reopenReplies(organizedId);
+    return UNDO_CANCELLED;
+  }
+
+  /** 重新打開這次整理的來源的批次回覆，讓 refreshReplies 依目前的狀態編輯（文字與按鈕）。 */
+  reopenReplies(organizedId: number): void {
+    this.host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.source_key = (SELECT source_key FROM organized WHERE id = ?))`, organizedId);
   }
 
   /**
@@ -949,8 +1032,9 @@ export class Organize {
     const row = host.sql.exec<{ source_key: string; card_page_id: string; action: string; at: number; undone_at: number | null }>(
       "SELECT source_key, card_page_id, action, at, undone_at FROM organized WHERE id = ?", organizedId).toArray()[0];
     if (!row) return "找不到這次整理的紀錄。";
-    if (this.undoing.has(organizedId)) return "正在復原，請稍候。";
-    if (row.undone_at !== null) return "已經復原過了。";
+    if (this.undoing.has(organizedId)) return UNDO_IN_PROGRESS;
+    // 已經復原過（畫面還沒換掉的按鈕、連按「確定復原」）：不跳提示，呼叫端重新整理回覆（2026-12-17）。
+    if (row.undone_at !== null) return UNDO_DONE;
     if (host.clock() - row.at >= UNDO_SECONDS) return "已超過 30 天，Notion 垃圾桶已清空，無法復原。";
     if (host.store.pausedUntil("notion_pause") > host.clock()) return "Notion 暫時限流，請過幾分鐘再按一次。";
     const keys = [row.source_key, ...(row.action === "merge" ? [] : host.sql.exec<{ source_key: string }>(
@@ -960,6 +1044,136 @@ export class Organize {
     const busy = host.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM sources WHERE organize_state = 'pending'
       AND key IN (SELECT value FROM json_each(?))`, JSON.stringify(keys)).one().n;
     return busy ? "整理還在收尾，請過一下再按一次。" : null;
+  }
+
+  /**
+   * 「重新整理」（#215）不用呼叫 Notion 就能回答的情況：回傳要顯示的一句話；可以重新整理時回 null。
+   * 自動整理關閉、超過 30 天、讀到的內容已依保留期清掉時都不能重新整理（回覆上也不出現按鈕）。
+   */
+  redoCheck(organizedId: number): string | null {
+    const { host } = this;
+    const row = host.sql.exec<{ source_key: string; undone_at: number | null }>(
+      "SELECT source_key, undone_at FROM organized WHERE id = ?", organizedId).toArray()[0];
+    // 紀錄已經不在：重新整理做完了（或 clear_undo 清掉了），畫面上的按鈕還沒換掉。不跳提示（2026-12-17）。
+    if (!row) return REDO_GONE_RECORD;
+    if (this.redoing.has(organizedId)) return REDO_IN_PROGRESS;
+    if (row.undone_at === null) return "這次整理沒有復原，不用重新整理。";
+    if (!host.cardWriter || !host.cards) return "自動整理沒有打開，無法重新整理。";
+    if (host.clock() - row.undone_at >= REDO_SECONDS) return "復原已超過 30 天，無法重新整理；可以用 Claude Code 的 /gleaner-organize 整理。";
+    if (host.sql.exec("SELECT 1 FROM events WHERE source_key = ? AND understand_state = 'pruned' LIMIT 1", row.source_key)
+      .toArray().length) return PRUNED_NOTE;
+    if (host.store.pausedUntil("notion_pause") > host.clock()) return NOTION_PAUSED;
+    return null;
+  }
+
+  /**
+   * 使用者在已復原的回覆按了「重新整理」（#215，誤觸復原時自己救回來）。呼叫前先用 redoCheck 確認可以重新整理。
+   * 收件匣頁面改回「待整理」，清掉這個來源的「已復原」紀錄，重新排入分類（強制，蓋過上次的分類）；分類完成照常排入整理。
+   * 整理素材在整理完成時已清掉，所以重新分類一次（多一次分類與一次整理的花費）。
+   * 收件匣頁面已經不在時只清掉紀錄（分類狀態也清掉），回傳 "gone"：之後再分享會建新頁面、分類並整理。
+   */
+  async redo(organizedId: number): Promise<"queued" | "gone"> {
+    const { host } = this;
+    this.redoing.add(organizedId);
+    try {
+      // 動 Notion 之前先把按鈕原地改成「⏳ 整理中…」（改不了只記 log，照樣處理）。
+      await host.replies.showBatchNow(organizedId);
+      const key = host.sql.exec<{ source_key: string }>("SELECT source_key FROM organized WHERE id = ?", organizedId).one().source_key;
+      const page = host.sql.exec<{ notion_page_id: string | null }>("SELECT notion_page_id FROM sources WHERE key = ?", key)
+        .one().notion_page_id;
+      let gone = !page;
+      if (page) {
+        try {
+          gone = (await host.notion.pageFields(page)).gone;
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404)) throw error;
+          gone = true;
+        }
+        if (!gone) await host.notion.markNew(page);
+      }
+      host.storage.transactionSync(() => {
+        // 先重新打開回覆（之後刪掉紀錄，回覆改成正在整理，整理好再改成新的結果）。
+        host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+          JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+        host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
+        if (gone) {
+          host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = ?, organize_input = NULL,
+            classify_state = NULL, classify_reason = NULL WHERE key = ?`, REDO_GONE_REASON, key);
+        } else {
+          host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
+            classify_state = 'pending', classify_attempts = 0, classify_next_at = ?, classify_reason = 'reorganize',
+            classify_force = 1 WHERE key = ?`, host.clock(), key);
+        }
+      });
+      log("INFO", "organize_redo", { state: gone ? "gone" : "queued" });
+      return gone ? "gone" : "queued";
+    } finally {
+      this.redoing.delete(organizedId);
+    }
+  }
+
+  /**
+   * clear_undo（#216）：用來源 Key 或分享的網址找到被復原過的來源。回傳來源 Key 與被復原的卡片標題；
+   * 找不到或沒有「已復原」紀錄時回錯誤說明（給 Agent 看，英文）。
+   */
+  undoneSource(ref: { key?: string; url?: string }): { key: string; title: string } | { error: string } {
+    const { host } = this;
+    const key = ref.key ? host.sql.exec<{ key: string }>("SELECT key FROM sources WHERE key = ?", ref.key).toArray()[0]?.key
+      : host.sql.exec<{ key: string }>(`SELECT key FROM sources WHERE canonical = ?
+        UNION SELECT source_key AS key FROM events WHERE original_url = ? LIMIT 1`, ref.url ?? "", ref.url ?? "").toArray()[0]?.key;
+    if (!key) return { error: ref.key ? "No source with this Key." : "No source with this URL; try the inbox page's Key instead." };
+    const row = host.sql.exec<{ card: string; card_page_id: string }>(`SELECT card, card_page_id FROM organized
+      WHERE source_key = ? AND undone_at IS NOT NULL ORDER BY id DESC LIMIT 1`, key).toArray()[0];
+    const state = host.sql.exec<{ organize_reason: string | null }>("SELECT organize_reason FROM sources WHERE key = ?", key).one();
+    if (!row && state.organize_reason !== "undone") {
+      return { error: "This source has no undone record: Gleaner will organize it normally, nothing to clear." };
+    }
+    return { key, title: row ? this.titleOf(row) : "" };
+  }
+
+  /**
+   * 使用者同意了 clear_undo 的提案（#216）：Agent 已經把來源整理進卡片，清掉「已復原」紀錄。
+   * 刪掉已復原的整理紀錄、整理狀態改成 done：之後再分享時，收件匣頁面不在了就建新頁面並排入併入（enqueueReshare），
+   * 依卡片的「來源Key」找到 Agent 整理好的卡片。回覆重新打開，拿掉「已復原」那行與「重新整理」按鈕。
+   * 收件匣頁面還在（還沒有人整理，2026-12-17 驗收 E5）：頁面改回「待整理」並照「重新整理」的做法重新分類、整理成卡片；
+   * 不改的話頁面一直標著「不自動整理」，再分享也只會略過。
+   */
+  async clearUndo(key: string): Promise<{ done: boolean; message: string }> {
+    const { host } = this;
+    const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
+      || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
+    if (!undone) return { done: false, message: "這個來源已經沒有「已復原」紀錄了（可能已經按過「重新整理」）。" };
+    const page = host.sql.exec<{ notion_page_id: string | null }>("SELECT notion_page_id FROM sources WHERE key = ?", key)
+      .one().notion_page_id;
+    let kept = false;
+    if (page) {
+      try {
+        kept = !(await host.notion.pageFields(page)).gone;
+        if (kept) await host.notion.markNew(page);
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) {
+          log("WARN", "organize_undo_clear_failed", { status: error instanceof ApiError ? error.status : 0 });
+          return { done: false, message: "收件匣頁面改不回「待整理」（Notion 暫時有問題），紀錄沒有清掉；請稍後再請 Agent 提出一次。" };
+        }
+        kept = false;
+      }
+    }
+    host.storage.transactionSync(() => {
+      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+      host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
+      if (kept) {
+        host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
+          classify_state = 'pending', classify_attempts = 0, classify_next_at = ?, classify_reason = 'reorganize',
+          classify_force = 1 WHERE key = ?`, host.clock(), key);
+      } else {
+        host.sql.exec(`UPDATE sources SET organize_state = 'done', organize_reason = NULL, organize_input = NULL
+          WHERE key = ? AND (organize_state IS NULL OR organize_state != 'pending')`, key);
+      }
+    });
+    log("INFO", "organize_undo_cleared", { state: kept ? "queued" : "cleared" });
+    return { done: true, message: kept ? "已清掉「已復原」紀錄，收件匣頁面改回「待整理」，會重新整理成卡片。"
+      : "已清掉「已復原」紀錄：之後再分享同一個網址，會照常自動併進卡片。" };
   }
 
   private async runUndo(organizedId: number): Promise<string> {
@@ -1022,7 +1236,7 @@ export class Organize {
     const { host } = this;
     const at = host.sql.exec<AtRow>(`SELECT min(organize_next_at) AS at FROM sources WHERE organize_state = 'pending'
       AND notion_page_id IS NOT NULL AND (classify_state IS NULL OR classify_state != 'pending')`).one().at;
-    return at === null ? [] : [Math.max(at, host.store.pausedUntil("notion_pause"))];
+    return at === null ? [] : [Math.max(at, host.store.pausedUntil("notion_pause"), host.cardsSetup.recheckAt())];
   }
 }
 

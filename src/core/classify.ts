@@ -28,6 +28,8 @@ export interface LinkMeta {
   description?: string;
   author?: string;
   body?: string;
+  /** 正文裡的外部連結（#200）：給整理卡片的模型挑「文中提到的資源」；只有一般網頁有。 */
+  links?: string[];
   quoted?: string;
   chapters?: string[];
   comments?: string[];
@@ -266,8 +268,12 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
   if (meta.body) lines.push(`${meta.kind === "x_post" ? "X 文章正文（節錄，經 fxtwitter 取得）" : "網頁正文（節錄，自動擷取）"}：${meta.body}`);
   if (meta.transcript) lines.push(`影片字幕（節錄，經 Exa 取得）：${meta.transcript}`);
   if (meta.videoNotes) lines.push(`${VIDEO_NOTES_LABEL}：\n${meta.videoNotes}`);
+  if (meta.links?.length) lines.push(`${LINKS_LABEL}：\n${meta.links.map((l) => `- ${l}`).join("\n")}`);
   return lines;
 }
+
+/** 文中連結在模型提示與收件匣頁面上的標題（#200）。 */
+export const LINKS_LABEL = "文中連結（原文裡的超連結）";
 
 /** Gemini 看影片整理的重點在模型提示與收件匣頁面上的標題（卡片寫法 card-rules.ts 也用這個字串辨認）。 */
 export const VIDEO_NOTES_LABEL = "影片重點（Gemini 看影片整理，不是逐字稿，可能有同音錯字；「」內是影片原話）";

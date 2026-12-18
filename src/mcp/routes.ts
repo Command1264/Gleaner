@@ -46,6 +46,7 @@ function backend(env: McpEnv): AgentBackend {
     propose: async (edit, reason, client) => released(await inbox(env).agentPropose(edit, reason, client)),
     proposal: async (id) => released(await inbox(env).agentProposal(id)),
     reread: async (page, from) => released(await inbox(env).agentReread(page, from)),
+    clearUndo: async (ref, reason, client) => released(await inbox(env).agentClearUndo(ref, reason, client)),
   };
 }
 

@@ -153,7 +153,7 @@ describe("webhook 的按鈕（callback_query）只接受擁有者的私人聊天
     const calls: unknown[][] = [];
     const fakeEnv = {
       TELEGRAM_BOT_TOKEN: "fake-token", TELEGRAM_ALLOWED_USER_ID: String(OWNER), TELEGRAM_WEBHOOK_SECRET: SECRET,
-      NOTION_TOKEN: "fake", NOTION_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
+      NOTION_TOKEN: "fake", NOTION_INBOX_DATA_SOURCE_ID: "fake", GLEANER_TIMEZONE: "Asia/Taipei",
       INBOX: { idFromName: () => "inbox", get: () => ({ pressButton: async (...args: unknown[]) => { calls.push(args); } }) },
     } as unknown as Env; // 測試只用到上面這些欄位
     const send = (body: unknown) => handleWebhook(new Request(`http://local${WEBHOOK_PATH}`, { method: "POST",

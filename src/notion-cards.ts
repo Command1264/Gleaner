@@ -13,6 +13,8 @@ import { cardFromProperties } from "./core/vault-card.ts";
 import type { CardPageProperties } from "./core/vault-card.ts";
 import { type MarkdownBlock, blocksToMarkdown } from "./core/notion-markdown.ts";
 import type { CardContent } from "./core/card-reread.ts";
+import { CARD_FIELDS, fieldProblems } from "./core/notion-schema.ts";
+import { checkFromStatus, type NotionCheck } from "./core/notion-check.ts";
 
 /** 卡片頁（只列匯出會讀的欄位）。 */
 export interface CardPage {
@@ -53,6 +55,26 @@ export const CONFIDENCE = "分類信心";
 const MAX_CHILDREN = 100;
 
 export class NotionCards extends Notion {
+  override get service(): "notion_cards" {
+    return "notion_cards";
+  }
+
+  /**
+   * 設定檢查（#224）：讀卡片資料庫的欄位，和 CARD_FIELDS 比對（只讀，不寫入）。
+   * 讀不到時回對應的狀態（401／403／404），不丟錯；限流與其他錯誤照常丟 ApiError。
+   */
+  async check(): Promise<NotionCheck> {
+    try {
+      const data = await this.call<{ properties?: Record<string, { type?: unknown } | undefined> }>(`data_sources/${this.source}`);
+      if (!data?.properties || typeof data.properties !== "object") throw new ApiError("invalid_response");
+      const fields = fieldProblems(data.properties, CARD_FIELDS).map((p) => p.name);
+      return fields.length ? { state: "missing_fields", fields } : { state: "ok" };
+    } catch (error) {
+      if (error instanceof ApiError && [400, 401, 403, 404].includes(error.status)) return checkFromStatus(error.status);
+      throw error;
+    }
+  }
+
   /** 全部卡片的 ID 與最後編輯時間（不含垃圾桶）。只取標題欄位，回應小、解析快。 */
   async listCards(): Promise<Array<{ id: string; edited: string }>> {
     const cards: Array<{ id: string; edited: string }> = [];
@@ -117,7 +139,8 @@ export class NotionCards extends Notion {
       if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
     } while (cursor);
     for (const block of out) {
-      const wanted = block.has_children && block.type !== "toggle";
+      // 最上層的收合區塊（逐字稿）不讀，省 API 次數；清單項目底下的（來源的「文中提到的資源」，#200）要匯出，照讀。
+      const wanted = block.has_children && (block.type !== "toggle" || depth > 0);
       if (wanted && depth >= MAX_DEPTH) state.truncated = true;
       block.children = wanted && depth < MAX_DEPTH ? await this.readBlocks(block.id, depth + 1, state) : [];
     }

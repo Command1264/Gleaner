@@ -7,8 +7,12 @@
 // 官方文件：https://core.telegram.org/bots/api#setwebhook、#getwebhookinfo（2026-11-24 查證）。
 import { REQUIRED_VARS, configStatus, missingKeysFromEnv, ownerId, webhookSecret } from "./config.ts";
 import { keyLines } from "./core/status-text.ts";
+import { checkLine, type NotionCheck } from "./core/notion-check.ts";
 import { log } from "./log.ts";
 import { WEBHOOK_PATH } from "./webhook.ts";
+
+/** 首頁顯示的 Notion 檢查（#224，InboxDO.setupCheck）：收件匣與卡片資料庫；沒有卡片資料庫時 cards 是 null。 */
+export interface SetupCheck { inbox: NotionCheck; cards: NotionCheck | null }
 
 export type WebhookState = "set_now" | "ours" | "other" | "disabled" | "missing_config" | "not_https" | "failed";
 
@@ -89,7 +93,7 @@ const WEBHOOK_TEXT: Record<WebhookState, string> = {
 };
 
 /** 首頁 HTML。只顯示每個設定「有沒有填」，絕不顯示值；頁面上沒有任何來自請求的文字。 */
-export function homePage(env: HomeEnv, state: WebhookState): string {
+export function homePage(env: HomeEnv, state: WebhookState, notion: SetupCheck | null = null): string {
   const { present } = configStatus(env as Partial<Env>);
   const required = REQUIRED_VARS.map((name) => `<li>${name}：${present[name] ? "已設定" : "<strong>沒有設定</strong>"}</li>`);
   required.push(`<li>TELEGRAM_WEBHOOK_SECRET：${env.TELEGRAM_WEBHOOK_SECRET ? "已設定" : "沒有設定（改用由 Bot token 推導的值）"}</li>`);
@@ -105,7 +109,9 @@ export function homePage(env: HomeEnv, state: WebhookState): string {
 <p>${WEBHOOK_TEXT[state]}</p>
 <h2>必填設定</h2>
 <ul>${required.join("")}</ul>
-<h2>選用的金鑰</h2>
+${notion ? `<h2>Notion</h2>
+<ul><li>${checkLine("inbox", notion.inbox)}</li>${notion.cards ? `<li>${checkLine("cards", notion.cards)}</li>` : ""}</ul>
+` : ""}<h2>選用的金鑰</h2>
 ${optional.length ? `<ul>${optional.map((line) => `<li>${line}</li>`).join("")}</ul>` : "<p>都已設定。</p>"}
 </body>
 </html>
@@ -113,9 +119,18 @@ ${optional.length ? `<ul>${optional.map((line) => `<li>${line}</li>`).join("")}<
 }
 
 /** GET / 的回應。 */
-export async function handleHome(env: HomeEnv, origin: string, api?: WebhookApi): Promise<Response> {
+export async function handleHome(env: HomeEnv, origin: string, api?: WebhookApi,
+  notion?: () => Promise<SetupCheck | null>): Promise<Response> {
   const state = await ensureWebhook(env, origin, api ?? telegramWebhookApi(env.TELEGRAM_BOT_TOKEN ?? ""));
-  return new Response(homePage(env, state), {
+  // Notion 的檢查（#224）：必填設定都有時才問 InboxDO（它最多每分鐘實際檢查一次，公開的首頁不會一直呼叫 Notion）。
+  let checked: SetupCheck | null = null;
+  if (notion && !configStatus(env as Partial<Env>).missing.length) {
+    checked = await notion().catch((error: unknown) => {
+      log("WARN", "home_setup_check_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+      return null;
+    });
+  }
+  return new Response(homePage(env, state, checked), {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",

@@ -166,6 +166,18 @@
 - Workers：請求 10 萬次／日（超過回 Error 1027）、CPU 每次 10 ms、subrequest 每次 50、Cron Trigger 每帳號 5 個。
   來源：https://developers.cloudflare.com/workers/platform/limits/ （頁面更新 2026-11-25）
 
+### B10. Deploy to Cloudflare 按鈕的 R2 綁定（2026-12-16 查證，#194）
+- 來源：<https://developers.cloudflare.com/workers/platform/deploy-buttons/>、
+  <https://developers.cloudflare.com/workers/wrangler/configuration/>（Automatic provisioning、R2 buckets 兩節）。
+- 按鈕頁：讀來源 repo 的 Wrangler 設定，「Any required resources are automatically provisioned」，R2 buckets 列在自動建立的資源裡；
+  設定頁可以改「required resource names」，但沒有描述 R2 的欄位長什麼樣子。文件建議 repo 為每個綁定放好預設的資源名稱。
+- Wrangler：綁定不寫 ID（R2 是不寫 `bucket_name`）時 `wrangler deploy` 自動建立資源，名稱以 Worker 名稱開頭；有寫 `bucket_name` 時沒有說會建立。
+- 寫回設定檔：兩頁說法矛盾。按鈕頁說部署時會「update the Wrangler configuration where applicable」（舉例是資料庫與 namespace 的 ID）；
+  設定頁說從後台（例如 GitHub）部署時，建立的資源 ID「will not be written back to your repository」。R2 bucket 名稱會不會寫回複本，文件沒有寫。
+- 開通 R2 是否要先綁付款方式：兩頁都沒寫（B6 的定價頁也沒寫）。#54 用按鈕部署時，綁了 R2 會要求先開通 R2。
+- **待實測**（發版前的 Obsidian 版按鈕測試）：設定頁有沒有 bucket 名稱欄位、改名後名稱會不會寫回複本的 `wrangler.jsonc`、
+  之後推送與「更新 Gleaner」是否仍綁同一個 bucket、換成 Obsidian 版時沒有 `gleaner-vault` bucket 會不會部署失敗。
+
 ## C. Notion API
 
 ### C1. 速率與大小
@@ -229,7 +241,7 @@
 | Internal connection（現在的做法） | 只有勾選的頁面；權限可細分讀取、更新、插入內容 | 不行 | 可不過期，或 7 天～1 年並自動輪替 | 可以 |
 | Personal access token（PAT，2026-05-12） | 建立者看得到的全部內容；不能限定頁面 | 可以 | 7 天～1 年，不自動輪替，可手動撤銷 | 可以 |
 | Public／OAuth connection | 使用者在 page picker 勾選的頁面 | 可以 | 有 refresh，期限文件沒寫 | 可以；換 code 要 client secret |
-| Notion MCP 的 OAuth（mcp.notion.com） | 授權者看得到的全部內容；沒有頁面範圍或唯讀選項 | （經 MCP 工具，未實測） | access 約 8 小時（2026-07-14 起），refresh 最長 180 天 | 不行（「An MCP access token works only with Notion MCP」） |
+| Notion MCP 的 OAuth（mcp.notion.com） | 授權者看得到的全部內容；沒有頁面範圍或唯讀選項 | 可以（經 MCP 工具，2026-12-15 實測，見 C8） | access 約 8 小時（2026-07-14 起），refresh 最長 180 天 | 不行（「An MCP access token works only with Notion MCP」） |
 
 - Internal connection：2026-05-12 起可在 Developer portal 的「Content access」分頁直接勾選頁面，不必到每頁加 Connections；
   新建時預設沒有任何頁面權限，父頁面的權限往下繼承。2026-12-01 起 token 可設期限並自動輪替（30 天以上到期前 7 天產生新 token
@@ -262,6 +274,69 @@
     勾選後用 internal connection 的 token 讀取頁面、讀取資料庫、在資料庫新增一列都回 200（含建在那個頁面底下的資料庫）。
   - 設計含意：設定精靈可以提供「建在最上層」：請使用者建一個 7 天、只勾 Notion API 的 PAT，只在本機用來建資料庫、不存進 Worker，
     用完撤銷；再請使用者在 internal connection 的內容存取權限勾選新資料庫。Worker 執行時仍只用權限最小的 internal connection。
+
+### C9. 巢狀區塊與連結長度（2026-12-16 查證，#200）
+- 來源：<https://developers.notion.com/reference/request-limits>、<https://developers.notion.com/reference/patch-block-children>、
+  <https://developers.notion.com/reference/block>。
+- 一次請求最多兩層巢狀子區塊（append block children 頁面）；request-limits 頁只說有限制，沒寫數字；建立頁面的頁面沒另外寫。
+  卡片來源的「來源項目 → 收合區塊 → 資源」剛好兩層。
+- 一次最多附加 100 個子區塊；整個請求最多 1,000 個區塊、500 KB。rich text 的 `text.content` 與 `text.link.url` 各 2,000 字元，
+  任何網址也是 2,000 字元，超過回 400 `validation_error`。
+- 附加子區塊可以用 `position`（`end`、`start`、`after_block`）指定位置；舊的 `after` 參數已不建議使用。
+- 文件沒寫收合區塊（toggle）能不能放在清單項目底下；兩者都列在「可以有子區塊」的類型裡，限制只列了 column 與 tab。**待實測**（PR 驗收時）。
+
+### C10. 檢查 integration 的權限（2026-12-18 查證，#224）
+
+- 沒有端點回傳 integration 的能力（讀取、更新、插入內容）：`GET /v1/users/me` 的 bot 物件只有 `owner`、`workspace_id`、
+  `workspace_limits`、`workspace_name`（[Retrieve your token's bot user](https://developers.notion.com/reference/get-self)、
+  [User object](https://developers.notion.com/reference/user)）。
+- 缺少能力或權限時回 403 `restricted_resource`；同一個代碼也用在超過工作區區塊上限（[Status codes](https://developers.notion.com/reference/status-codes)）。
+  建立頁面要有「插入內容」（[Create a page](https://developers.notion.com/reference/post-page)）。
+- integration 沒連上資料庫和 ID 不存在一樣回 404 `object_not_found`，文件沒有分開兩者的代碼。
+- 文件沒有不寫入就能檢查寫入權限的方法（沒有 dry run）。所以 Gleaner 只主動讀資料庫的欄位，寫入權限在實際寫入被拒時判斷。
+
+### C8. Notion MCP 的 OAuth 實測（2026-12-15，#72）
+
+Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleaner 自己建好資料庫。實測方式如下：
+
+- 用一支只靠 `fetch` 的本機程式當 MCP client。Worker 也只能用 `fetch`，所以結果可以推論到 Worker。
+- 授權在使用者的工作區進行。程式在「私人」區塊建了 1 個測試資料庫，測完移到垃圾桶，並撤銷授權。
+- MCP 協定版本 `2026-07-28`，不用 initialize 與 session。token 只放在記憶體，沒有印出或寫入檔案。
+
+**結論：可行。**下表每一項都實測過。
+
+| 項目 | 結果 |
+|---|---|
+| 探索 | 未授權的 `POST /mcp` 回 401，`WWW-Authenticate` 指向 `/.well-known/oauth-protected-resource/mcp`。授權伺服器的 metadata 與文件相同（issuer `https://mcp.notion.com`、只支援 S256） |
+| 動態註冊 | `POST /register` 回 201，接受本機 `http://127.0.0.1:<埠>/callback`。公開 client 不發 secret（文件沒寫 loopback，這次確認可以） |
+| 授權與換 token | PKCE 授權後，callback 帶 `iss=https://mcp.notion.com`。換 token 回 200：`expires_in` 28800（8 小時）、有 refresh token，還附上 `workspace_id`、`workspace_name`、`bot_id`、`user_id` |
+| 換新 token | 連續換新兩次都回 200，每次都換成新的 refresh token。換新的回應不含 workspace 等身分欄位 |
+| 撤銷 | 對 revocation endpoint（和 token endpoint 同一個網址）撤銷 refresh token 回 200，之後的 `tools/list` 回 401 |
+| 工具 | `tools/list` 有 65 個工具，包含 `notion-create-database`、`notion-update-data-source`、`notion-create-pages`、`notion-update-page`、`notion-query-data-sources`、`notion-fetch`、`notion-delete-databases` |
+| 建在最上層 | `notion-create-database` 不給 `parent`，就建在建立者的「私人」區塊最上層（522 ms）。欄位用 SQL DDL 定義，收件匣全部 16 個欄位的型別（title、text、url、date、select 含選項與顏色、multi_select、number）一次建好 |
+| 自我關聯 | `notion-update-data-source` 的 `ADD COLUMN "可能同主題" RELATION('<ds>', DUAL …)` 成功。用 `notion-update-page` 設關聯值也成功 |
+| 寫入欄位 | `notion-create-pages` 的 parent 用 `{"data_source_id": …}`，一次寫入所有型別：日期分 `date:X:start`／`is_datetime`、標籤用 JSON 陣列字串、數字、名為 URL 的欄位要寫成 `userDefined:URL`。值原樣保存，摘要裡的 `*`、`[]`、反引號也沒被改 |
+| 用 Key 查重複 | SQL 模式（`WHERE Key = ?`，參數化）與 rows 模式（`string_is`，值要寫成 `{"type":"exact","value":…}`）都是精確比對：Key 只有前綴相同的列不會查到 |
+| 剛建立就查 | rows 模式在建立後 0.5 秒內就查得到。SQL 模式在建立後 0.3 秒查不到，0.8 秒後查得到。**查重複要用 rows 模式**，SQL 的索引有短暫延遲。但兩種模式都受工作區查詢額度限制，免費方案不能靠查詢判斷重複（見下方 Worker 原型） |
+| 回傳格式 | `create-pages`、`query`、`fetch`、`update-page`、`delete-databases` 有 `structuredContent`（JSON），程式可以直接讀。`create-database` 與 `update-data-source` 只回文字，資料庫網址與 `collection://` ID 要從 `<database url=…>`、`<data-source url=…>` 標籤取出。rows 模式與 `fetch` 的 text 欄位是 Notion Markdown：Key 顯示成 `url\:https\://[網域](連結)`，要還原；SQL 模式回純文字 |
+| 速度 | 每次工具呼叫約 0.3～0.5 秒 |
+
+#### Worker 原型（2026-12-15，#72）
+
+在「Gleaner 測試」帳戶部署一次性 Worker（Durable Object 保存 token），授權使用者的工作區（免費方案），測完刪掉 Worker、測試資料庫移到垃圾桶。
+
+| 項目 | 結果 |
+|---|---|
+| https 回呼網址 | 動態註冊接受 `https://<worker>.workers.dev/callback`（201，不發 secret）。授權頁比 loopback 多一段警告：顯示要導向的網址，使用者要先勾「I recognize and trust this URL」才能按「Continue」。授權頁顯示的名稱是網域，不是 `client_name` |
+| 重複開授權頁 | 使用者重新開授權頁時，新的 state 不能蓋掉舊的，否則按同意後回「state 不符」。每次授權的 state 要分開存 |
+| 同時換新 | 讓 token 過期後從 Worker 同時發 8 個請求：Notion 只收到 1 次換新，8 個請求都成功（跑兩次結果相同）。做法是 Durable Object 記憶體裡共用同一個換新的 Promise |
+| 換新很慢、可能卡住 | token endpoint 換新約 5 秒；第一次換新沒有設逾時，請求卡了 2 分鐘以上。fetch 要設逾時。逾時的換新結果不明，Notion 可能已經換掉 refresh token |
+| 重用舊 refresh token | 用已換過的舊 refresh token 再換一次，Notion 仍回 200，但前一次換到的新 refresh token 隨即失效（再換回 400 `invalid_grant`）。已發出的 access token 在到期前還能用。所以兩個請求同時換新時，只有後一次的 refresh token 有效，存錯就要使用者重新授權 |
+| 查詢額度 | **rows 模式也算額度**，和工具說明寫的「rows 沒有 SQL 限流」不同。這次連續 rows 查詢，前 10 次成功，之後全部失敗：HTTP 200、`isError`，訊息是工作區的 Query Data Source 額度（SQL 與 rows 共用、整個工作區與所有連線的 app 共用）已用完，約 60 分鐘後重設，view 模式仍可用。**10 次不是額度上限**：測試環境不乾淨，工作區還有其他連線的 app（例如 Claude 的 Notion 連接器），額度可能已經被用掉一部分。官方文件（[Database tools reference](https://developers.notion.com/guides/mcp/tools-databases-reference)，2026-12-15 查證）只說非 Business 方案有每小時額度、SQL 與 rows 共用、整個工作區與所有連線的 app 共用，額度用完時回 `usage_limit_reached` 並附 `retry_after_seconds`；文件沒有公布數字，也沒說 REST API 的查詢算不算在內。`notion-get-tool-access` 只標 `available_with_limit`，同樣沒有數字。**免費方案不能靠查詢 Notion 判斷重複**，Key 要存在 Gleaner 自己的儲存空間 |
+| 大量寫入 | `notion-create-pages` 每次 1 頁、同時 6 個，連續 45 次全部成功，共 3.2 秒，中位數 379 ms，沒看到限速回應或速率標頭 |
+| 檔案上傳 | `notion-create-attachment` 用公開網址成功（769 ms）。`notion-create-file-upload` 回 `upload_url` 與含 `authorization` 的 `upload_headers`，Worker 用 multipart POST 上傳成功（438 ms）。兩個 `suggested_markdown` 放進同一頁後讀回有 2 個圖片區塊。Telegram 的檔案網址含 Bot token，要走 create-file-upload |
+
+沒有驗證到的：不加鎖同時換兩次的對照組（重用舊 token 那一步已讓授權的 refresh token 失效，無法再跑）；撤銷 access token 後是否立刻失效（結果沒有存下來）。
 
 ## D. 不登入可取得的內容來源
 

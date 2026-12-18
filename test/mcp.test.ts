@@ -1,10 +1,11 @@
-// 遠端 MCP（#133 第 4 步，Q45～Q50）：協定處理（2026-07-28 與舊版 initialize）、5 個工具的參數、
+// 遠端 MCP（#133 第 4 步，Q45～Q50）：協定處理（2026-07-28 與舊版 initialize）、6 個工具的參數、
 // OAuth 登入（Telegram「允許」）、提案的同意與套用、管理畫面的提案與「已連線的 Agent」。
 // 全部在本機 workerd 執行，Telegram 與 Notion 用假的，不連外部服務；OAuth 的資料存在本機模擬的 KV。
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { AGENT_TOOLS, type AgentBackend, agentServer, cardPageId, changeText, parseProposal } from "../src/core/agent-tools.ts";
+import { AGENT_TOOLS, type AgentBackend, agentServer, cardPageId, changeText, parseClearUndo, parseProposal }
+  from "../src/core/agent-tools.ts";
 import { parseCommandPress } from "../src/core/command-buttons.ts";
 import { type McpHttpRequest, MODERN_VERSION, RPC, ToolError, handleMcp } from "../src/core/mcp.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
@@ -24,6 +25,8 @@ const backend = (over: Partial<AgentBackend> = {}): AgentBackend => ({
     at: "2026-12-11T00:00:00.000Z" } }),
   proposal: async () => null,
   reread: async () => ({ card: null }),
+  clearUndo: async (_ref, reason) => ({ ok: true, proposal: { id: 8, change: "清掉", reason, state: "pending", message: null,
+    at: "2026-12-11T00:00:00.000Z" } }),
   ...over,
 });
 const server = agentServer(backend(), "Claude Code", "1.0.0");
@@ -49,7 +52,7 @@ describe("協定（core/mcp.ts）", () => {
     expect((unknown.body as { result: { protocolVersion: string } }).result.protocolVersion).toBe("2025-11-25");
     expect((await handleMcp(req({ jsonrpc: "2.0", method: "notifications/initialized" }), server)).status).toBe(202);
     const list = await handleMcp(req({ jsonrpc: "2.0", id: 3, method: "tools/list" }, { "MCP-Protocol-Version": "2025-06-18" }), server);
-    expect((list.body as { result: { tools: unknown[]; resultType?: string } }).result.tools).toHaveLength(5);
+    expect((list.body as { result: { tools: unknown[]; resultType?: string } }).result.tools).toHaveLength(6);
     expect((list.body as { result: { resultType?: string } }).result.resultType).toBeUndefined();
   });
 
@@ -59,7 +62,7 @@ describe("協定（core/mcp.ts）", () => {
       capabilities: { tools: {} }, _meta: { "io.modelcontextprotocol/serverInfo": { name: "gleaner", version: "1.0.0" } } } });
     const list = await handleMcp(modern("tools/list"), server);
     expect((list.body as { result: { tools: Array<{ name: string }> } }).result.tools.map((t) => t.name))
-      .toEqual(["get_taxonomy", "list_cards", "propose_change", "get_proposal", "reread_card"]);
+      .toEqual(["get_taxonomy", "list_cards", "propose_change", "get_proposal", "reread_card", "clear_undo"]);
   });
 
   it("2026-07-28：標頭和本文不一致回 400（-32020）；不支援的版本回 -32022 並列出支援的版本；缺能力回 -32602", async () => {
@@ -117,6 +120,24 @@ describe("工具的參數（core/agent-tools.ts）", () => {
     expect(changeText({ kind: "mergeCategory", name: "A", into: "B" })).toBe("把分類「A」併入「B」");
     expect(changeText({ kind: "addTag", name: "寵物", guide: "", group: "生活" })).toBe("新增標籤「寵物」到「生活」群組：（沒有說明）");
     for (const tool of AGENT_TOOLS) expect(tool.inputSchema.additionalProperties).toBe(false);
+  });
+
+  it("clear_undo（#216）：要有理由，Key 與網址給一個；建立的是待同意的提案", async () => {
+    expect(() => parseClearUndo({ key: "k1" })).toThrow(/reason/u);
+    expect(() => parseClearUndo({ reason: "r" })).toThrow(/exactly one/u);
+    expect(() => parseClearUndo({ key: "k1", url: "https://a.example", reason: "r" })).toThrow(/exactly one/u);
+    expect(parseClearUndo({ key: " k1 ", reason: " 誤觸 復原 " })).toEqual({ ref: { key: "k1" }, reason: "誤觸 復原" });
+    expect(parseClearUndo({ url: "https://a.example", reason: "r" })).toEqual({ ref: { url: "https://a.example" }, reason: "r" });
+    expect(changeText({ kind: "clearUndo", key: "k1", title: "瑪格麗特" }))
+      .toBe("清掉〈瑪格麗特〉的「已復原」紀錄：收件匣頁面還在就改回「待整理」並整理成卡片；已經整理掉的話，之後同一個網址再分享會照常併進卡片");
+    const asked: unknown[] = [];
+    const ok = agentServer(backend({ clearUndo: async (ref, reason, client) => {
+      asked.push([ref, reason, client]);
+      return { ok: false, error: "No source with this Key." };
+    } }), "Claude Code", "1");
+    await expect(ok.call("clear_undo", { key: "k1", reason: "r" })).rejects.toThrow(/No source/u);
+    expect(asked).toEqual([[{ key: "k1" }, "r", "Claude Code"]]);
+    expect((await server.call("clear_undo", { key: "k1", reason: "r" })).data).toMatchObject({ id: 8, state: "pending" });
   });
 
   it("reread_card（ADR 0009）：收 Notion 網址或 ID；卡片不存在、卡片資料庫沒設定時回清楚的錯誤", async () => {
@@ -417,7 +438,7 @@ describe("OAuth 與 MCP 端點（Worker）", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: meta } }) });
       return { status: res.status, body: await res.json() as { result?: Record<string, unknown>; error?: unknown } };
     };
-    expect((await rpc("tools/list")).body.result?.tools).toHaveLength(5);
+    expect((await rpc("tools/list")).body.result?.tools).toHaveLength(6);
     const proposed = await rpc("tools/call", { name: "propose_change",
       arguments: { kind: "addCategory", name: "寵物", hint: "貓狗", reason: "清單裡沒有寵物" } });
     expect(proposed.body.result).toMatchObject({ isError: false, structuredContent: { state: "pending" } });

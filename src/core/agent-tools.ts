@@ -1,9 +1,19 @@
-// 遠端 MCP 給本機 Agent 的 4 個工具（#133 第 4 步 Q45）：讀分類樹、列出某分類或標籤的卡片、提出修改、查提案狀態。
+// 遠端 MCP 給本機 Agent 的工具（#133 第 4 步 Q45）：讀分類樹、列出某分類或標籤的卡片、提出修改、查提案狀態、
+// 重抓卡片原文（reread_card），以及提出清掉來源的「已復原」紀錄（clear_undo，#216）。
 // Agent 的修改一律先給使用者同意（#133 已決定 3）：propose_change 只建立「待同意」的提案，使用者在 Telegram 或
 // 管理畫面按「同意」才套用，套用時再檢查一次。
 import { type CardReread, MAX_REREAD_URLS } from "./card-reread.ts";
 import { type McpServer, type McpTool, type ToolOutput, ToolError } from "./mcp.ts";
 import { MAX_HINT, MAX_NAME, type TaxonomyEdit, parseTaxonomyEdit } from "./taxonomy.ts";
+
+/** 清掉來源的「已復原」紀錄（#216）：key 是來源 Key，title 是被復原的卡片標題（給使用者看）。 */
+export interface ClearUndoEdit { kind: "clearUndo"; key: string; title: string }
+/** 提案的內容：分類樹修改，或清掉「已復原」紀錄。 */
+export type AgentEdit = TaxonomyEdit | ClearUndoEdit;
+/** clear_undo 用來找來源的參數：來源 Key 或分享的網址，給一個就好。 */
+export interface SourceRef { key?: string; url?: string }
+/** 來源 Key 與網址最多幾個字元。 */
+const MAX_REF = 2000;
 
 /** 提案理由最多幾個字元（Telegram 通知與管理畫面顯示）。 */
 export const MAX_REASON = 300;
@@ -44,6 +54,8 @@ export interface AgentBackend {
   /** 建立待同意的提案；修改套不上目前的分類樹時回錯誤訊息。 */
   propose(edit: TaxonomyEdit, reason: string, client: string): Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }>;
   proposal(id: number): Promise<ProposalStatus | null>;
+  /** clear_undo：建立待同意的「清掉已復原紀錄」提案；找不到來源或它沒被復原時回錯誤訊息。 */
+  clearUndo(ref: SourceRef, reason: string, client: string): Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }>;
   /** reread_card：卡片內容與重抓的原文；卡片不存在時 card 是 null，卡片資料庫沒設定時回錯誤說明。 */
   reread(page: string, from: number): Promise<{ card: CardReread | null } | { error: string }>;
 }
@@ -58,7 +70,10 @@ export const PROPOSAL_STATE_TEXT: Record<ProposalState, string> = {
 };
 
 /** 一項修改給人看的說明（Telegram 通知、管理畫面、get_proposal）。 */
-export function changeText(edit: TaxonomyEdit): string {
+export function changeText(edit: AgentEdit): string {
+  if (edit.kind === "clearUndo") {
+    return `清掉${edit.title ? `〈${edit.title}〉` : "這個來源"}的「已復原」紀錄：收件匣頁面還在就改回「待整理」並整理成卡片；已經整理掉的話，之後同一個網址再分享會照常併進卡片`;
+  }
   const n = edit.name.trim();
   switch (edit.kind) {
     case "addCategory": return `新增分類「${n}」：${edit.hint.trim() || "（沒有說明）"}${edit.before ? `（放在「${edit.before.trim()}」前面）` : ""}`;
@@ -164,6 +179,27 @@ export const AGENT_TOOLS: readonly McpTool[] = [
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
+  {
+    name: "clear_undo",
+    title: "清掉來源的「已復原」紀錄",
+    description: "Propose clearing Gleaner's 'undone' record for one source. When the user presses Undo on an auto-organized "
+      + "reply, Gleaner remembers the source as undone and stops auto-organizing it (its inbox page gets Status 不自動整理). "
+      + "After you organize such a page into a card yourself (for example the user pressed Undo by mistake), call this so "
+      + "later shares of the same link merge into that card automatically. Give `key` (the inbox page's Key property) or "
+      + "`url` (the shared link). Nothing changes yet: the user approves or rejects it in Telegram or the admin screen; "
+      + "follow it with get_proposal and tell the user to approve. Write the reason in Traditional Chinese (Taiwan).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: { type: "string", maxLength: MAX_REF, description: "The source Key (the inbox page's Key property)." },
+        url: { type: "string", maxLength: MAX_REF, description: "The shared link, if you do not have the Key." },
+        reason: { type: "string", maxLength: MAX_REASON, description: "Why, shown to the user when they decide." },
+      },
+      required: ["reason"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ];
 
 /** Notion 頁面網址或 ID（有沒有連字號都可以）→ 32 位小寫十六進位 ID；認不出來時 null。 */
@@ -203,6 +239,19 @@ export function parseProposal(args: Record<string, unknown>): { edit: TaxonomyEd
   return { edit, reason };
 }
 
+/** 解析 clear_undo 的參數；不對時丟 ToolError 說明原因。 */
+export function parseClearUndo(args: Record<string, unknown>): { ref: SourceRef; reason: string } {
+  const reason = typeof args.reason === "string" ? args.reason.replace(/\s+/gu, " ").trim() : "";
+  if (!reason) throw new ToolError("reason is required: explain to the user why the record should be cleared");
+  if (reason.length > MAX_REASON) throw new ToolError(`reason is limited to ${MAX_REASON} characters`);
+  const text = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+  const key = text(args.key);
+  const url = text(args.url);
+  if (!key === !url) throw new ToolError("give exactly one of key or url");
+  if ((key ?? url)!.length > MAX_REF) throw new ToolError(`key and url are limited to ${MAX_REF} characters`);
+  return { ref: key ? { key } : { url }, reason };
+}
+
 /** 組出 MCP 伺服器：client 是這次連線的程式名稱（登入時記下）。 */
 export function agentServer(backend: AgentBackend, client: string, version: string): McpServer {
   return {
@@ -229,6 +278,13 @@ export function agentServer(backend: AgentBackend, client: string, version: stri
           if (!result.ok) throw new ToolError(result.error);
           return json({ ...result.proposal, note: "Waiting for the user's approval in Telegram or the admin screen. "
             + "Check later with get_proposal." });
+        }
+        case "clear_undo": {
+          const { ref, reason } = parseClearUndo(args);
+          const result = await backend.clearUndo(ref, reason, client);
+          if (!result.ok) throw new ToolError(result.error);
+          return json({ ...result.proposal, note: "Waiting for the user's approval in Telegram or the admin screen. "
+            + "Tell the user to approve it, then check with get_proposal." });
         }
         case "get_proposal": {
           const id = intArg(args.id, 1, Number.MAX_SAFE_INTEGER, 0);

@@ -35,6 +35,8 @@ import type { Video } from "./video.ts";
 import type { Governor } from "./governor.ts";
 import type { Intake } from "./ingest.ts";
 import type { Organize } from "./organize.ts";
+import type { CardsSetup } from "./cards-setup.ts";
+import type { NotionCheck } from "../core/notion-check.ts";
 import type { Reading } from "./reading.ts";
 import type { Replies } from "./replies.ts";
 import type { Schedule } from "./schedule.ts";
@@ -77,6 +79,7 @@ export interface NotionClient extends TaxonomyDb {
   restorePage(page: string): Promise<void>;
   markNeedsInfo(page: string): Promise<void>;
   markOptOut(page: string): Promise<void>;
+  markNew(page: string): Promise<void>;
   /** 在單選或多選欄位加選項（分類樹新增分類時，#133）；回傳真的加上的名稱。 */
   addOptions(property: string, names: readonly string[]): Promise<string[]>;
 }
@@ -99,6 +102,8 @@ export interface CardsClient {
   blocksAfter(cardId: string, afterId: string, n: number): Promise<PlacedBlock[]>;
   setParagraph(blockId: string, text: string): Promise<void>;
   setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }): Promise<void>;
+  /** 設定檢查（#224）：讀欄位，不寫入。 */
+  check?(): Promise<NotionCheck>;
 }
 
 /** /audit 改卡片標籤與分類（src/notion-cards.ts 的 NotionCards，#14）。labels：卡片不存在或在垃圾桶時為 null。 */
@@ -328,6 +333,8 @@ export interface InboxHost {
   readonly classify: Classify;
   readonly video: Video;
   readonly organize: Organize;
+  /** 卡片資料庫的設定狀態（#224）。 */
+  readonly cardsSetup: CardsSetup;
   readonly backfill: Backfill;
   readonly replies: Replies;
   readonly governor: Governor;

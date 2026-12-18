@@ -11,7 +11,8 @@
 舊影片沒有逐字稿），分類與建議重新判斷。一頁幾秒到一分鐘（有影片時），`/status` 的「補讀舊頁」一行顯示剩幾頁
 （[架構第 3 節「補讀」](../ARCHITECTURE.md)）。
 收件匣只看 `Status` 就知道誰要處理：「待整理」由自動整理或 `/gleaner-organize` 處理；「待人工補充」要妳在「人工補充」寫內容；
-「不自動整理」兩者都跳過（按了「復原」或自己標的）。在「人工補充」寫了內容的頁面可以直接整理，不必把 `Status` 改回「待整理」。
+「不自動整理」兩者都跳過（按了「復原」或自己標的）。誤按「復原」時，在 Bot 的回覆按「重新整理」（30 天內）；
+已經請 Claude Code 手動整理過的，它會經 Gleaner 的 MCP 提出清掉「已復原」紀錄，在 Telegram 按「同意」後，之後再分享會照常併進卡片（#215、#216）。在「人工補充」寫了內容的頁面可以直接整理，不必把 `Status` 改回「待整理」。
 `/backfill` 只重讀「待整理」的頁面，「待人工補充」的頁面不會被重讀（#114）。
 
 1. 在 repository 根目錄開 Claude Code（Notion 連接器要已連上），輸入 `/gleaner-organize`（每次最多 50 頁）或 `/gleaner-organize all`（每 50 頁一輪，一直做到整理完）。在哪台電腦或雲端執行都可以：
@@ -44,7 +45,7 @@ token 與加密密碼只輸入到 Cloudflare、Remotely Save 與金鑰腳本，�
    建立只能讀寫這個 bucket 的 R2 API token（給 Remotely Save 用），記下 Access Key ID、Secret Access Key 與 S3 endpoint。
 2. **加密金鑰**：決定一組加密密碼（之後兩台裝置的 Remotely Save 都用同一組），在 repository 根目錄執行
    `node scripts/vault-key.ts`，輸入兩次密碼。腳本在電腦上推導金鑰並直接設成 Worker secret `GLEANER_VAULT_KEY`，
-   不顯示也不存檔。忘記密碼就解不開 R2 上的檔案；換密碼要先清空 R2 上的檔案再重新設定兩台裝置。
+   不顯示也不存檔（部署後也可以改在管理畫面「設定」分頁輸入密碼，見安裝文件第 7 步）。忘記密碼就解不開 R2 上的檔案；換密碼要先清空 R2 上的檔案再重新設定兩台裝置。
 3. **部署**（Agent 取得同意後執行）：
    `npm run deploy -- --notion-data-source <收件匣> --classify --cards-data-source <卡片資料庫> --vault-base <Gleaner 或 gleaner-test>`。
    自動整理（ADR 0005）再加 `--auto-organize`；要關掉時重新部署、不加這個參數。

@@ -1,8 +1,9 @@
-import { type AcceptanceVars, configStatus, runtimeEnv, webhookSecret } from "./config.ts";
+import { type AcceptanceVars, cleanEnv, configStatus, runtimeEnv, webhookSecret } from "./config.ts";
 import { WEBHOOK_PATH, handleWebhook, secretMatches } from "./webhook.ts";
 import { drainOverflow } from "./overflow.ts";
 import { log } from "./log.ts";
 import { vaultCipher } from "./vault-crypt.ts";
+import { workerVaultKey } from "./vault-do.ts";
 import { DEFAULT_CLASSIFY_MODELS, ModelRouter, modelsFromSpec } from "./llm.ts";
 import { fetchMeta } from "./metadata.ts";
 import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
@@ -53,6 +54,8 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
   try {
     const result = await env.INBOX.get(env.INBOX.idFromName("inbox"))
       .announceVersion({ id: version.id, timestamp: version.timestamp }, true, new URL(request.url).origin);
+    // InboxDO 還在跑舊程式：和「舊版本先回應」一樣回 409，部署腳本會再試。
+    if (result === "stale") return json({ ok: false, error: "inbox_stale", version: version.id }, 409);
     return json({ ok: true, version: version.id, result });
   } catch (error) {
     log("ERROR", "deployed_announce_failed", { state: String(errorField(error, "name") ?? "error").slice(0, 60) });
@@ -61,7 +64,9 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, rawEnv: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+    // 部署按鈕填的 "-" 當成沒設定、Notion 欄位的網址換成 ID（#194）。
+    const env = cleanEnv(rawEnv);
     const url = new URL(request.url);
 
     if (url.pathname === WEBHOOK_PATH) {
@@ -70,7 +75,8 @@ export default {
 
     // 首頁：顯示設定狀態；部署按鈕裝的 Worker 在這裡自動設定 webhook（home.ts，#54）。
     if (request.method === "GET" && url.pathname === "/") {
-      return handleHome(env, url.origin);
+      return handleHome(env, url.origin, undefined,
+        async () => released(await env.INBOX.get(env.INBOX.idFromName("inbox")).setupCheck()));
     }
 
     // 遠端 MCP 與它的 OAuth 登入（#133 第 4 步）：本機 Agent 讀分類樹、提出修改。
@@ -116,8 +122,8 @@ export default {
         const acceptance = env.GLEANER_ACCEPTANCE === "1";
         const effective = acceptance ? runtimeEnv(env) : env;
         return json({ ...configStatus(effective), acceptance,
-          ...(acceptance ? { notionDataSource: effective.NOTION_DATA_SOURCE_ID, telegram: "off",
-            autoOrganize: effective.GLEANER_AUTO_ORGANIZE === "1", cardsDataSource: effective.GLEANER_CARDS_DATA_SOURCE_ID } : {}) });
+          ...(acceptance ? { notionDataSource: effective.NOTION_INBOX_DATA_SOURCE_ID, telegram: "off",
+            autoOrganize: effective.GLEANER_AUTO_ORGANIZE === "1", cardsDataSource: effective.NOTION_CARDS_DATA_SOURCE_ID } : {}) });
       }
       if (url.pathname === "/__dev/classify-preview") {
         // 試分類：抓網頁標題與簡介、呼叫模型，回傳結果但不寫 Notion。用來比較模型（階段 (b)）。
@@ -157,7 +163,8 @@ export default {
   // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
   // 並把目前的版本交給 InboxDO，部署了新版本或回退時通知擁有者（#124；平常由部署腳本呼叫 /deployed 立刻通知，這裡是備援）。
 // 也讓 InboxDO 跟上使用者在 Notion 畫面裡改的選項名稱（#133 第 2d 步），每天查一次 GitHub 上有沒有更新的正式版本（#54；GLEANER_UPDATE_CHECK=0 時不查）。
-  async scheduled(_controller: ScheduledController, env: WorkerEnv, ctx: ExecutionContext): Promise<void> {
+  async scheduled(_controller: ScheduledController, rawEnv: WorkerEnv, ctx: ExecutionContext): Promise<void> {
+    const env = cleanEnv(rawEnv);
     const version = env.CF_VERSION_METADATA;
     if (env.INBOX && version?.id) {
       // 排程不判斷回退（可能碰到還沒換掉的舊執行個體，#137），只補送部署腳本沒送成的新版本通知。
@@ -174,7 +181,7 @@ export default {
         .then(() => undefined, () => log("ERROR", "taxonomy_sync_error")));
     }
     if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
-    const cipher = vaultCipher(env.GLEANER_VAULT_KEY);
+    const cipher = env.VAULT_BUCKET ? vaultCipher(await workerVaultKey(env)) : null;
     if (env.VAULT_BUCKET && cipher && env.INBOX) {
       ctx.waitUntil(drainOverflow({ bucket: env.VAULT_BUCKET, cipher, inbox: env.INBOX.get(env.INBOX.idFromName("inbox")) })
         .then(() => undefined, () => log("ERROR", "overflow_drain_failed")));

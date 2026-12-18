@@ -1,12 +1,14 @@
 // /status 的回覆文字。只放計數、Notion 狀態與時間，不列網址或原文。
 import { r2PausedLine } from "./usage.ts";
 import { EXPORT_CONFIRM_HINT } from "./command-buttons.ts";
+import { checkLine, type NotionCheck, problemText } from "./notion-check.ts";
 
 const NOTION_LINES: Record<string, (seconds: number) => string> = {
   ok: () => "Notion：正常。",
   missing: () => "Notion：設定缺漏，暫停寫入；分享都已保存，補上設定後會自動繼續。",
   unauthorized: () => "Notion：權杖失效，需要更新 NOTION_TOKEN；分享都已保存。",
-  not_found: () => "Notion：找不到收件匣，請確認 Integration 仍連接著資料庫；分享都已保存。",
+  not_found: () => `Notion：${problemText("inbox", 404)}分享都已保存。`,
+  forbidden: () => `Notion：收件匣的 ${problemText("inbox", 403)}分享都已保存。`,
   rate_limited: (s) => `Notion：限流中，約 ${Math.max(1, Math.ceil(s / 60))} 分鐘後繼續。`,
   unreachable: () => "Notion：沒有回應，會自動重試；分享都已保存。",
 };
@@ -59,10 +61,13 @@ export interface VaultStatus {
  *   usageLine：用量摘要（core/usage.ts 的 usageSummaryLine），詳細在 /usage
  */
 export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSeconds, oldestWaitingSeconds, classify = null,
-  attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [], missingKeys = null }: {
+  attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [], missingKeys = null,
+  cards = null }: {
   events: Record<string, number>;
   repliesNeedingCheck: number;
   notion: { state: string; seconds?: number };
+  /** 卡片資料庫的檢查結果（#224）；沒有設定卡片資料庫時為 null。 */
+  cards?: NotionCheck | null;
   lastWrittenSeconds: number | null;
   oldestWaitingSeconds: number | null;
   classify?: ClassifyStatus | null;
@@ -86,6 +91,7 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   const keys = missingKeys ? keyLines(missingKeys) : [];
   if (keys.length) sections.push(["選用的金鑰", ...keys]);
   sections.push(["連線", (NOTION_LINES[notion.state] ?? NOTION_LINES.unreachable)(notion.seconds ?? 0),
+    ...(cards ? [checkLine("cards", cards)] : []),
     repliesNeedingCheck ? `Bot 回覆：${repliesNeedingCheck} 則沒有確認送達或被拒絕，需要人工檢查。` : "Bot 回覆：正常。"]);
   if (usageLine) sections.push([usageLine]);
   return sections.map((lines) => lines.join("\n")).join("\n\n");
@@ -135,7 +141,12 @@ function backfillLines({ listing, total = 0, remaining = 0, written = 0, skipped
 
 /** 卡片匯出到 R2 的狀態。只列設定名稱，不列值。 */
 function vaultSection(v: VaultStatus, now: number | null): string[] {
-  if (!v.ready) return ["匯出到 Obsidian", `還沒設定好（缺 ${(v.missing ?? []).join("、") || "Notion 權杖"}）`];
+  if (!v.ready) {
+    const missing = v.missing ?? [];
+    // 金鑰也可以在管理畫面輸入密碼設定（#194）。
+    const hint = missing.includes("GLEANER_VAULT_KEY") ? "；加密密碼可以在管理畫面「設定」分頁輸入" : "";
+    return ["匯出到 Obsidian", `還沒設定好（缺 ${missing.join("、") || "Notion 權杖"}）${hint}`];
+  }
   const lines = ["匯出到 Obsidian",
     `已匯出 ${v.cards} 張・處理中 ${v.pending}・只在 Notion 的圖片 ${v.degraded}・失敗 ${v.failed}`,
     v.lastScanAt && now ? `上次掃描：${formatElapsed(now - v.lastScanAt)}前` : "上次掃描：還沒掃描過"];

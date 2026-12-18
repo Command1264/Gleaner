@@ -77,7 +77,7 @@ test("開啟 Obsidian 同步：用設定的 bucket，帶上卡片資料庫與 va
   assert.deepEqual(plan.vars, {
     GLEANER_TIMEZONE: "Asia/Tokyo", URL: "https://a.example//b", GLEANER_CLASSIFY: "1", GLEANER_AUTO_ORGANIZE: "1",
     GLEANER_AUTO_AUDIT: "0", GLEANER_AUTO_AUDIT_DAYS: "7", GLEANER_LANES: "3", GLEANER_BUDGET_RESET_DAY: "20", GLEANER_MONTHLY_BUDGET_USD: "100",
-    GLEANER_CARDS_DATA_SOURCE_ID: CARDS, GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0", GLEANER_UPDATE_CHECK: "1",
+    GLEANER_VAULT_BASE: "Gleaner", GLEANER_AUTO_WEBHOOK: "0", GLEANER_UPDATE_CHECK: "1",
   });
   assert.equal((plan.wrangler as { vars: unknown }).vars, plan.vars);
 });
@@ -98,7 +98,9 @@ test("自動稽核：預設關閉；開啟要 Obsidian 同步，間隔 1～90 �
 test("只開自動整理、不同步：仍帶卡片資料庫（整理寫進這個資料庫）", () => {
   const config = resolveConfig({ notionDataSource: ID, classify: true, autoOrganize: true, cardsDataSource: CARDS }, {});
   const plan = deployPlan(config, WRANGLER);
-  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, CARDS);
+  // 卡片資料庫是 secret（#223），由 scripts/deploy.ts 上傳，不放在 vars。
+  assert.ok(!("NOTION_CARDS_DATA_SOURCE_ID" in plan.vars));
+  assert.ok(plan.lines.some((line) => line.includes(CARDS)));
   assert.equal(plan.vars.GLEANER_VAULT_BASE, "");
 });
 
@@ -120,7 +122,6 @@ test("開啟 Obsidian 同步時，部署腳本把 R2 綁定與匯出金鑰加回
   assert.deepEqual(wrangler.r2_buckets, [{ binding: "VAULT_BUCKET", bucket_name: "my-vault" }]);
   assert.equal(wrangler.secrets.required.filter((name) => name === "GLEANER_VAULT_KEY").length, 1);
   assert.equal(plan.vars.GLEANER_VAULT_BASE, "Gleaner");
-  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, CARDS);
 });
 
 test("關閉同步時，repo 的 wrangler.jsonc 照樣不綁 R2，匯出變數由部署腳本補成空白", () => {
@@ -129,10 +130,9 @@ test("關閉同步時，repo 的 wrangler.jsonc 照樣不綁 R2，匯出變數�
   assert.equal(wrangler.r2_buckets, undefined);
   assert.ok(!wrangler.secrets.required.includes("GLEANER_VAULT_KEY"));
   assert.equal(plan.vars.GLEANER_VAULT_BASE, "");
-  assert.equal(plan.vars.GLEANER_CARDS_DATA_SOURCE_ID, "");
 });
 
-test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars）都在 package.json 寫了中英說明", () => {
+test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars）都在 package.json 寫了顯示得出來的說明（#194）", () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
   const names = readFileSync(join(root, ".env.example"), "utf8").split(/\r?\n/u)
     .filter((line) => /^[A-Z][A-Z0-9_]*=/u.test(line)).map((line) => line.split("=")[0]);
@@ -140,11 +140,20 @@ test("部署按鈕會問的每一項（.env.example 與 wrangler.jsonc 的 vars�
   const bindings = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
     { cloudflare?: { bindings?: Record<string, { description?: string }> } }).cloudflare?.bindings ?? {};
   for (const name of [...names, ...Object.keys(vars)]) assert.ok(bindings[name]?.description, `${name} 沒有說明`);
-  // 說明中英並列（「中文／English」）：按鈕頁面只能顯示一種寫死的說明，不能讓使用者選語言。
+  const docs = { zh: readFileSync(join(root, "docs/runbooks/install.zh-TW.md"), "utf8"),
+    en: readFileSync(join(root, "docs/runbooks/install.md"), "utf8") };
   for (const [name, { description = "" }] of Object.entries(bindings)) {
-    const [zh = "", en = ""] = description.split("／");
-    assert.match(zh, /\p{Script=Han}/u, `${name} 沒有中文說明`);
-    assert.match(en, /^[\x20-\x7e–]+$/u, `${name} 的英文說明不是在「／」之後，或混了中文`);
+    // 按鈕頁顯示的字數（連結只算連結文字）超過約 200 字時，整段說明不顯示（2026-12-15 實測，#194）；留一點餘裕。
+    const shown = description.replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1");
+    assert.ok(shown.length <= 190, `${name} 的說明顯示 ${shown.length} 字，超過 190 字會整段不顯示`);
+    assert.match(shown, /\p{Script=Han}/u, `${name} 沒有中文說明`);
+    // 細節放在安裝文件「按鈕頁的欄位」：中英文各一個連結，標題就是欄位名稱。
+    const anchor = name.toLowerCase();
+    assert.ok(description.includes(`docs/runbooks/install.zh-TW.md#${anchor})`), `${name} 沒有連到中文安裝文件`);
+    assert.ok(description.includes(`docs/runbooks/install.md#${anchor})`), `${name} 沒有連到英文安裝文件`);
+    for (const [lang, text] of Object.entries(docs)) {
+      assert.match(text, new RegExp(`^#### ${name}$`, "mu"), `${lang} 安裝文件沒有「#### ${name}」段落`);
+    }
   }
 });
 

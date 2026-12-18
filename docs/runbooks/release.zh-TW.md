@@ -42,9 +42,27 @@
    「chore: 更新到 Gleaner X.Y.Z」。
    Cloudflare 收到推送後自動重新部署，15 分鐘內 Bot 會在 Telegram 通知新版本的內容。
 
-更新會把複本的檔案換成最新的正式版本，只保留 Worker 名稱與 `wrangler.jsonc` 的設定值（`GLEANER_*`）；
+更新會把複本的檔案換成最新的正式版本，只保留 Worker 名稱與 `wrangler.jsonc` 的設定值（`GLEANER_*`，Obsidian 版另外保留 R2 bucket 名稱）；
 妳自己改過的其他檔案會被換掉（舊內容還在 git 歷史裡），`.github` 資料夾不會更新（「更新 Gleaner」本身有新版時，照上面的步驟
 打開 `update.yml` 按編輯，換成新的內容）。在 Cloudflare 後台設定的 secret（API key）不受影響。
+
+複本記得自己是哪個版本（基本版、完整版或 Obsidian 版，記在 `package.json` 的 `gleaner.variant`），升級後還是同一個版本。
+1.4.0 以前建立的複本沒有這個記號，會照基本版升級，原本的設定值都保留。
+
+**改功能開關**：打開複本裡的 `wrangler.jsonc`，按鉛筆圖示編輯 `vars` 裡的值（例如 `"GLEANER_AUTO_ORGANIZE": "1"`），
+再按 **Commit changes**。Cloudflare 收到推送後會自動重新部署。不要在 Cloudflare 後台改「變數」：下次部署時會被
+`wrangler.jsonc` 的值蓋掉（Cloudflare 的 Wrangler 設定文件，2026-12-11 版）。秘密（API key）仍在後台改。
+
+**換版本**（例如基本版換成完整版）：
+
+1. 先在 Cloudflare 後台打開這個 Worker，到 **設定** → **變數和秘密** → **新增**，類型選 **秘密**，加好新版本要的秘密。
+   完整版要 `NOTION_CARDS_DATA_SOURCE_ID`（卡片資料庫的網址）、`ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`，
+   用不到的 key 填 `-`。沒有先加，下一步的部署會失敗。
+   換成 Obsidian 版時，另外先在 R2 建立名為 `gleaner-vault` 的 bucket：設定檔寫了 bucket 名稱，部署時 Wrangler 不會自動建立，沒有這個 bucket 部署可能失敗（尚未實測）。
+2. 照「每次升級」執行「更新 Gleaner」，按 **Run workflow** 後在「換成哪個版本」選 `obsidian`（Obsidian 版）、`full`（完整版）或 `basic`（基本版），再按綠色的 **Run workflow**。
+   這個選項是 1.4.0 才加的：之前加入的 `update.yml` 沒有這一欄，先照上面的步驟換成新的內容。
+3. 換成 Obsidian 版後，照[安裝文件](install.zh-TW.md#另一種方式deploy-to-cloudflare-按鈕)「Obsidian 版部署完成後」的步驟設定密碼與 Remotely Save。
+   換版本時自動分類與自動整理的開關會改成新版本的預設值，其他設定值保留。
 
 ### 用 npm run deploy 部署的
 
@@ -75,9 +93,13 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
    - CHANGELOG 的「## 未發布」改成「## X.Y.Z（YYYY-MM-DD）」，上面再加一段空的「## 未發布」（含「### 重點」「### 新功能」「### 修正」）。
      把這一版的「重點」整理成最多 5 行、由重到輕排：部署通知與升級提醒只列重點，其他附 GitHub 連結（#80）。
    - `package.json` 與 `package-lock.json` 的版本改成 X.Y.Z（`npm version X.Y.Z --no-git-tag-version`）。
-   - 上次發版後改過部署設定（`wrangler.jsonc`、`.env.example`、`package.json` 的 `cloudflare`）時，先用
-     `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/develop` 在測試帳戶跑一次
-     Deploy to Cloudflare 按鈕：部署成功、Worker 首頁設好 webhook、`/status` 有回應。測試要用另一個 Bot。
+   - 上次發版後改過部署設定（`wrangler.jsonc`、`.env.example`、`package.json` 的 `cloudflare`）或
+     `tools/variants/` 時，先在測試帳戶跑一次 Obsidian 版的按鈕（#194：只測涵蓋最多欄位的版本，其他版本由測試檢查）：
+     1. 從 `develop` 開暫時分支 `agent/release-test-obsidian`，執行 `node scripts/variant.ts --variant obsidian --to .`，commit 後推送。
+     2. 用 `https://deploy.workers.cloudflare.com/?url=https://github.com/Command1264/Gleaner/tree/agent/release-test-obsidian`
+        在測試帳戶部署：每個欄位都看得到說明、部署成功、Worker 首頁設好 webhook、`/status` 有回應。測試用現有的測試 Bot。
+        再在管理畫面輸入加密密碼、按「匯出」，確認 R2 的 vault 資料夾有加密的檔案。
+     3. 測完刪掉測試 Worker、按鈕建立的複本 repo 與暫時分支。
 2. 合併後，開 PR 把 `develop` 合併到 `main`。
 3. 在 `main` 的合併 commit 上打 tag 並建立 GitHub Release，內容是 CHANGELOG 的那一段：
 
@@ -87,8 +109,10 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
    gh release create vX.Y.Z --title "Gleaner X.Y.Z" --notes-file <CHANGELOG 那一段存成的檔案>
    ```
 
-4. 部署到自己的環境，確認 Bot 的通知標題是「已更新到 X.Y.Z」。
-5. 有第 1 步的按鈕測試複本時，照「升級（使用者）」加入「更新 Gleaner」並執行：推送成功、Workers Builds 重新部署、
+4. 到 **Actions** 分頁確認「更新部署按鈕分支」成功：`deploy/basic`、`deploy/full`、`deploy/obsidian` 各多一個「Gleaner vX.Y.Z（版本）」commit。
+   失敗時修好後在這個 workflow 按 **Run workflow**，填同一個 tag 補跑。
+5. 部署到自己的環境，確認 Bot 的通知標題是「已更新到 X.Y.Z」。
+6. 有第 1 步的按鈕測試複本時，照「升級（使用者）」加入「更新 Gleaner」並執行：推送成功、Workers Builds 重新部署、
    Worker 名稱與設定值沒變（1.1.0 起實測，#54）。
 
 更新 `main`、打 tag、建立 Release 都屬於 L4，Agent 每一步都要先取得擁有者的同意（全域規則「自主等級與授權」）。

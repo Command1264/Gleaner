@@ -25,7 +25,10 @@
 // 安全：
 // - 從 repo 外的憑證檔只取 Worker 需要的變數，寫成暫存 JSON（放在憑證檔所在資料夾），以 `wrangler deploy --secrets-file`
 //   上傳，結束（含 Ctrl+C）一定刪除。只印變數名稱，不印值。
-// - NOTION_DATA_SOURCE_ID 一律用設定檔或 --notion-data-source，不使用憑證檔裡的值，避免測試視窗誤寫正式收件匣。
+// - 收件匣 NOTION_INBOX_DATA_SOURCE_ID 一律用設定檔或 --notion-data-source，不使用憑證檔裡的值，避免測試視窗誤寫正式收件匣。
+//   卡片資料庫 NOTION_CARDS_DATA_SOURCE_ID 也是 secret（#223）：沒設定時上傳 "-"（Worker 當成沒設定），換掉上一次部署的值。
+//   1.4.0 以前的收件匣 secret NOTION_DATA_SOURCE_ID 用同一個值一起上傳：回退到 1.4.0 以前的版本時舊程式讀得到
+//   （回退只換程式碼、secret 不變，docs/runbooks/rollback.zh-TW.md）。
 // - 設定由 tools/deploy/config.ts 檢查，產生這次部署用的 wrangler.deploy.json（部署完刪除）：Obsidian 同步關閉時不綁定 R2。
 // - Wrangler 的登入資料放在憑證檔所在資料夾的 wrangler-config（repo 外、所有 worktree 共用）。Agent 不讀取這個資料夾。
 import { randomUUID } from "node:crypto";
@@ -33,7 +36,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { configSets, checkDeploySecrets, DEPLOY_SECRETS, deployedVersionId, noticeText, OPTIONAL_SECRETS, parseDeployArgs, workersBuildArgs,
   readEnvValues } from "../tools/deploy/cli.ts";
-import { deployPlan, resolveConfig } from "../tools/deploy/config.ts";
+import { CARDS_SECRET, deployPlan, INBOX_SECRET, LEGACY_SECRETS, resolveConfig } from "../tools/deploy/config.ts";
 import { mainCheckoutRoot, projectRoot, runMain, runWrangler, warn, wranglerEnv } from "../tools/deploy/runtime.ts";
 
 const isFile = (path: string) => existsSync(path) && statSync(path).isFile();
@@ -51,7 +54,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 
 /**
  * 部署或回退成功後通知 Worker 立刻比對版本、發部署通知（#124）。帶上剛部署的版本 ID：
- * 回應的若是還沒換掉的舊版本（沒有 /deployed 的回 404，有的回 409），每 5 秒再試，最多 12 次（約 1 分鐘，#137）。
+ * 回應的若是還沒換掉的舊版本（沒有 /deployed 的回 404，有的回 409；InboxDO 還在跑舊程式也回 409），每 5 秒再試，最多 12 次（約 1 分鐘，#137）。
  * 失敗只警告、不影響部署結果：新版本的通知會由 Worker 的排程在 15 分鐘內補送（回退的通知只由這裡送）。
  */
 async function sendDeployNotice(workerUrl: string, secret: string | undefined, expected: string): Promise<void> {
@@ -143,10 +146,12 @@ async function main(): Promise<number> {
   console.log(`設定檔：${configPath || "（沒有，只用命令列參數）"}`);
   let plan: ReturnType<typeof deployPlan>;
   let notionDataSource: string;
+  let cardsDataSource: string;
   try {
     const config = resolveConfig(fileConfig, configSets(args));
     plan = deployPlan(config, readFileSync(join(projectRoot, "wrangler.jsonc"), "utf8"));
     notionDataSource = config.notionDataSource;
+    cardsDataSource = config.cardsDataSource;
     workerUrl = config.workerUrl;
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
@@ -163,13 +168,15 @@ async function main(): Promise<number> {
     // 選用的 secret 沒寫或是空的：不上傳（不要上傳空字串）。
     const upload: Record<string, string> = {};
     for (const name of [...DEPLOY_SECRETS, ...optionalSent]) upload[name] = values[name];
-    upload.NOTION_DATA_SOURCE_ID = notionDataSource;
+    upload[INBOX_SECRET] = notionDataSource;
+    upload[CARDS_SECRET] = cardsDataSource || "-";
+    for (const name of LEGACY_SECRETS) upload[name] = notionDataSource;
     const deploySecret = values.TELEGRAM_WEBHOOK_SECRET;
 
     const temp = join(secretsDir, `.deploy-${randomUUID().replaceAll("-", "")}.json`);
     cleanup.add(temp);
     writeFileSync(temp, JSON.stringify(upload), { encoding: "utf8", mode: 0o600 });
-    console.log(`上傳的 secret：${[...DEPLOY_SECRETS, ...optionalSent, "NOTION_DATA_SOURCE_ID"].join(", ")}（值不顯示）`);
+    console.log(`上傳的 secret：${[...DEPLOY_SECRETS, ...optionalSent, INBOX_SECRET, CARDS_SECRET, ...LEGACY_SECRETS].join(", ")}（值不顯示）`);
     if (optionalMissing.length) console.log(`沒有設定的選用 secret：${optionalMissing.join(", ")}（對應功能會降級）`);
     for (const line of plan.lines) console.log(line);
     if (args.dryRun) console.log("只檢查，不上傳（--dry-run）");

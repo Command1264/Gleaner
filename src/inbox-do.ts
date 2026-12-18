@@ -6,7 +6,7 @@ import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
 import { ORIGIN_KEY, TaxonomySuggest } from "./inbox/taxonomy-suggest.ts";
 import { AgentAccess, type LoginState } from "./inbox/agent-access.ts";
-import type { AgentCards, AgentTaxonomy, ProposalStatus } from "./core/agent-tools.ts";
+import type { AgentCards, AgentTaxonomy, ProposalStatus, SourceRef } from "./core/agent-tools.ts";
 import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
@@ -16,13 +16,16 @@ import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
+import { CardsSetup } from "./inbox/cards-setup.ts";
+import type { SetupCheck } from "./home.ts";
+import type { NotionCheck } from "./core/notion-check.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
 import { Alerts } from "./inbox/alerts.ts";
 import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
 import { Video } from "./inbox/video.ts";
-import { Organize } from "./inbox/organize.ts";
+import { Organize, REDO_GONE_RECORD, REDO_IN_PROGRESS, UNDO_CANCELLED, UNDO_DONE, UNDO_IN_PROGRESS } from "./inbox/organize.ts";
 import { Governor, budgetFromEnv, budgetResetDayFromEnv } from "./inbox/governor.ts";
 import type { AuditCardsClient, CardWriterClient, CardsClient, Classifier, FileSource, LinkMeta, Meter, NotionClient, Reader, SqlExec, TelegramClient, VaultClient }
   from "./inbox/host.ts";
@@ -82,6 +85,9 @@ function errorState(error: unknown): string {
   const name = "name" in fields ? fields.name : undefined;
   return String(code ?? name ?? "error").slice(0, 60);
 }
+
+/** 通道做完時最多送幾則回覆（#227）：一個來源通常只有一兩則批次回覆。 */
+const LANE_REPLY_LIMIT = 2;
 
 export class InboxDO extends DurableObject<InboxEnv> {
   readonly storage: DurableObjectStorage;
@@ -149,6 +155,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly classify = new Classify(this);
   readonly video = new Video(this);
   readonly organize = new Organize(this);
+  readonly cardsSetup = new CardsSetup(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
   readonly governor = new Governor(this);
@@ -183,7 +190,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       () => (this.env as InboxEnv & { OAUTH_KV?: KVNamespace }).OAUTH_KV);
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
-    this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_DATA_SOURCE_ID, { timeZone: this.timeZone });
+    this.notion = new Notion(env.NOTION_TOKEN, env.NOTION_INBOX_DATA_SOURCE_ID, { timeZone: this.timeZone });
     const telegram = new Telegram(env.TELEGRAM_BOT_TOKEN);
     this.telegram = telegram;
     this.owner = ownerId(env);
@@ -227,12 +234,12 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
     this.cards = this.cardWriter
-      ? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
+      ? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID ?? "", { timeZone: this.timeZone }) : null;
     this.missingKeys = missingKeysFromEnv(env);
     // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
     this.autoAudit = autoAuditDays(env);
-    this.auditCards = env.GLEANER_CARDS_DATA_SOURCE_ID
-      ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.GLEANER_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
+    this.auditCards = env.NOTION_CARDS_DATA_SOURCE_ID
+      ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
@@ -393,6 +400,14 @@ export class InboxDO extends DurableObject<InboxEnv> {
     return result;
   }
 
+  /** clear_undo（#216）：提出清掉來源的「已復原」紀錄，使用者同意才清。 */
+  async agentClearUndo(ref: SourceRef, reason: string, client: string):
+    Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }> {
+    const result = this.agentAccess.proposeClearUndo(ref, reason, client);
+    if (result.ok) await this.schedule.scheduleAt(this.clock());
+    return result;
+  }
+
   agentProposal(id: number): ProposalStatus | null {
     return this.agentAccess.proposal(id);
   }
@@ -403,7 +418,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async agentReread(page: string, from: number): Promise<{ card: CardReread | null } | { error: string }> {
     const cards = this.auditCards as NotionCards | null;
-    if (!cards) return { error: "The card database is not set up (GLEANER_CARDS_DATA_SOURCE_ID)." };
+    if (!cards) return { error: "The card database is not set up (NOTION_CARDS_DATA_SOURCE_ID)." };
     const card = await rereadCard({
       card: (id) => cards.content(id),
       fetchMeta: this.fetchMeta,
@@ -549,6 +564,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
         slots += used;
       }
       if (!slots) return;
+      if (this.organize.ready()) await this.cardsSetup.checkOnShare(this.clock());
       this.replies.refreshReplies();
       await this.replies.flushReplies();
     } catch (error) {
@@ -562,11 +578,29 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async runJob(key: string, lane: number): Promise<void> {
     const started = Date.now();
     try {
-      await this.lanes.run(key, lane);
+      try {
+        await this.lanes.run(key, lane);
+      } finally {
+        await this.repliesAfterJob();
+      }
     } finally {
       this.meter.request(Date.now() - started);
       this.governor.recordModelUsage();
       this.meter.flush(this.clock());
+    }
+  }
+
+  /**
+   * 通道做完就依新的狀態改回覆（#227）。同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 scheduleNext
+   * 找不到要醒來的事、把通道排的 alarm 刪掉；不在這裡改，回覆會一直停在「正在整理成卡片…」。失敗只記 log，留給下一次 alarm。
+   */
+  private async repliesAfterJob(): Promise<void> {
+    try {
+      this.replies.refreshReplies();
+      // 通道這一次的 subrequest 大多給了分類或整理：只送這個來源的回覆需要的幾則，其他留給 alarm。
+      await this.replies.flushReplies({ limit: LANE_REPLY_LIMIT });
+    } catch (error) {
+      log("WARN", "lane_reply_failed", { state: errorState(error) });
     }
   }
 
@@ -646,7 +680,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /**
    * 使用者按下回覆下方的按鈕（webhook 已確認是擁有者）。自動整理的「復原」（undo:<整理紀錄 ID>），/block 清單的「移除」（unblock:<網域 ID>，#115），
    * 以及指令回覆的按鈕（「指令:動作:訊息編號」，#117）。
-   * 復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
+   * 「復原」先詢問、按「確定復原」才做（#213）；復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
    */
   async pressButton(callbackId: string, data: string): Promise<void> {
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
@@ -695,12 +729,58 @@ export class InboxDO extends DurableObject<InboxEnv> {
       await this.schedule.scheduleAt(this.clock());
       return;
     }
-    const match = /^undo:(\d+)$/u.exec(data);
-    const id = match ? Number(match[1]) : null;
+    // 自動整理的「復原」先確認（#213）：undo:<ID> 只詢問（回覆換成「確定復原」「取消」），undo:ok:<ID> 才復原，undo:no:<ID> 取消。
+    // 已經送出的舊回覆上的「復原」也是 undo:<ID>，一樣只詢問。
+    const match = /^undo:(?:(ok|no|re):)?(\d+)$/u.exec(data);
+    const id = match ? Number(match[2]) : null;
+    // 已復原的回覆上的「重新整理」（#215）：undo:re:<ID>。不跳提示，按鈕原地變成「⏳ 整理中…」；失效時才說明原因。
+    // 正在處理或已經做完（紀錄不在）時再按也不跳提示：回覆的編輯就是回饋（2026-12-17 使用者連按時跳了「找不到」）。
+    // 收件匣頁面已經不在時，說明寫在原本的回覆上（REDO_GONE_NOTE），不另發訊息。
+    if (id !== null && match?.[1] === "re") {
+      const blocked = this.organize.redoCheck(id);
+      await this.answerButton(callbackId, blocked === null || blocked === REDO_IN_PROGRESS || blocked === REDO_GONE_RECORD ? "" : blocked);
+      if (blocked === null) {
+        let notice: string | null = null;
+        try {
+          await this.organize.redo(id);
+        } catch (error) {
+          log("WARN", "organize_redo_failed", { state: errorState(error) });
+          // 回覆的按鈕改回「重新整理」：按鈕已經回應過了，另發一則訊息說沒有完成。
+          await this.replies.showBatchNow(id);
+          notice = "「重新整理」沒有完成，請稍後再按一次。";
+        }
+        if (notice && this.owner) {
+          try {
+            await this.telegram.notify(this.owner, notice);
+          } catch (notifyError) {
+            log("WARN", "redo_notice_failed", { state: errorState(notifyError) });
+          }
+        }
+      }
+      await this.schedule.scheduleAt(this.clock());
+      this.meter.flush(this.clock());
+      return;
+    }
+    if (id !== null && match?.[1] === "no") {
+      // 不跳提示：回覆原地改回「復原」就是回饋；紀錄不見時才說明（2026-12-12 按鈕回饋的要求）。
+      const cancelled = this.organize.cancelUndo(id);
+      await this.answerButton(callbackId, cancelled === UNDO_CANCELLED ? "" : cancelled);
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
     // 不用呼叫 Notion 就能回答的（已復原、過期、限流…）直接回答；要復原時先回「正在復原」，
     // 不等 Notion 做完，按鈕才不會一直轉圈（#93）。結果顯示在回覆的編輯（「已復原」）。
     const early = id === null ? "這個按鈕已經不能用了。" : this.organize.undoCheck(id);
-    await this.answerButton(callbackId, early ?? "正在復原…");
+    if (id !== null && early === null && match?.[1] !== "ok") {
+      this.organize.askUndo(id);
+      await this.answerButton(callbackId, "");
+      await this.schedule.scheduleAt(this.clock());
+      return;
+    }
+    // 按鈕已經失效（過期、限流…）才用提示說明；正在復原時再按沒有作用，回覆上的「⏳ 正在復原…」就是回饋。
+    // 已經復原過（連按「確定復原」、畫面上的舊按鈕）：不跳提示，回覆重新整理成「已復原」（2026-12-17）。
+    if (id !== null && early === UNDO_DONE) this.organize.reopenReplies(id);
+    await this.answerButton(callbackId, early === null || early === UNDO_IN_PROGRESS || early === UNDO_DONE ? "" : early);
     if (id !== null && early === null) {
       try {
         await this.organize.undo(id);
@@ -783,8 +863,18 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async announceVersion(version: VersionInfo, fromDeploy = false, origin: string | null = null): Promise<AnnounceResult> {
     if (origin) this.rememberOrigin(origin);
+    // 部署後 InboxDO 可能還在跑舊程式：用它打包的舊 CHANGELOG 比對，會把新版本誤判成「只更新設定」（1.3.0 部署時發生）。
+    // 傳進來的是 Worker（新程式）的版本；和自己的程式版本不同就先不比對，由部署腳本再試或排程 15 分鐘內補送。
+    const own = this.codeVersion();
+    if (own && own !== version.id) {
+      log("INFO", "deploy_notice_stale", { state: fromDeploy ? "deploy" : "schedule" });
+      return "stale";
+    }
     return this.releases.announce(version, CHANGELOG, { fromDeploy });
   }
+
+  /** 這個 InboxDO 執行中的程式版本（Version metadata binding；沒有時回空字串，不檢查）。測試可以換掉。 */
+  codeVersion: () => string = () => (this.env as unknown as { CF_VERSION_METADATA?: { id?: string } }).CF_VERSION_METADATA?.id ?? "";
 
   /** 排程（每 15 分鐘）呼叫：跟上使用者在 Notion 畫面裡改的分類、標籤名稱（#133 第 2d 步）；排了背景工作時排 alarm。 */
   async syncTaxonomy(): Promise<SyncResult> {
@@ -800,6 +890,22 @@ export class InboxDO extends DurableObject<InboxEnv> {
   }
 
   /** 管理畫面（Telegram Mini App，#52）的資料；Worker 驗證過擁有者才呼叫。 */
+  /** 首頁的 Notion 檢查（#224）的快取：公開的首頁最多每分鐘實際呼叫 Notion 一次。 */
+  private setupCache: { at: number; result: SetupCheck } | null = null;
+
+  /** 首頁（GET /）顯示的 Notion 檢查：收件匣與卡片資料庫讀不讀得到、欄位對不對。只回狀態，不含 ID 或錯誤原文。 */
+  async setupCheck(): Promise<SetupCheck> {
+    const now = this.clock();
+    if (this.setupCache && now - this.setupCache.at < 60) return this.setupCache.result;
+    const health = await this.writer.notionHealth();
+    const inbox: NotionCheck = health.state === "rate_limited" ? health
+      : health.state === "missing" ? { state: "not_found" } : { state: health.state };
+    const cards = this.cards && health.state !== "unauthorized" ? await this.cardsSetup.check() : null;
+    const result = { inbox, cards };
+    this.setupCache = { at: now, result };
+    return result;
+  }
+
   async dashboard(): Promise<DashboardData> {
     const started = Date.now();
     this.meter.add("worker_requests", 1);

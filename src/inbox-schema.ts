@@ -336,6 +336,8 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE sources ADD COLUMN video_next_at REAL NOT NULL DEFAULT 0;
    ALTER TABLE sources ADD COLUMN video_attempts INTEGER NOT NULL DEFAULT 0;
    ALTER TABLE sources ADD COLUMN video_notes TEXT;`,
+  // 「復原」先確認（#213）：undo_asked_at 是使用者按了「復原」、回覆改成「確定復原」「取消」的時間；NULL 是沒在詢問。
+  `ALTER TABLE organized ADD COLUMN undo_asked_at REAL;`,
 ];
 
 /**

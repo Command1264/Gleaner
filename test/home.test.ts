@@ -7,7 +7,7 @@ import { type WebhookApi, ensureWebhook, homePage } from "../src/home.ts";
 
 const TOKEN = "123456:fake-token-for-test";
 const BASE = { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_ALLOWED_USER_ID: "42", NOTION_TOKEN: "fake-notion",
-  NOTION_DATA_SOURCE_ID: "fake-ds", GLEANER_AUTO_WEBHOOK: "1" };
+  NOTION_INBOX_DATA_SOURCE_ID: "fake-ds", GLEANER_AUTO_WEBHOOK: "1" };
 
 function fakeApi(url: string | Error) {
   const calls: Array<{ method: string; url?: string; secret?: string }> = [];
@@ -69,7 +69,7 @@ describe("ensureWebhook", () => {
   });
 
   it("必填設定不完整時不呼叫 Telegram", async () => {
-    for (const name of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "NOTION_TOKEN", "NOTION_DATA_SOURCE_ID"]) {
+    for (const name of ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_ID", "NOTION_TOKEN", "NOTION_INBOX_DATA_SOURCE_ID"]) {
       const { api, calls } = fakeApi("");
       expect(await ensureWebhook({ ...BASE, [name]: "" }, origin, api)).toBe("missing_config");
       expect(calls).toEqual([]);
@@ -96,6 +96,15 @@ describe("homePage", () => {
     expect(html).not.toContain("sk-secret-value");
     expect(html).not.toContain("fake-token");
     expect(html).not.toContain("fake-ds");
+  });
+
+  it("列出 Notion 收件匣與卡片資料庫的檢查結果與修法（#224）", () => {
+    const html = homePage(BASE, "ours", { inbox: { state: "ok" }, cards: { state: "not_found" } });
+    expect(html).toContain("收件匣：正常。");
+    expect(html).toContain("卡片資料庫：找不到");
+    expect(html).toContain("NOTION_CARDS_DATA_SOURCE_ID");
+    expect(homePage(BASE, "ours", { inbox: { state: "forbidden" }, cards: null })).not.toContain("卡片資料庫");
+    expect(homePage(BASE, "ours")).not.toContain("<h2>Notion</h2>");
   });
 
   it("每種 webhook 狀態都有說明", () => {

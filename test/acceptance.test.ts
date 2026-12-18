@@ -4,7 +4,7 @@ import { ACCEPTANCE_OWNER, ACCEPTANCE_WEBHOOK_SECRET, runtimeEnv } from "../src/
 
 const real = {
   TELEGRAM_BOT_TOKEN: "real-token", TELEGRAM_ALLOWED_USER_ID: "7", TELEGRAM_WEBHOOK_SECRET: "real-secret",
-  NOTION_TOKEN: "notion-token", NOTION_DATA_SOURCE_ID: "production-source",
+  NOTION_TOKEN: "notion-token", NOTION_INBOX_DATA_SOURCE_ID: "production-source",
 };
 const TEST_SOURCE = "11111111-1111-4111-8111-111111111111";
 
@@ -17,7 +17,7 @@ describe("驗收模式", () => {
     const env = runtimeEnv({ ...real, GLEANER_DEV_ROUTES: "1", GLEANER_ACCEPTANCE: "1", GLEANER_ACCEPTANCE_DATA_SOURCE_ID: TEST_SOURCE });
     expect(env).toMatchObject({
       TELEGRAM_BOT_TOKEN: "", TELEGRAM_ALLOWED_USER_ID: ACCEPTANCE_OWNER, TELEGRAM_WEBHOOK_SECRET: ACCEPTANCE_WEBHOOK_SECRET,
-      NOTION_TOKEN: "notion-token", NOTION_DATA_SOURCE_ID: TEST_SOURCE,
+      NOTION_TOKEN: "notion-token", NOTION_INBOX_DATA_SOURCE_ID: TEST_SOURCE,
     });
   });
 

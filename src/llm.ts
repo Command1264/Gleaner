@@ -292,7 +292,7 @@ export function shortenPrompt(title: string, max: number): string {
  */
 export function cardWriterFromEnv(env: (Partial<Env> & { GLEANER_ORGANIZE_MODEL?: string }) | null | undefined,
   schema: Record<string, unknown>, { fetch }: { fetch?: typeof globalThis.fetch } = {}): CardWriter | null {
-  if (env?.GLEANER_AUTO_ORGANIZE !== "1" || !env.ANTHROPIC_API_KEY || !env.GLEANER_CARDS_DATA_SOURCE_ID) return null;
+  if (env?.GLEANER_AUTO_ORGANIZE !== "1" || !env.ANTHROPIC_API_KEY || !env.NOTION_CARDS_DATA_SOURCE_ID) return null;
   const model = env.GLEANER_ORGANIZE_MODEL && Object.hasOwn(ANTHROPIC_PRICES, env.GLEANER_ORGANIZE_MODEL)
     ? env.GLEANER_ORGANIZE_MODEL : DEFAULT_ORGANIZE_MODEL;
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: ORGANIZE_TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
