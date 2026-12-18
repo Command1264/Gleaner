@@ -5,6 +5,7 @@
 import { MAX_CARD_TAGS, OTHER_TAG, TITLE_MAX } from "./card-rules.ts";
 import { ADOPTIONS, UNKNOWN_CATEGORY } from "./classify.ts";
 import { DEFAULT_TAXONOMY, type Taxonomy, cardCategoryNames, cardTagNames } from "./taxonomy.ts";
+import { canonicalize } from "./urls.ts";
 
 /** 同一個來源的一次分享（重新分享併入時每次一筆）。 */
 export interface CardShare { note?: string | null; sharedAt?: string | null }
@@ -484,20 +485,31 @@ export function safeUrl(url: string): string {
   return parsed.toString();
 }
 
+/**
+ * 卡片的來源網址（#225，2026-12-18 使用者決定）：和判斷同一個來源的 Key 用同一套規則去掉追蹤參數（X 的 a、s，
+ * Threads 的 xmt，IG 每次分享換名字的參數，fbclid、utm_* 等），再去掉憑證。卡片長期保存，追蹤參數可能追得到分享的人。
+ * 不是網址時原樣回傳。
+ */
+export function cardSourceUrl(url: string): string;
+export function cardSourceUrl(url: string | null | undefined): string | null | undefined;
+export function cardSourceUrl(url: string | null | undefined): string | null | undefined {
+  return url ? safeUrl(canonicalize(url) ?? url) : url;
+}
+
 function scrub(text: string): string;
 function scrub(text: string | null | undefined): string | null | undefined;
 function scrub(text: string | null | undefined): string | null | undefined {
   return typeof text === "string" ? text.replace(/https?:\/\/[^\s<>"'）)\]]+/gu, (url) => safeUrl(url)) : text;
 }
 
-/** 卡片寫進 Notion 前去掉網址裡的憑證：來源網址、來源標題、資源、備註、摘要與重點。 */
+/** 卡片寫進 Notion 前去掉網址裡的憑證：來源網址（另外去掉追蹤參數，#225）、來源標題、資源、備註、摘要與重點。 */
 export function cleanCard<T extends Card>(card: T): T {
   const list = (v: unknown): unknown => (Array.isArray(v) ? v.map((p) => scrub(p)) : v);
   // 主題卡（重整用）的每個小節也一樣。
   const sections = (card as Partial<TopicCard>).sections;
   return { ...card, summary: scrub(card.summary), points: Array.isArray(card.points) ? card.points.map((p) => scrub(p)) : card.points,
     ...(Array.isArray(sections) ? { sections: sections.map((s) => ({ ...s, summary: scrub(s.summary), points: list(s.points), details: list(s.details) })) } : {}),
-    sources: Array.isArray(card.sources) ? card.sources.map((s) => ({ ...s, url: scrub(s.url), note: scrub(s.note),
+    sources: Array.isArray(card.sources) ? card.sources.map((s) => ({ ...s, url: cardSourceUrl(s.url), note: scrub(s.note),
       ...(s.title ? { title: scrub(s.title) } : {}),
       ...(Array.isArray(s.resources) ? { resources: s.resources.map((r) => ({ ...r, url: safeUrl(r.url), name: scrub(r.name), note: scrub(r.note) })) } : {}),
       ...(Array.isArray(s.shares) ? { shares: s.shares.map((sh) => ({ ...sh, note: scrub(sh.note) })) } : {}) })) : card.sources };
