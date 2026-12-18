@@ -2,6 +2,33 @@
 import { r2PausedLine } from "./usage.ts";
 import { EXPORT_CONFIRM_HINT } from "./command-buttons.ts";
 import { checkLine, type NotionCheck, problemText } from "./notion-check.ts";
+import { formatLocal } from "./time.ts";
+
+/** Worker 的版本（Version metadata binding 的 ID 與建立時間）。 */
+export interface WorkerVersion { id: string; timestamp: string }
+
+/** 「12/18 15:13 建立」裡的時間：Version metadata 的建立時間換成使用者時區；讀不懂時回空字串。 */
+export function versionTime(timestamp: string, timeZone: string): string {
+  const ms = Date.parse(timestamp);
+  return Number.isFinite(ms) ? formatLocal(ms / 1000, timeZone).slice(5).replace("-", "/") : "";
+}
+
+/** 版本 ID 前 8 碼，加上建立時間（有的話）：「be690eb8（12/18 15:13 建立）」。 */
+export function versionLabel(version: WorkerVersion, timeZone: string): string {
+  const when = versionTime(version.timestamp, timeZone);
+  return `${version.id.slice(0, 8)}${when ? `（${when} 建立）` : ""}`;
+}
+
+/**
+ * /status「連線」的第一行（#234）：Bot 接的是哪一個 Worker、跑哪一版。origin 是 InboxDO 記下的 Worker 網址
+ * （部署或打開管理畫面時記），還不知道時只寫版本；沒有 Version metadata 時回 null，不寫這一行。
+ */
+export function workerLine(origin: string, version: WorkerVersion | null, timeZone: string): string | null {
+  if (!version?.id) return null;
+  let host = "";
+  try { host = origin ? new URL(origin).host : ""; } catch { host = ""; }
+  return `Worker：${host ? `${host}，` : ""}版本 ${versionLabel(version, timeZone)}`;
+}
 
 const NOTION_LINES: Record<string, (seconds: number) => string> = {
   ok: () => "Notion：正常。",
@@ -62,7 +89,7 @@ export interface VaultStatus {
  */
 export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSeconds, oldestWaitingSeconds, classify = null,
   attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [], missingKeys = null,
-  cards = null }: {
+  cards = null, worker = null }: {
   events: Record<string, number>;
   repliesNeedingCheck: number;
   notion: { state: string; seconds?: number };
@@ -80,6 +107,8 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   blockedDomains?: string[];
   /** 沒有設定的選用金鑰（#54）：有缺的才多一段說明少了什麼功能。 */
   missingKeys?: MissingKeys | null;
+  /** Worker 的網址與版本（workerLine，#234）；沒有時不寫。 */
+  worker?: string | null;
 }): string {
   // 分段、段落之間空一行（2026-11-30 使用者要求：原本每行緊接，不好分辨）。
   const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped })];
@@ -90,7 +119,7 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   }
   const keys = missingKeys ? keyLines(missingKeys) : [];
   if (keys.length) sections.push(["選用的金鑰", ...keys]);
-  sections.push(["連線", (NOTION_LINES[notion.state] ?? NOTION_LINES.unreachable)(notion.seconds ?? 0),
+  sections.push(["連線", ...(worker ? [worker] : []), (NOTION_LINES[notion.state] ?? NOTION_LINES.unreachable)(notion.seconds ?? 0),
     ...(cards ? [checkLine("cards", cards)] : []),
     repliesNeedingCheck ? `Bot 回覆：${repliesNeedingCheck} 則沒有確認送達或被拒絕，需要人工檢查。` : "Bot 回覆：正常。"]);
   if (usageLine) sections.push([usageLine]);

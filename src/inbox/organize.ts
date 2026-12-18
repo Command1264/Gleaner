@@ -7,7 +7,7 @@
 // 任何一步失敗都退避重試，用完 ORGANIZE_MAX_ATTEMPTS 次轉 blocked，收件匣頁面留給 Claude Code 的 /gleaner-organize。
 import { UNKNOWN_CATEGORY } from "../core/classify.ts";
 import { TITLE_MAX } from "../core/card-rules.ts";
-import { OTHER_TAG, shareLine, validateCard } from "../core/cards.ts";
+import { OTHER_TAG, cardSourceUrl, shareLine, validateCard } from "../core/cards.ts";
 import type { Card, CardShare, CardTranscript } from "../core/cards.ts";
 import { noteText } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
@@ -740,8 +740,9 @@ export class Organize {
     const lastSeq = Math.max(-1, ...previous.map((c) => c.lastSeq ?? -1));
     // 卡片由 Claude Code 寫的（沒有紀錄）時，只記最近這一次分享。
     const fresh = lastSeq >= 0 ? events.filter((e) => e.seq > lastSeq) : events.slice(-1);
+    // 卡片上的來源網址：#225 之後是清理後的網址，之前是分享的原始網址；兩種都拿去找卡片上的那一行來源。
     const urls = [...new Set([...previous.flatMap((c) => c.urls ?? []), ...events.map((e) => e.original_url), row.canonical]
-      .filter((u) => /^https?:\/\//u.test(u)))];
+      .filter((u) => /^https?:\/\//u.test(u)).flatMap((u) => [u, cardSourceUrl(u)]))];
     const media = !urls.length;
     const added: string[] = [];
     at("append");

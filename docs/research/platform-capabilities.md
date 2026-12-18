@@ -625,13 +625,34 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 
 - 影片本體與音軌：開發者政策 III.E.1.a 禁止下載或儲存影音內容，III.I.7 禁止分離音訊或影像。
 - Shorts 判斷：一般影片走 `/shorts/<id>` 會 303 轉到 `/watch`，真正的 Shorts 不會轉（非官方行為）。
-- 社群貼文：官方 API 沒查到端點（未確認）。
+- 社群貼文：見 G1a（2026-12-18 查證）。
 - 雲端 IP：youtube-transcript-api 說明 YouTube 封鎖許多雲端供應商 IP；沒有 Cloudflare 專屬報告（未確認）。
 - 待核對：配額頁讀到 `search.list` 每日 100 次的獨立額度；Gemini 影片頁範例的模型名稱。
 - 來源：https://developers.google.com/youtube/v3/determine_quota_cost 、https://developers.google.com/youtube/v3/docs/commentThreads/list 、
   https://developers.google.com/youtube/terms/developer-policies 、https://www.youtube.com/t/terms 、https://www.youtube.com/robots.txt 、
   https://github.com/jdepoix/youtube-transcript-api 、https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide 、https://supadata.ai/pricing 、
   https://aistudio.google.com/docs/video-understanding
+
+### G1a. YouTube 貼文（Posts，2026-12-18 查證，#226）
+
+| 方式 | 結果 | 狀態 |
+|---|---|---|
+| oEmbed `youtube.com/oembed` | 公開貼文 `/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e` 回 **404**；同時間影片網址回 200。舊版 Gleaner 把貼文送進 oEmbed，404 被當成失效連結 | 已實測（Gleaner 的 User-Agent，各 1 次） |
+| Data API `posts.list` | 有 `postId`、`channelId` 參數，回傳貼文文字（`snippet.textDisplay`）、發布時間、圖片預覽；公開貼文不需授權。**目前在試辦階段，只開放給核准的合作夥伴（Google Cloud 專案），預計 2027 年全面開放**，另有獨立的 Post List Queries 配額 | 已查證，不能用 |
+| Exa `/contents` | 兩則公開貼文（MrBeast、MKBHD）都回 `CRAWL_EMPTY_CONTENT`，沒有內容 | 已實測（Exa 連接器，各 1 次） |
+| Gemini API 讀 YouTube 網址 | 官方文件只支援公開影片（G14），貼文不是影片 | 依文件推論，未測（URL context 見下一列） |
+| Gemini URL context（`url_context` 工具，由 Google 讀網頁） | 3 則公開貼文、6 次 Interactions API 呼叫（`gemini-3.8-flash`），2 次逾時（120、180 秒）：只有一行字的貼文（MrBeast）讀到文字，但和網頁標題相同；長貼文（Rangsk）抓取狀態 success，模型回報頁面靠 JavaScript 產生、只讀到前端程式，沒有本文，回應附帶的標題是貼文前約 160 字元並截斷，一次用掉約 3.6 萬 tokens；另一則（Matt Wolfe）一次抓取成功、一次逾時。成功的呼叫要 50～143 秒。同時試的 `generateContent` 4 次都失敗（503 或 180 秒逾時） | 已實測（2026-12-18，使用者執行測試腳本），不採用：最多讀到截斷的標題，又慢又不穩 |
+| 公開貼文網頁（og 標籤） | 未測。YouTube 條款禁止爬蟲（G1），也不在 G8 同意清單 | 不採用 |
+| 第三方代抓（SearchApi、Scraperize 等） | 讀得到文字、投票、圖片 | 不採用（G8：不用第三方爬蟲服務） |
+
+- 網址寫法：`youtube.com/post/<ID>`、`/@帳號/community?lb=<ID>`、`/@帳號/posts?lb=<ID>`、`/channel/<頻道>/community?lb=<ID>`
+  （第三方服務文件列出的寫法；YouTube 說明頁只說貼文在頻道的「貼文」分頁）。
+- 設計含意：目前不讀，標「待人工補充」請使用者貼上文字（Gemini URL context 實測也讀不到全文，見上表）；`posts.list` 開放後再評估改用（要 API key 的專案通過申請）。
+- 來源：https://developers.google.com/youtube/data/reference/rest/v3/posts 、
+  https://developers.google.com/youtube/data/reference/rest/v3/posts/list （2026-12-02、2026-12-11 更新）、
+  https://support.google.com/youtube/answer/9409631 、https://www.searchapi.io/docs/youtube-post-api 、
+  https://docs.scraperize.com/api-reference/youtube/community-post 、
+  https://aistudio.google.com/docs/url-context （URL context：Interactions API、`url_context` 工具、每次最多 20 個網址、不支援 YouTube 影片，2026-12-18 讀取）
 
 ### G2. Instagram
 

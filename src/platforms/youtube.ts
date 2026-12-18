@@ -26,6 +26,14 @@ export interface YouTubeData {
 
 export const YOUTUBE_HOST = /(^|\.)(youtube\.com|youtu\.be)$/u;
 
+export { youtubePostId } from "../core/urls.ts";
+
+/**
+ * YouTube 貼文讀不到時的說明（#226）。官方的 posts.list 還在試辦、只開放給合作夥伴（預計 2027 年開放），
+ * oEmbed 只支援影片（貼文回 404），條款禁止爬網頁，所以目前不讀，請使用者在人工補充貼上文字。
+ */
+export const YOUTUBE_POST_UNREAD = "YouTube 貼文目前讀不到內容，可以在人工補充貼上文字";
+
 /** YouTube 影片 ID（watch?v=、youtu.be/、/shorts/、/live/、/embed/）；不是影片網址時回 null。 */
 export function youtubeVideoId(url: string): string | null {
   let parsed: URL;

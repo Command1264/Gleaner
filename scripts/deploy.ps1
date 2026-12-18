@@ -3,7 +3,7 @@
   （已廢止，下一個版本移除）舊的部署命令；現在只把參數轉給跨平台的 scripts/deploy.ts（#2）。
 
 .DESCRIPTION
-  新的用法：npm run deploy -- --dry-run --budget-reset-day 20（Windows、macOS、Linux 都一樣）。
+  新的用法：node scripts/deploy.ts --dry-run --budget-reset-day 20（Windows、macOS、Linux 都一樣）。
   參數對照：-DryRun → --dry-run、-BudgetResetDay → --budget-reset-day、-Rollback -Version <ID> → --rollback --version <ID>，
   其他參數同樣改成小寫、用連字號分隔。說明見 scripts/deploy.ts 開頭與 docs/runbooks/install.md。
   其餘參數（例如 -Rollback 的 --message "原因"、-Login 的 --browser=false）原樣交給 wrangler。

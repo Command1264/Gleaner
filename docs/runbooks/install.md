@@ -361,11 +361,12 @@ from step 2 and do not change `secretsFile`.
 ## 6. Sign in to Cloudflare and deploy
 
 ```sh
-npm run deploy -- --login
-npm run deploy -- --dry-run
+node scripts/deploy.ts --login
+node scripts/deploy.ts --dry-run
 npm run deploy
 ```
 
+Run `node scripts/deploy.ts` directly when you pass options: PowerShell drops the `--` in `npm run deploy -- …`, so the options never reach the deploy script.
 `--login` opens a browser to sign in to Cloudflare; on a machine without a browser, add `--browser=false` and open
 the printed URL yourself. `--dry-run` only checks the config and builds the bundle; it uploads nothing. On the first deploy, if your account
 has no `workers.dev` subdomain yet, Wrangler tells you to set one in the Cloudflare dashboard under Workers & Pages.
@@ -414,6 +415,8 @@ the Telegram signature and your user ID.
 1. In Telegram, open @BotFather and send `/mybots`. Select your bot, then **Bot Settings** → **Menu Button**.
 2. Send the URL `https://gleaner.<subdomain>.workers.dev/app`, then a title such as `管理`.
 3. Open the chat with your bot and select the button at the bottom left. The screen opens.
+4. To check which Worker the button opens, look at **Version** on the **設定** (Settings) tab: **Worker 網址** is the
+   Worker's address and **Worker 版本** is the version and when it was built. `/status` shows the same line.
 
 The button replaces the menu that listed the commands. To see the commands, type `/` in the message box.
 
