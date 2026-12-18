@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildPrompt, readingScope } from "../src/core/classify.ts";
 import { blueskyPost, extractArticle, fetchMeta, isoDurationSeconds, parseFacebookEmbed, youtubeChapters,
   youtubeVideoId, embedFlags, mayHaveLinkVideo } from "../src/metadata.ts";
+import { YOUTUBE_POST_UNREAD, youtubePostId } from "../src/platforms/youtube.ts";
 
 const page = (body: string, type = "text/html; charset=utf-8") => async () => new Response(body, { headers: { "content-type": type } });
 // 假的 fetcher 只關心網址字串；包成完整的 typeof fetch，測試就不必轉型。
@@ -123,6 +124,34 @@ describe("YouTube（第 5 步）", () => {
     urls.length = 0;
     expect(await fetchMeta("https://youtu.be/dQw4w9WgXcQ", { fetcher: fallback(() => new Response("{}")) })).toMatchObject({ kind: "oembed" });
     expect(urls.some((u) => u.includes("googleapis.com"))).toBe(false);
+  });
+});
+
+describe("YouTube 貼文（#226）", () => {
+  const POST = "https://www.youtube.com/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e";
+
+  it("認得貼文網址，取出貼文 ID；影片與頻道網址不算", () => {
+    expect(youtubePostId(POST)).toBe("Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e");
+    expect(youtubePostId("https://www.youtube.com/@MrBeast/community?lb=Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e"))
+      .toBe("Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e");
+    for (const url of ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/@MrBeast/posts",
+      "https://notyoutube.com/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e"]) {
+      expect(youtubePostId(url), url).toBeNull();
+    }
+  });
+
+  it("不問 oEmbed（只支援影片，貼文回 404 會被當成失效連結），直接說明讀不到、請在人工補充貼上文字", async () => {
+    const urls: string[] = [];
+    const fetcher = fakeFetch((url) => {
+      urls.push(url);
+      return new Response("", { status: 404 });
+    });
+    for (const youtubeKey of ["", "k"]) {
+      const meta = await fetchMeta(POST, { fetcher, youtubeKey });
+      expect(meta).toMatchObject({ kind: null, skipped: YOUTUBE_POST_UNREAD });
+      expect(meta.problem).toBeUndefined();
+    }
+    expect(urls).toEqual([]);
   });
 });
 

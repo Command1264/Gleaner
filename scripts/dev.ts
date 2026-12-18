@@ -5,8 +5,8 @@
 // Wrangler 的 log 與 dev registry 導到專案內被 Git 忽略的 .wrangler/，不寫入使用者設定資料夾。詳見 docs/ARCHITECTURE.md 第 6 節。
 //
 // 用法（在專案根目錄）：
-//   npm run dev -- --check-only                  只檢查憑證檔格式並列出已填寫與缺少的變數名稱，不啟動 Wrangler
-//   npm run dev -- --port 8788                   認得以外的參數原樣交給 wrangler dev
+//   node scripts/dev.ts --check-only                  只檢查憑證檔格式並列出已填寫與缺少的變數名稱，不啟動 Wrangler
+//   node scripts/dev.ts --port 8788                   認得以外的參數原樣交給 wrangler dev
 //
 // 參數：
 //   --secrets-file <路徑>     憑證檔。預設依序是環境變數 GLEANER_SECRETS_FILE、<專案資料夾>/secrets/gleaner.env
@@ -22,7 +22,7 @@
 //   --acceptance-cards-data-source <ID>   測試卡片資料庫 data source ID：--auto-organize 必填；不自動整理時也可以給，
 //                            讓分類樹的改名、合併、刪除（/__dev/taxonomy）改測試卡片。
 //
-// Workers AI 需要 Cloudflare 登入：與部署腳本共用 <專案資料夾>/secrets/wrangler-config（npm run deploy -- --login 登入過的資料）；
+// Workers AI 需要 Cloudflare 登入：與部署腳本共用 <專案資料夾>/secrets/wrangler-config（node scripts/deploy.ts --login 登入過的資料）；
 // 沒有登入資料時退回專案內的 .wrangler/xdg-config。
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

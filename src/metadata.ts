@@ -21,7 +21,7 @@ import { THREADS_HOST, parseThreadsOg, threadsUrlText } from "./platforms/thread
 import { INSTAGRAM_HOST, INSTAGRAM_UNREAD, fetchInstagram, instagramShortcode, parseInstagramOg } from "./platforms/instagram.ts";
 import { FACEBOOK_HOST, fetchFacebook } from "./platforms/facebook.ts";
 import { blueskyPost, fetchBluesky } from "./platforms/bluesky.ts";
-import { fetchYouTube, youtubeVideoId } from "./platforms/youtube.ts";
+import { YOUTUBE_POST_UNREAD, fetchYouTube, youtubePostId, youtubeVideoId } from "./platforms/youtube.ts";
 import { fetchXPost, xStatusId } from "./platforms/x.ts";
 import { oembedEndpoint } from "./platforms/oembed.ts";
 
@@ -138,6 +138,8 @@ export async function fetchMeta(url: string,
             skipped: null, finalUrl: current };
         }
       }
+      // YouTube 貼文（#226）：沒有讀得到的官方管道（oEmbed 只支援影片，貼文回 404 會被當成失效連結），直接請使用者補充。
+      if (youtubePostId(current)) return empty(YOUTUBE_POST_UNREAD);
       const video = youtubeKey ? youtubeVideoId(current) : null;
       let youtubeStatus: number | undefined;
       if (video) {

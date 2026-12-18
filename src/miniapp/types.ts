@@ -198,7 +198,7 @@ export type VaultKeyResponse =
   | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "vault_key_failed" | string };
 
 export type DashboardResponse =
-  | { ok: true; data: DashboardData & { settings: SettingGroup[]; vaultKey: VaultKeyState | null } }
+  | { ok: true; data: DashboardData & { settings: SettingGroup[]; vaultKey: VaultKeyState | null; workerVersion?: string } }
   | { ok: false; error: "unauthorized" | "expired" | "unavailable" | string };
 
 /**

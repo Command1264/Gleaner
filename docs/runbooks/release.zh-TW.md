@@ -82,7 +82,7 @@
 3. 部署後 Bot 會在 Telegram 靜音送出一則通知，列出上次通知之後每一版的新功能與修正；太長時截斷並附上 Releases 的連結。
 
 Worker 的資料庫結構（schema）在新版本第一次執行時自動升級，而且只增不改，所以可以直接跨好幾版升級。
-升級後有問題，用 `npm run deploy -- --versions` 找到之前的版本 ID，再用 `--rollback` 回去（見 [回退](rollback.zh-TW.md)）；
+升級後有問題，用 `node scripts/deploy.ts --versions` 找到之前的版本 ID，再用 `--rollback` 回去（見 [回退](rollback.zh-TW.md)）；
 用按鈕部署的，在 Cloudflare 後台這個 Worker 的 **Deployments** 頁回到之前的版本。
 
 ## 發版（維護者）

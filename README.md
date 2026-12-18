@@ -114,7 +114,7 @@ npm test
 Start locally (reads `secrets/gleaner.env` outside the repository and prints only the variable names):
 
 ```sh
-npm run dev -- --check-only
+node scripts/dev.ts --check-only
 npm run dev
 ```
 
