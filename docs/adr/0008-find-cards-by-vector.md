@@ -42,6 +42,13 @@ status: accepted
 - 原本 24 組評估要用 Workers AI 重算向量才能重跑，還沒重跑（需要使用者的 Cloudflare 登入）；評估裡含英文詞的查詢
   （例如「PDF」「Windows」「App」）可能因此改變名次。
 
+## 修訂（2026-12-19，使用者同意）
+
+- 「不新增對外的 HTTP 或 MCP 端點」改為：遠端 MCP（#133 第 4 步，已經有 OAuth 與 Telegram「允許」的登入）加上 `find_cards`，
+  排名與 `/find` 完全相同。起因是 [Notion 替代品](../research/storage-alternatives.md) 驗證順序第 1 步：讓 Agent 找卡片時
+  不用 Notion MCP 的查詢額度。沒有新增端點或密鑰，沿用既有的 MCP 登入。
+- 費用同 `/find`：每次一個 Workers AI 嵌入。
+
 ## 後果
 
 - 每次 `/find` 用約 1 個 Neuron 以下的 Workers AI 額度，記在卡片向量的用量；Workers AI 熔斷時回「暫時不能搜尋」。

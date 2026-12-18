@@ -229,6 +229,9 @@ export interface VaultClient {
   /** 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP）。測試用的假 client 可以沒有。 */
   labelCards?(field: "category" | "tag", name: string, limit: number, offset: number):
     Promise<{ total: number; cards: Array<{ id: string; title: string; category: string; tags: string[] }>; at: number | null }>;
+  /** 已匯出卡片的欄位與內文（遠端 MCP 的 get_card）。測試用的假 client 可以沒有。 */
+  cardBody?(id: string): Promise<{ id: string; title: string; category: string; tags: string[]; urls: string[]; created: string;
+    updated: string; body: string; at: number | null } | null>;
   /** 管理畫面改了 VaultDO 也讀的設定（自動分類，#52）：同步紀錄過去。測試用的假 client 可以沒有。 */
   applySettings?(rows: Record<string, { value: string; env: string }>): Promise<void>;
 }

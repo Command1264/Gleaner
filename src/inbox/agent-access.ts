@@ -4,8 +4,9 @@
 // 2. 提案（Q48）：Agent 用 propose_change 提出一項修改（或用 clear_undo 提出清掉來源的「已復原」紀錄，#216），先記成「待同意」並通知（附「同意」「拒絕」）；
 //    使用者在 Telegram 或管理畫面按「同意」後在背景套用（照使用者自己修改的流程，可以全部復原），
 //    套用時再檢查一次（例如要改名的分類已經被刪掉就不套用，說明原因）。
-import { type AgentEdit, type AgentTaxonomy, type AgentCards, type ProposalState, type ProposalStatus, type SourceRef,
-  PROPOSAL_STATE_TEXT, changeText } from "../core/agent-tools.ts";
+import { type AgentCardBody, type AgentEdit, type AgentFound, type AgentTaxonomy, type AgentCards, type ProposalState,
+  type ProposalStatus, type SourceRef, MAX_CARD_BODY, PROPOSAL_STATE_TEXT, changeText, notionUrl, weakFind }
+  from "../core/agent-tools.ts";
 import { type CommandButton, type CommandPress, commandData } from "../core/command-buttons.ts";
 import { GRANT_CHECK_DELAY, MAX_GRANT_CHECKS, checkGrant, grantKey, grantTag } from "../core/mcp-grant.ts";
 import { type TaxonomyEdit, applyTaxonomyEdit, taxonomyView } from "../core/taxonomy.ts";
@@ -500,7 +501,41 @@ export class AgentAccess {
     const got = await this.host.vault?.labelCards?.(field, name, limit, offset);
     if (!got || got.at === null) return null;
     return { total: got.total, offset, countsAt: new Date(got.at * 1000).toISOString(),
-      cards: got.cards.map((c) => ({ title: c.title, url: `https://www.notion.so/${c.id.replace(/-/gu, "")}`, category: c.category, tags: c.tags })) };
+      cards: got.cards.map((c) => ({ title: c.title, url: notionUrl(c.id), category: c.category, tags: c.tags })) };
+  }
+
+  /** find_cards：和 /find 相同（VaultDO 的向量加關鍵字），不讀 Notion。 */
+  async find(query: string, limit: number): Promise<AgentFound | { error: string }> {
+    const vault = this.host.vault;
+    if (!vault) return { error: "Card search is not available: Gleaner's Obsidian export is off." };
+    let got;
+    try {
+      got = await vault.similarCards(query, limit, { keywords: true });
+    } catch (error) {
+      log("WARN", "agent_find_failed", { status: statusOf(error) });
+      return { error: "Card search failed for now (Workers AI or the export service did not answer). Try again in a minute." };
+    }
+    if (!got) return { error: "Card search is paused: Workers AI is off or has used 95% of today's free quota." };
+    return { weak: weakFind(got.cards), cards: got.cards.map((c) => ({ title: c.title, url: notionUrl(c.id), category: c.category,
+      tags: c.tags, score: Math.round(c.score * 1000) / 1000, keyword: Boolean(c.keyword) })) };
+  }
+
+  /** get_card：匯出時存下的卡片內容，不讀 Notion。 */
+  async card(page: string): Promise<{ card: AgentCardBody | null } | { error: string }> {
+    const read = this.host.vault?.cardBody;
+    if (!read) return { error: "Cards are not available: Gleaner's Obsidian export is off." };
+    let got;
+    try {
+      got = await read(page);
+    } catch (error) {
+      log("WARN", "agent_card_failed", { status: statusOf(error) });
+      return { error: "The export service did not answer. Try again in a minute." };
+    }
+    if (!got) return { card: null };
+    const truncated = got.body.length > MAX_CARD_BODY;
+    return { card: { title: got.title, url: notionUrl(got.id), category: got.category, tags: got.tags, urls: got.urls,
+      created: got.created, updated: got.updated, body: truncated ? got.body.slice(0, MAX_CARD_BODY) : got.body, truncated,
+      exportedAt: got.at ? new Date(got.at * 1000).toISOString() : null } };
   }
 
   // ── 管理畫面 ─────────────────────────────────────────────

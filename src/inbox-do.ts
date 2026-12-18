@@ -6,7 +6,7 @@ import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
 import { ORIGIN_KEY, TaxonomySuggest } from "./inbox/taxonomy-suggest.ts";
 import { AgentAccess, type LoginState } from "./inbox/agent-access.ts";
-import type { AgentCards, AgentTaxonomy, ProposalStatus, SourceRef } from "./core/agent-tools.ts";
+import type { AgentCardBody, AgentCards, AgentFound, AgentTaxonomy, ProposalStatus, SourceRef } from "./core/agent-tools.ts";
 import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
@@ -391,6 +391,19 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   async agentCards(field: "category" | "tag", name: string, limit: number, offset: number): Promise<AgentCards | null> {
     return this.agentAccess.cards(field, name, limit, offset);
+  }
+
+  async agentFind(query: string, limit: number): Promise<AgentFound | { error: string }> {
+    return this.agentAccess.find(query, limit);
+  }
+
+  async agentCard(page: string): Promise<{ card: AgentCardBody | null } | { error: string }> {
+    return this.agentAccess.card(page);
+  }
+
+  /** get_status：和 /status 相同的文字（會實際檢查一次 Notion）。 */
+  async agentStatus(): Promise<string> {
+    return this.replies.statusNow();
   }
 
   async agentPropose(edit: TaxonomyEdit, reason: string, client: string):

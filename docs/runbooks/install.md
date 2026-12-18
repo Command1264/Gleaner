@@ -423,8 +423,9 @@ The button replaces the menu that listed the commands. To see the commands, type
 ## 10. Connect Claude Code (optional)
 
 Gleaner has its own remote MCP server at `https://gleaner.<subdomain>.workers.dev/mcp`. With it, Claude Code on your
-computer can read the taxonomy (categories, tags and how many cards use each), list the cards of a category or tag,
-and propose changes. A proposal changes nothing until you approve it in Telegram or in the management screen's
+computer can find cards from a short description, read a card, and check Gleaner's status (the same as `/find` and
+`/status`, without going through Notion), read the taxonomy (categories, tags and how many cards use each), list the
+cards of a category or tag, and propose changes. A proposal changes nothing until you approve it in Telegram or in the management screen's
 「分類」 tab. The first deployment creates a Workers KV namespace (`OAUTH_KV`) for the sign-in data.
 
 **Recommended: add it as a custom connector (no terminal).** Tested on 2026-12-13 with the Claude desktop App.
