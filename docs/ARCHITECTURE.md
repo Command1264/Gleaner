@@ -178,7 +178,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 
 自動分類（階段 (b)，2026-11-25 經使用者同意的規格）：
 
-- **開關**：`GLEANER_CLASSIFY=1` 且有 Workers AI binding（`AI`）才開啟；預設關閉，部署時以 `npm run deploy -- --classify` 開啟。
+- **開關**：`GLEANER_CLASSIFY=1` 且有 Workers AI binding（`AI`）才開啟；預設關閉，部署時以 `node scripts/deploy.ts --classify` 開啟。
   寫入目標的收件匣要先有分類欄位，缺少時分類轉 `blocked`（`notion_fields_missing`），收件照常。
 - **何時分類**：事件寫入並讀回確認後，若來源從沒分類過，或這次分享帶了新備註（網址以外的文字），
   就把來源排入分類（`sources.classify_state = pending`）；單純再轉傳不重新分類。Bot 回覆不等分類。
@@ -250,7 +250,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   正在跑的回覆寫「正在整理成卡片…」，還沒輪到的寫「排隊中，前面還有 N 則」。`GLEANER_LANES=0` 時沿用下一段的排隊說明。
   回呼做完時立刻重算並送出回覆（最多 2 則，#227）：同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 `scheduleNext`
   找不到要醒來的事、把回呼排的 alarm 刪掉，回覆就會一直停在「正在整理成卡片…」（2026-12-17 測試 Worker 實際發生）。
-  通道數：`wrangler.jsonc` 預設 3、`npm run deploy -- --lanes` 每次部署都會設定；變數完全沒設定時（例如測試）程式當成 0（`src/inbox-do.ts`）。
+  通道數：`wrangler.jsonc` 預設 3、`node scripts/deploy.ts --lanes` 每次部署都會設定；變數完全沒設定時（例如測試）程式當成 0（`src/inbox-do.ts`）。
 - **排隊說明**（#86）：自動整理還在等的分享回覆寫「正在整理成卡片…（前面還有 N 則）」，N 是第一次分享比它早、還在等分類或整理的來源數；
   不估計時間（讀影片與模型時間差很多）。
 - **讀什麼**：網址、所有分享的備註（去重、最多 1,500 字），以及公開的標題與簡介：一般網頁讀 `og:title`／
@@ -391,7 +391,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     Qwen3.8 思考不能關，用 `reasoning_effort: low`、留 4,000 tokens（`workersAiOptions`）；兩者回 OpenAI 相容格式（`choices`），
     用量照回應的 `usage.neurons` 記。
   - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。
-  - 本機測試（`npm run dev -- --classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `--use-claude`（2026-11-29 使用者決定）。
+  - 本機測試（`node scripts/dev.ts --classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `--use-claude`（2026-11-29 使用者決定）。
   - Claude API key 被拒（401 失效或過期、403 沒有權限）時，Bot 另發一則失敗通知，說明改用哪個模型與換 key 的步驟；
     同一個狀態只提醒一次，Claude 再次成功後清除，之後又被拒會再提醒（`meta.claude_auth`、`alert_claude`）。
     程式不查 key 的到期日：一般 API key 查不到，要另一把 Admin API key；到期前的提醒交給 Anthropic 寄給建立者的信
@@ -986,7 +986,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     改 Notion 失敗時按鈕改回「重新整理」並另發訊息請使用者再按一次。
     按下按鈕時先回應（不用呼叫 Notion 就能回答的情況直接說明，例如已復原、過期、整理收尾中、Notion 限流；要復原時回「正在復原…」），
     再做 Notion 的步驟，結果顯示在回覆的編輯；途中再按一次回「正在復原，請稍候。」；失敗時另發一則訊息請使用者再按一次（#93）。第 5 步之前 Bot 的收件回覆仍是「已存入」。
-  - 本機驗收：`npm run dev -- --acceptance --classify --auto-organize --acceptance-cards-data-source <測試卡片>`；
+  - 本機驗收：`node scripts/dev.ts --acceptance --classify --auto-organize --acceptance-cards-data-source <測試卡片>`；
     驗收模式沒有指定測試卡片資料庫時不自動整理，絕不寫正式卡片資料庫。
   零件（第 1 段）：
   - 分工：模型只寫標題、標籤、摘要、重點、原作者與轉載者（結構化輸出，標籤只能從清單選）；分類與建議沿用分類結果；
@@ -1221,11 +1221,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - 腳本把 Wrangler 的全域設定（`XDG_CONFIG_HOME`）、dev registry（`WRANGLER_REGISTRY_PATH`）與 log
   （`WRANGLER_LOG_PATH`）導到專案內被 Git 忽略的 `.wrangler\`，並設 `WRANGLER_SEND_METRICS=false`，
   避免寫入使用者設定資料夾。這些只設定在腳本的程序，不改使用者或系統環境變數。
-- 只檢查名稱：`npm run dev -- --check-only`。
+- 只檢查名稱：`node scripts/dev.ts --check-only`。
 - 注意：有 `secrets.required` 時 Wrangler 也會讀程序環境中同名的變數（啟動畫面顯示 `Using secrets defined in process.env`）。
   不要在使用者或系統環境變數設定這些名稱，以免和憑證檔衝突（兩者誰優先未確認）。
 
-本機驗收模式（2026-11-24）：`npm run dev -- --acceptance --acceptance-data-source <測試 data source ID>`。
+本機驗收模式（2026-11-24）：`node scripts/dev.ts --acceptance --acceptance-data-source <測試 data source ID>`。
 
 - 關掉 Telegram（不發回覆與通知）；Notion 只寫入參數指定的測試 data source，不使用憑證檔裡的 `NOTION_INBOX_DATA_SOURCE_ID`；
   憑證檔裡只會用到 `NOTION_TOKEN`。設定不完整時 Worker 拒絕啟動，不退回正式設定（`src/config.ts` 的 `runtimeEnv`）。

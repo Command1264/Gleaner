@@ -47,7 +47,7 @@ token 與加密密碼只輸入到 Cloudflare、Remotely Save 與金鑰腳本，�
    `node scripts/vault-key.ts`，輸入兩次密碼。腳本在電腦上推導金鑰並直接設成 Worker secret `GLEANER_VAULT_KEY`，
    不顯示也不存檔（部署後也可以改在管理畫面「設定」分頁輸入密碼，見安裝文件第 7 步）。忘記密碼就解不開 R2 上的檔案；換密碼要先清空 R2 上的檔案再重新設定兩台裝置。
 3. **部署**（Agent 取得同意後執行）：
-   `npm run deploy -- --notion-data-source <收件匣> --classify --cards-data-source <卡片資料庫> --vault-base <Gleaner 或 gleaner-test>`。
+   `node scripts/deploy.ts --notion-data-source <收件匣> --classify --cards-data-source <卡片資料庫> --vault-base <Gleaner 或 gleaner-test>`。
    自動整理（ADR 0005）再加 `--auto-organize`；要關掉時重新部署、不加這個參數。
 4. **電腦**：Obsidian「開啟資料夾作為 vault」→ 設定 → 第三方外掛 → 安裝並啟用 Remotely Save → 服務選 S3 相容：
    - Endpoint 填 R2 的 endpoint（不要加 bucket 名稱）、區域 `us-east-1`、Access Key、Secret、儲存桶 `gleaner-vault`；S3 URL style 維持預設。

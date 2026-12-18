@@ -26,7 +26,7 @@ node scripts/new-webhook-secret.ts
 確認 5 個變數都有值（只列名稱）：
 
 ```powershell
-npm run dev -- --check-only
+node scripts/dev.ts --check-only
 ```
 
 預期最後一行是「缺少：（無）」。
@@ -34,7 +34,7 @@ npm run dev -- --check-only
 ### A2. 讓 Wrangler 登入 Cloudflare（使用者）
 
 ```powershell
-npm run deploy -- --login
+node scripts/deploy.ts --login
 ```
 
 瀏覽器會開 Cloudflare 授權頁，登入後按允許。如果出現「Authentication error, please login」／
@@ -46,7 +46,7 @@ npm run deploy -- --login
 ### A3. 部署 Worker（Agent，經使用者同意）
 
 ```powershell
-npm run deploy -- --config <主要 checkout>/gleaner.config.test.json
+node scripts/deploy.ts --config <主要 checkout>/gleaner.config.test.json
 ```
 
 - 只上傳 5 個變數；`NOTION_INBOX_DATA_SOURCE_ID` 固定成測試收件匣，不用憑證檔裡的值。

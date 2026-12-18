@@ -420,8 +420,8 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
 
   // 6. 部署（使用者同意才執行）
   if (!await yesNo(L("現在部署並設定 webhook 嗎？", "Deploy now and set the webhook?"), false)) {
-    io.say(L("之後可以自己執行：\n  npm run deploy -- --login   （第一次，登入 Cloudflare）\n  npm run deploy\n  node scripts/telegram-webhook.ts --set --url https://<Worker 網址>/telegram/webhook",
-      "You can run these later:\n  npm run deploy -- --login   (first time, signs in to Cloudflare)\n  npm run deploy\n  node scripts/telegram-webhook.ts --set --url https://<worker URL>/telegram/webhook"));
+    io.say(L("之後可以自己執行：\n  node scripts/deploy.ts --login   （第一次，登入 Cloudflare）\n  npm run deploy\n  node scripts/telegram-webhook.ts --set --url https://<Worker 網址>/telegram/webhook",
+      "You can run these later:\n  node scripts/deploy.ts --login   (first time, signs in to Cloudflare)\n  npm run deploy\n  node scripts/telegram-webhook.ts --set --url https://<worker URL>/telegram/webhook"));
     return 0;
   }
   if (await yesNo(L("要先登入 Cloudflare 嗎？（第一次部署選 y）", "Sign in to Cloudflare first? (y for the first deploy)"), !str("workerUrl"))) {

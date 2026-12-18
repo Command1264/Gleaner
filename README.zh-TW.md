@@ -96,7 +96,7 @@ npm test
 本機啟動（讀 repo 外的 `secrets/gleaner.env`，只印變數名稱）：
 
 ```sh
-npm run dev -- --check-only
+node scripts/dev.ts --check-only
 npm run dev
 ```
 
