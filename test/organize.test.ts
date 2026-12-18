@@ -273,6 +273,28 @@ describe("去掉網址裡的權杖", () => {
     expect(cleaned.sources[0].url).toBe("https://a.com/x");
     expect(cleaned.sources[0].note).toBe("https://b.com/ 好用");
   });
+  it("來源網址照判斷同一個來源的規則去掉追蹤參數（#225），影片 v 等內容參數保留；資源網址不動", () => {
+    const src = (url: string) => ({ url, key: "k", author: "", reposter: "" });
+    const cleaned = cleanCard(card({ sources: [
+      src("https://x.com/bunjavascript/status/2133421196863750396?a=OMXolymrLIleUrWN1Hw&s=20"),
+      src("https://www.threads.com/@a.b/post/DgtYvcmkvMH?xmt=AQG0&slof=1"),
+      src("https://www.instagram.com/reel/Dg82g1np2Z7/?avpt=MjR6bnBidzd1eWc0"),
+      src("https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=abc"),
+      src("https://www.hkepc.com/26000?fbclid=PAdGRz&utm_source=fb"),
+      { ...src("https://a.com/p"), resources: [{ url: "https://r.com/?utm_source=x", name: "r", note: "" }] },
+      src(""),
+    ] }));
+    expect(cleaned.sources.map((s) => s.url)).toEqual([
+      "https://x.com/bunjavascript/status/2133421196863750396",
+      "https://www.threads.com/@a.b/post/DgtYvcmkvMH",
+      "https://www.instagram.com/reel/Dg82g1np2Z7/",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "https://www.hkepc.com/26000",
+      "https://a.com/p",
+      "",
+    ]);
+    expect(cleaned.sources[5]!.resources![0]!.url).toBe("https://r.com/?utm_source=x");
+  });
 });
 
 describe("renderProposal", () => {

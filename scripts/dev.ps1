@@ -3,7 +3,7 @@
   （已廢止，下一個版本移除）舊的本機開發命令；現在只把參數轉給跨平台的 scripts/dev.ts（#2）。
 
 .DESCRIPTION
-  新的用法：npm run dev -- --check-only、npm run dev -- --acceptance --acceptance-data-source <ID> --port 8799。
+  新的用法：node scripts/dev.ts --check-only、node scripts/dev.ts --acceptance --acceptance-data-source <ID> --port 8799。
   參數對照：-CheckOnly → --check-only、-AcceptanceDataSource → --acceptance-data-source，其他同樣改成小寫、用連字號分隔。
   其餘參數（例如 --port 8788）原樣交給 wrangler dev。說明見 scripts/dev.ts 開頭。
 #>

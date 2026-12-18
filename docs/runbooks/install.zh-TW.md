@@ -321,11 +321,12 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 ## 6. 登入 Cloudflare 並部署
 
 ```sh
-npm run deploy -- --login
-npm run deploy -- --dry-run
+node scripts/deploy.ts --login
+node scripts/deploy.ts --dry-run
 npm run deploy
 ```
 
+要加參數時直接執行 `node scripts/deploy.ts`：PowerShell 會吃掉 `npm run deploy -- …` 裡的 `--`，參數傳不到部署腳本。
 `--login` 會開瀏覽器登入 Cloudflare；沒有瀏覽器的電腦加 `--browser=false`，自己打開印出的網址。`--dry-run` 只檢查設定與打包，不上傳。第一次部署時若帳號還沒有 `workers.dev` 子網域，Wrangler 會提示到
 Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網址填進設定檔的 `workerUrl`。
 
@@ -365,6 +366,8 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 1. 在 Telegram 打開 @BotFather，傳 `/mybots`，選妳的 Bot，再選 **Bot Settings** → **Menu Button**。
 2. 傳網址 `https://gleaner.<子網域>.workers.dev/app`，再傳按鈕名稱，例如 `管理`。
 3. 打開和 Bot 的聊天，按左下角的按鈕，就會打開管理畫面。
+4. 要確認按鈕打開的是哪一個 Worker，看「設定」分頁的「版本」：「Worker 網址」是 Worker 的網址，「Worker 版本」是版本與建立時間。
+   `/status` 也有同樣的一行。
 
 這個按鈕會取代原本列出指令的選單。要看指令，在輸入框打 `/`。
 

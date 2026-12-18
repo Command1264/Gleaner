@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `be690eb8-0171-431f-9d06-45d14d2c0c7e` | 2026-12-18 | **1.4.0 正式版**（tag `v1.4.0`，main `68506a9`）。部署按鈕分成三個版本（#194）、「復原」先確認與「重新整理」（#213、#215、#216）、收件匣與卡片資料庫的 secret 改名成 `NOTION_INBOX_DATA_SOURCE_ID`、`NOTION_CARDS_DATA_SOURCE_ID`（#223）、卡片資料庫有問題時暫停自動整理並通知（#224）、卡片來源顯示標題與文中提到的資源（#209、#210）。InboxDO 加一個可為 NULL 的欄位 `organized.undo_asked_at`（只增不改） | 回到 `919ded02`：舊版不讀 `undo_asked_at`，「確定復原」「取消」「重新整理」按鈕在舊版沒有作用，請重新按「復原」。部署腳本已把舊名稱 `NOTION_DATA_SOURCE_ID` 用同一個值一起上傳，舊版讀得到收件匣。已寫好的卡片來源標題與資源清單留在 Notion，不受影響 |
 | `919ded02-595b-4a29-9fab-f64d907e2b88` | 2026-12-14 | **1.3.0 正式版**（tag `v1.3.0`，main `ff4bd42`）。和 `31fc0ca2` 比 Worker 程式沒變，只有版本號改成 1.3.0；其餘是設定精靈（最上層用短期 PAT 建立，#185）、測試與文件。沒有 schema 變更 | 回到 `31fc0ca2`：行為相同，只是版本號回到 1.2.3，升級提醒可能再提示一次 1.3.0 |
 | `31fc0ca2-407d-47b6-befd-078ae69f6fdb` | 2026-12-14 | 開發版（develop `1e2e410`，版本號仍是 1.2.3）。Bot 行為只有 PR #178、#179：卡片內文的檔案路徑（例如 `scripts/install-ime.sh`、`/index.md`）整段包成行內程式碼，Notion 不再把檔名轉成連結；其餘是整理工具的 `topic-card` 與文件。沒有 schema 變更 | 回到 `d0f6735d`：新卡片裡的路徑又可能被 Notion 轉成錯誤連結；已寫入的卡片不受影響 |
 | `d0f6735d-c4aa-4474-aef5-f66ea38a9ca8` | 2026-12-13 | 開發版（develop `c7a38fd`，版本號仍是 1.2.3）。PR #176：標「待人工補充」的 X 長文與文章再分享時重讀全文，部署後自動補齊一次（每則間隔 60 秒，做過記在 meta `organize_reread_sweep`）；PR #175 只改 ROADMAP。沒有 schema 變更 | 回到 `4a38d9d7`：再分享不再重讀，仍要手動貼人工補充。已接進卡片的「全文」段落留著，要拿掉就按那則的「復原」；舊版不讀 meta `organize_reread_sweep`，不影響 |
@@ -154,17 +155,17 @@
 1. 列出最近的版本與部署，記下要回去的版本 ID（`Version ID` 欄；目前正在跑的是 `deployments list` 最後一筆的 100%）。
 
    ```sh
-   npm run deploy -- --versions
+   node scripts/deploy.ts --versions
    ```
 
 2. 先加 `--dry-run` 看要執行的指令，確認版本 ID 正確；再拿掉 `--dry-run` 回退。`--message` 寫原因；有 `--message` 時 wrangler 不再互動確認，立刻生效。
 
    ```sh
-   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因" --dry-run
+   node scripts/deploy.ts --rollback --version <完整版本 ID> --message "回退原因" --dry-run
    ```
 
    ```sh
-   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因"
+   node scripts/deploy.ts --rollback --version <完整版本 ID> --message "回退原因"
    ```
 
    一定要給完整的版本 ID（`--versions` 列出的 `Version ID`），腳本不猜「上一個版本」。

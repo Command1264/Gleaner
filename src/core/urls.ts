@@ -46,13 +46,35 @@ function xIdentity(parsed: URL): string | null {
   return match ? `https://x.com/${match[1]}/status/${match[2]}` : null;
 }
 
-/** Identity intentionally preserves query order/encoding, fragments, path and scheme (except Instagram, Threads and X posts). */
+/**
+ * YouTube 頻道貼文（Posts，舊稱社群貼文）的 ID（#226）：`/post/<ID>`，以及頻道分頁的 `/@帳號/community?lb=<ID>`、
+ * `/@帳號/posts?lb=<ID>`、`/channel/<頻道>/community?lb=<ID>`。不是貼文時回傳 null。
+ */
+export function youtubePostId(url: string | URL): string | null {
+  let parsed: URL;
+  try {
+    parsed = typeof url === 'string' ? new URL(url) : url;
+  } catch { return null; }
+  if (!/^(?:(?:www|m)\.)?youtube\.com$/iu.test(parsed.hostname)) return null;
+  const id = /^\/post\/([^/]+)\/?$/u.exec(parsed.pathname)?.[1]
+    ?? (/^\/(?:@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)\/(?:community|posts)\/?$/u.test(parsed.pathname)
+      ? parsed.searchParams.get('lb') : null);
+  return id && /^[A-Za-z0-9_-]{10,}$/u.test(id) ? id : null;
+}
+
+/** YouTube 貼文統一成 https://www.youtube.com/post/<ID>（#226）：同一則貼文的幾種寫法與 si 等參數不分開記。 */
+function youtubePostIdentity(parsed: URL): string | null {
+  const id = youtubePostId(parsed);
+  return id ? `https://www.youtube.com/post/${id}` : null;
+}
+
+/** Identity intentionally preserves query order/encoding, fragments, path and scheme (except Instagram, Threads, X and YouTube posts). */
 export function canonicalize(raw: unknown): string | null {
   try {
     if (typeof raw !== 'string' || raw.length > 16000 || /[\s\u0000-\u001f]/u.test(raw)) return null;
     const parsed = new URL(raw);
     if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) return null;
-    const identity = instagramIdentity(parsed) ?? threadsIdentity(parsed) ?? xIdentity(parsed);
+    const identity = instagramIdentity(parsed) ?? threadsIdentity(parsed) ?? xIdentity(parsed) ?? youtubePostIdentity(parsed);
     if (identity) return identity;
     const hostTracking = HOST_TRACKING.find(([host]) => host.test(parsed.hostname))?.[1];
     // Only remove well-known ad parameters. Signed URLs must remain byte-for-byte intact.

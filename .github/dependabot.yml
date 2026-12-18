@@ -1,0 +1,41 @@
+# 依賴更新（2026-12-18 使用者決定）：每週一次，PR 開到 develop，CI 通過後由使用者決定合併。
+# cooldown 與本機的依賴冷卻期一致（D:/DevEnvironment/v1/shared/dependency-policy/policy.toml），
+# 由 dependency_policy.py sync-repo 維護，不要手改天數。安全更新不受 cooldown 影響。
+# 部署按鈕建立的複本不複製 .github，所以只在這個 repo 執行。
+version: 2
+updates:
+  - package-ecosystem: npm
+    cooldown:
+      default-days: 3
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Taipei
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+    groups:
+      # wrangler 與 vitest 外掛同一天成對發版（外掛內含對應的 miniflare），要一起升。
+      cloudflare:
+        patterns: ["wrangler", "@cloudflare/*"]
+      dev-tools:
+        patterns: ["*"]
+        exclude-patterns: ["wrangler", "@cloudflare/*"]
+  - package-ecosystem: github-actions
+    cooldown:
+      default-days: 3
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: Asia/Taipei
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]

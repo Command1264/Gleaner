@@ -134,7 +134,7 @@ description: 把 Gleaner 的 Notion 收件匣整理成卡片：產生最多 50 �
    下載網址幾分鐘就過期，過期就重新取得。不要改用 `notion-create-file-upload`（上傳標頭可能含憑證）；
    `create-attachment` 失敗就停下來告訴使用者。
 3. Notion 卡片頁：把 `card` 存成 `W\card-<序號>.json`，`org notion-card --card <檔案> --taxonomy W\taxonomy-options.json` 產生 `properties` 與 `content`，
-   原樣使用，不自己改寫（`notion-card` 會去掉網址裡看起來是憑證的查詢參數，例如 `mcp_token`；
+   原樣使用，不自己改寫（`notion-card` 會去掉網址裡看起來是憑證的查詢參數，例如 `mcp_token`，來源網址也會去掉追蹤參數，例如 X 的 `a`、`s`；
    也會把檔名與網域包成行內程式碼、裸網址寫成明確連結，避免 Notion 自動轉成錯誤的連結）。新卡片用 `notion-create-pages`（`parent` = 卡片 data source，`allow_async: false`）。
    `content` 要逐字複製進工具參數，不要憑記憶重打（2026-12-01 第 3 輪有 3 張卡片因此各錯一個字）。
    併入先 `notion-fetch` 原卡片頁並把原本的欄位與內文存成 `W\before-<序號>.md`（復原用），再用 `notion-update-page`
