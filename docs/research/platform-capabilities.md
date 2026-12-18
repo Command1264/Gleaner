@@ -639,6 +639,8 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 |---|---|---|
 | oEmbed `youtube.com/oembed` | 公開貼文 `/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e` 回 **404**；同時間影片網址回 200。舊版 Gleaner 把貼文送進 oEmbed，404 被當成失效連結 | 已實測（Gleaner 的 User-Agent，各 1 次） |
 | Data API `posts.list` | 有 `postId`、`channelId` 參數，回傳貼文文字（`snippet.textDisplay`）、發布時間、圖片預覽；公開貼文不需授權。**目前在試辦階段，只開放給核准的合作夥伴（Google Cloud 專案），預計 2027 年全面開放**，另有獨立的 Post List Queries 配額 | 已查證，不能用 |
+| Exa `/contents` | 兩則公開貼文（MrBeast、MKBHD）都回 `CRAWL_EMPTY_CONTENT`，沒有內容 | 已實測（Exa 連接器，各 1 次） |
+| Gemini API 讀 YouTube 網址 | 官方文件只支援公開影片（G14），貼文不是影片 | 依文件推論，未實測 |
 | 公開貼文網頁（og 標籤） | 未測。YouTube 條款禁止爬蟲（G1），也不在 G8 同意清單 | 不採用 |
 | 第三方代抓（SearchApi、Scraperize 等） | 讀得到文字、投票、圖片 | 不採用（G8：不用第三方爬蟲服務） |
 
