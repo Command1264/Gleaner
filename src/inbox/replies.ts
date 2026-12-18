@@ -436,6 +436,17 @@ export class Replies {
     }
   }
 
+  /** 遠端 MCP 的 get_status（2026-12-19）：現在的 /status 文字，取得方式同 fillStatus。 */
+  async statusNow(): Promise<string> {
+    const { host } = this;
+    const vault = host.vault ? await host.vault.stats().then(released, (error: unknown) => {
+      log("WARN", "vault_stats_failed", { status: statusOf(error) });
+      return null;
+    }) : null;
+    const usage = usageRows(await host.governor.usageTotals());
+    return this.statusFor(usage, vault, { now: host.clock(), timeZone: host.timeZone });
+  }
+
   /** /status 的文字（管理畫面 #52 也用）：實際檢查一次 Notion。 */
   async statusFor(usage: UsageRow[], vault: VaultStats | null, at: TimeContext): Promise<string> {
     const { host } = this;

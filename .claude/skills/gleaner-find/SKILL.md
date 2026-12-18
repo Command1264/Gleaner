@@ -16,6 +16,10 @@ Telegram 的 `/find` 只比向量與關鍵字（ADR 0008）。這個 Skill 讓 A
 
 ## 步驟
 
+連得到 Gleaner 的 MCP（工具 `find_cards`、`get_card`，[安裝文件第 10 步](../../../docs/runbooks/install.zh-TW.md#10-連接-claude-code選用)）時，
+第 3 步另外用 `find_cards` 查 2～3 種說法（中文、英文、數字寫法不同時各查一次），第 4 步改用 `get_card` 讀內容：
+讀的是 Worker 匯出的卡片，不用 Notion 的查詢額度；`get_card` 說卡片不存在（剛建立、還沒匯出）時再用 `notion-fetch`。
+
 1. **讀整份清單**：用 `notion-query-data-sources`（SQL）讀全部卡片：`url`、`Name`、`分類`、`標籤`、`建議`、
    `"date:建立日期:start"`，依建立日期由新到舊。一次最多 1,000 列，超過時用 `LIMIT`／`OFFSET` 分批讀完。
    完成條件：讀到的列數等於資料庫的卡片數（先 `SELECT COUNT(*)` 取得）。

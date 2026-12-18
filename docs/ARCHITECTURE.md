@@ -1148,6 +1148,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`、
   `clear_undo`（#216：用來源 Key 或分享的網址，提出清掉來源的「已復原」紀錄；來源不存在或沒被復原過直接回錯誤）。用法錯誤回 `isError` 的結果，
   讓模型看得到原因。
+- 不經過 Notion 的讀取工具（2026-12-19，[Notion 替代品](research/storage-alternatives.md) 驗證順序第 1 步）：
+  `find_cards`（和 `/find` 相同的 `similarCards(…, { keywords: true })`，回 Notion 連結、相似度、是否命中關鍵字，
+  第一名偏低時 `weak: true`；每次一個 Workers AI 嵌入，熔斷或匯出沒開時回錯誤說明）、
+  `get_card`（VaultDO `cardBody()`：匯出時存下的欄位與 Markdown 內文，不含逐字稿，超過 3 萬字元截斷）、
+  `get_status`（和 `/status` 相同的文字，`Replies.statusNow()`，會檢查一次 Notion 連線）。
 - `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），
   並照收件時的路重抓「來源網址」（網站或專門處理器；拒絕或在黑名單時改問 Exa；YouTube 字幕、Threads 全文向 Exa 補讀）。
   收件時給模型的內容截在 12,000 字，這裡要完整原文：向 Exa 要最多 3 萬字，網頁正文被截斷的長文章也向 Exa 要全文。
