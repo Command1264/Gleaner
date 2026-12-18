@@ -14,7 +14,12 @@
       "TELEGRAM_BOT_TOKEN",
       "TELEGRAM_ALLOWED_USER_ID",
       "NOTION_TOKEN",
-      "NOTION_INBOX_DATA_SOURCE_ID"
+      "NOTION_INBOX_DATA_SOURCE_ID",
+      "NOTION_CARDS_DATA_SOURCE_ID",
+      "ANTHROPIC_API_KEY",
+      "YOUTUBE_API_KEY",
+      "EXA_API_KEY",
+      "GEMINI_API_KEY"
       // 收件匣與卡片資料庫的 ID 是 secret（#223，2026-12-17 使用者決定）：按鈕頁的 secret 依這裡的順序列出，兩個 ID 接在
       // NOTION_TOKEN 下面（secret 區排在設定區前面是推測，待實測）。卡片資料庫 NOTION_CARDS_DATA_SOURCE_ID 只在完整版與 Obsidian 版加在收件匣後面
       // （tools/variants/variants.ts）；npm run deploy 有設定卡片資料庫時才上傳。1.4.0 以前叫 NOTION_DATA_SOURCE_ID，仍然認得（src/config.ts）。
@@ -58,10 +63,8 @@
   // GLEANER_AUTO_AUDIT：自動稽核（ADR 0007 補充）。預設關閉；開啟時每 GLEANER_AUTO_AUDIT_DAYS 天（1～90，預設 7）
   //   檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有改卡片時發靜音通知附「全部復原」。要 Obsidian 同步。
   "vars": {
-    "GLEANER_CLASSIFY": "0",
-    "GLEANER_AUTO_ORGANIZE": "0",
-    "GLEANER_AUTO_AUDIT": "0",
-    "GLEANER_AUTO_AUDIT_DAYS": "7",
+    "GLEANER_CLASSIFY": "1",
+    "GLEANER_AUTO_ORGANIZE": "1",
     "GLEANER_CLASSIFY_MODELS": "anthropic:claude-sonnet-5-5,workers-ai:@cf/google/gemma-4-26b-a4b-it,workers-ai:@cf/qwen/qwen3.8-27b",
     "GLEANER_MONTHLY_BUDGET_USD": "100",
     // 每月 Claude 預算的換月日（1～28，UTC 00:00 換）：設成 API 額度的入帳日，預算週期就和實際能用的額度對齊（#151）。
