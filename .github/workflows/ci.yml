@@ -26,7 +26,7 @@ jobs:
       run:
         shell: bash
     steps:
-      # 版本用 commit SHA 鎖定（發布滿 7 天的版本：checkout v7.0.1、setup-node v7.1.0）。
+      # 版本用 commit SHA 鎖定（checkout v7.0.1、setup-node v7.2.0；由 Dependabot 開 PR 更新，冷卻期 3 天）。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Windows：暫存目錄改到 D:（RUNNER_TEMP）。測試的 Durable Object 用 SQLite 存在暫存目錄；
       # runner 預設的 C: 每次寫入約 7–15 ms（D: 約 0.1 ms），所有 workerd 排隊等磁碟，偶爾一起卡住
