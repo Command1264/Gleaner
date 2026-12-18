@@ -415,6 +415,8 @@ the Telegram signature and your user ID.
 1. In Telegram, open @BotFather and send `/mybots`. Select your bot, then **Bot Settings** → **Menu Button**.
 2. Send the URL `https://gleaner.<subdomain>.workers.dev/app`, then a title such as `管理`.
 3. Open the chat with your bot and select the button at the bottom left. The screen opens.
+4. To check which Worker the button opens, look at **Version** on the **設定** (Settings) tab: **Worker 網址** is the
+   Worker's address and **Worker 版本** is the version and when it was built. `/status` shows the same line.
 
 The button replaces the menu that listed the commands. To see the commands, type `/` in the message box.
 

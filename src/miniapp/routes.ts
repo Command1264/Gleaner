@@ -21,6 +21,8 @@
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
 import { changelogSections } from "../core/release-notes.ts";
+import { versionLabel } from "../core/status-text.ts";
+import { timeZoneFromEnv } from "../core/time.ts";
 import { MAX_HINT, MAX_NAME, parseTaxonomyEdit } from "../core/taxonomy.ts";
 import { log } from "../log.ts";
 import { CHANGELOG } from "../release-notes.ts";
@@ -48,6 +50,18 @@ const SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
 };
+
+/**
+ * 畫面本身（#234）：記下產生這一頁的 Worker 版本（meta gleaner-version），前端和資料的版本比對，
+ * 不一樣就是 Telegram 快取的舊畫面；前端的網址也帶版本，換版後不會拿到舊的 JS 與 CSS。
+ * 版本 ID 只留英數與連字號。
+ */
+export function pageHtml(versionId: string): string {
+  const id = /^[\w-]+$/u.test(versionId) ? versionId : "";
+  const v = id ? `?v=${id.slice(0, 8)}` : "";
+  return PAGE.replace("<head>", `<head>\n<meta name="gleaner-version" content="${id}">`)
+    .replace(`${MINIAPP_PATH}/app.css"`, `${MINIAPP_PATH}/app.css${v}"`).replace(`${MINIAPP_PATH}/app.js"`, `${MINIAPP_PATH}/app.js${v}"`);
+}
 
 const PAGE = `<!doctype html>
 <html lang="zh-Hant-TW">
@@ -84,12 +98,17 @@ const present = (value: unknown): string => (value ? "已設定" : "沒有設定
  * 目前設定（#52「目前設定」）：版本、部署才能改的設定、選用的金鑰有沒有設定。
  * 管理畫面可以改的設定（自動分類與模型、自動整理、自動稽核、預算、同時處理數、檢查新版本）由 InboxDO 回傳（editable），不在這裡。
  */
-export function settingGroups(env: MiniAppEnv): SettingGroup[] {
+export function settingGroups(env: MiniAppEnv, origin = ""): SettingGroup[] {
   const release = changelogSections(CHANGELOG).find((s) => s.version !== null)?.version ?? "--";
-  const version = env.CF_VERSION_METADATA?.id ? env.CF_VERSION_METADATA.id.slice(0, 8) : "--";
+  const meta = env.CF_VERSION_METADATA;
+  const version = meta?.id ? versionLabel({ id: meta.id, timestamp: meta.timestamp ?? "" }, timeZoneFromEnv(env)) : "--";
+  let host = "--";
+  try { if (origin) host = new URL(origin).host; } catch { host = "--"; }
   return [
+    // 連到哪一個 Worker、跑哪一版（#234）：同一個 Bot 先後接過幾個 Worker 時分得出來。
     { title: "版本", items: [
       { label: "Gleaner", value: release },
+      { label: "Worker 網址", value: host },
       { label: "Worker 版本", value: version },
     ] },
     { title: "要重新部署才能改", items: [
@@ -364,7 +383,8 @@ async function dashboard(request: Request, env: MiniAppEnv): Promise<Response> {
   try {
     const [data, vaultKeyState] = await Promise.all([released(await env.INBOX.get(env.INBOX.idFromName("inbox")).dashboard()),
       readVaultKeyState(env)]);
-    return json({ ok: true, data: { ...data, settings: settingGroups(env), vaultKey: vaultKeyState } });
+    return json({ ok: true, data: { ...data, settings: settingGroups(env, new URL(request.url).origin), vaultKey: vaultKeyState,
+      workerVersion: env.CF_VERSION_METADATA?.id ?? "" } });
   } catch (error) {
     log("ERROR", "miniapp_dashboard_failed", { state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
     return json({ ok: false, error: "unavailable" }, 502);
@@ -398,7 +418,7 @@ export async function handleMiniApp(request: Request, env: MiniAppEnv, url: URL)
   if (request.method !== "GET") return json({ ok: false, error: "method_not_allowed" }, 405);
   switch (url.pathname) {
     case MINIAPP_PATH:
-      return text(PAGE, "text/html", { "content-security-policy": CSP });
+      return text(pageHtml(env.CF_VERSION_METADATA?.id ?? ""), "text/html", { "content-security-policy": CSP });
     case `${MINIAPP_PATH}/app.js`:
       return text(APP_JS, "text/javascript");
     case `${MINIAPP_PATH}/app.css`:

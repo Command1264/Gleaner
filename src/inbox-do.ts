@@ -876,6 +876,12 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** 這個 InboxDO 執行中的程式版本（Version metadata binding；沒有時回空字串，不檢查）。測試可以換掉。 */
   codeVersion: () => string = () => (this.env as unknown as { CF_VERSION_METADATA?: { id?: string } }).CF_VERSION_METADATA?.id ?? "";
 
+  /** /status 的 Worker 版本（#234）：ID 與建立時間。測試可以換掉。 */
+  workerVersion: () => { id: string; timestamp: string } | null = () => {
+    const meta = (this.env as unknown as { CF_VERSION_METADATA?: { id?: string; timestamp?: string } }).CF_VERSION_METADATA;
+    return meta?.id ? { id: meta.id, timestamp: meta.timestamp ?? "" } : null;
+  };
+
   /** 排程（每 15 分鐘）呼叫：跟上使用者在 Notion 畫面裡改的分類、標籤名稱（#133 第 2d 步）；排了背景工作時排 alarm。 */
   async syncTaxonomy(): Promise<SyncResult> {
     const result = await this.taxonomySync.check();

@@ -366,6 +366,8 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 1. 在 Telegram 打開 @BotFather，傳 `/mybots`，選妳的 Bot，再選 **Bot Settings** → **Menu Button**。
 2. 傳網址 `https://gleaner.<子網域>.workers.dev/app`，再傳按鈕名稱，例如 `管理`。
 3. 打開和 Bot 的聊天，按左下角的按鈕，就會打開管理畫面。
+4. 要確認按鈕打開的是哪一個 Worker，看「設定」分頁的「版本」：「Worker 網址」是 Worker 的網址，「Worker 版本」是版本與建立時間。
+   `/status` 也有同樣的一行。
 
 這個按鈕會取代原本列出指令的選單。要看指令，在輸入框打 `/`。
 

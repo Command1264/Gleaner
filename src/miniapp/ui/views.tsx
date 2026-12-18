@@ -6,7 +6,7 @@ import { MAX_VAULT_PASSWORD, settingDef, settingTestable } from "../types.ts";
 import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
-export type Dashboard = DashboardData & { settings: SettingGroup[]; vaultKey: VaultKeyState | null };
+export type Dashboard = DashboardData & { settings: SettingGroup[]; vaultKey: VaultKeyState | null; workerVersion?: string };
 
 const number = (n: number): string => n.toLocaleString("zh-TW", { maximumFractionDigits: n < 10 ? 2 : 0 });
 const usd = (n: number): string => `US$${n.toFixed(2)}`;
