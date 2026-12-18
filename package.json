@@ -20,15 +20,15 @@
     "check": "npm run typecheck && npm run build:miniapp -- --check && npm test && npm run test:tools"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.11.1",
+    "@cloudflare/vitest-plugin": "1.11.3",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2",
-    "wrangler": "4.172.1"
+    "wrangler": "4.173.1"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.21.0",
-    "@cloudflare/workers-oauth-provider": "1.4.0",
+    "@cloudflare/workers-oauth-provider": "1.4.2",
     "@fyears/rclone-crypt": "0.0.7",
     "preact": "11.3.0"
   },
