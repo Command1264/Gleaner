@@ -31,7 +31,7 @@ import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, emb
   labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
 import type { AuditCandidate, Groups, SimilarCard } from "./core/vectors.ts";
 import { hybridRank, searchForm } from "./core/find.ts";
-import { findTermsPrompt, findVectorText, parseFindTerms } from "./core/find-terms.ts";
+import { FIND_TERMS_VERSION, findShortText, findTermsPrompt, parseFindTerms } from "./core/find-terms.ts";
 import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel } from "./llm.ts";
 import type { AiBinding } from "./llm.ts";
 
@@ -163,8 +163,8 @@ const SCHEMA = `
   -- 卡片向量（#14）：「標題＋摘要＋重點」的 bge-m3 向量（Float32 位元組）與那段文字的雜湊；文字改了才重算。
   CREATE TABLE IF NOT EXISTS vault_vectors (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, vec BLOB NOT NULL, at REAL NOT NULL);
   CREATE TABLE IF NOT EXISTS vault_audit (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, at REAL NOT NULL);
-  -- /find 的聯想詞（#256）：模型寫的聯想詞（JSON）、寫的時候的文字雜湊（vault_cards.text_hash）、比對用的標題與文字
-  -- （searchForm，含聯想詞），以及「卡片文字＋聯想詞」的向量（沒有聯想詞時是 NULL，改用 vault_vectors）。
+  -- /find 的聯想詞（#256）：模型寫的聯想詞（JSON）、寫的時候的「聯想詞版本:文字雜湊（vault_cards.text_hash）」、
+  -- 比對用的標題與卡片文字（searchForm，不含聯想詞），以及「標題＋聯想詞」的短向量（沒有聯想詞時是 NULL）。
   CREATE TABLE IF NOT EXISTS vault_find (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, terms TEXT NOT NULL, title TEXT NOT NULL,
     text TEXT NOT NULL, vec BLOB, at REAL NOT NULL);
   -- /audit 分段排名（#30 之後）：標籤（t:）與分類（c:）的中心，以及排好的候選；新的 /audit 開始時清空。
@@ -203,6 +203,9 @@ export function vaultConfig(env: Partial<Env> | null | undefined): { cipher: Vau
   if (!cipher) missing.push("GLEANER_VAULT_KEY");
   return { cipher, base, missing };
 }
+
+/** vault_find.hash：聯想詞版本加卡片的文字雜湊，換了提示詞（版本）或卡片文字都會重寫。 */
+const findHash = (textHash: string): string => `${FIND_TERMS_VERSION}:${textHash}`;
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -830,7 +833,7 @@ export class VaultDO extends DurableObject<Env> {
 
   /**
    * 聯想詞（#256）：向量都算好之後，替文字改過（或還沒寫過）的卡片請 Gemma 寫聯想詞，一步最多 FIND_TERMS_BATCH 張；
-   * 有聯想詞的卡片再算一組「卡片文字＋聯想詞」的向量，只給 /find 用。當天 Workers AI 用到 FIND_TERMS_SHARE 就先不寫。
+   * 有聯想詞的卡片再算一組「標題＋聯想詞」的短向量，只給 /find 用。當天 Workers AI 用到 FIND_TERMS_SHARE 就先不寫。
    * 模型失敗時隔 VECTOR_RETRY_SECONDS 再試，已寫好的照存。還有要寫的回傳 true。
    */
   async findTermsStep(now: number): Promise<boolean> {
@@ -838,8 +841,8 @@ export class VaultDO extends DurableObject<Env> {
     if (Number(this.meta("find_terms_retry_at") ?? 0) > now || this.findTermsBreak(now)) return false;
     const done = new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_find").toArray()
       .map((r) => [r.page_id, r.hash]));
-    // 只處理向量已經是目前文字的卡片（向量還沒算好時 vectorStep 會先做）。
-    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored === r.hash && done.get(r.page_id) !== r.hash);
+    // 只處理向量已經是目前文字的卡片（向量還沒算好時 vectorStep 會先做）；聯想詞版本換了也重寫。
+    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored === r.hash && done.get(r.page_id) !== findHash(r.hash));
     if (!todo.length) { this.setMeta("find_terms_due", 0); return false; }
     const batch = todo.slice(0, FIND_TERMS_BATCH);
     const model = new WorkersAiModel(this.ai, DEFAULT_WORKERS_AI_MODEL, { timeoutMs: FIND_TERMS_TIMEOUT_MS });
@@ -859,7 +862,7 @@ export class VaultDO extends DurableObject<Env> {
       }
     }
     const withTerms = written.filter((r) => r.terms.length);
-    const texts = withTerms.map((r) => findVectorText(r.text, r.terms));
+    const texts = withTerms.map((r) => findShortText(r.card.title, r.terms));
     let vectors: number[][] = [];
     if (texts.length) {
       const neurons = embedNeurons(texts);
@@ -884,7 +887,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec(`INSERT INTO vault_find (page_id, hash, terms, title, text, vec, at) VALUES (?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(page_id) DO UPDATE SET hash = excluded.hash, terms = excluded.terms, title = excluded.title,
             text = excluded.text, vec = excluded.vec, at = excluded.at`,
-          r.page_id, r.hash, JSON.stringify(r.terms), searchForm(r.card.title), searchForm(findVectorText(r.text, r.terms)),
+          r.page_id, findHash(r.hash), JSON.stringify(r.terms), searchForm(r.card.title), searchForm(r.text),
           i >= 0 ? encodeVector(normalize(vectors[i])) : null, now);
       }
     });
@@ -1139,17 +1142,19 @@ export class VaultDO extends DurableObject<Env> {
     const query = normalize(data[0] as number[]);
     if (options.keywords) {
       // /find：關鍵字比對標題與轉向量的文字（標題＋摘要＋重點，和向量看的範圍相同）。
-      // 聯想詞（#256）：寫的時候的文字雜湊和目前相同時，用先算好的比對文字與「卡片文字＋聯想詞」的向量。
+      // 聯想詞（#256）：聯想詞版本與文字雜湊都和目前相同時，用先算好的比對文字、聯想詞與「標題＋聯想詞」的短向量。
       const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer; fvec: ArrayBuffer | null;
-        ftitle: string | null; ftext: string | null }>(`SELECT c.page_id, c.card, c.body, v.vec, f.vec AS fvec, f.title AS ftitle, f.text AS ftext
+        ftitle: string | null; ftext: string | null; fterms: string | null }>(`SELECT c.page_id, c.card, c.body, v.vec, f.vec AS fvec,
+          f.title AS ftitle, f.text AS ftext, f.terms AS fterms
         FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
-        LEFT JOIN vault_find f ON f.page_id = c.page_id AND f.hash = c.text_hash
-        WHERE c.card IS NOT NULL AND c.state != 'delete'`).toArray()
+        LEFT JOIN vault_find f ON f.page_id = c.page_id AND f.hash = ? || ':' || c.text_hash
+        WHERE c.card IS NOT NULL AND c.state != 'delete'`, FIND_TERMS_VERSION).toArray()
         .map((r) => {
           const card = JSON.parse(r.card) as ExportCard;
-          const found = r.ftitle !== null && r.ftext !== null;
-          return { id: r.page_id, card, title: card.title, text: found ? "" : embedText(card.title, r.body ?? ""),
-            ...(found ? { search: { title: r.ftitle!, text: r.ftext! } } : {}), vector: decodeVector(r.fvec ?? r.vec) };
+          const row = { id: r.page_id, card, title: card.title, vector: decodeVector(r.vec) };
+          if (r.ftitle === null || r.ftext === null) return { ...row, text: embedText(card.title, r.body ?? "") };
+          return { ...row, text: "", search: { title: r.ftitle, text: r.ftext },
+            terms: (JSON.parse(r.fterms ?? "[]") as string[]).map(searchForm), ...(r.fvec ? { short: decodeVector(r.fvec) } : {}) };
         });
       const cards = hybridRank(query, text, rows, limit)
         .map(({ id, card, score, keyword }) => ({ id, title: card.title, category: card.category, tags: card.tags, score, keyword }));

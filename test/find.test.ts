@@ -4,7 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findQuery, findText, hybridRank, keywordTerms, normalizeNumbers, searchForm }
   from "../src/core/find.ts";
-import { FIND_TERMS_MAX, findTermsPrompt, findVectorText, parseFindTerms } from "../src/core/find-terms.ts";
+import { FIND_TERMS_MAX, findShortText, findTermsPrompt, parseFindTerms } from "../src/core/find-terms.ts";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import { fallbackPlan } from "../src/quota-fallback.ts";
 import { BOT_COMMANDS, HELP_TEXT } from "../src/telegram.ts";
@@ -133,9 +133,31 @@ ${text}`, vector: vec(x) });
   });
 
   it("卡片可以先算好比對用的文字（search），就不必每次查詢再轉一次", () => {
-    const pool = [{ ...card("p", "PixelPerch", "Dynamic Island", 0.1), search: { title: "pixelperch", text: "dynamic island\n通知" } },
+    const pool = [{ ...card("p", "PixelPerch", "Dynamic Island", 0.1), search: { title: "pixelperch", text: "dynamic island 通知" } },
       card("x", "其他", "內容", 0.9), card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7)];
     expect(hybridRank(q, "通知", pool, 1)[0]).toMatchObject({ id: "p", keyword: true });
+  });
+
+  it("聯想詞（#256）：命中聯想詞比命中內文優先，標題仍最優先", () => {
+    const pool = [card("body", "甲", "內文寫到通知", 0.9), { ...card("term", "乙", "沒有", 0.1), terms: ["通知中心", "動態島"] },
+      card("title", "通知小幫手", "沒有", 0.05),
+      ...Array.from({ length: 10 }, (_, k) => card(`f${k}`, `其他 ${k}`, "內容", 0.8 - k * 0.01))];
+    expect(hybridRank(q, "通知", pool, 3).map((c) => c.id)).toEqual(["title", "term", "body"]);
+  });
+
+  it("聯想詞（#256）：中文查詢和聯想詞只有部分相同（「抓封包」對「網路封包分析」）也算命中，但比完整命中弱", () => {
+    const pool = [{ ...card("part", "Sniffnet", "流量監控", 0.1), terms: ["網路封包分析"] }, card("x", "其他", "內容", 0.9),
+      card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7), card("w", "第四張", "內容", 0.6)];
+    expect(hybridRank(q, "抓封包", pool, 1)[0]).toMatchObject({ id: "part", keyword: true });
+    // 兩個字的查詢詞不做部分比對（太容易碰巧對上）。
+    expect(hybridRank(q, "封裝", pool, 1)[0].id).toBe("x");
+  });
+
+  it("聯想詞（#256）：有「標題＋聯想詞」的短向量時，相似度取兩個向量的較高者", () => {
+    const pool = [{ ...card("s", "PixelPerch", "Dynamic Island", 0.1), short: vec(0.95) }, card("x", "其他", "內容", 0.9)];
+    const found = hybridRank(q, "怎麼用很少的顯卡記憶體訓練大模型", pool, 2);
+    expect(found[0].id).toBe("s");
+    expect(found[0].score).toBeCloseTo(0.95, 5);
   });
 
   it("太常見的字（超過四分之一的卡片都有）不加分", () => {
@@ -257,8 +279,7 @@ describe("聯想詞（#256）", () => {
     expect(parseFindTerms(null)).toEqual([]);
   });
 
-  it("給 /find 的向量文字：卡片文字加一行聯想詞；沒有聯想詞時就是卡片文字", () => {
-    expect(findVectorText("PixelPerch\n摘要", ["通知", "動態島"])).toBe("PixelPerch\n摘要\n相關概念：通知、動態島");
-    expect(findVectorText("PixelPerch", [])).toBe("PixelPerch");
+  it("短向量的文字：標題加一行聯想詞", () => {
+    expect(findShortText("PixelPerch", ["通知", "動態島"])).toBe("PixelPerch\n通知、動態島");
   });
 });

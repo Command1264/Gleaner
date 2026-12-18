@@ -2,7 +2,7 @@
 // 再混入標題與內文的關鍵字比對（2026-12-08 使用者同意：只查「Discord」找不到 RustCord 的卡片），列出最像的幾張；
 // 只用 Workers AI 一次嵌入，不花 Claude 費用。這裡只放純函式：查詢文字、混合排名與回覆文字。
 import { pageUrl } from "./cards.ts";
-import { nearestCards, type SimilarCard } from "./vectors.ts";
+import type { SimilarCard } from "./vectors.ts";
 
 /** 一次列幾張卡片。 */
 export const FIND_LIMIT = 8;
@@ -63,24 +63,54 @@ export function keywordTerms(query: string): string[] {
   return [...new Set(terms)];
 }
 
+/** 中文查詢詞和聯想詞「部分相同」的門檻：查詢詞至少幾個字、兩字組至少幾成出現在同一個聯想詞（「抓封包」對「網路封包分析」）。 */
+const PARTIAL_MIN_CHARS = 3;
+const PARTIAL_RATIO = 0.5;
+const bigrams = (s: string): string[] => { const a = [...s]; return a.slice(0, -1).map((x, i) => x + a[i + 1]); };
+
+/** 查詢詞在一張卡片得幾分：標題 2、和聯想詞完全相同 1.8、在聯想詞裡 1.5、在內文 1、和聯想詞部分相同 0.5。 */
+function termPoint(c: { title: string; text: string; terms: readonly string[] }, term: string): number {
+  if (c.title.includes(term)) return 2;
+  if (c.terms.some((t) => t === term)) return 1.8;
+  if (c.terms.some((t) => t.includes(term))) return 1.5;
+  if (c.text.includes(term)) return 1;
+  if ([...term].length >= PARTIAL_MIN_CHARS) {
+    const want = bigrams(term);
+    if (c.terms.some((t) => { const have = new Set(bigrams(t)); return want.filter((b) => have.has(b)).length / want.length >= PARTIAL_RATIO; })) {
+      return 0.5;
+    }
+  }
+  return 0;
+}
+
+const dot = (a: Float32Array, b: Float32Array): number => {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s;
+};
+
 /**
  * /find 的混合排名：向量相似度的名次和關鍵字的名次用 reciprocal rank fusion 合併（向量 1／(60＋名次)、關鍵字 1／(10＋名次) 相加）。
- * 卡片的 search（先算好的比對文字，含聯想詞）優先，沒有時用標題與 text。
- * 關鍵字分數：每個詞在標題出現得 2 分、只在內文出現得 1 分，乘上 IDF（越少卡片有越重要）；
+ * 向量相似度：卡片有聯想詞的短向量（「標題＋聯想詞」，#256）時取兩個向量的較高者。
+ * 關鍵字分數：termPoint（標題 > 聯想詞 > 內文 > 和聯想詞部分相同）乘上 IDF（越少卡片有越重要）；
  * 超過四分之一卡片（至少 2 張）都有的詞不算，避免「AI」這類常見字把整批卡片拉上來。
- * score 仍是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
+ * 卡片的 search（先算好的 searchForm 標題與文字）優先，沒有時這裡轉；terms 是 searchForm 過的聯想詞。
+ * score 是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
  */
-export function hybridRank<T extends { title: string; text: string; vector: Float32Array; search?: { title: string; text: string } }>(
+export function hybridRank<T extends { title: string; text: string; vector: Float32Array; search?: { title: string; text: string };
+  terms?: readonly string[]; short?: Float32Array }>(
   query: Float32Array, raw: string, cards: readonly T[], limit: number): Array<T & { score: number; keyword: boolean }> {
-  const ranked = nearestCards(query, cards, cards.length);
-  // search：VaultDO 先算好的比對用文字（searchForm，含聯想詞）；沒有時這裡轉。
-  const lower = ranked.map((c) => c.search ?? { title: searchForm(c.title), text: searchForm(c.text) });
+  const ranked = cards.filter((c) => c.vector.length === query.length && query.length > 0)
+    .map((c) => ({ ...c, score: Math.max(dot(query, c.vector), c.short?.length === query.length ? dot(query, c.short) : -Infinity) }))
+    .sort((a, b) => b.score - a.score);
+  const forms = ranked.map((c) => ({ ...(c.search ?? { title: searchForm(c.title), text: searchForm(c.text) }), terms: c.terms ?? [] }));
   const n = ranked.length;
-  const weights = keywordTerms(raw).map((term) => {
-    const df = lower.filter((c) => c.text.includes(term) || c.title.includes(term)).length;
-    return { term, idf: df > 0 && df <= Math.max(2, n / 4) ? Math.log(1 + n / df) : 0 };
-  }).filter((w) => w.idf > 0);
-  const kw = lower.map((c) => weights.reduce((s, w) => s + (c.title.includes(w.term) ? 2 : c.text.includes(w.term) ? 1 : 0) * w.idf, 0));
+  const points = keywordTerms(raw).map((term) => forms.map((c) => termPoint(c, term)));
+  const weights = points.map((p) => {
+    const df = p.filter((x) => x > 0).length;
+    return df > 0 && df <= Math.max(2, n / 4) ? Math.log(1 + n / df) : 0;
+  });
+  const kw = forms.map((_, i) => points.reduce((s, p, j) => s + p[i] * weights[j], 0));
   // 關鍵字名次：分數相同的卡片同名次（1 起算）；沒命中的不加分。
   const distinct = [...new Set(kw.filter((s) => s > 0))].sort((a, b) => b - a);
   const fused = ranked.map((c, i) => {

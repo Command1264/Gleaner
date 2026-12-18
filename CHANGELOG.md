@@ -25,7 +25,7 @@
 
 ### 新功能
 
-- `/find` 可以用聯想找卡片：Gleaner 會替每張卡片多記幾個相關的詞（例如 PixelPerch 記上「通知」），搜卡片裡沒寫的詞也找得到；「3000」和「三千」也互通。既有卡片會在背景補上，每張約用 6.5 Neurons 的 Workers AI 免費額度（#256）。
+- `/find` 更能用聯想找卡片：Gleaner 會替每張卡片多記幾個相關的詞（用途、類別、同類產品），搜卡片裡沒寫的詞也比較找得到；「3000」和「三千」也互通。既有卡片會在背景補上，每張約用 7 Neurons 的 Workers AI 免費額度（#256）。
 - Claude Code 等 AI 工具連上 Gleaner 後，可以用一句話找卡片（`find_cards`，和 `/find` 相同）、讀卡片內容（`get_card`）、查看狀態（`get_status`，和 `/status` 相同），不必經過 Notion。
 
 ### 修正

@@ -871,8 +871,8 @@ describe("卡片向量（#14）", () => {
       vault.setMeta("scan_due", 1);
       await run();
       expect(ai.chats).toHaveLength(2);
-      // 有聯想詞的卡片另算一組 /find 用的向量（卡片文字加一行聯想詞）；沒有聯想詞的不算。
-      expect(ai.calls.flat()).toContain("健康飲食\n健康飲食 的摘要。\n相關概念：營養、通知");
+      // 有聯想詞的卡片另算一組 /find 用的短向量（標題加一行聯想詞）；沒有聯想詞的不算。
+      expect(ai.calls.flat()).toContain("健康飲食\n營養、通知");
       expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(2);
       expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE vec IS NOT NULL").one().n).toBe(1);
       // 「通知」只在聯想詞裡：/find 標成含關鍵字。
@@ -890,12 +890,18 @@ describe("卡片向量（#14）", () => {
       vault.setMeta("vectors_due", 1);
       await run();
       expect(ai.chats).toHaveLength(2);
+      // 聯想詞版本換了（舊版本寫的）：重寫，舊的不拿來比對。
+      vault.sql.exec("UPDATE vault_find SET hash = '0:' || substr(hash, 3) WHERE page_id = 'h1'");
+      expect((await vault.similarCards("通知", 2, { keywords: true }))!.cards.find((c) => c.id === "h1")!.keyword).toBe(false);
+      vault.setMeta("find_terms_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(3);
       // 改了內容：只重寫這張。
       notion.edit("h1", "健康早餐");
       vault.setMeta("scan_due", 1);
       await run();
-      expect(ai.chats).toHaveLength(3);
-      expect(ai.chats[2]).toContain("健康早餐");
+      expect(ai.chats).toHaveLength(4);
+      expect(ai.chats[3]).toContain("健康早餐");
       // 刪除卡片時一起刪。
       notion.pages.delete("h1");
       vault.setMeta("scan_due", 1);

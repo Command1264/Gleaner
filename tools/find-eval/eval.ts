@@ -1,13 +1,17 @@
-// /find 評估（#256）：用本機 Obsidian 匯出的卡片，比較「只用卡片文字」和「加上聯想詞」兩種做法的名次。
+// /find 評估（#256）：用本機 Obsidian 匯出的卡片，比較「只用卡片文字」和「加上聯想詞」（分層計分、部分重疊、
+// 「標題＋聯想詞」短向量，和 VaultDO 相同）兩種做法的名次。
 // 用法（repo 根目錄）：node tools/find-eval/eval.ts --cards <Obsidian 的「卡片」資料夾> [--limit N] [--no-terms]
 // - 向量與聯想詞用 Workers AI（wrangler 的遠端 binding，用已登入的 wrangler 帳號），結果快取在 data/find-eval/，重跑不重算。
+// - --show <查詢>：另外列出這個查詢兩種做法的前 FIND_LIMIT 名（要先在 queries.json 或已快取過向量）。
+// - --only <標題片段,...>：只替標題含這些片段的卡片寫聯想詞（試提示詞用）。
+// - --model <Workers AI 模型>：寫聯想詞的模型（預設 DEFAULT_WORKERS_AI_MODEL）。
 // - --limit N：只替前 N 張卡片寫聯想詞（先量每張的 Neurons 再決定要不要全部寫）；--no-terms 只跑基準。
 // - 排名和 /find 相同（hybridRank、前 FIND_LIMIT 張）。查詢與「應該找到」的卡片在 queries.json。
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
 import { getPlatformProxy } from "wrangler";
 import { FIND_LIMIT, hybridRank, searchForm } from "../../src/core/find.ts";
-import { findTermsPrompt, findVectorText, parseFindTerms } from "../../src/core/find-terms.ts";
+import { findShortText, findTermsPrompt, parseFindTerms } from "../../src/core/find-terms.ts";
 import { MAINTAINED_NOTE } from "../../src/core/cards.ts";
 import { EMBED_BATCH, EMBED_MODEL, embedText, normalize } from "../../src/core/vectors.ts";
 import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel, type AiBinding } from "../../src/llm.ts";
@@ -21,6 +25,11 @@ const cardsDir = opt("--cards");
 if (!cardsDir) throw new Error("要給 --cards <Obsidian 的「卡片」資料夾>");
 const limit = Number(opt("--limit") ?? Infinity);
 const noTerms = args.includes("--no-terms");
+const show = opt("--show");
+const only = opt("--only")?.split(",");
+const termsModel = opt("--model") ?? DEFAULT_WORKERS_AI_MODEL;
+// 聯想詞的快取依提示詞分開：改了提示詞就重寫。
+const promptKey = (text: string): string => `${termsModel}:${findTermsPrompt("").system.length}:${findTermsPrompt("").system.slice(-200)}\n${text}`;
 const here = import.meta.dirname;
 const cacheDir = join(here, "../../data/find-eval");
 const cacheFile = join(cacheDir, "cache.json");
@@ -54,31 +63,31 @@ async function embed(texts: string[]): Promise<void> {
   }
 }
 
-await embed([...cards.map((c) => c.text), ...queries.map((q) => q.query)]);
+await embed([...cards.map((c) => c.text), ...queries.map((q) => q.query), ...(show ? [show] : [])]);
 let gemmaNeurons = 0;
 let gemmaCalls = 0;
 if (!noTerms) {
-  const model = new WorkersAiModel(ai, DEFAULT_WORKERS_AI_MODEL);
-  for (const c of cards.slice(0, limit)) {
-    if (cache.terms[c.text]) continue;
+  const model = new WorkersAiModel(ai, termsModel);
+  for (const c of cards.filter((x) => !only || only.some((o) => x.title.includes(o))).slice(0, limit)) {
+    if (cache.terms[promptKey(c.text)]) continue;
     const raw = (await model.classify(findTermsPrompt(c.text))).raw;
     const neurons = model.takeNeurons();
-    cache.terms[c.text] = { terms: parseFindTerms(raw), neurons };
+    cache.terms[promptKey(c.text)] = { terms: parseFindTerms(raw), neurons };
     gemmaNeurons += neurons;
     gemmaCalls += 1;
     save();
   }
-  await embed(cards.filter((c) => cache.terms[c.text]?.terms.length).map((c) => findVectorText(c.text, cache.terms[c.text].terms)));
+  await embed(cards.filter((c) => cache.terms[promptKey(c.text)]?.terms.length)
+    .map((c) => findShortText(c.title, cache.terms[promptKey(c.text)].terms)));
 }
 await proxy.dispose();
 
 const vec = (t: string): Float32Array => normalize(cache.vectors[t]);
 const base = cards.map((c) => ({ id: c.title, title: c.title, text: c.text, vector: vec(c.text) }));
 const withTerms = cards.map((c) => {
-  const terms = cache.terms[c.text]?.terms ?? [];
-  const text = findVectorText(c.text, terms);
-  return { id: c.title, title: c.title, text, vector: vec(terms.length ? text : c.text),
-    search: { title: searchForm(c.title), text: searchForm(text) } };
+  const terms = cache.terms[promptKey(c.text)]?.terms ?? [];
+  return { id: c.title, title: c.title, text: c.text, vector: vec(c.text), terms: terms.map(searchForm),
+    ...(terms.length ? { short: vec(findShortText(c.title, terms)) } : {}) };
 });
 
 /** 「應該找到」的卡片（標題包含 expect 的任一字串）在前 FIND_LIMIT 名的最好名次；沒有是 0。 */
@@ -99,7 +108,19 @@ for (const q of queries) {
 }
 const summary = (r: number[]): string => `第 1 名 ${r.filter((x) => x === 1).length}／${r.length}，前 3 名 ${r.filter((x) => x && x <= 3).length}，`
   + `前 8 名 ${r.filter((x) => x).length}，MRR ${(r.reduce((s, x) => s + (x ? 1 / x : 0), 0) / r.length).toFixed(2)}`;
-const termed = Object.values(cache.terms);
+if (show) {
+  for (const [name, rows] of [["只用卡片文字", base], ["加上聯想詞", withTerms]] as const) {
+    console.log(`\n「${show}」${name}：`);
+    hybridRank(vec(show), show, rows, FIND_LIMIT).forEach((c, i) =>
+      console.log(`${i + 1}. ${c.title}（${c.score.toFixed(3)}${c.keyword ? "，含關鍵字" : ""}）`));
+  }
+}
+if (only) {
+  for (const c of cards.filter((x) => only.some((o) => x.title.includes(o)))) {
+    console.log(`\n${c.title}：${(cache.terms[promptKey(c.text)]?.terms ?? []).join("、")}`);
+  }
+}
+const termed = cards.map((c) => cache.terms[promptKey(c.text)]).filter(Boolean);
 console.log(lines.join("\n"));
 console.log(`\n卡片 ${cards.length} 張；有聯想詞 ${termed.filter((t) => t.terms.length).length} 張`);
 console.log(`只用卡片文字：${summary(stats.base)}`);
