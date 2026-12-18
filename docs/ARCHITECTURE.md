@@ -544,11 +544,13 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
 - `sources`：正規化網址的 SHA-256 Key、Notion page ID。正規化只去掉確定不影響開啟的追蹤參數，不認得的參數一律保留
   （`src/core/urls.ts`）：所有網站的 `utm_*`、`fbclid`、`gclid`、Google Discover 的 `shem` 等，加上只在特定網站去掉的參數
   （YouTube 的 `si`、`pp`、`feature`；Facebook 的 `rdid`、`share_url`、`mibextid`）。簽章網址完整保留。
-  例外是三個平台的貼文只看代碼（2026-12-03），同一則貼文才會併進同一頁與同一張卡片：
+  例外是四個平台的貼文只看代碼（2026-12-03；YouTube 貼文 2026-12-18，#226），同一則貼文才會併進同一頁與同一張卡片：
   - Instagram：`/reel/`、`/reels/`、`/tv/`、`/帳號/reel/` 統一成 `https://www.instagram.com/reel/<代碼>/`（貼文是 `/p/<代碼>/`）。
   - Threads：`threads.net`／`threads.com` 的 `/@帳號/post/<代碼>` 統一成 `https://www.threads.com/@帳號/post/<代碼>`，
     去掉查詢參數（`xmt`、`slof`、`shem`）與網址後面的標題文字。
   - X：`twitter.com`、`mobile.twitter.com` 與 `x.com` 的 `/帳號/status/<ID>`（含 `/photo/1`）統一成 `https://x.com/帳號/status/<ID>`。
+  - YouTube 貼文：`/post/<ID>`，以及頻道的 `/community?lb=<ID>`、`/posts?lb=<ID>` 統一成 `https://www.youtube.com/post/<ID>`。
+    貼文目前沒有讀得到的管道（平台查證 G1a），讀取時不問 oEmbed，直接標「YouTube 貼文目前讀不到內容，可以在人工補充貼上文字」。
 
   規則改變之前建立的頁面與卡片，Key 用的是含追蹤參數的網址，不會自動對上新規則的 Key（以前每次分享的參數本來就不同，也對不上）。
 - `events`：每則訊息中每個網址一筆；狀態 `pending → uncertain → done`，或 `review`／`blocked`；

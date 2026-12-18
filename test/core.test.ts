@@ -50,6 +50,21 @@ describe("canonicalize", () => {
     expect(canonicalize("https://www.threads.com/@prompt_case?xmt=1")).toBe("https://www.threads.com/@prompt_case?xmt=1");
   });
 
+  it("YouTube 貼文只看貼文 ID：/post/、頻道的 community?lb=、posts?lb= 統一成 /post/<ID>（#226）", () => {
+    const post = "https://www.youtube.com/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e";
+    for (const url of [
+      "https://www.youtube.com/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e?si=abc",
+      "https://m.youtube.com/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e",
+      "https://youtube.com/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e/",
+      "https://www.youtube.com/@MrBeast/community?lb=Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e",
+      "https://www.youtube.com/@MrBeast/posts?lb=Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e&si=x",
+      "https://www.youtube.com/channel/UCX6OQ3DkcsbYNE6H8uQQuVA/community?lb=Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e"]) {
+      expect(canonicalize(url), url).toBe(post);
+    }
+    // 頻道的貼文分頁本身（沒有 lb）不是單一貼文，照一般規則。
+    expect(canonicalize("https://www.youtube.com/@MrBeast/posts")).toBe("https://www.youtube.com/@MrBeast/posts");
+  });
+
   it("X 的貼文只看帳號與 ID：去掉 a、s、t，twitter.com 統一成 x.com（2026-12-03）", () => {
     const status = "https://x.com/poteto/status/2123824683862855898";
     for (const url of [
