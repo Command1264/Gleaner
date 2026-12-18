@@ -621,9 +621,16 @@ describe("自動整理用的卡片清單（階段 (e) 第 4 步）", () => {
 
 describe("卡片向量（#14）", () => {
   // 假的 bge-m3：依文字裡有沒有「開發」「健康」決定方向，記下每次送出的文字。
-  const fakeAi = () => {
+  // 假的 Gemma（聯想詞，#256）：有 messages 時回 terms(卡片文字) 的結果，預設沒有聯想詞；chats 記下卡片文字。
+  const fakeAi = (terms: (text: string) => string[] = () => []) => {
     const calls: string[][] = [];
-    return { calls, run: async (_model: string, input: Record<string, unknown>) => {
+    const chats: string[] = [];
+    return { calls, chats, run: async (_model: string, input: Record<string, unknown>) => {
+      if (input.messages) {
+        const user = (input.messages as Array<{ content: string }>)[1].content;
+        chats.push(user);
+        return { choices: [{ message: { content: JSON.stringify({ terms: terms(user) }) } }], usage: { neurons: 7 } };
+      }
       const texts = input.text as string[];
       calls.push(texts);
       return { shape: [texts.length, 2], data: texts.map((t) => t.includes("健康") ? [0.05, 1] : [1, 0.05]) };
@@ -851,6 +858,74 @@ describe("卡片向量（#14）", () => {
       expect(found!.cards[1]).toMatchObject({ id: "h1", keyword: false });
       // 自動整理找「可能同主題」不加關鍵字。
       expect((await vault.similarCards("健康的吃法 開發工具", 2))!.cards[0]).not.toHaveProperty("keyword");
+    });
+  });
+
+  it("聯想詞（#256）：算完向量後請模型寫聯想詞，/find 用聯想詞找得到卡片；自動整理與 /audit 的文字不變", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      const ai = fakeAi((text) => text.includes("健康") ? ["營養", "通知"] : []);
+      Object.assign(vault, { ai });
+      notion.add("d1", "開發工具");
+      notion.add("h1", "健康飲食");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(2);
+      // 有聯想詞的卡片另算一組 /find 用的向量（卡片文字加一行聯想詞）；沒有聯想詞的不算。
+      expect(ai.calls.flat()).toContain("健康飲食\n健康飲食 的摘要。\n相關概念：營養、通知");
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(2);
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE vec IS NOT NULL").one().n).toBe(1);
+      // 「通知」只在聯想詞裡：/find 標成含關鍵字。
+      const found = await vault.similarCards("通知", 2, { keywords: true });
+      expect(found!.cards[0]).toMatchObject({ id: "h1", keyword: true });
+      // /audit 與自動整理用的向量仍是卡片文字本身（文字雜湊和 vault_vectors 一致），聯想詞只在 vault_find。
+      expect(vault.sql.exec(`SELECT count(*) AS n FROM vault_cards c JOIN vault_vectors v ON v.page_id = c.page_id
+        WHERE v.hash = c.text_hash`).one().n).toBe(2);
+      expect((await vault.similarCards("健康的吃法", 1))!.cards[0]).toMatchObject({ id: "h1" });
+      expect(ai.calls.at(-1)).toEqual(["健康的吃法"]);
+      // Gemma 的用量記在 Workers AI。
+      expect(vault.meter.totals(vault.clock()).ai_neurons).toBeGreaterThanOrEqual(14);
+
+      // 文字沒變：不再問模型。
+      vault.setMeta("vectors_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(2);
+      // 改了內容：只重寫這張。
+      notion.edit("h1", "健康早餐");
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(3);
+      expect(ai.chats[2]).toContain("健康早餐");
+      // 刪除卡片時一起刪。
+      notion.pages.delete("h1");
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(1);
+    });
+  });
+
+  it("聯想詞：模型失敗時 10 分鐘後再試；Workers AI 當天用到 60% 就先不寫（留給分類）", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      let fail = true;
+      const ai = fakeAi(() => ["通知"]);
+      Object.assign(vault, { ai: { run: async (m: string, i: Record<string, unknown>) => {
+        if (fail && i.messages) throw new Error("boom");
+        return ai.run(m, i);
+      } } });
+      notion.add("p1", "開發工具");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(await vault.vectorCounts()).toEqual({ cards: 1, done: 1 });
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(0);
+      fail = false;
+      vault.exchangeUsage({ ai_neurons: 6_100 });
+      Object.assign(vault, { clock: () => 1800000000 + 601 });
+      await run();
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(0);
+      vault.exchangeUsage({ ai_neurons: 0 });
+      await run();
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(1);
     });
   });
 

@@ -19,25 +19,62 @@ const RRF_K = 60;
 /** 關鍵字名次的平滑常數：比向量小，命中關鍵字多的卡片明顯排前面（只查「Rust Discord」時兩個都中的排第一）。 */
 const RRF_K_KEYWORD = 10;
 
+const CN_DIGITS: Readonly<Record<string, number>> = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_UNITS: Readonly<Record<string, number>> = { 十: 10, 百: 100, 千: 1000 };
+
+/** 一段中文數字（至少含一個數字字）轉成整數：「三千」3000、「兩萬三千」23000、「二零二六」2026（沒有單位時逐字讀）。 */
+function chineseNumber(s: string): number {
+  const chars = [...s];
+  if (!chars.some((c) => c in CN_UNITS || c === "萬")) return Number(chars.map((c) => CN_DIGITS[c]).join(""));
+  let total = 0;
+  let section = 0;
+  let digit = 0;
+  for (const c of chars) {
+    if (c in CN_DIGITS) digit = CN_DIGITS[c];
+    else if (c === "萬") { total += (section + digit || 1) * 10_000; section = 0; digit = 0; }
+    else { section += (digit || 1) * CN_UNITS[c]; digit = 0; }
+  }
+  return total + section + digit;
+}
+
 /**
- * 查詢拆成關鍵字：轉小寫，以空白與標點分開，去掉重複與只有一個字元的詞。中文沒有空白，一整段算一個詞，
+ * 數字寫法互通（#256，「3000 PR」找不到寫「三千 PR」的卡片）：中文數字、千分位、「3k」、「3千」「1.5萬」都轉成阿拉伯數字。
+ * 查詢和卡片兩邊都轉，所以一般詞裡的數字字（「統一」→「統1」）兩邊一致，比對結果不變。只用在關鍵字比對，不改送去嵌入的文字。
+ */
+export function normalizeNumbers(text: string): string {
+  return text
+    .replace(/(\d)[,，](?=\d{3}(?!\d))/gu, "$1")
+    .replace(/(\d+(?:\.\d+)?)\s*([kK千萬])(?![a-zA-Z])/gu, (_, n: string, unit: string) =>
+      String(Math.round(Number(n) * (unit === "萬" ? 10_000 : 1000))))
+    .replace(/[零〇一二兩三四五六七八九十百千萬]+/gu, (m) => /[零〇一二兩三四五六七八九]/u.test(m) ? String(chineseNumber(m)) : m);
+}
+
+/** 關鍵字比對用的寫法：轉小寫、數字寫法互通。查詢與卡片文字都用這個。 */
+export function searchForm(text: string): string {
+  return normalizeNumbers(text.toLowerCase());
+}
+
+/**
+ * 查詢拆成關鍵字：轉成 searchForm（小寫、數字寫法互通），以空白與標點分開，去掉重複與只有一個字元的詞。中文沒有空白，一整段算一個詞，
  * 所以模糊的一句話通常不會命中，排名和只用向量相同。
  */
 export function keywordTerms(query: string): string[] {
-  const terms = query.toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter((t) => [...t].length >= 2);
+  const terms = searchForm(query).split(/[\s\p{P}\p{S}]+/u).filter((t) => [...t].length >= 2);
   return [...new Set(terms)];
 }
 
 /**
  * /find 的混合排名：向量相似度的名次和關鍵字的名次用 reciprocal rank fusion 合併（向量 1／(60＋名次)、關鍵字 1／(10＋名次) 相加）。
+ * 卡片的 search（先算好的比對文字，含聯想詞）優先，沒有時用標題與 text。
  * 關鍵字分數：每個詞在標題出現得 2 分、只在內文出現得 1 分，乘上 IDF（越少卡片有越重要）；
  * 超過四分之一卡片（至少 2 張）都有的詞不算，避免「AI」這類常見字把整批卡片拉上來。
  * score 仍是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
  */
-export function hybridRank<T extends { title: string; text: string; vector: Float32Array }>(
+export function hybridRank<T extends { title: string; text: string; vector: Float32Array; search?: { title: string; text: string } }>(
   query: Float32Array, raw: string, cards: readonly T[], limit: number): Array<T & { score: number; keyword: boolean }> {
   const ranked = nearestCards(query, cards, cards.length);
-  const lower = ranked.map((c) => ({ title: c.title.toLowerCase(), text: c.text.toLowerCase() }));
+  // search：VaultDO 先算好的比對用文字（searchForm，含聯想詞）；沒有時這裡轉。
+  const lower = ranked.map((c) => c.search ?? { title: searchForm(c.title), text: searchForm(c.text) });
   const n = ranked.length;
   const weights = keywordTerms(raw).map((term) => {
     const df = lower.filter((c) => c.text.includes(term) || c.title.includes(term)).length;

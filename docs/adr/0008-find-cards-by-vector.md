@@ -49,6 +49,23 @@ status: accepted
   不用 Notion MCP 的查詢額度。沒有新增端點或密鑰，沿用既有的 MCP 登入。
 - 費用同 `/find`：每次一個 Workers AI 嵌入。
 
+## 修訂（2026-12-19 之二，#256，使用者同意用 Gemma）
+
+使用者記卡片是用聯想，不是記關鍵字：想到「通知」要找的是 PixelPerch，但卡片只寫了「Dynamic Island」「提醒」。
+「3000 PR」也找不到寫「三千 PR」的卡片。
+
+- **數字寫法互通**：關鍵字比對前，查詢和卡片兩邊都把中文數字、千分位、「3k」「3千」「1.5萬」轉成阿拉伯數字（`core/find.ts` 的 `searchForm`）。
+  不改送去嵌入的文字。
+- **聯想詞**：VaultDO 算完卡片向量之後，替文字改過（或還沒寫過）的卡片請 Workers AI 的 Gemma（`DEFAULT_WORKERS_AI_MODEL`）寫 8～15 個
+  「卡片沒寫出、但找卡片時會想到的詞」（`core/find-terms.ts`），存在 `vault_find`；有聯想詞的卡片再算一組「卡片文字＋聯想詞」的向量。
+  `/find` 與 `find_cards` 用這組向量和含聯想詞的文字比對；沒有聯想詞、或卡片改過還沒重寫時，照舊用卡片向量。
+- **不動 `/audit` 與「可能同主題」**：`embedText`、`text_hash` 與 `vault_vectors` 不變。`/audit` 的「看過」記號比對 `text_hash`，
+  把聯想詞加進 `embedText` 會讓全部卡片重新稽核。
+- **在匯出那一邊產生**：卡片也可能來自 `/gleaner-organize` 或手動編輯，所以掛在 VaultDO 的文字雜湊上，不掛在自動整理的提示詞上；
+  新卡、改卡與既有卡片回填走同一條路。
+- **費用與速度**：實測每張約 6.5 Neurons（Gemma 回傳的 usage），記在 Workers AI 與卡片向量的用量；當天 Workers AI 用到 60% 就先不寫，
+  留額度給分類。`/find` 查詢時不多呼叫模型，比對用的文字在寫聯想詞時先算好。評估見 `docs/research/find-eval.md`。
+
 ## 後果
 
 - 每次 `/find` 用約 1 個 Neuron 以下的 Workers AI 額度，記在卡片向量的用量；Workers AI 熔斷時回「暫時不能搜尋」。

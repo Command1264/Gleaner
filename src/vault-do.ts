@@ -25,12 +25,14 @@ import { type LabelCounts, countLabels } from "./core/taxonomy.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { type SettingRows, activeOverrides } from "./inbox/settings.ts";
 import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
-import { HISTORY_KEYS, breakState, periodId } from "./core/usage.ts";
+import { HISTORY_KEYS, USAGE_METRICS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
 import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
   labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
 import type { AuditCandidate, Groups, SimilarCard } from "./core/vectors.ts";
-import { hybridRank } from "./core/find.ts";
+import { hybridRank, searchForm } from "./core/find.ts";
+import { findTermsPrompt, findVectorText, parseFindTerms } from "./core/find-terms.ts";
+import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel } from "./llm.ts";
 import type { AiBinding } from "./llm.ts";
 
 export const SCAN_INTERVAL_SECONDS = 15 * 60;
@@ -72,6 +74,11 @@ const MAX_BACKOFF_SECONDS = 3600;
 // 算向量失敗時隔多久再試（#14）：失敗不影響匯出，下次掃描或 /export 之後再補。
 const VECTOR_RETRY_SECONDS = 600;
 const EMBED_TIMEOUT_MS = 60_000;
+// 聯想詞（#256）：一步最多寫幾張卡片（每張一次 Gemma 呼叫）；當天 Workers AI 用到這個比例就先不寫，留額度給分類與向量。
+const FIND_TERMS_BATCH = 5;
+const FIND_TERMS_SHARE = 0.6;
+const FIND_TERMS_TIMEOUT_MS = 30_000;
+const AI_DAILY_NEURONS = USAGE_METRICS.find((m) => m.key === "ai_neurons")!.limit;
 
 /** VaultDO 呼叫 InboxDO 的 RPC（只列用到的方法，不直接 import InboxDO）。 */
 export interface InboxStub {
@@ -156,6 +163,10 @@ const SCHEMA = `
   -- 卡片向量（#14）：「標題＋摘要＋重點」的 bge-m3 向量（Float32 位元組）與那段文字的雜湊；文字改了才重算。
   CREATE TABLE IF NOT EXISTS vault_vectors (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, vec BLOB NOT NULL, at REAL NOT NULL);
   CREATE TABLE IF NOT EXISTS vault_audit (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, at REAL NOT NULL);
+  -- /find 的聯想詞（#256）：模型寫的聯想詞（JSON）、寫的時候的文字雜湊（vault_cards.text_hash）、比對用的標題與文字
+  -- （searchForm，含聯想詞），以及「卡片文字＋聯想詞」的向量（沒有聯想詞時是 NULL，改用 vault_vectors）。
+  CREATE TABLE IF NOT EXISTS vault_find (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, terms TEXT NOT NULL, title TEXT NOT NULL,
+    text TEXT NOT NULL, vec BLOB, at REAL NOT NULL);
   -- /audit 分段排名（#30 之後）：標籤（t:）與分類（c:）的中心，以及排好的候選；新的 /audit 開始時清空。
   CREATE TABLE IF NOT EXISTS vault_audit_groups (key TEXT PRIMARY KEY, sum BLOB NOT NULL, count INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS vault_audit_rank (page_id TEXT PRIMARY KEY, score REAL NOT NULL, tags TEXT NOT NULL,
@@ -695,6 +706,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_images");
         this.sql.exec("DELETE FROM vault_cards");
         this.sql.exec("DELETE FROM vault_vectors");
+        this.sql.exec("DELETE FROM vault_find");
         this.sql.exec("DELETE FROM vault_audit");
         this.sql.exec("DELETE FROM vault_audit_groups");
         this.sql.exec("DELETE FROM vault_audit_rank");
@@ -737,7 +749,8 @@ export class VaultDO extends DurableObject<Env> {
     if (paused) { await this.notifyPaused(paused); return false; }
     try {
       if (await this.writeStep(now)) return true;
-      return await this.vectorStep(now);
+      if (await this.vectorStep(now)) return true;
+      return await this.findTermsStep(now);
     } catch (error) {
       if (!(error instanceof UsagePaused)) throw error;
       await this.notifyPaused(error.reason);
@@ -813,6 +826,81 @@ export class VaultDO extends DurableObject<Env> {
     });
     log("INFO", "vault_embedded", { count: batch.length });
     return todo.length > batch.length;
+  }
+
+  /**
+   * 聯想詞（#256）：向量都算好之後，替文字改過（或還沒寫過）的卡片請 Gemma 寫聯想詞，一步最多 FIND_TERMS_BATCH 張；
+   * 有聯想詞的卡片再算一組「卡片文字＋聯想詞」的向量，只給 /find 用。當天 Workers AI 用到 FIND_TERMS_SHARE 就先不寫。
+   * 模型失敗時隔 VECTOR_RETRY_SECONDS 再試，已寫好的照存。還有要寫的回傳 true。
+   */
+  async findTermsStep(now: number): Promise<boolean> {
+    if (!this.ai || this.meta("find_terms_due") === "0") return false;
+    if (Number(this.meta("find_terms_retry_at") ?? 0) > now || this.findTermsBreak(now)) return false;
+    const done = new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_find").toArray()
+      .map((r) => [r.page_id, r.hash]));
+    // 只處理向量已經是目前文字的卡片（向量還沒算好時 vectorStep 會先做）。
+    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored === r.hash && done.get(r.page_id) !== r.hash);
+    if (!todo.length) { this.setMeta("find_terms_due", 0); return false; }
+    const batch = todo.slice(0, FIND_TERMS_BATCH);
+    const model = new WorkersAiModel(this.ai, DEFAULT_WORKERS_AI_MODEL, { timeoutMs: FIND_TERMS_TIMEOUT_MS });
+    const written: Array<(typeof batch)[number] & { terms: string[] }> = [];
+    let failed = false;
+    for (const r of batch) {
+      try {
+        written.push({ ...r, terms: parseFindTerms((await model.classify(findTermsPrompt(r.text))).raw) });
+      } catch {
+        failed = true;
+        break;
+      } finally {
+        // 失敗或逾時也可能已經消耗 Neurons（WorkersAiModel 照估計值算）。
+        const neurons = model.takeNeurons();
+        this.meter.add("ai_neurons", neurons);
+        this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+      }
+    }
+    const withTerms = written.filter((r) => r.terms.length);
+    const texts = withTerms.map((r) => findVectorText(r.text, r.terms));
+    let vectors: number[][] = [];
+    if (texts.length) {
+      const neurons = embedNeurons(texts);
+      this.meter.add("ai_neurons", neurons);
+      this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+      try {
+        const result = await withTimeout(this.ai.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+        const data = result?.data;
+        if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
+          throw new Error("invalid_embedding");
+        }
+        vectors = data as number[][];
+      } catch (error) {
+        this.setMeta("find_terms_retry_at", now + VECTOR_RETRY_SECONDS);
+        log("WARN", "vault_find_embed_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0, count: texts.length });
+        return false;
+      }
+    }
+    this.ctx.storage.transactionSync(() => {
+      for (const r of written) {
+        const i = withTerms.indexOf(r);
+        this.sql.exec(`INSERT INTO vault_find (page_id, hash, terms, title, text, vec, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(page_id) DO UPDATE SET hash = excluded.hash, terms = excluded.terms, title = excluded.title,
+            text = excluded.text, vec = excluded.vec, at = excluded.at`,
+          r.page_id, r.hash, JSON.stringify(r.terms), searchForm(r.card.title), searchForm(findVectorText(r.text, r.terms)),
+          i >= 0 ? encodeVector(normalize(vectors[i])) : null, now);
+      }
+    });
+    if (failed) {
+      this.setMeta("find_terms_retry_at", now + VECTOR_RETRY_SECONDS);
+      log("WARN", "vault_find_terms_failed", { done: written.length });
+      return false;
+    }
+    log("INFO", "vault_find_terms", { count: written.length, terms: withTerms.length });
+    return todo.length > batch.length;
+  }
+
+  /** 當天 Workers AI（和 InboxDO 合計）用到 FIND_TERMS_SHARE 了嗎：聯想詞可以等，先把額度留給分類與向量。 */
+  findTermsBreak(now: number): boolean {
+    const used = addTotals(this.meter.totals(now), this.inboxUsage(now)).ai_neurons ?? 0;
+    return this.aiBreak(now) || used >= AI_DAILY_NEURONS * FIND_TERMS_SHARE;
   }
 
   /**
@@ -1051,12 +1139,17 @@ export class VaultDO extends DurableObject<Env> {
     const query = normalize(data[0] as number[]);
     if (options.keywords) {
       // /find：關鍵字比對標題與轉向量的文字（標題＋摘要＋重點，和向量看的範圍相同）。
-      const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer }>(`SELECT c.page_id, c.card, c.body, v.vec
+      // 聯想詞（#256）：寫的時候的文字雜湊和目前相同時，用先算好的比對文字與「卡片文字＋聯想詞」的向量。
+      const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer; fvec: ArrayBuffer | null;
+        ftitle: string | null; ftext: string | null }>(`SELECT c.page_id, c.card, c.body, v.vec, f.vec AS fvec, f.title AS ftitle, f.text AS ftext
         FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
+        LEFT JOIN vault_find f ON f.page_id = c.page_id AND f.hash = c.text_hash
         WHERE c.card IS NOT NULL AND c.state != 'delete'`).toArray()
         .map((r) => {
           const card = JSON.parse(r.card) as ExportCard;
-          return { id: r.page_id, card, title: card.title, text: embedText(card.title, r.body ?? ""), vector: decodeVector(r.vec) };
+          const found = r.ftitle !== null && r.ftext !== null;
+          return { id: r.page_id, card, title: card.title, text: found ? "" : embedText(card.title, r.body ?? ""),
+            ...(found ? { search: { title: r.ftitle!, text: r.ftext! } } : {}), vector: decodeVector(r.fvec ?? r.vec) };
         });
       const cards = hybridRank(query, text, rows, limit)
         .map(({ id, card, score, keyword }) => ({ id, title: card.title, category: card.category, tags: card.tags, score, keyword }));
@@ -1258,8 +1351,9 @@ export class VaultDO extends DurableObject<Env> {
       if (stale.length) this.stored = null;
       this.sql.exec(`UPDATE vault_cards SET path = ?, body = ?, card = ?, edited = ?, state = 'render', attempts = 0, text_hash = ?
         WHERE page_id = ?`, path, body, JSON.stringify(card), String(page.last_edited_time ?? ""), hash, pageId);
-      // 卡片內容可能改了：之後檢查向量要不要重算（文字沒變就不算）。
+      // 卡片內容可能改了：之後檢查向量與聯想詞要不要重算（文字沒變就不算）。
       this.setMeta("vectors_due", 1);
+      this.setMeta("find_terms_due", 1);
       // 圖片檔名用這張卡片的流水號：拿掉圖片後新加的圖片不會和舊檔同名（不重用號碼）。
       let next = this.sql.exec<{ n: number }>("SELECT coalesce(max(n), 0) AS n FROM vault_images WHERE page_id = ?", pageId).one().n;
       for (const b of images) {
@@ -1385,6 +1479,7 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM vault_images WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_cards WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_vectors WHERE page_id = ?", pageId);
+      this.sql.exec("DELETE FROM vault_find WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_audit WHERE page_id = ?", pageId);
     });
     // 刪除不常見：已存大小下次重算，暫停中的匯出才能立刻恢復。

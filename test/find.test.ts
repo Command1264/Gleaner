@@ -2,7 +2,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findQuery, findText, hybridRank, keywordTerms } from "../src/core/find.ts";
+import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findQuery, findText, hybridRank, keywordTerms, normalizeNumbers, searchForm }
+  from "../src/core/find.ts";
+import { FIND_TERMS_MAX, findTermsPrompt, findVectorText, parseFindTerms } from "../src/core/find-terms.ts";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import { fallbackPlan } from "../src/quota-fallback.ts";
 import { BOT_COMMANDS, HELP_TEXT } from "../src/telegram.ts";
@@ -101,6 +103,39 @@ ${text}`, vector: vec(x) });
 
   it("沒有卡片含關鍵字時（模糊的一句話），順序和只用向量相同", () => {
     expect(hybridRank(q, "怎麼用很少的顯卡記憶體訓練大模型", cards, 5).map((c) => c.id)).toEqual(["a", "b", "d", "e", "c"]);
+  });
+
+  it("數字寫法互通（#256）：中文數字、千分位、k、數字加單位都轉成阿拉伯數字", () => {
+    expect(normalizeNumbers("三千 PR")).toBe("3000 PR");
+    expect(normalizeNumbers("3,000 PR")).toBe("3000 PR");
+    expect(normalizeNumbers("3k PR")).toBe("3000 PR");
+    expect(normalizeNumbers("3K")).toBe("3000");
+    expect(normalizeNumbers("3千")).toBe("3000");
+    expect(normalizeNumbers("1.5萬")).toBe("15000");
+    expect(normalizeNumbers("兩萬三千")).toBe("23000");
+    expect(normalizeNumbers("十二")).toBe("12");
+    expect(normalizeNumbers("二零二六年")).toBe("2026年");
+    // 只有單位字（千萬別、百分之）不是數字，不轉。
+    expect(normalizeNumbers("千萬別")).toBe("千萬別");
+    // 一般詞裡的數字字兩邊都會轉，比對結果不變。
+    expect(normalizeNumbers("統一")).toBe("統1");
+    expect(searchForm("Lauren Tan 合進三千 PR")).toBe("lauren tan 合進3000 pr");
+  });
+
+  it("查詢寫 3000、卡片寫三千（或反過來）都算命中關鍵字（#256）", () => {
+    expect(keywordTerms("3000 PR")).toEqual(["3000", "pr"]);
+    expect(keywordTerms("三千 PR")).toEqual(["3000", "pr"]);
+    const pool = [card("pr", "一個月合進三千 PR 的三招", "SpaceX 工程師", 0.1), card("x", "其他", "內容", 0.9),
+      card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7)];
+    for (const query of ["3000 PR", "三千 PR", "3k PR"]) {
+      expect(hybridRank(q, query, pool, 1)[0]).toMatchObject({ id: "pr", keyword: true });
+    }
+  });
+
+  it("卡片可以先算好比對用的文字（search），就不必每次查詢再轉一次", () => {
+    const pool = [{ ...card("p", "PixelPerch", "Dynamic Island", 0.1), search: { title: "pixelperch", text: "dynamic island\n通知" } },
+      card("x", "其他", "內容", 0.9), card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7)];
+    expect(hybridRank(q, "通知", pool, 1)[0]).toMatchObject({ id: "p", keyword: true });
   });
 
   it("太常見的字（超過四分之一的卡片都有）不加分", () => {
@@ -202,5 +237,28 @@ describe("/find", () => {
   it("沒有開啟卡片匯出（沒有 VaultDO）時說明沒有卡片向量", async () => {
     const t = await setup({ vault: false });
     expect(await t.share("/find 微調")).toContain("卡片匯出");
+  });
+});
+
+describe("聯想詞（#256）", () => {
+  it("提示詞包含卡片文字，要求寫卡片沒寫出、但找卡片時會想到的詞", () => {
+    const p = findTermsPrompt("PixelPerch\nWindows 上的 Dynamic Island");
+    expect(p.user).toContain("Dynamic Island");
+    expect(p.system).toContain("聯想");
+    expect(p.schema).toMatchObject({ type: "object", required: ["terms"] });
+  });
+
+  it("解析模型回應：物件或 JSON 字串都可以；去掉空白、重複、太長與非字串，最多 FIND_TERMS_MAX 個", () => {
+    expect(parseFindTerms({ terms: [" 通知 ", "動態島", "通知", "", 3, "x".repeat(41)] })).toEqual(["通知", "動態島"]);
+    expect(parseFindTerms(JSON.stringify({ terms: ["提醒"] }))).toEqual(["提醒"]);
+    expect(parseFindTerms({ terms: Array.from({ length: 30 }, (_, i) => `詞${i}`) }))
+      .toHaveLength(FIND_TERMS_MAX);
+    expect(parseFindTerms("不是 JSON")).toEqual([]);
+    expect(parseFindTerms(null)).toEqual([]);
+  });
+
+  it("給 /find 的向量文字：卡片文字加一行聯想詞；沒有聯想詞時就是卡片文字", () => {
+    expect(findVectorText("PixelPerch\n摘要", ["通知", "動態島"])).toBe("PixelPerch\n摘要\n相關概念：通知、動態島");
+    expect(findVectorText("PixelPerch", [])).toBe("PixelPerch");
   });
 });
