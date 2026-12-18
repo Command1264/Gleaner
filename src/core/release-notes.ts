@@ -171,10 +171,14 @@ function shortTime(seconds: number, timeZone: string): string {
 /** Telegram 一則訊息最多 4096 字；留一點餘裕給截斷說明（#137）。 */
 export const NOTICE_MAX_CHARS = 4000;
 
+/** 比這次版本舊、之前沒通知過的段落加在版本後面的註記（#239）。 */
+const EARLIER = "（之前沒通知過）";
+
 /**
  * 給擁有者的部署通知。回退與換回只寫版本，不列變更（那是舊版本打包時的內容）；config 是沒有新項目的重新部署。
  * sections 是 pendingSections 的結果（由新到舊）；release 是這個版本打包時最新的正式版本號。
- * 多個段落時每段前面標版本（「〔1.2.0〕」，「未發布」標「〔開發中〕」）。
+ * 多個段落時每段前面標版本（「〔1.2.0〕」，「未發布」標「〔開發中〕」）。比這次版本舊的段落（較早版本裡之前沒通知過的項目：跳過幾版升級，
+ * 或上一版的通知漏了）加註「（之前沒通知過）」；只剩這種段落時也標版本，不讓舊項目看起來像這一版的（#239）。
  * 超過 NOTICE_MAX_CHARS 時截斷，最後一行說明還有幾項並附 GitHub Release（#137：超過 4096 字 Telegram 會拒收）。
  */
 export function deployNoticeText(change: Exclude<VersionChange, "same"> | "config", current: SeenVersion,
@@ -187,8 +191,10 @@ export function deployNoticeText(change: Exclude<VersionChange, "same"> | "confi
   const developing = sections.some((s) => s.version === null);
   const label = release === null ? "新版本" : developing ? ` ${release} 之後的開發版` : ` ${release}`;
   const lines = [`Gleaner 已更新到${label}（版本 ${id}，${when} 建立）`];
+  const own = developing ? null : release;
+  const labelled = sections.length > 1 || sections.some((s) => s.version !== own);
   for (const { version, notes } of sections) {
-    if (sections.length > 1) lines.push(`〔${version ?? "開發中"}〕`);
+    if (labelled) lines.push(`〔${version ?? "開發中"}〕${version === own ? "" : EARLIER}`);
     if (notes.highlights?.length) {
       // 有重點（#80）：只列重點，其他寫數量並附完整內容的連結。
       const url = version === null ? UNRELEASED_URL : `${RELEASES_URL}/tag/v${version}`;

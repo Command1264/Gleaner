@@ -216,7 +216,7 @@ describe("部署通知的文字", () => {
       .toBe("Gleaner 已更新到新版本（版本 16b77e4a，12/03 15:20 建立）\n這一版沒有寫變更說明。");
   });
 
-  it("有正式版本：標題寫版本號；多個版本時每段前面標版本，開發中的標「開發中」", () => {
+  it("有正式版本：標題寫版本號；多個版本時每段前面標版本，開發中的標「開發中」，較早的版本註明之前沒通知過（#239）", () => {
     const one = deployNoticeText("new", current, [{ version: "1.1.0", notes: { features: ["B"], fixes: [] } }], TZ, "1.1.0");
     expect(one).toBe(["Gleaner 已更新到 1.1.0（版本 16b77e4a，12/03 15:20 建立）", "新功能：", "・B"].join("\n"));
     const many = deployNoticeText("new", current, [
@@ -227,8 +227,28 @@ describe("部署通知的文字", () => {
     expect(many).toBe([
       "Gleaner 已更新到 1.2.0 之後的開發版（版本 16b77e4a，12/03 15:20 建立）",
       "〔開發中〕", "新功能：", "・D",
-      "〔1.2.0〕", "修正：", "・C",
-      "〔1.1.0〕", "新功能：", "・B",
+      "〔1.2.0〕（之前沒通知過）", "修正：", "・C",
+      "〔1.1.0〕（之前沒通知過）", "新功能：", "・B",
+    ].join("\n"));
+  });
+
+  it("比這次版本舊、之前沒通知過的段落註明（#239：1.4.0 的通知補上 1.3.0 漏掉的項目，看起來像出錯）", () => {
+    const text = deployNoticeText("new", current, [
+      { version: "1.4.0", notes: { features: ["D"], fixes: [] } },
+      { version: "1.3.0", notes: { features: ["C"], fixes: [] } },
+    ], TZ, "1.4.0");
+    expect(text).toBe([
+      "Gleaner 已更新到 1.4.0（版本 16b77e4a，12/03 15:20 建立）",
+      "〔1.4.0〕", "新功能：", "・D",
+      "〔1.3.0〕（之前沒通知過）", "新功能：", "・C",
+    ].join("\n"));
+  });
+
+  it("這次版本的項目都通知過、只剩較舊的段落時，也標版本並註明，不讓舊項目看起來像這一版的", () => {
+    const text = deployNoticeText("new", current, [{ version: "1.3.0", notes: { features: ["C"], fixes: [] } }], TZ, "1.4.0");
+    expect(text).toBe([
+      "Gleaner 已更新到 1.4.0（版本 16b77e4a，12/03 15:20 建立）",
+      "〔1.3.0〕（之前沒通知過）", "新功能：", "・C",
     ].join("\n"));
   });
 
@@ -395,7 +415,7 @@ describe("跨版本部署通知（1.0.0）", () => {
       changelogText([section("1.2.0", "功能 C"), section("1.1.0", "功能 B"), section("1.0.0", "功能 A")]));
     const text = t.telegram.alerts.at(-1)?.text ?? "";
     expect(text).toContain("〔1.2.0〕\n新功能：\n・功能 C");
-    expect(text).toContain("〔1.1.0〕\n新功能：\n・功能 B");
+    expect(text).toContain("〔1.1.0〕（之前沒通知過）\n新功能：\n・功能 B");
     expect(text).not.toContain("功能 A");
   });
 

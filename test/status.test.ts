@@ -3,7 +3,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { parseUpdate } from "../src/core/message.ts";
-import { statusText } from "../src/core/status-text.ts";
+import { statusText, workerLine } from "../src/core/status-text.ts";
 import { missingKeysFromEnv } from "../src/config.ts";
 import { formatLog } from "../src/log.ts";
 import { ApiError } from "../src/http.ts";
@@ -98,6 +98,17 @@ describe("/status", () => {
     expect(reply.text).toContain("Notion：正常。");
     expect(reply.text).toContain("已存入 2");
     expect(reply.text).toContain("需要人工檢查 1");
+  });
+
+  it("/status 寫出 Bot 接的 Worker 網址與版本（#234）", async () => {
+    const t = await setup();
+    await runInDurableObject(t.stub, (instance) => {
+      instance.rememberOrigin("https://gleaner-release-test.example.workers.dev");
+      instance.workerVersion = () => ({ id: "be690eb8-0171-431f-9d06-45d14d2c0c7e", timestamp: "2026-12-18T07:13:28.000Z" });
+    });
+    await t.share("/status");
+    await t.run();
+    expect(t.telegram.sent.at(-1)!.text).toContain("連線\nWorker：gleaner-release-test.example.workers.dev，版本 be690eb8（12/18 15:13 建立）");
   });
 
   it("狀態文字：沒有資料、Notion 設定缺漏、限流暫停", () => {
@@ -236,6 +247,18 @@ describe("新手模式（#54）：沒設定的選用金鑰在 /status 說明", (
     expect(text).not.toContain("GLEANER_AUTO_ORGANIZE");
     expect(statusText({ ...base, missingKeys: { anthropic: true, youtube: false, autoOrganize: true } }))
       .toContain("自動整理已開啟（GLEANER_AUTO_ORGANIZE），但沒有 Claude key，不會寫卡片。");
+  });
+
+  it("Worker 的網址與版本（#234）：放在「連線」第一行；沒有網址只寫版本，沒有版本不寫", () => {
+    const version = { id: "be690eb8-0171-431f-9d06-45d14d2c0c7e", timestamp: "2026-12-18T07:13:28.000Z" };
+    const line = workerLine("https://gleaner-release-test.example.workers.dev", version, "Asia/Taipei");
+    expect(line).toBe("Worker：gleaner-release-test.example.workers.dev，版本 be690eb8（12/18 15:13 建立）");
+    expect(workerLine("", version, "Asia/Taipei")).toBe("Worker：版本 be690eb8（12/18 15:13 建立）");
+    expect(workerLine("https://a.workers.dev", { id: "be690eb8-0171", timestamp: "" }, "Asia/Taipei")).toBe("Worker：a.workers.dev，版本 be690eb8");
+    expect(workerLine("https://a.workers.dev", null, "Asia/Taipei")).toBeNull();
+    const text = statusText({ ...base, worker: line });
+    expect(text).toContain(`連線\n${line}\nNotion：`);
+    expect(statusText(base)).not.toContain("Worker：");
   });
 
   it("沒有 YouTube key：說明只讀得到標題與作者；段落放在「連線」之前", () => {
