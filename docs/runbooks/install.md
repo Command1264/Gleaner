@@ -361,11 +361,12 @@ from step 2 and do not change `secretsFile`.
 ## 6. Sign in to Cloudflare and deploy
 
 ```sh
-npm run deploy -- --login
-npm run deploy -- --dry-run
+node scripts/deploy.ts --login
+node scripts/deploy.ts --dry-run
 npm run deploy
 ```
 
+Run `node scripts/deploy.ts` directly when you pass options: PowerShell drops the `--` in `npm run deploy -- …`, so the options never reach the deploy script.
 `--login` opens a browser to sign in to Cloudflare; on a machine without a browser, add `--browser=false` and open
 the printed URL yourself. `--dry-run` only checks the config and builds the bundle; it uploads nothing. On the first deploy, if your account
 has no `workers.dev` subdomain yet, Wrangler tells you to set one in the Cloudflare dashboard under Workers & Pages.

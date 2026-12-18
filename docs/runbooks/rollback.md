@@ -44,7 +44,7 @@ so get the user's approval first, as AGENTS.md requires.)
    the version running now is the last entry of `deployments list`, at 100%).
 
    ```sh
-   npm run deploy -- --versions
+   node scripts/deploy.ts --versions
    ```
 
 2. First add `--dry-run` to see the command it will run and check the version ID. Then remove `--dry-run` to roll back.
@@ -52,11 +52,11 @@ so get the user's approval first, as AGENTS.md requires.)
    takes effect at once.
 
    ```sh
-   npm run deploy -- --rollback --version <full version ID> --message "reason" --dry-run
+   node scripts/deploy.ts --rollback --version <full version ID> --message "reason" --dry-run
    ```
 
    ```sh
-   npm run deploy -- --rollback --version <full version ID> --message "reason"
+   node scripts/deploy.ts --rollback --version <full version ID> --message "reason"
    ```
 
    Always give the full version ID (the `Version ID` from `--versions`). The script does not guess "the previous version".

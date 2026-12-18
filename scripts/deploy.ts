@@ -1,11 +1,11 @@
 // 部署 Gleaner Worker 到 Cloudflare。部署前必須取得使用者同意（AGENTS.md）。Windows、macOS、Linux 都能執行（#2）。
 //
 // 用法（在專案根目錄）：
-//   npm run deploy -- --dry-run                         只打包與檢查，不上傳
+//   node scripts/deploy.ts --dry-run                         只打包與檢查，不上傳
 //   npm run deploy                                      正式部署
-//   npm run deploy -- --login [--browser=false]         只執行 wrangler login（由使用者登入 Cloudflare）
-//   npm run deploy -- --versions                        列出最近的版本與部署（回退前找版本 ID）
-//   npm run deploy -- --rollback --version <ID> --message "原因" [--dry-run]
+//   node scripts/deploy.ts --login [--browser=false]         只執行 wrangler login（由使用者登入 Cloudflare）
+//   node scripts/deploy.ts --versions                        列出最近的版本與部署（回退前找版本 ID）
+//   node scripts/deploy.ts --rollback --version <ID> --message "原因" [--dry-run]
 // 也可以直接執行 node scripts/deploy.ts <參數>。
 //
 // 參數（命令列優先於設定檔）：

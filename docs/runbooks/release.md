@@ -91,7 +91,7 @@ docs, version of 2026-12-11). Change secrets (API keys) in the dashboard as befo
 
 The Worker's database schema upgrades itself the first time the new version runs, and migrations only add things.
 So you can upgrade across several versions at once. If the new version has problems, find the earlier version ID with
-`npm run deploy -- --versions` and go back with `--rollback` (see [Rollback](rollback.md)). If you deployed with the button,
+`node scripts/deploy.ts --versions` and go back with `--rollback` (see [Rollback](rollback.md)). If you deployed with the button,
 go back to an earlier version on the **Deployments** page of the Worker in the Cloudflare dashboard.
 
 ## Release (maintainers)

@@ -321,11 +321,12 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 ## 6. 登入 Cloudflare 並部署
 
 ```sh
-npm run deploy -- --login
-npm run deploy -- --dry-run
+node scripts/deploy.ts --login
+node scripts/deploy.ts --dry-run
 npm run deploy
 ```
 
+要加參數時直接執行 `node scripts/deploy.ts`：PowerShell 會吃掉 `npm run deploy -- …` 裡的 `--`，參數傳不到部署腳本。
 `--login` 會開瀏覽器登入 Cloudflare；沒有瀏覽器的電腦加 `--browser=false`，自己打開印出的網址。`--dry-run` 只檢查設定與打包，不上傳。第一次部署時若帳號還沒有 `workers.dev` 子網域，Wrangler 會提示到
 Cloudflare Dashboard 的 Workers & Pages 設定。部署完成後把顯示的網址填進設定檔的 `workerUrl`。
 

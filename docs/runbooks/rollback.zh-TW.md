@@ -154,17 +154,17 @@
 1. 列出最近的版本與部署，記下要回去的版本 ID（`Version ID` 欄；目前正在跑的是 `deployments list` 最後一筆的 100%）。
 
    ```sh
-   npm run deploy -- --versions
+   node scripts/deploy.ts --versions
    ```
 
 2. 先加 `--dry-run` 看要執行的指令，確認版本 ID 正確；再拿掉 `--dry-run` 回退。`--message` 寫原因；有 `--message` 時 wrangler 不再互動確認，立刻生效。
 
    ```sh
-   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因" --dry-run
+   node scripts/deploy.ts --rollback --version <完整版本 ID> --message "回退原因" --dry-run
    ```
 
    ```sh
-   npm run deploy -- --rollback --version <完整版本 ID> --message "回退原因"
+   node scripts/deploy.ts --rollback --version <完整版本 ID> --message "回退原因"
    ```
 
    一定要給完整的版本 ID（`--versions` 列出的 `Version ID`），腳本不猜「上一個版本」。
