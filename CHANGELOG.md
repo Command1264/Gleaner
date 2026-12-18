@@ -25,6 +25,8 @@
 
 ### 新功能
 
+- Claude Code 等 AI 工具連上 Gleaner 後，可以用一句話找卡片（`find_cards`，和 `/find` 相同）、讀卡片內容（`get_card`）、查看狀態（`get_status`，和 `/status` 相同），不必經過 Notion。
+
 ### 修正
 
 - 管理畫面「設定」分頁的「Worker 網址」太長時只在「.」後面換行，不再從單字中間斷開（例如 `workers.de` 和 `v` 分在兩行）。

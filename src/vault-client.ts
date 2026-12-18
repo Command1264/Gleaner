@@ -25,5 +25,6 @@ export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): Required<
     applySettings: (rows) => limit(stub.applySettings!(rows)),
     labelCounts: () => limit(stub.labelCounts!()),
     labelCards: (field, name, max, offset) => limit(stub.labelCards!(field, name, max, offset)),
+    cardBody: (id) => limit(stub.cardBody!(id)),
   };
 }

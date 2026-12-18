@@ -551,6 +551,21 @@ export class VaultDO extends DurableObject<Env> {
     };
   }
 
+  /**
+   * 遠端 MCP 的 get_card（2026-12-19）：已匯出卡片的欄位與內文（匯出時存下的，不讀 Notion）。
+   * id 可以有或沒有連字號；還沒匯出或要刪除的卡片回 null。
+   */
+  cardBody(id: string): { id: string; title: string; category: string; tags: string[]; urls: string[]; created: string;
+    updated: string; body: string; at: number | null } | null {
+    const key = id.replace(/-/gu, "").toLowerCase();
+    const row = this.sql.exec<{ page_id: string; card: string; body: string | null }>(`SELECT page_id, card, body FROM vault_cards
+      WHERE lower(replace(page_id, '-', '')) = ? AND state != 'delete' AND card IS NOT NULL LIMIT 1`, key).toArray()[0];
+    if (!row) return null;
+    const card = JSON.parse(row.card) as ExportCard;
+    return { id: row.page_id, title: card.title, category: card.category, tags: card.tags, urls: card.urls, created: card.created,
+      updated: card.updated, body: row.body ?? "", at: Number(this.meta("last_scan_at") ?? 0) || null };
+  }
+
   stats() {
     const count = (sql: string, ...args: unknown[]): number => this.sql.exec<{ n: number }>(sql, ...args).one().n;
     return {

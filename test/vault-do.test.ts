@@ -602,6 +602,21 @@ describe("自動整理用的卡片清單（階段 (e) 第 4 步）", () => {
       expect((await vault.cardList()).map((c) => c.id)).toEqual(["p1"]);
     });
   });
+
+  it("cardBody（遠端 MCP 的 get_card）：用連字號以外的 ID 找已匯出的卡片，回內文；沒匯出或已刪除的回 null", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      notion.add("ab-cd", "甲");
+      expect(await vault.cardBody("abcd")).toBeNull();
+      await vault.scan(); await run();
+      const got = await vault.cardBody("abcd");
+      expect(got).toMatchObject({ id: "ab-cd", title: "甲", category: "生活與其他", tags: [] });
+      expect(typeof got!.body).toBe("string");
+      expect(got!.at).toBeGreaterThan(0);
+      notion.pages.delete("ab-cd");
+      await vault.scan(); await run();
+      expect(await vault.cardBody("abcd")).toBeNull();
+    });
+  });
 });
 
 describe("卡片向量（#14）", () => {
