@@ -23,14 +23,14 @@
     "@cloudflare/vitest-plugin": "1.11.1",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
-    "vitest": "4.1.12",
+    "vitest": "5.1.2",
     "wrangler": "4.172.1"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.12.0",
+    "@anthropic-ai/sdk": "1.21.0",
     "@cloudflare/workers-oauth-provider": "1.4.0",
     "@fyears/rclone-crypt": "0.0.7",
-    "preact": "11.2.0"
+    "preact": "11.3.0"
   },
   "cloudflare": {
     "bindings": {
