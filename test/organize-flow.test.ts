@@ -629,6 +629,33 @@ describe("自動整理：同一個來源再分享", () => {
   });
 });
 
+describe("卡片的來源網址去掉追蹤參數（#225）", () => {
+  it("新卡片寫清理後的網址；同一個來源帶不同的追蹤參數再分享，照舊併入同一張卡片", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool?utm_source=ig&fbclid=abc");
+    await t.drain();
+    const [card] = [...t.cards.cards.values()];
+    expect(card.card.sources[0]!.url).toBe("https://example.com/tool");
+    t.advance(86400);
+    await t.share("https://example.com/tool?fbclid=other");
+    await t.drain();
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.cards.cards.size).toBe(1);
+    expect(card.shares).toEqual([{ urls: expect.arrayContaining(["https://example.com/tool"]), line: expect.any(String) }]);
+  });
+
+  it("改版前建立的卡片（來源網址還帶參數）：再分享時仍用原本的網址找得到那一行來源", async () => {
+    const t = await setup();
+    await t.share("https://example.com/tool?utm_source=ig");
+    await t.drain();
+    t.advance(86400);
+    await t.share("https://example.com/tool?utm_source=ig");
+    await t.drain();
+    const [card] = [...t.cards.cards.values()];
+    expect(card.shares[0]!.urls).toEqual(expect.arrayContaining(["https://example.com/tool?utm_source=ig", "https://example.com/tool"]));
+  });
+});
+
 describe("自動整理：整理途中再分享（#134）", () => {
   it("寫卡片時同一個網址又帶備註分享：備註併進卡片後才刪收件匣頁面，不會跟著頁面進垃圾桶", async () => {
     const t = await setup();
