@@ -228,6 +228,8 @@ async function setup({ vault = true } = {}) {
   };
   return {
     telegram, vault: fake, clock,
+    findRows: () => runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec<{ message_id: string; page: number }>("SELECT message_id, page FROM find_results").toArray()),
     async press(data: string) {
       await runInDurableObject(stub, (instance) => instance.pressButton(`cb-${n++}`, data));
       await settle();
@@ -358,8 +360,10 @@ describe("/find 翻頁（#260）", () => {
     const t = await setup();
     t.vault.result = { cards: many(20) };
     await t.share("/find 微調");
+    expect(await t.findRows()).toEqual([{ message_id: `${OWNER}:1`, page: 0 }]);
     t.clock.now += 31 * 86400;
     await t.share("/help");
+    expect(await t.findRows()).toEqual([]);
     await t.press("find:p1:1");
     expect(t.telegram.answers.at(-1)).toContain("/find");
   });

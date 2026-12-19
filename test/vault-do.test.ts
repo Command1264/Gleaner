@@ -4,6 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/http.ts";
 import { periodId, resetAt } from "../src/core/usage.ts";
+import { FIND_KEEP } from "../src/core/find.ts";
 import { AUDIT_RANK_CHUNK, CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault-do.ts";
 import type { VaultDO } from "../src/vault-do.ts";
 import { MAX_BLOCK_CALLS, NotionCards } from "../src/notion-cards.ts";
@@ -858,6 +859,19 @@ describe("卡片向量（#14）", () => {
       expect(found!.cards[1]).toMatchObject({ id: "h1", keyword: false });
       // 自動整理找「可能同主題」不加關鍵字。
       expect((await vault.similarCards("健康的吃法 開發工具", 2))!.cards[0]).not.toHaveProperty("keyword");
+    });
+  });
+
+  it("/find 翻頁（#260）：一次回超過一頁的卡片，只帶卡片欄位（不含向量與比對文字）", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      Object.assign(vault, { ai: fakeAi() });
+      for (let i = 0; i < 12; i++) notion.add(`c${i}`, `卡片${i}`);
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      const found = await vault.similarCards("卡片", FIND_KEEP, { keywords: true });
+      expect(found!.cards).toHaveLength(12);
+      for (const card of found!.cards) expect(Object.keys(card).sort()).toEqual(["category", "id", "keyword", "score", "tags", "title"]);
     });
   });
 
