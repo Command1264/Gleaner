@@ -323,6 +323,8 @@ export interface InboxHost {
   auditCards: AuditCardsClient | null;
   /** 自動稽核（ADR 0007 補充）：每幾天跑一次；關閉時為 null（GLEANER_AUTO_AUDIT，config.ts 的 autoAuditDays）。 */
   autoAudit: number | null;
+  /** /find 一次找幾張（#260，設定「/find 最多找幾張」，core/find.ts 的 findKeep）。 */
+  findKeep: number;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
   /** 看影片專用的通道（ADR 0009 Q53）；沒有通道或沒有設定 GEMINI_API_KEY 時為 null，改在 alarm 裡看。 */

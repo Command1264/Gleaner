@@ -2,8 +2,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { FIND_KEEP, FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findButtons, findQuery, findText, hybridRank, keywordTerms,
-  normalizeNumbers, searchForm } from "../src/core/find.ts";
+import { FIND_KEEP, FIND_KEEP_MAX, FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findButtons, findKeep, findQuery, findText, hybridRank,
+  keywordTerms, normalizeNumbers, searchForm } from "../src/core/find.ts";
+import { normalSetting, parseSetting } from "../src/inbox/settings.ts";
 import { FIND_TERMS_MAX, findShortText, findTermsPrompt, parseFindTerms } from "../src/core/find-terms.ts";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import { fallbackPlan } from "../src/quota-fallback.ts";
@@ -227,7 +228,7 @@ async function setup({ vault = true } = {}) {
     }
   };
   return {
-    telegram, vault: fake, clock,
+    telegram, vault: fake, clock, stub,
     findRows: () => runInDurableObject(stub, (_i, state) =>
       state.storage.sql.exec<{ message_id: string; page: number }>("SELECT message_id, page FROM find_results").toArray()),
     async press(data: string) {
@@ -288,6 +289,33 @@ describe("/find 翻頁（#260）", () => {
   it("一次保留 24 張、每頁 8 張", () => {
     expect(FIND_KEEP).toBe(24);
     expect(FIND_LIMIT).toBe(8);
+  });
+
+  it("最多找幾張可以設定：8～80 張，沒設定或看不懂時 24 張，超出範圍取最接近的值", () => {
+    expect(FIND_KEEP_MAX).toBe(80);
+    expect(findKeep(undefined)).toBe(24);
+    expect(findKeep("")).toBe(24);
+    expect(findKeep("abc")).toBe(24);
+    expect(findKeep("40")).toBe(40);
+    expect(findKeep("5")).toBe(8);
+    expect(findKeep("200")).toBe(80);
+    expect(normalSetting("GLEANER_FIND_KEEP", "")).toBe("24");
+    expect(parseSetting("GLEANER_FIND_KEEP", "80")).toEqual({ key: "GLEANER_FIND_KEEP", value: "80" });
+    expect(parseSetting("GLEANER_FIND_KEEP", "7")).toBeNull();
+    expect(parseSetting("GLEANER_FIND_KEEP", "81")).toBeNull();
+    expect(parseSetting("GLEANER_FIND_KEEP", "8.5")).toBeNull();
+  });
+
+  it("管理畫面改了張數，下一次 /find 就照新的張數找", async () => {
+    const t = await setup();
+    const result = await t.stub.settingAction("GLEANER_FIND_KEEP", "80");
+    expect(result.done).toBe(true);
+    t.vault.result = { cards: many(80) };
+    await t.share("/find 微調");
+    expect(t.vault.queries.at(-1)!.limit).toBe(80);
+    expect(t.telegram.sent.at(-1)!.text).toContain("（第 1／10 頁）");
+    await t.press("find:p9:1");
+    expect(t.telegram.edits.at(-1)!.text).toContain("80. 卡片80（");
   });
 
   it("每頁列 8 張，編號接續前一頁，標題寫第幾頁；只有一頁時不寫頁數", () => {

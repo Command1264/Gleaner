@@ -1,5 +1,5 @@
 // Bot 回覆：批次回覆、指令的立刻回覆、/status、/usage、/export 與進度條（架構第 1 節 #6；issue #53 從 InboxDO 拆出）。
-import { FIND_KEEP, type FindOutcome, findButtons, findPageCount, findQuery, findText } from "../core/find.ts";
+import { type FindOutcome, findButtons, findPageCount, findQuery, findText } from "../core/find.ts";
 import type { SimilarCard } from "../core/vectors.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText, workerLine } from "../core/status-text.ts";
@@ -535,7 +535,7 @@ export class Replies {
       const query = findQuery(row.raw_text);
       let outcome: FindOutcome = { kind: "no_vault" };
       if (host.vault) {
-        const result = await host.vault.similarCards(query, FIND_KEEP, { keywords: true }).then(released, (error: unknown) => {
+        const result = await host.vault.similarCards(query, host.findKeep, { keywords: true }).then(released, (error: unknown) => {
           log("WARN", "find_failed", { status: statusOf(error) });
           return "failed" as const;
         });

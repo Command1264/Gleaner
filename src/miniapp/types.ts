@@ -157,6 +157,8 @@ export const SETTING_DEFS = [
   // 自動建議新增分類或標籤（#133 第 5 步 Q40）：累積到幾筆分享（分類）或幾張卡片（標籤）才通知。
   { key: "GLEANER_SUGGEST_THRESHOLD", label: "自動建議的門檻", kind: "int", min: 2, max: 100 },
   { key: "GLEANER_UPDATE_CHECK", label: "檢查新版本", kind: "bool" },
+  // /find 一次找幾張、每頁 8 張用按鈕翻（#260）。
+  { key: "GLEANER_FIND_KEEP", label: "/find 最多找幾張", kind: "int", min: 8, max: 80 },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; kind: SettingKind; min?: number; max?: number }>;
 export type SettingKey = typeof SETTING_DEFS[number]["key"];
 /** 開關、整數、數字（最多兩位小數）、模型清單（逗號分隔、依序備援）、單一模型。 */

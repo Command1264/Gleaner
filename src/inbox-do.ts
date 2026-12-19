@@ -1,6 +1,7 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
 import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
+import { findKeep } from "./core/find.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
@@ -117,6 +118,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   auditCards!: AuditCardsClient | null;
   /** 自動稽核（ADR 0007 補充）：每幾天一次；關閉時為 null。 */
   autoAudit!: number | null;
+  findKeep!: number;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients!: LaneClient[] | null;
   videoClient!: LaneClient | null;
@@ -238,6 +240,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.missingKeys = missingKeysFromEnv(env);
     // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
     this.autoAudit = autoAuditDays(env);
+    // /find 一次找幾張（#260）：管理畫面的「/find 最多找幾張」，預設 24。
+    this.findKeep = findKeep((env as unknown as Record<string, string | undefined>).GLEANER_FIND_KEEP);
     this.auditCards = env.NOTION_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;

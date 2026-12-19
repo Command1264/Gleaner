@@ -7,8 +7,21 @@ import type { SimilarCard } from "./vectors.ts";
 
 /** 一頁列幾張卡片（MCP 的 find_cards 預設也是這個數）。 */
 export const FIND_LIMIT = 8;
-/** 一次搜尋保留幾張，用「上一頁」「下一頁」翻（#260，2026-12-19 使用者要求）；翻頁只讀保留的結果，不再搜尋。 */
+/**
+ * 一次搜尋保留幾張（預設），用「上一頁」「下一頁」翻（#260，2026-12-19 使用者要求）；翻頁只讀保留的結果，不再搜尋。
+ * 管理畫面的設定「/find 最多找幾張」（GLEANER_FIND_KEEP）可以改成 FIND_LIMIT～FIND_KEEP_MAX 張。
+ */
 export const FIND_KEEP = 24;
+/** 「/find 最多找幾張」的上限（10 頁）。張數多不多花 Workers AI：每次搜尋都只嵌入一次查詢、比對全部卡片。 */
+export const FIND_KEEP_MAX = 80;
+
+/** 設定值換成實際找幾張：沒設定或看不懂時 FIND_KEEP，超出範圍取最接近的值。 */
+export function findKeep(value: string | undefined | null): number {
+  const text = String(value ?? "").trim();
+  const n = Math.floor(Number(text));
+  if (!text || !Number.isFinite(n)) return FIND_KEEP;
+  return Math.min(Math.max(n, FIND_LIMIT), FIND_KEEP_MAX);
+}
 /** 查詢文字上限（字元）：一句話就夠，太長只是多花嵌入額度。 */
 export const FIND_QUERY_MAX = 500;
 /**
