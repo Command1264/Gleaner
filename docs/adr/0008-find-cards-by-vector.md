@@ -66,7 +66,7 @@ status: accepted
   把聯想詞加進 `embedText` 會讓全部卡片重新稽核。
 - **在匯出那一邊產生**：卡片也可能來自 `/gleaner-organize` 或手動編輯，所以掛在 VaultDO 的文字雜湊上，不掛在自動整理的提示詞上；
   新卡、改卡與既有卡片回填走同一條路。`vault_find.hash` 含聯想詞版本（`FIND_TERMS_VERSION`），改了提示詞就全部重寫。
-- **費用與速度**：實測每張約 7 Neurons（Gemma 回傳的 usage），記在 Workers AI 與卡片向量的用量；當天 Workers AI 用到 60% 就先不寫，
+- **費用與速度**：實測每張約 6～7 Neurons（Gemma 回傳的 usage；638 張平均 6.3），記在 Workers AI 與卡片向量的用量；當天 Workers AI 用到 60% 就先不寫，
   留額度給分類。`/find` 查詢時不多呼叫模型，比對用的文字在寫聯想詞時先算好。評估見 `docs/research/find-eval.md`。
 
 ## 後果
