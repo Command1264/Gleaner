@@ -243,5 +243,166 @@
     "expect": [
       "Freefall"
     ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "3,000 PR",
+    "expect": [
+      "Lauren Tan"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "3k PR",
+    "expect": [
+      "Lauren Tan"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "３０００ PR",
+    "expect": [
+      "Lauren Tan"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "٣٠٠٠ PR",
+    "expect": [
+      "Lauren Tan"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "३००० PR",
+    "expect": [
+      "Lauren Tan"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "3천 PR",
+    "expect": [
+      "Lauren Tan"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "一个月合进三千 PR",
+    "expect": [
+      "Lauren Tan"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "2.5亿美元对赌",
+    "expect": [
+      "2.5 億美元對賭"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "250M 美元",
+    "expect": [
+      "2.5 億美元對賭"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "四万三千智能体",
+    "expect": [
+      "四萬三千智能體"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "43k 智能體",
+    "expect": [
+      "四萬三千智能體"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "450万行证明",
+    "expect": [
+      "450 萬行 Lean"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "4.5M 行 Lean",
+    "expect": [
+      "450 萬行 Lean"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "110k 參數模型",
+    "expect": [
+      "11 萬參數"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "4M token 上下文",
+    "expect": [
+      "400 萬 token"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "2.8万篇论文",
+    "expect": [
+      "2.8 萬篇論文"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "268k 早期網站",
+    "expect": [
+      "26.8 萬筆早期網站"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "开源网络流量监控",
+    "expect": [
+      "Sniffnet"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "月营收破万美元的副业",
+    "expect": [
+      "副業月營收破萬美元"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "系统设计学习指南",
+    "expect": [
+      "System Design Primer"
+    ]
+  },
+  {
+    "kind": "各國寫法",
+    "query": "提示词优化工具",
+    "expect": [
+      "Prompt Optimizer"
+    ]
+  },
+  {
+    "kind": "常見詞（#263）",
+    "query": "送給 AI 前先遮蔽個人資料",
+    "expect": [
+      "Presidio"
+    ]
+  },
+  {
+    "kind": "常見詞（#263）",
+    "query": "送给 AI 前先遮蔽个人资料",
+    "expect": [
+      "Presidio"
+    ]
   }
 ]
