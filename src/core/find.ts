@@ -2,10 +2,26 @@
 // 再混入標題與內文的關鍵字比對（2026-12-08 使用者同意：只查「Discord」找不到 RustCord 的卡片），列出最像的幾張；
 // 只用 Workers AI 一次嵌入，不花 Claude 費用。這裡只放純函式：查詢文字、混合排名與回覆文字。
 import { pageUrl } from "./cards.ts";
+import { type CommandButton, commandData } from "./command-buttons.ts";
 import type { SimilarCard } from "./vectors.ts";
 
-/** 一次列幾張卡片。 */
+/** 一頁列幾張卡片（MCP 的 find_cards 預設也是這個數）。 */
 export const FIND_LIMIT = 8;
+/**
+ * 一次搜尋保留幾張（預設），用「上一頁」「下一頁」翻（#260，2026-12-19 使用者要求）；翻頁只讀保留的結果，不再搜尋。
+ * 管理畫面的設定「/find 最多找幾張」（GLEANER_FIND_KEEP）可以改成 FIND_LIMIT～FIND_KEEP_MAX 張。
+ */
+export const FIND_KEEP = 24;
+/** 「/find 最多找幾張」的上限（10 頁）。張數多不多花 Workers AI：每次搜尋都只嵌入一次查詢、比對全部卡片。 */
+export const FIND_KEEP_MAX = 80;
+
+/** 設定值換成實際找幾張：沒設定或看不懂時 FIND_KEEP，超出範圍取最接近的值。 */
+export function findKeep(value: string | undefined | null): number {
+  const text = String(value ?? "").trim();
+  const n = Math.floor(Number(text));
+  if (!text || !Number.isFinite(n)) return FIND_KEEP;
+  return Math.min(Math.max(n, FIND_LIMIT), FIND_KEEP_MAX);
+}
 /** 查詢文字上限（字元）：一句話就夠，太長只是多花嵌入額度。 */
 export const FIND_QUERY_MAX = 500;
 /**
@@ -134,15 +150,41 @@ export function findQuery(raw: string): string {
   return raw.trim().replace(/^\/find(?:@\w+)?/u, "").trim().slice(0, FIND_QUERY_MAX);
 }
 
-/** /find 的回覆：最像的在前，每張一行標題（分類、相似度）、一行 Notion 連結。 */
-export function findText(query: string, outcome: FindOutcome): string {
+/** 幾張卡片要分幾頁（至少 1 頁）。 */
+export const findPageCount = (cards: number): number => Math.max(1, Math.ceil(cards / FIND_LIMIT));
+
+/**
+ * /find 回覆的翻頁按鈕（#260）：兩個都有時「上一頁」「下一頁」同一行，只有一個時單獨一行，只有一頁時沒有按鈕。
+ * 按鈕帶目標頁碼（不是「往前／往後」），連按兩次也停在同一頁。messageNumber 是使用者那則 /find 的 message_id。
+ */
+export function findButtons(page: number, pages: number, messageNumber: number): CommandButton[] {
+  const buttons: CommandButton[] = [];
+  if (page > 0) buttons.push({ text: "上一頁", data: commandData("find", `p${page - 1}`, messageNumber) });
+  if (page < pages - 1) {
+    buttons.push({ text: "下一頁", data: commandData("find", `p${page + 1}`, messageNumber),
+      ...(buttons.length ? { sameRow: true } : {}) });
+  }
+  return buttons;
+}
+
+/**
+ * /find 的回覆：最像的在前，每張一行標題（分類、相似度）、一行 Notion 連結。
+ * page 從 0 起算，每頁 FIND_LIMIT 張、編號接續；超過一頁時標題寫「第幾／幾頁」，相似度偏低的提醒只放第一頁。
+ */
+export function findText(query: string, outcome: FindOutcome, page = 0): string {
   if (outcome.kind === "no_vault") return "還沒有開啟卡片匯出，沒有卡片向量可以搜尋。";
   if (outcome.kind === "unavailable") return "Workers AI 沒有開啟，或今天的額度快用完了，暫時不能搜尋；明天再試。";
   if (outcome.kind === "failed") return "搜尋暫時失敗，請稍後再傳一次。";
   if (!outcome.cards.length) return "還沒有算好向量的卡片；卡片匯出到 Obsidian 後會自動計算，稍後再試。";
-  const lines = [`和「${query}」最像的 ${outcome.cards.length} 張卡片：`];
-  if (outcome.cards[0].score < FIND_WEAK_SCORE && !outcome.cards[0].keyword) lines.push("（相似度都偏低，可能還沒有相關的卡片。）");
-  outcome.cards.forEach((c, i) => {
+  const { cards } = outcome;
+  const pages = findPageCount(cards.length);
+  const at = Math.min(Math.max(0, page), pages - 1);
+  const title = `和「${query}」最像的 ${cards.length} 張卡片`;
+  const lines = [pages > 1 ? `${title}（第 ${at + 1}／${pages} 頁）：` : `${title}：`];
+  if (at === 0 && cards[0].score < FIND_WEAK_SCORE && !cards[0].keyword) lines.push("（相似度都偏低，可能還沒有相關的卡片。）");
+  const first = at * FIND_LIMIT;
+  cards.slice(first, first + FIND_LIMIT).forEach((c, n) => {
+    const i = first + n;
     // 命中關鍵字的卡片可能排在相似度較高的卡片前面（hybridRank），標出來免得看起來排錯（2026-12-08 使用者要求）。
     const mark = c.keyword ? "含關鍵字，" : "";
     lines.push("", `${i + 1}. ${c.title}（${c.category}，${mark}相似度 ${c.score.toFixed(2)}）`, pageUrl(c.id));

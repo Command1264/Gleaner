@@ -338,6 +338,14 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE sources ADD COLUMN video_notes TEXT;`,
   // 「復原」先確認（#213）：undo_asked_at 是使用者按了「復原」、回覆改成「確定復原」「取消」的時間；NULL 是沒在詢問。
   `ALTER TABLE organized ADD COLUMN undo_asked_at REAL;`,
+  // /find 的翻頁（#260）：一次搜尋保留的結果（cards 是 SimilarCard 陣列的 JSON），page 是目前顯示第幾頁（從 0 起算）。
+  // 按「上一頁」「下一頁」只讀這裡，不再搜尋；超過保留期（DATA_RETENTION_SECONDS）刪除，按鈕改成請使用者重新搜尋。
+  `CREATE TABLE find_results (
+     message_id TEXT PRIMARY KEY,
+     query TEXT NOT NULL,
+     cards TEXT NOT NULL,
+     page INTEGER NOT NULL DEFAULT 0,
+     at REAL NOT NULL);`,
 ];
 
 /**

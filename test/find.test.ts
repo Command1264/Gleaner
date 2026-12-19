@@ -2,8 +2,9 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findQuery, findText, hybridRank, keywordTerms, normalizeNumbers, searchForm }
-  from "../src/core/find.ts";
+import { FIND_KEEP, FIND_KEEP_MAX, FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE, findButtons, findKeep, findQuery, findText, hybridRank,
+  keywordTerms, normalizeNumbers, searchForm } from "../src/core/find.ts";
+import { normalSetting, parseSetting } from "../src/inbox/settings.ts";
 import { FIND_TERMS_MAX, findShortText, findTermsPrompt, parseFindTerms } from "../src/core/find-terms.ts";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import { fallbackPlan } from "../src/quota-fallback.ts";
@@ -179,11 +180,21 @@ class FakeNotion {
   source = "fake-source";
   async probe() {}
 }
+type Button = { text: string; data: string; sameRow?: boolean };
 class FakeTelegram {
   token = "fake-telegram-token";
-  sent: Array<{ chat: number; text: string; replyTo?: number }> = [];
-  async send(chat: number, text: string, replyTo?: number) { this.sent.push({ chat, text, replyTo }); return 900 + this.sent.length; }
-  async edit(_chat: number, _text: string, messageId: number) { return messageId; }
+  sent: Array<{ chat: number; text: string; replyTo?: number; buttons?: Button[] }> = [];
+  edits: Array<{ text: string; id: number; buttons?: Button[] }> = [];
+  answers: string[] = [];
+  async send(chat: number, text: string, replyTo?: number, buttons?: Button[]) {
+    this.sent.push({ chat, text, replyTo, buttons });
+    return 900 + this.sent.length;
+  }
+  async edit(_chat: number, text: string, messageId: number, buttons?: Button[]) {
+    this.edits.push({ text, id: messageId, buttons });
+    return messageId;
+  }
+  async answer(_id: string, text: string) { this.answers.push(text); }
   async notify() { return 800; }
 }
 class FakeVault {
@@ -209,19 +220,28 @@ async function setup({ vault = true } = {}) {
     Object.assign(instance, { notion: new FakeNotion(), telegram, vault: vault ? fake : null, owner: OWNER, clock: () => clock.now });
   });
   let n = 1;
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) {
+      const at = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
+      if (at === null || at > clock.now * 1000) break;
+      await runInDurableObject(stub, (instance) => instance.alarm());
+    }
+  };
   return {
-    telegram, vault: fake,
+    telegram, vault: fake, clock, stub,
+    findRows: () => runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec<{ message_id: string; page: number }>("SELECT message_id, page FROM find_results").toArray()),
+    async press(data: string) {
+      await runInDurableObject(stub, (instance) => instance.pressButton(`cb-${n++}`, data));
+      await settle();
+    },
     async share(text: string) {
       const id = n++;
       const update = { update_id: id, message: { message_id: id, date: 1700000000, from: { id: OWNER },
         chat: { id: OWNER, type: "private" }, text } };
       const { share } = await parseUpdate(update, OWNER, START);
       await stub.ingest(id, share, new Date(START * 1000).toISOString());
-      for (let i = 0; i < 10; i++) {
-        const at = await runInDurableObject(stub, (_i, state) => state.storage.getAlarm());
-        if (at === null || at > clock.now * 1000) break;
-        await runInDurableObject(stub, (instance) => instance.alarm());
-      }
+      await settle();
       return telegram.sent.find((s) => s.replyTo === id)?.text;
     },
   };
@@ -231,7 +251,7 @@ describe("/find", () => {
   it("把查詢交給 VaultDO 找最像的卡片，回覆列出卡片", async () => {
     const t = await setup();
     const text = await t.share("/find 怎麼用很少的顯卡記憶體訓練大模型");
-    expect(t.vault.queries).toEqual([{ text: "怎麼用很少的顯卡記憶體訓練大模型", limit: FIND_LIMIT, keywords: true }]);
+    expect(t.vault.queries).toEqual([{ text: "怎麼用很少的顯卡記憶體訓練大模型", limit: FIND_KEEP, keywords: true }]);
     expect(text).toContain("Hugging Face PEFT 參數高效微調");
     expect(text).toContain("https://www.notion.so/1234abcd00000000000000000000beef");
   });
@@ -259,6 +279,121 @@ describe("/find", () => {
   it("沒有開啟卡片匯出（沒有 VaultDO）時說明沒有卡片向量", async () => {
     const t = await setup({ vault: false });
     expect(await t.share("/find 微調")).toContain("卡片匯出");
+  });
+});
+
+const many = (n: number) => Array.from({ length: n }, (_, i) =>
+  ({ ...PEFT, id: `1234abcd-0000-0000-0000-${String(i).padStart(12, "0")}`, title: `卡片${i + 1}` }));
+
+describe("/find 翻頁（#260）", () => {
+  it("一次保留 24 張、每頁 8 張", () => {
+    expect(FIND_KEEP).toBe(24);
+    expect(FIND_LIMIT).toBe(8);
+  });
+
+  it("最多找幾張可以設定：8～80 張，沒設定或看不懂時 24 張，超出範圍取最接近的值", () => {
+    expect(FIND_KEEP_MAX).toBe(80);
+    expect(findKeep(undefined)).toBe(24);
+    expect(findKeep("")).toBe(24);
+    expect(findKeep("abc")).toBe(24);
+    expect(findKeep("40")).toBe(40);
+    expect(findKeep("5")).toBe(8);
+    expect(findKeep("200")).toBe(80);
+    expect(normalSetting("GLEANER_FIND_KEEP", "")).toBe("24");
+    expect(parseSetting("GLEANER_FIND_KEEP", "80")).toEqual({ key: "GLEANER_FIND_KEEP", value: "80" });
+    expect(parseSetting("GLEANER_FIND_KEEP", "7")).toBeNull();
+    expect(parseSetting("GLEANER_FIND_KEEP", "81")).toBeNull();
+    expect(parseSetting("GLEANER_FIND_KEEP", "8.5")).toBeNull();
+  });
+
+  it("管理畫面改了張數，下一次 /find 就照新的張數找", async () => {
+    const t = await setup();
+    const result = await t.stub.settingAction("GLEANER_FIND_KEEP", "80");
+    expect(result.done).toBe(true);
+    t.vault.result = { cards: many(80) };
+    await t.share("/find 微調");
+    expect(t.vault.queries.at(-1)!.limit).toBe(80);
+    expect(t.telegram.sent.at(-1)!.text).toContain("（第 1／10 頁）");
+    await t.press("find:p9:1");
+    expect(t.telegram.edits.at(-1)!.text).toContain("80. 卡片80（");
+  });
+
+  it("每頁列 8 張，編號接續前一頁，標題寫第幾頁；只有一頁時不寫頁數", () => {
+    const cards = many(20);
+    const p1 = findText("微調", { kind: "cards", cards }, 1);
+    expect(p1).toContain("和「微調」最像的 20 張卡片（第 2／3 頁）：");
+    expect(p1).toContain("9. 卡片9（");
+    expect(p1).toContain("16. 卡片16（");
+    expect(p1).not.toContain("卡片8（");
+    expect(p1).not.toContain("卡片17（");
+    expect(findText("微調", { kind: "cards", cards }, 2)).toContain("20. 卡片20（");
+    expect(findText("微調", { kind: "cards", cards: many(3) })).toContain("和「微調」最像的 3 張卡片：");
+  });
+
+  it("「可能還沒有相關的卡片」只在第一頁", () => {
+    const cards = many(10).map((c) => ({ ...c, score: FIND_WEAK_SCORE - 0.1 }));
+    expect(findText("x", { kind: "cards", cards }, 0)).toContain("可能還沒有相關的卡片");
+    expect(findText("x", { kind: "cards", cards }, 1)).not.toContain("可能還沒有相關的卡片");
+  });
+
+  it("按鈕：第一頁只有「下一頁」、最後一頁只有「上一頁」，各自一行；中間兩個同一行；只有一頁時沒有按鈕", () => {
+    expect(findButtons(0, 1, 7)).toEqual([]);
+    expect(findButtons(0, 3, 7)).toEqual([{ text: "下一頁", data: "find:p1:7" }]);
+    expect(findButtons(2, 3, 7)).toEqual([{ text: "上一頁", data: "find:p1:7" }]);
+    expect(findButtons(1, 3, 7)).toEqual([{ text: "上一頁", data: "find:p0:7" },
+      { text: "下一頁", data: "find:p2:7", sameRow: true }]);
+  });
+
+  it("按下一頁、上一頁在原訊息換頁，不再呼叫 VaultDO", async () => {
+    const t = await setup();
+    t.vault.result = { cards: many(20) };
+    const first = t.telegram.sent.length;
+    await t.share("/find 微調");
+    const reply = t.telegram.sent[first];
+    expect(reply.text).toContain("（第 1／3 頁）");
+    expect(reply.buttons).toEqual([{ text: "下一頁", data: "find:p1:1" }]);
+
+    await t.press("find:p1:1");
+    let edit = t.telegram.edits.at(-1)!;
+    expect(edit.id).toBe(901);
+    expect(edit.text).toContain("（第 2／3 頁）");
+    expect(edit.text).toContain("9. 卡片9（");
+    expect(edit.buttons).toEqual([{ text: "上一頁", data: "find:p0:1" }, { text: "下一頁", data: "find:p2:1", sameRow: true }]);
+
+    await t.press("find:p2:1");
+    edit = t.telegram.edits.at(-1)!;
+    expect(edit.text).toContain("20. 卡片20（");
+    expect(edit.buttons).toEqual([{ text: "上一頁", data: "find:p1:1" }]);
+
+    await t.press("find:p0:1");
+    expect(t.telegram.edits.at(-1)!.text).toBe(reply.text);
+    expect(t.vault.queries).toHaveLength(1);
+    expect(t.telegram.sent).toHaveLength(first + 1);
+  });
+
+  it("同一個按鈕連按兩次停在同一頁；超出範圍的頁數不換頁", async () => {
+    const t = await setup();
+    t.vault.result = { cards: many(20) };
+    await t.share("/find 微調");
+    await t.press("find:p1:1");
+    await t.press("find:p1:1");
+    expect(t.telegram.edits.at(-1)!.text).toContain("（第 2／3 頁）");
+    const edits = t.telegram.edits.length;
+    await t.press("find:p5:1");
+    expect(t.telegram.edits).toHaveLength(edits);
+    expect(t.telegram.answers.at(-1)).toContain("不能用");
+  });
+
+  it("結果過了保留期就請使用者重新搜尋", async () => {
+    const t = await setup();
+    t.vault.result = { cards: many(20) };
+    await t.share("/find 微調");
+    expect(await t.findRows()).toEqual([{ message_id: `${OWNER}:1`, page: 0 }]);
+    t.clock.now += 31 * 86400;
+    await t.share("/help");
+    expect(await t.findRows()).toEqual([]);
+    await t.press("find:p1:1");
+    expect(t.telegram.answers.at(-1)).toContain("/find");
   });
 });
 

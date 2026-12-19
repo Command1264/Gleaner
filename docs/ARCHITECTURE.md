@@ -877,6 +877,11 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     VaultDO 算完向量後用 Workers AI 的 Gemma 替卡片寫聯想詞（`findTermsStep`、`vault_find`，一步最多 5 張，當天 Workers AI 用到 60% 就停），
     再算「標題＋聯想詞」的短向量；`/find` 的相似度取卡片向量與短向量的較高者，關鍵字分層計分（標題 > 聯想詞 > 內文 > 和聯想詞部分相同）。
     `/audit` 與「可能同主題」仍用原本的卡片向量。
+    2026-12-19 起（#260，使用者要求）：一次保留最像的 24 張（`FIND_KEEP`），每頁 8 張，回覆下方有「上一頁」「下一頁」按鈕
+    （兩個都有時同一行，只有一個時單獨一行）。結果存在 InboxDO 的 `find_results`，翻頁只讀這裡、改同一則訊息，不再搜尋；
+    按鈕帶目標頁碼，連按也停在同一頁。結果和回覆一樣保留 30 天，過期後按鈕請使用者重新傳 `/find`。
+    張數可以在管理畫面「設定」分頁的「/find 最多找幾張」改（`GLEANER_FIND_KEEP`，8～80 張、預設 24，`core/find.ts` 的 `findKeep`；
+    和「自動建議的門檻」一樣只在管理畫面設定）。張數多不多花 Workers AI：每次搜尋都只嵌入一次查詢、比對全部卡片。
     說不出關鍵字、只有模糊概念時，在 Claude Code 用 `/gleaner-find`（`.claude/skills/gleaner-find/`，2026-12-08 使用者同意）：
     Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；只讀 Notion，用使用者自己的 Claude 訂閱，不花 Worker 的額度。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
