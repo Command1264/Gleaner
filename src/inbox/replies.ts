@@ -1,5 +1,6 @@
 // Bot 回覆：批次回覆、指令的立刻回覆、/status、/usage、/export 與進度條（架構第 1 節 #6；issue #53 從 InboxDO 拆出）。
-import { FIND_LIMIT, type FindOutcome, findQuery, findText } from "../core/find.ts";
+import { FIND_KEEP, type FindOutcome, findButtons, findPageCount, findQuery, findText } from "../core/find.ts";
+import type { SimilarCard } from "../core/vectors.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText, workerLine } from "../core/status-text.ts";
 import { type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
@@ -319,6 +320,12 @@ export class Replies {
     if (kind === "backfill") return text === BACKFILL_CONFIRM_TEXT ? [backfillConfirmButton(number)] : [];
     // /audit 一批稽核建議的按鈕（#14、#30）：依那一批目前的狀態（套用中、還能套用、有沒有下一批）。
     if (kind === "audit") return host.audit.buttons(messageId);
+    // /find 的翻頁（#260）：文字還是目前那一頁時才附。
+    if (kind === "find") {
+      const found = this.findResult(messageId);
+      if (!found || findText(found.query, { kind: "cards", cards: found.cards }, found.page) !== text) return [];
+      return findButtons(found.page, findPageCount(found.cards.length), number);
+    }
     if (!["links", "no_url", "media"].includes(kind)) return [];
     const reply = this.batchReply(messageId);
     return reply.text === text ? reply.buttons : [];
@@ -349,6 +356,18 @@ export class Replies {
       host.sql.exec(`UPDATE replies SET text = '', state = 'pending', next_at = 0, attempts = 0, reason = NULL
         WHERE message_id = ?`, id);
     };
+    if (press.kind === "find") {
+      const found = this.findResult(id);
+      if (!found) return "這次搜尋的結果已經過期了，請重新傳 /find。";
+      const page = /^p(\d{1,2})$/u.exec(press.action);
+      const target = page ? Number(page[1]) : -1;
+      if (target < 0 || target >= findPageCount(found.cards.length)) return "這個按鈕已經不能用了。";
+      if (target === found.page) return "";
+      host.sql.exec("UPDATE find_results SET page = ? WHERE message_id = ?", target, id);
+      host.sql.exec(`UPDATE replies SET text = ?, state = 'pending', next_at = 0, attempts = 0, reason = NULL, last_at = ?
+        WHERE message_id = ?`, findText(found.query, { kind: "cards", cards: found.cards }, target), host.clock(), id);
+      return "";
+    }
     if (press.kind === "usage") {
       const raw = press.action === "now" ? "/usage" : `/usage ${press.action}`;
       if (press.action !== "now" && usageQuery(raw).kind === "now") return "這個按鈕已經不能用了。";
@@ -372,6 +391,15 @@ export class Replies {
     host.sql.exec(`UPDATE replies SET text = ?, state = 'pending', next_at = 0, attempts = 0, reason = NULL, last_at = ?
       WHERE message_id = ?`, text, host.clock(), id);
     return "開始補讀。";
+  }
+
+  /** /find 保留的結果（#260）；沒有或過期時為 null。 */
+  findResult(messageId: string): { query: string; cards: SimilarCard[]; page: number } | null {
+    const row = this.host.sql.exec<{ query: string; cards: string; page: number }>(
+      "SELECT query, cards, page FROM find_results WHERE message_id = ?", messageId).toArray()[0];
+    if (!row) return null;
+    const cards: unknown = JSON.parse(row.cards);
+    return Array.isArray(cards) && cards.length ? { query: row.query, cards: cards as SimilarCard[], page: row.page } : null;
   }
 
   // 之後不會再變的回覆：固定說明，或整批的事件全部完成（窗口內再併入新訊息時會重新打開）。
@@ -507,11 +535,16 @@ export class Replies {
       const query = findQuery(row.raw_text);
       let outcome: FindOutcome = { kind: "no_vault" };
       if (host.vault) {
-        const result = await host.vault.similarCards(query, FIND_LIMIT, { keywords: true }).then(released, (error: unknown) => {
+        const result = await host.vault.similarCards(query, FIND_KEEP, { keywords: true }).then(released, (error: unknown) => {
           log("WARN", "find_failed", { status: statusOf(error) });
           return "failed" as const;
         });
         outcome = result === "failed" ? { kind: "failed" } : result ? { kind: "cards", cards: result.cards } : { kind: "unavailable" };
+      }
+      // 結果留著給「上一頁」「下一頁」用（#260），翻頁不再搜尋。
+      if (outcome.kind === "cards") {
+        host.sql.exec("INSERT OR REPLACE INTO find_results (message_id, query, cards, page, at) VALUES (?, ?, ?, 0, ?)",
+          row.message_id, query, JSON.stringify(outcome.cards), host.clock());
       }
       host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", findText(query, outcome), row.message_id);
     }
