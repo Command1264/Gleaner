@@ -55,6 +55,8 @@ status: accepted
 「3000 PR」也找不到寫「三千 PR」的卡片。
 
 - **數字寫法互通**：關鍵字比對前，查詢和卡片兩邊都把中文數字、千分位、「3k」「3千」「1.5萬」轉成阿拉伯數字（`core/find.ts` 的 `searchForm`）。
+  之後（使用者要求支援各國寫法）再加上簡體字轉繁體字、全形與各種文字的數字、億兆與大寫數字、韓文單位、M／B、lakh／crore 與各種千分位；
+  比對文字先存在 `vault_find`，細節見架構文件的 `/find` 段落。
   不改送去嵌入的文字。
 - **聯想詞**：VaultDO 算完卡片向量之後，替文字改過（或還沒寫過）的卡片請 Workers AI 的 Gemma（`DEFAULT_WORKERS_AI_MODEL`）寫 8～15 個
   「卡片沒寫出、但找卡片時會想到的詞」（`core/find-terms.ts`），存在 `vault_find`，再算一組「標題＋聯想詞」的短向量。

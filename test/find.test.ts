@@ -131,13 +131,11 @@ ${text}`, vector: vec(x) });
     expect(normalizeNumbers("35萬")).toBe("350000");
     expect(normalizeNumbers("壹仟貳佰")).toBe("1200");
     expect(normalizeNumbers("廿三")).toBe("23");
-    // 韓文：數字字要和單位一起出現才轉（「회사」「만들다」不是數字）；阿拉伯數字加韓文單位照轉。
-    expect(normalizeNumbers("삼천")).toBe("3000");
-    expect(normalizeNumbers("이만 삼천")).toBe("20000 3000");
+    // 韓文：只轉阿拉伯數字加單位；韓文字寫的數字也是一般詞（구조「結構」、천사「天使」），不轉。
     expect(normalizeNumbers("3천 PR")).toBe("3000 PR");
     expect(normalizeNumbers("3만원")).toBe("30000원");
     expect(normalizeNumbers("1.5억")).toBe("150000000");
-    expect(normalizeNumbers("회사 만들다")).toBe("회사 만들다");
+    expect(normalizeNumbers("구조 구조만 천사 삼천 회사 만들다")).toBe("구조 구조만 천사 삼천 회사 만들다");
     // 英文縮寫：M 百萬、B 十億；後面接字母的不是單位（3MB、5ms、best）。
     expect(normalizeNumbers("3M")).toBe("3000000");
     expect(normalizeNumbers("7B model")).toBe("7000000000 model");
@@ -147,6 +145,20 @@ ${text}`, vector: vec(x) });
     expect(normalizeNumbers("3,00,000 ₹")).toBe("300000 ₹");
     expect(normalizeNumbers("3 lakh 1.5 crore 2lakhs")).toBe("300000 15000000 200000");
     expect(normalizeNumbers("3.000")).toBe("3.000");
+  });
+
+  it("阿拉伯數字只接千以上的單位：「2026 十大」「GPT-5 十個」的數字和後面的字不黏在一起", () => {
+    expect(normalizeNumbers("2026 十大AI工具")).toBe("2026 十大AI工具");
+    expect(normalizeNumbers("GPT-5 十個技巧")).toBe("GPT-5 十個技巧");
+    expect(normalizeNumbers("Claude 4 百萬 token")).toBe("Claude 4 百萬 token");
+    expect(normalizeNumbers("v2.0三大更新")).toBe("v2.03大更新");
+    expect(normalizeNumbers("5三千")).toBe("53000");
+    expect(normalizeNumbers("3 千")).toBe("3000");
+    // 卡片和查詢各自轉完，關鍵字仍在卡片裡。
+    for (const [text, query] of [["2026 十大AI工具", "十大"], ["GPT-5 十個技巧", "十個技巧"], ["v2.0三大更新", "三大更新"],
+      ["Claude 4 百萬 token", "百萬"]]) {
+      expect(searchForm(text)).toContain(searchForm(query));
+    }
   });
 
   it("比對用的寫法：全形、各種文字的數字、簡體字都轉成同一種寫法", () => {

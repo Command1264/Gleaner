@@ -46,24 +46,26 @@ const CN_SMALL: Readonly<Record<string, number>> = { 十: 10, 拾: 10, 百: 100,
 const CN_BIG: ReadonlyArray<readonly [string, number]> = [["兆", 1e12], ["億", 1e8], ["亿", 1e8], ["萬", 1e4], ["万", 1e4]];
 const CN_TENS: Readonly<Record<string, string>> = { 廿: "二十", 卅: "三十" };
 const CN_CHARS = [...Object.keys(CN_DIGITS), ...Object.keys(CN_SMALL), ...CN_BIG.map(([u]) => u), ...Object.keys(CN_TENS)].join("");
-const CN_RUN = new RegExp(`(?:\\d+(?:\\.\\d+)?|[${CN_CHARS}])+`, "gu");
-const CN_ANY = new RegExp(`[${CN_CHARS}]`, "u");
-const CN_NUMERAL = new RegExp(`[\\d${Object.keys(CN_DIGITS).join("")}${Object.keys(CN_TENS).join("")}]`, "u");
-const CN_UNIT_START = new RegExp(`(\\d)\\s+(?=[${Object.keys(CN_SMALL).join("")}${CN_BIG.map(([u]) => u).join("")}])`, "gu");
+const CN_RUN = new RegExp(`[${CN_CHARS}]+`, "gu");
+const CN_NUMERAL = new RegExp(`[${Object.keys(CN_DIGITS).join("")}${Object.keys(CN_TENS).join("")}]`, "u");
+/**
+ * 阿拉伯數字只接「千」以上的單位（3千、1.5萬、3千萬、2兆），可以隔空白（和 #256 相同）。不接十、百與漢字數字：
+ * 「2026 十大」「GPT-5 十個」「Claude 4 百萬」的數字和後面的字是兩回事。
+ */
+const BIG_UNITS = "千仟萬万億亿兆";
+const DIGITS_UNIT = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*([${BIG_UNITS}]+)`, "gu");
 
-/** 韓文的漢字數字（삼천＝三千）換成漢字再算；數字字和單位要一起出現才算數字（「회사」「만들다」不是）。 */
-const KO: Readonly<Record<string, string>> = {
-  일: "一", 이: "二", 삼: "三", 사: "四", 오: "五", 육: "六", 칠: "七", 팔: "八", 구: "九",
-  십: "十", 백: "百", 천: "千", 만: "萬", 억: "億", 조: "兆",
-};
-const KO_RUN = /[일이삼사오육칠팔구십백천만억조]+/gu;
-const KO_AFTER_DIGITS = /(\d+(?:\.\d+)?)([십백천만억조]+)/gu;
-const koToCn = (s: string): string => [...s].map((c) => KO[c]).join("");
+/**
+ * 韓文的單位接在阿拉伯數字後面（3천、3만원、1.5억）換成漢字單位再算。韓文字寫的數字（삼천）不轉：
+ * 這些字也是一般詞（구조「結構」、천사「天使」），轉了會對不上，和英文拼出來的數字一樣交給向量。
+ */
+const KO_UNITS: Readonly<Record<string, string>> = { 천: "千", 만: "萬", 억: "億", 조: "兆" };
+const KO_AFTER_DIGITS = /(\d+(?:\.\d+)?)([천만억조]+)/gu;
 
 /** 英文與印度的單位：k 千、M 百萬、B 十億（要緊接數字，後面不能接字母或數字：3MB、M3 不算）；lakh 十萬、crore 千萬。 */
 const LATIN_UNITS: Readonly<Record<string, number>> = { k: 1e3, m: 1e6, b: 1e9, lakh: 1e5, lakhs: 1e5, crore: 1e7, crores: 1e7 };
 
-/** 一段漢字數字（可以夾阿拉伯數字，「3千萬」「1.5萬」）的值；先依最大的單位切開，左邊是倍數、右邊是餘數。 */
+/** 一段漢字數字（開頭可以是阿拉伯數字，「3千萬」「1.5萬」）的值；先依最大的單位切開，左邊是倍數、右邊是餘數。 */
 function cjkValue(tokens: readonly string[]): number {
   for (const [unit, size] of CN_BIG) {
     const i = tokens.indexOf(unit);
@@ -83,7 +85,7 @@ function cjkValue(tokens: readonly string[]): number {
 
 /**
  * 數字寫法換成阿拉伯數字：千分位（3,000、3'000、3 000、印度的 3,00,000）、單位（3k、3M、7B、3 lakh、1.5 crore）、
- * 韓文（삼천、3만）、漢字數字（三千、兩萬三千、三億五千萬、壹仟貳佰、3千萬、1.5萬）。
+ * 韓文單位（3천、3만）、漢字數字（三千、兩萬三千、三億五千萬、壹仟貳佰、3千萬、1.5萬）。
  * 一般詞裡的數字字兩邊都會轉（「統一」→「統1」），比對結果不變。小數點當千分位的寫法（德文 3.000）和小數分不出來，不轉。
  */
 export function normalizeNumbers(text: string): string {
@@ -92,41 +94,63 @@ export function normalizeNumbers(text: string): string {
     .replace(/(?<![\d.])\d{1,3}([,，'’ \u00a0\u202f])\d{3}(?:\1\d{3})*(?![\d.,])/gu, (m) => m.replace(/\D/gu, ""))
     .replace(/(\d+(?:\.\d+)?)(?:([kmb])|\s*(lakhs?|crores?))(?![a-z\d])/giu, (_, n: string, short?: string, long?: string) =>
       String(Math.round(Number(n) * LATIN_UNITS[(short ?? long ?? "").toLowerCase()])))
-    .replace(KO_AFTER_DIGITS, (_, n: string, units: string) => n + koToCn(units))
-    .replace(KO_RUN, (m) => /[일이삼사오육칠팔구]/u.test(m) && /[십백천만억조]/u.test(m) ? koToCn(m) : m)
-    .replace(CN_UNIT_START, "$1")
-    .replace(CN_RUN, (m) => {
-      if (!CN_ANY.test(m) || !CN_NUMERAL.test(m)) return m;
-      const tokens = m.replace(/[廿卅]/gu, (c) => CN_TENS[c]).match(/\d+(?:\.\d+)?|./gu) ?? [];
-      return String(Math.round(cjkValue(tokens)));
-    });
+    .replace(KO_AFTER_DIGITS, (_, n: string, units: string) => n + [...units].map((c) => KO_UNITS[c]).join(""))
+    .replace(DIGITS_UNIT, (_, n: string, units: string) => String(Math.round(cjkValue([n, ...units]))))
+    .replace(CN_RUN, (m) => CN_NUMERAL.test(m) ? String(Math.round(cjkValue([...m.replace(/[廿卅]/gu, (c) => CN_TENS[c])]))) : m);
 }
 
-/** 各種文字的十進位數字（阿拉伯文 ٣、印地文 ३、泰文 ๓…，Unicode 一共 72 組）換成 0～9：每組 10 個字元連續排列。 */
-const digitCache = new Map<string, string>();
-function asciiDigit(c: string): string {
-  let value = digitCache.get(c);
-  if (value === undefined) {
-    const cp = c.codePointAt(0)!;
-    let zero = cp;
-    while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero--;
-    value = String((cp - zero) % 10);
-    digitCache.set(c, value);
-  }
-  return value;
+/**
+ * 各種文字的十進位數字每組「0」的位置（阿拉伯文 ٠、波斯文 ۰、印地文 ०、泰文 ๐…，Unicode 17 除了 ASCII 的 71 組；
+ * 每組 0～9 連續排列）。全形與數學字母數字 NFKC 已轉成 0～9，不列。
+ */
+const DIGIT_ZEROS = [0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0,
+  0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900,
+  0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0x104a0, 0x10d30, 0x10d40, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+  0x11650, 0x116c0, 0x116d0, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50, 0x11d50, 0x11da0, 0x11de0, 0x11f50, 0x16130, 0x16a60,
+  0x16ac0, 0x16b50, 0x16d70, 0x1ccf0, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0];
+/** 最小的要換的字：比它小的字元（ASCII、拉丁、希臘、西里爾…）一定不換。 */
+const FIRST_MAPPED = 0x660;
+
+/**
+ * 要換的字：BMP 的字查表（0 是不換），BMP 以外的字（擴充 B 以後的漢字、部分數字）查 Map。第一次用到才建，
+ * 簡體字（與異體字）換成台灣繁體字（OpenCC 字表），各種文字的數字換成 0～9。
+ * 用迴圈查表不用規則運算式：638 張卡片（約 30 萬字）規則運算式要 11 ms，查表不到 2 ms（Workers Free 每次執行 CPU 10 ms）。
+ */
+let tables: { bmp: Uint16Array; astral: Map<string, string> } | null = null;
+function mappingTables(): { bmp: Uint16Array; astral: Map<string, string> } {
+  if (tables) return tables;
+  const bmp = new Uint16Array(0x10000);
+  const astral = new Map<string, string>();
+  const set = (from: string, to: string): void => {
+    const code = from.codePointAt(0)!;
+    if (code < 0x10000 && to.length === 1) bmp[code] = to.charCodeAt(0);
+    else astral.set(from, to);
+  };
+  const chars = [...S2T_PAIRS];
+  for (let i = 0; i + 1 < chars.length; i += 2) set(chars[i], chars[i + 1]);
+  for (const zero of DIGIT_ZEROS) for (let d = 0; d < 10; d++) set(String.fromCodePoint(zero + d), String(d));
+  tables = { bmp, astral };
+  return tables;
 }
 
-/** 簡體字（與異體字）轉台灣繁體字的表與只比對要轉的字的規則，第一次用到才建。 */
-let s2t: { map: Map<string, string>; pattern: RegExp } | null = null;
-function toTraditional(text: string): string {
-  if (!s2t) {
-    const map = new Map<string, string>();
-    const chars = [...S2T_PAIRS];
-    for (let i = 0; i + 1 < chars.length; i += 2) map.set(chars[i], chars[i + 1]);
-    s2t = { map, pattern: new RegExp(`[${[...map.keys()].join("").replace(/[\\\]^-]/gu, "\\$&")}]`, "gu") };
+/** 簡體字轉台灣繁體字、各種文字的數字轉 0～9；沒有要換的字時回傳原字串。 */
+function mapChars(text: string): string {
+  const { bmp, astral } = mappingTables();
+  let out = "";
+  let last = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < FIRST_MAPPED) continue;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const to = astral.get(text.slice(i, i + 2));
+      if (to !== undefined) { out += text.slice(last, i) + to; last = i + 2; }
+      i++;
+      continue;
+    }
+    const to = bmp[code];
+    if (to) { out += text.slice(last, i) + String.fromCharCode(to); last = i + 1; }
   }
-  const { map, pattern } = s2t;
-  return text.replace(pattern, (c) => map.get(c) ?? c);
+  return last ? out + text.slice(last) : text;
 }
 
 /**
@@ -135,7 +159,7 @@ function toTraditional(text: string): string {
  * 改了這裡的規則要把 SEARCH_FORM_VERSION 加一：VaultDO 會分批重算先存好的比對文字。
  */
 export function searchForm(text: string): string {
-  return normalizeNumbers(toTraditional(text.normalize("NFKC").toLowerCase().replace(/[^\P{Nd}0-9]/gu, asciiDigit)));
+  return normalizeNumbers(mapChars(text.normalize("NFKC").toLowerCase()));
 }
 
 /** 比對用寫法的版本：searchForm 的規則改了就加一（VaultDO 先存好的比對文字會分批重算，不必重寫聯想詞）。 */
