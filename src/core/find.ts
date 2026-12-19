@@ -3,6 +3,7 @@
 // 只用 Workers AI 一次嵌入，不花 Claude 費用。這裡只放純函式：查詢文字、混合排名與回覆文字。
 import { pageUrl } from "./cards.ts";
 import { type CommandButton, commandData } from "./command-buttons.ts";
+import { S2T_PAIRS } from "./s2t.generated.ts";
 import type { SimilarCard } from "./vectors.ts";
 
 /** 一頁列幾張卡片（MCP 的 find_cards 預設也是這個數）。 */
@@ -35,40 +36,110 @@ const RRF_K = 60;
 /** 關鍵字名次的平滑常數：比向量小，命中關鍵字多的卡片明顯排前面（只查「Rust Discord」時兩個都中的排第一）。 */
 const RRF_K_KEYWORD = 10;
 
-const CN_DIGITS: Readonly<Record<string, number>> = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-const CN_UNITS: Readonly<Record<string, number>> = { 十: 10, 百: 100, 千: 1000 };
+// 數字寫法互通（#256；各國寫法是 #256 的後續）：查詢和卡片兩邊都轉，只用在關鍵字比對，不改送去嵌入的文字。
+const CN_DIGITS: Readonly<Record<string, number>> = {
+  零: 0, 〇: 0, 一: 1, 壹: 1, 壱: 1, 二: 2, 兩: 2, 两: 2, 貳: 2, 贰: 2, 弐: 2, 三: 3, 參: 3, 叄: 3, 叁: 3, 参: 3,
+  四: 4, 肆: 4, 五: 5, 伍: 5, 六: 6, 陸: 6, 陆: 6, 七: 7, 柒: 7, 八: 8, 捌: 8, 九: 9, 玖: 9,
+};
+const CN_SMALL: Readonly<Record<string, number>> = { 十: 10, 拾: 10, 百: 100, 佰: 100, 千: 1000, 仟: 1000 };
+/** 大單位：兆照台灣與日本的用法是 10¹²（中國大陸現在常當「百萬」用，這裡不採用）。 */
+const CN_BIG: ReadonlyArray<readonly [string, number]> = [["兆", 1e12], ["億", 1e8], ["亿", 1e8], ["萬", 1e4], ["万", 1e4]];
+const CN_TENS: Readonly<Record<string, string>> = { 廿: "二十", 卅: "三十" };
+const CN_CHARS = [...Object.keys(CN_DIGITS), ...Object.keys(CN_SMALL), ...CN_BIG.map(([u]) => u), ...Object.keys(CN_TENS)].join("");
+const CN_RUN = new RegExp(`(?:\\d+(?:\\.\\d+)?|[${CN_CHARS}])+`, "gu");
+const CN_ANY = new RegExp(`[${CN_CHARS}]`, "u");
+const CN_NUMERAL = new RegExp(`[\\d${Object.keys(CN_DIGITS).join("")}${Object.keys(CN_TENS).join("")}]`, "u");
+const CN_UNIT_START = new RegExp(`(\\d)\\s+(?=[${Object.keys(CN_SMALL).join("")}${CN_BIG.map(([u]) => u).join("")}])`, "gu");
 
-/** 一段中文數字（至少含一個數字字）轉成整數：「三千」3000、「兩萬三千」23000、「二零二六」2026（沒有單位時逐字讀）。 */
-function chineseNumber(s: string): number {
-  const chars = [...s];
-  if (!chars.some((c) => c in CN_UNITS || c === "萬")) return Number(chars.map((c) => CN_DIGITS[c]).join(""));
-  let total = 0;
-  let section = 0;
-  let digit = 0;
-  for (const c of chars) {
-    if (c in CN_DIGITS) digit = CN_DIGITS[c];
-    else if (c === "萬") { total += (section + digit || 1) * 10_000; section = 0; digit = 0; }
-    else { section += (digit || 1) * CN_UNITS[c]; digit = 0; }
+/** 韓文的漢字數字（삼천＝三千）換成漢字再算；數字字和單位要一起出現才算數字（「회사」「만들다」不是）。 */
+const KO: Readonly<Record<string, string>> = {
+  일: "一", 이: "二", 삼: "三", 사: "四", 오: "五", 육: "六", 칠: "七", 팔: "八", 구: "九",
+  십: "十", 백: "百", 천: "千", 만: "萬", 억: "億", 조: "兆",
+};
+const KO_RUN = /[일이삼사오육칠팔구십백천만억조]+/gu;
+const KO_AFTER_DIGITS = /(\d+(?:\.\d+)?)([십백천만억조]+)/gu;
+const koToCn = (s: string): string => [...s].map((c) => KO[c]).join("");
+
+/** 英文與印度的單位：k 千、M 百萬、B 十億（要緊接數字，後面不能接字母或數字：3MB、M3 不算）；lakh 十萬、crore 千萬。 */
+const LATIN_UNITS: Readonly<Record<string, number>> = { k: 1e3, m: 1e6, b: 1e9, lakh: 1e5, lakhs: 1e5, crore: 1e7, crores: 1e7 };
+
+/** 一段漢字數字（可以夾阿拉伯數字，「3千萬」「1.5萬」）的值；先依最大的單位切開，左邊是倍數、右邊是餘數。 */
+function cjkValue(tokens: readonly string[]): number {
+  for (const [unit, size] of CN_BIG) {
+    const i = tokens.indexOf(unit);
+    if (i >= 0) return (i > 0 ? cjkValue(tokens.slice(0, i)) : 1) * size + (i < tokens.length - 1 ? cjkValue(tokens.slice(i + 1)) : 0);
   }
-  return total + section + digit;
+  const digit = (t: string): number => /\d/u.test(t) ? Number(t) : CN_DIGITS[t] ?? 0;
+  // 沒有單位時逐字讀：「二零二六」2026。
+  if (!tokens.some((t) => t in CN_SMALL)) return Number(tokens.map((t) => /\d/u.test(t) ? t : String(CN_DIGITS[t] ?? "")).join("") || 0);
+  let section = 0;
+  let last: number | null = null;
+  for (const t of tokens) {
+    if (t in CN_SMALL) { section += (last ?? 1) * CN_SMALL[t]; last = null; }
+    else last = digit(t);
+  }
+  return section + (last ?? 0);
 }
 
 /**
- * 數字寫法互通（#256，「3000 PR」找不到寫「三千 PR」的卡片）：中文數字、千分位、「3k」、「3千」「1.5萬」都轉成阿拉伯數字。
- * 查詢和卡片兩邊都轉，所以一般詞裡的數字字（「統一」→「統1」）兩邊一致，比對結果不變。只用在關鍵字比對，不改送去嵌入的文字。
+ * 數字寫法換成阿拉伯數字：千分位（3,000、3'000、3 000、印度的 3,00,000）、單位（3k、3M、7B、3 lakh、1.5 crore）、
+ * 韓文（삼천、3만）、漢字數字（三千、兩萬三千、三億五千萬、壹仟貳佰、3千萬、1.5萬）。
+ * 一般詞裡的數字字兩邊都會轉（「統一」→「統1」），比對結果不變。小數點當千分位的寫法（德文 3.000）和小數分不出來，不轉。
  */
 export function normalizeNumbers(text: string): string {
   return text
-    .replace(/(\d)[,，](?=\d{3}(?!\d))/gu, "$1")
-    .replace(/(\d+(?:\.\d+)?)\s*([kK千萬])(?![a-zA-Z])/gu, (_, n: string, unit: string) =>
-      String(Math.round(Number(n) * (unit === "萬" ? 10_000 : 1000))))
-    .replace(/[零〇一二兩三四五六七八九十百千萬]+/gu, (m) => /[零〇一二兩三四五六七八九]/u.test(m) ? String(chineseNumber(m)) : m);
+    .replace(/(?<![\d.])\d{1,2}(?:,\d{2})+,\d{3}(?!\d)/gu, (m) => m.replace(/,/gu, ""))
+    .replace(/(?<![\d.])\d{1,3}([,，'’ \u00a0\u202f])\d{3}(?:\1\d{3})*(?![\d.,])/gu, (m) => m.replace(/\D/gu, ""))
+    .replace(/(\d+(?:\.\d+)?)(?:([kmb])|\s*(lakhs?|crores?))(?![a-z\d])/giu, (_, n: string, short?: string, long?: string) =>
+      String(Math.round(Number(n) * LATIN_UNITS[(short ?? long ?? "").toLowerCase()])))
+    .replace(KO_AFTER_DIGITS, (_, n: string, units: string) => n + koToCn(units))
+    .replace(KO_RUN, (m) => /[일이삼사오육칠팔구]/u.test(m) && /[십백천만억조]/u.test(m) ? koToCn(m) : m)
+    .replace(CN_UNIT_START, "$1")
+    .replace(CN_RUN, (m) => {
+      if (!CN_ANY.test(m) || !CN_NUMERAL.test(m)) return m;
+      const tokens = m.replace(/[廿卅]/gu, (c) => CN_TENS[c]).match(/\d+(?:\.\d+)?|./gu) ?? [];
+      return String(Math.round(cjkValue(tokens)));
+    });
 }
 
-/** 關鍵字比對用的寫法：轉小寫、數字寫法互通。查詢與卡片文字都用這個。 */
-export function searchForm(text: string): string {
-  return normalizeNumbers(text.toLowerCase());
+/** 各種文字的十進位數字（阿拉伯文 ٣、印地文 ३、泰文 ๓…，Unicode 一共 72 組）換成 0～9：每組 10 個字元連續排列。 */
+const digitCache = new Map<string, string>();
+function asciiDigit(c: string): string {
+  let value = digitCache.get(c);
+  if (value === undefined) {
+    const cp = c.codePointAt(0)!;
+    let zero = cp;
+    while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero--;
+    value = String((cp - zero) % 10);
+    digitCache.set(c, value);
+  }
+  return value;
 }
+
+/** 簡體字（與異體字）轉台灣繁體字的表與只比對要轉的字的規則，第一次用到才建。 */
+let s2t: { map: Map<string, string>; pattern: RegExp } | null = null;
+function toTraditional(text: string): string {
+  if (!s2t) {
+    const map = new Map<string, string>();
+    const chars = [...S2T_PAIRS];
+    for (let i = 0; i + 1 < chars.length; i += 2) map.set(chars[i], chars[i + 1]);
+    s2t = { map, pattern: new RegExp(`[${[...map.keys()].join("").replace(/[\\\]^-]/gu, "\\$&")}]`, "gu") };
+  }
+  const { map, pattern } = s2t;
+  return text.replace(pattern, (c) => map.get(c) ?? c);
+}
+
+/**
+ * 關鍵字比對用的寫法，查詢與卡片文字都用這個：全形與圈號轉一般寫法（Unicode NFKC）、轉小寫、各種文字的數字轉 0～9、
+ * 簡體字逐字轉台灣繁體字（OpenCC 字表；「网络」轉成「網絡」，不轉成台灣用語「網路」）、數字寫法互通。
+ * 改了這裡的規則要把 SEARCH_FORM_VERSION 加一：VaultDO 會分批重算先存好的比對文字。
+ */
+export function searchForm(text: string): string {
+  return normalizeNumbers(toTraditional(text.normalize("NFKC").toLowerCase().replace(/[^\P{Nd}0-9]/gu, asciiDigit)));
+}
+
+/** 比對用寫法的版本：searchForm 的規則改了就加一（VaultDO 先存好的比對文字會分批重算，不必重寫聯想詞）。 */
+export const SEARCH_FORM_VERSION = "2";
 
 /**
  * 查詢拆成關鍵字：轉成 searchForm（小寫、數字寫法互通），以空白與標點分開，去掉重複與只有一個字元的詞。中文沒有空白，一整段算一個詞，

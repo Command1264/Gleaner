@@ -877,6 +877,12 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     VaultDO 算完向量後用 Workers AI 的 Gemma 替卡片寫聯想詞（`findTermsStep`、`vault_find`，一步最多 5 張，當天 Workers AI 用到 60% 就停），
     再算「標題＋聯想詞」的短向量；`/find` 的相似度取卡片向量與短向量的較高者，關鍵字分層計分（標題 > 聯想詞 > 內文 > 和聯想詞部分相同）。
     `/audit` 與「可能同主題」仍用原本的卡片向量。
+    之後（#256 後續，使用者要求支援各國寫法）`searchForm` 再加上：Unicode NFKC（全形、圈號）、Unicode 72 組十進位數字轉 0～9、
+    簡體字逐字轉台灣繁體字（OpenCC 字表，`scripts/build-s2t.ts` 產生 `core/s2t.generated.ts`；只轉字不轉詞彙，「网络」→「網絡」）、
+    漢字大單位（億、兆＝10¹²，台灣與日本的用法）與大寫數字、韓文數字（삼천、3만；數字字和單位一起出現才轉）、
+    M／B、lakh／crore，以及撇號、空白與印度的千分位。小數點當千分位（德文 3.000）和小數分不出來，不轉；拼出來的數字詞
+    （three thousand、dreitausend）不轉，交給向量。`vault_find` 先存好比對文字與轉好的聯想詞（`search_terms`），
+    規則改了把 `SEARCH_FORM_VERSION` 加一，`findFormStep` 一步重算 20 張（不呼叫模型、不重寫聯想詞），還沒重算的照舊用舊的。
     2026-12-19 起（#260，使用者要求）：一次保留最像的 24 張（`FIND_KEEP`），每頁 8 張，回覆下方有「上一頁」「下一頁」按鈕
     （兩個都有時同一行，只有一個時單獨一行）。結果存在 InboxDO 的 `find_results`，翻頁只讀這裡、改同一則訊息，不再搜尋；
     按鈕帶目標頁碼，連按也停在同一頁。結果和回覆一樣保留 30 天，過期後按鈕請使用者重新傳 `/find`。

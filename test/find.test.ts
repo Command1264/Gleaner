@@ -123,6 +123,53 @@ ${text}`, vector: vec(x) });
     expect(searchForm("Lauren Tan 合進三千 PR")).toBe("lauren tan 合進3000 pr");
   });
 
+  it("數字寫法互通（各國）：漢字大單位、韓文、大寫數字、英文縮寫、各種千分位與印度單位", () => {
+    expect(normalizeNumbers("三億五千萬")).toBe("350000000");
+    expect(normalizeNumbers("一萬零三")).toBe("10003");
+    expect(normalizeNumbers("2兆")).toBe("2000000000000");
+    expect(normalizeNumbers("3千萬")).toBe("30000000");
+    expect(normalizeNumbers("35萬")).toBe("350000");
+    expect(normalizeNumbers("壹仟貳佰")).toBe("1200");
+    expect(normalizeNumbers("廿三")).toBe("23");
+    // 韓文：數字字要和單位一起出現才轉（「회사」「만들다」不是數字）；阿拉伯數字加韓文單位照轉。
+    expect(normalizeNumbers("삼천")).toBe("3000");
+    expect(normalizeNumbers("이만 삼천")).toBe("20000 3000");
+    expect(normalizeNumbers("3천 PR")).toBe("3000 PR");
+    expect(normalizeNumbers("3만원")).toBe("30000원");
+    expect(normalizeNumbers("1.5억")).toBe("150000000");
+    expect(normalizeNumbers("회사 만들다")).toBe("회사 만들다");
+    // 英文縮寫：M 百萬、B 十億；後面接字母的不是單位（3MB、5ms、best）。
+    expect(normalizeNumbers("3M")).toBe("3000000");
+    expect(normalizeNumbers("7B model")).toBe("7000000000 model");
+    expect(normalizeNumbers("3MB 5ms 2 best")).toBe("3MB 5ms 2 best");
+    // 千分位：逗號、全形逗號、撇號、空白；印度的 2 位一組與 lakh、crore。小數點分隔（德文 3.000）和小數分不出來，不轉。
+    expect(normalizeNumbers("3'000 3’000 3 000 1 234 567")).toBe("3000 3000 3000 1234567");
+    expect(normalizeNumbers("3,00,000 ₹")).toBe("300000 ₹");
+    expect(normalizeNumbers("3 lakh 1.5 crore 2lakhs")).toBe("300000 15000000 200000");
+    expect(normalizeNumbers("3.000")).toBe("3.000");
+  });
+
+  it("比對用的寫法：全形、各種文字的數字、簡體字都轉成同一種寫法", () => {
+    expect(searchForm("３０００ ＰＲ ①")).toBe("3000 pr 1");
+    // 阿拉伯文、波斯文、印地文、孟加拉文、泰文的數字。
+    expect(searchForm("٣٠٠٠ ۳۰۰۰ ३००० ৩০০০ ๓๐๐๐")).toBe("3000 3000 3000 3000 3000");
+    // 簡體字轉成台灣繁體字（逐字轉，不轉詞彙）；轉完再換數字：「两万」「3万」「1亿」。
+    expect(searchForm("两万 3万 1亿")).toBe("20000 30000 100000000");
+    expect(searchForm("网络抓包")).toBe("網絡抓包");
+    expect(searchForm("里面")).toBe(searchForm("裡面"));
+    // 日文的漢字數字和中文相同。
+    expect(searchForm("三千円")).toBe("3000円");
+  });
+
+  it("查詢用簡體字、卡片用繁體字（或反過來）都算命中關鍵字", () => {
+    const pool = [card("zh", "網路封包分析工具", "抓包", 0.1), card("x", "其他", "內容", 0.9),
+      card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7)];
+    for (const query of ["封包分析", "网路封包"]) {
+      expect(hybridRank(q, query, pool, 1)[0]).toMatchObject({ id: "zh", keyword: true });
+    }
+    expect(keywordTerms("两万 PR")).toEqual(keywordTerms("兩萬 PR"));
+  });
+
   it("查詢寫 3000、卡片寫三千（或反過來）都算命中關鍵字（#256）", () => {
     expect(keywordTerms("3000 PR")).toEqual(["3000", "pr"]);
     expect(keywordTerms("三千 PR")).toEqual(["3000", "pr"]);

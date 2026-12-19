@@ -4,7 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/http.ts";
 import { periodId, resetAt } from "../src/core/usage.ts";
-import { FIND_KEEP } from "../src/core/find.ts";
+import { FIND_KEEP, SEARCH_FORM_VERSION, searchForm } from "../src/core/find.ts";
 import { AUDIT_RANK_CHUNK, CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault-do.ts";
 import type { VaultDO } from "../src/vault-do.ts";
 import { MAX_BLOCK_CALLS, NotionCards } from "../src/notion-cards.ts";
@@ -921,6 +921,33 @@ describe("卡片向量（#14）", () => {
       vault.setMeta("scan_due", 1);
       await run();
       expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(1);
+    });
+  });
+
+  it("比對用寫法換版本（#256 後續）：分批重算先存好的比對文字，不重寫聯想詞；重算前照舊用舊的", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      const ai = fakeAi((text) => text.includes("網路") ? ["抓包"] : []);
+      Object.assign(vault, { ai });
+      notion.add("n1", "網路封包工具");
+      notion.add("d1", "開發工具");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(2);
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE form = ?", SEARCH_FORM_VERSION).one().n).toBe(2);
+      expect(JSON.parse(vault.sql.exec("SELECT search_terms FROM vault_find WHERE page_id = 'n1'").one().search_terms as string)).toEqual(["抓包"]);
+      // 加欄位之前存的（form 是 NULL、比對文字是舊寫法）：簡體字查詢還找不到標題。
+      vault.sql.exec("UPDATE vault_find SET form = NULL, title = 'old', text = 'old', search_terms = NULL");
+      expect((await vault.similarCards("网路封包", 2, { keywords: true }))!.cards.find((c) => c.id === "n1")!.keyword).toBe(false);
+      expect(vault.findFormStep()).toBe(true);
+      expect(vault.findFormStep()).toBe(false);
+      expect(vault.sql.exec("SELECT title FROM vault_find WHERE page_id = 'n1'").one().title).toBe(searchForm("網路封包工具"));
+      expect(vault.sql.exec("SELECT search_terms FROM vault_find WHERE page_id = 'n1'").one().search_terms).toBe('["抓包"]');
+      expect((await vault.similarCards("网路封包", 2, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
+      // 聯想詞沒有重寫。
+      vault.setMeta("find_terms_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(2);
     });
   });
 

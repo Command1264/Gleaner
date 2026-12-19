@@ -30,7 +30,7 @@ import type { UsageHistoryRow } from "./core/usage.ts";
 import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
   labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
 import type { AuditCandidate, Groups, SimilarCard } from "./core/vectors.ts";
-import { hybridRank, searchForm } from "./core/find.ts";
+import { SEARCH_FORM_VERSION, hybridRank, searchForm } from "./core/find.ts";
 import { FIND_TERMS_VERSION, findShortText, findTermsPrompt, parseFindTerms } from "./core/find-terms.ts";
 import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel } from "./llm.ts";
 import type { AiBinding } from "./llm.ts";
@@ -77,6 +77,8 @@ const EMBED_TIMEOUT_MS = 60_000;
 // 聯想詞（#256）：一步最多寫幾張卡片（每張一次 Gemma 呼叫）；當天 Workers AI 用到這個比例就先不寫，留額度給分類與向量。
 const FIND_TERMS_BATCH = 5;
 const FIND_TERMS_SHARE = 0.6;
+/** 比對用寫法換版本時，一步重算幾張卡片的比對文字（不呼叫模型；Workers Free 每次執行 CPU 10 ms）。 */
+const FIND_FORM_BATCH = 20;
 const FIND_TERMS_TIMEOUT_MS = 30_000;
 const AI_DAILY_NEURONS = USAGE_METRICS.find((m) => m.key === "ai_neurons")!.limit;
 
@@ -180,10 +182,12 @@ const SCHEMA = `
 // vault_cards.first_at：第一次寫進 R2 的時間（秒），分辨 /export 回報的「新增」與「修改」；這欄加上之前就匯出過的卡片是 0。
 // vault_cards.text_hash：轉向量的文字的雜湊（匯出時算好，/audit 排名不必每張重算）；NULL 是還沒算。
 // vault_audit 的 text_hash、labels、applied（#30 之後）：看的時候的文字雜湊與分類標籤、套用後的分類標籤；舊格式的紀錄只有 hash。
+// vault_find.form：比對文字（title、text、search_terms）是哪一版 searchForm 算的（SEARCH_FORM_VERSION）；NULL 是加這欄之前算的。
+// vault_find.search_terms：轉成 searchForm 的聯想詞（JSON），查詢時不必每次轉（#256 後續）；NULL 時查詢時再轉。
 const COUNT = "INTEGER NOT NULL DEFAULT 0";
 const ADDED_COLUMNS = [["vault_cards", "bytes", COUNT], ["vault_images", "bytes", COUNT], ["vault_notes", "bytes", COUNT],
   ["vault_cards", "first_at", COUNT], ["vault_cards", "text_hash", "TEXT"], ["vault_audit", "text_hash", "TEXT"],
-  ["vault_audit", "labels", "TEXT"], ["vault_audit", "applied", "TEXT"]];
+  ["vault_audit", "labels", "TEXT"], ["vault_audit", "applied", "TEXT"], ["vault_find", "form", "TEXT"], ["vault_find", "search_terms", "TEXT"]];
 function migrate(sql: Pick<SqlStorage, "exec">): void {
   for (const [table, column, type] of ADDED_COLUMNS) {
     const has = sql.exec(`PRAGMA table_info(${table})`).toArray().some((c) => c.name === column);
@@ -753,6 +757,7 @@ export class VaultDO extends DurableObject<Env> {
     try {
       if (await this.writeStep(now)) return true;
       if (await this.vectorStep(now)) return true;
+      if (this.findFormStep()) return true;
       return await this.findTermsStep(now);
     } catch (error) {
       if (!(error instanceof UsagePaused)) throw error;
@@ -832,6 +837,28 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
+   * 比對用寫法換版本（SEARCH_FORM_VERSION，#256 後續：各國數字與簡繁互通）：分批用目前的卡片文字重算先存好的比對文字，
+   * 一步最多 FIND_FORM_BATCH 張；不重寫聯想詞，不花 Workers AI。還沒重算的卡片照舊用舊的比對文字。有重算時回傳 true。
+   */
+  findFormStep(): boolean {
+    const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; terms: string }>(`SELECT f.page_id, c.card,
+        c.body, f.terms
+      FROM vault_find f JOIN vault_cards c ON c.page_id = f.page_id
+      WHERE c.card IS NOT NULL AND coalesce(f.form, '') != ? LIMIT ?`, SEARCH_FORM_VERSION, FIND_FORM_BATCH).toArray();
+    if (!rows.length) return false;
+    this.ctx.storage.transactionSync(() => {
+      for (const r of rows) {
+        const card = JSON.parse(r.card) as ExportCard;
+        this.sql.exec("UPDATE vault_find SET title = ?, text = ?, search_terms = ?, form = ? WHERE page_id = ?",
+          searchForm(card.title), searchForm(embedText(card.title, r.body ?? "")),
+          JSON.stringify((JSON.parse(r.terms) as string[]).map(searchForm)), SEARCH_FORM_VERSION, r.page_id);
+      }
+    });
+    log("INFO", "vault_find_forms", { count: rows.length });
+    return true;
+  }
+
+  /**
    * 聯想詞（#256）：向量都算好之後，替文字改過（或還沒寫過）的卡片請 Gemma 寫聯想詞，一步最多 FIND_TERMS_BATCH 張；
    * 有聯想詞的卡片再算一組「標題＋聯想詞」的短向量，只給 /find 用。當天 Workers AI 用到 FIND_TERMS_SHARE 就先不寫。
    * 模型失敗時隔 VECTOR_RETRY_SECONDS 再試，已寫好的照存。還有要寫的回傳 true。
@@ -884,11 +911,12 @@ export class VaultDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const r of written) {
         const i = withTerms.indexOf(r);
-        this.sql.exec(`INSERT INTO vault_find (page_id, hash, terms, title, text, vec, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        this.sql.exec(`INSERT INTO vault_find (page_id, hash, terms, title, text, vec, at, form, search_terms)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(page_id) DO UPDATE SET hash = excluded.hash, terms = excluded.terms, title = excluded.title,
-            text = excluded.text, vec = excluded.vec, at = excluded.at`,
+            text = excluded.text, vec = excluded.vec, at = excluded.at, form = excluded.form, search_terms = excluded.search_terms`,
           r.page_id, findHash(r.hash), JSON.stringify(r.terms), searchForm(r.card.title), searchForm(r.text),
-          i >= 0 ? encodeVector(normalize(vectors[i])) : null, now);
+          i >= 0 ? encodeVector(normalize(vectors[i])) : null, now, SEARCH_FORM_VERSION, JSON.stringify(r.terms.map(searchForm)));
       }
     });
     if (failed) {
@@ -1144,8 +1172,8 @@ export class VaultDO extends DurableObject<Env> {
       // /find：關鍵字比對標題與轉向量的文字（標題＋摘要＋重點，和向量看的範圍相同）。
       // 聯想詞（#256）：聯想詞版本與文字雜湊都和目前相同時，用先算好的比對文字、聯想詞與「標題＋聯想詞」的短向量。
       const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer; fvec: ArrayBuffer | null;
-        ftitle: string | null; ftext: string | null; fterms: string | null }>(`SELECT c.page_id, c.card, c.body, v.vec, f.vec AS fvec,
-          f.title AS ftitle, f.text AS ftext, f.terms AS fterms
+        ftitle: string | null; ftext: string | null; fterms: string | null; fsearch: string | null }>(`SELECT c.page_id, c.card, c.body,
+          v.vec, f.vec AS fvec, f.title AS ftitle, f.text AS ftext, f.terms AS fterms, f.search_terms AS fsearch
         FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
         LEFT JOIN vault_find f ON f.page_id = c.page_id AND f.hash = ? || ':' || c.text_hash
         WHERE c.card IS NOT NULL AND c.state != 'delete'`, FIND_TERMS_VERSION).toArray()
@@ -1154,7 +1182,8 @@ export class VaultDO extends DurableObject<Env> {
           const row = { id: r.page_id, card, title: card.title, vector: decodeVector(r.vec) };
           if (r.ftitle === null || r.ftext === null) return { ...row, text: embedText(card.title, r.body ?? "") };
           return { ...row, text: "", search: { title: r.ftitle, text: r.ftext },
-            terms: (JSON.parse(r.fterms ?? "[]") as string[]).map(searchForm), ...(r.fvec ? { short: decodeVector(r.fvec) } : {}) };
+            terms: r.fsearch ? JSON.parse(r.fsearch) as string[] : (JSON.parse(r.fterms ?? "[]") as string[]).map(searchForm),
+            ...(r.fvec ? { short: decodeVector(r.fvec) } : {}) };
         });
       const cards = hybridRank(query, text, rows, limit)
         .map(({ id, card, score, keyword }) => ({ id, title: card.title, category: card.category, tags: card.tags, score, keyword }));
