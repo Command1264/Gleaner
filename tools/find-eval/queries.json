@@ -1,0 +1,247 @@
+[
+  {
+    "kind": "原評估集",
+    "query": "怎麼用很少的顯卡記憶體訓練大模型",
+    "expect": [
+      "PEFT"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "電腦記憶體不夠也想在自己電腦上跑大型語言模型",
+    "expect": [
+      "Magnitude",
+      "HyperQwen",
+      "記憶體選擇"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "追女生總是被當成朋友",
+    "expect": [
+      "當朋友就好"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "把 PDF 文件轉成 AI 讀得懂的文字",
+    "expect": [
+      "Marker 把 PDF"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "送資料給 AI 之前先把姓名電話藏起來",
+    "expect": [
+      "Presidio"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "一個模型寫程式，另一個模型幫忙檢查",
+    "expect": [
+      "雙模型用法"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "為什麼戒不掉滑手機",
+    "expect": [
+      "多巴胺"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "生理期肚子痛可以吃什麼緩解",
+    "expect": [
+      "經痛"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "不用自己架資料庫也能做相似度搜尋",
+    "expect": [
+      "FAISS"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "讓 AI 做的網頁看起來不像 AI 做的",
+    "expect": [
+      "Hallmark",
+      "去 AI 味設計"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "用手機做開機隨身碟重灌系統",
+    "expect": [
+      "Vendroid"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "在 Windows 電腦上裝手機 App",
+    "expect": [
+      "APK Installer"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "量子電腦會不會破解比特幣",
+    "expect": [
+      "量子"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "給 AI 的規則檔太長、浪費 token，怎麼精簡",
+    "expect": [
+      "瘦身",
+      "省 token 規則"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "找出網站背後沒公開的介面讓 AI 直接呼叫",
+    "expect": [
+      "API Anything"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "顯示卡記憶體被哪個程式吃掉了",
+    "expect": [
+      "gputaskman"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "自動把很長的錄音剪成節目",
+    "expect": [
+      "Podcast"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "調模型參數不想手動一個一個試",
+    "expect": [
+      "Optuna"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "便宜租雲端顯卡",
+    "expect": [
+      "SkyPilot"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "喜歡的人是不是也喜歡我",
+    "expect": [
+      "曖昧",
+      "喜歡上不喜歡"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "筆記怎麼整理才能產生新想法",
+    "expect": [
+      "卡片盒"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "讓手機自動收發簡訊給程式用",
+    "expect": [
+      "httpSMS"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "檢查我的電腦有哪些連接埠開著",
+    "expect": [
+      "Nmap"
+    ]
+  },
+  {
+    "kind": "原評估集",
+    "query": "AI 寫的測試其實什麼都沒驗證到",
+    "expect": [
+      "循環驗證陷阱"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "通知",
+    "expect": [
+      "PixelPerch"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "Skydive",
+    "expect": [
+      "Freefall"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "3000 PR",
+    "expect": [
+      "三千 PR"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "三千 PR",
+    "expect": [
+      "三千 PR"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "桌面寵物",
+    "expect": [
+      "Desktop Cat",
+      "EMO"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "抓封包",
+    "expect": [
+      "Sniffnet"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "文字轉語音",
+    "expect": [
+      "Chatterbox"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "在 Mac 以外跑蘋果系統",
+    "expect": [
+      "Reims-Go"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "監看 AI Agent 做到哪",
+    "expect": [
+      "fly-island",
+      "Task Forest"
+    ]
+  },
+  {
+    "kind": "聯想（#256）",
+    "query": "用講的操作電腦",
+    "expect": [
+      "Freefall"
+    ]
+  }
+]

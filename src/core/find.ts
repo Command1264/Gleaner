@@ -2,7 +2,7 @@
 // 再混入標題與內文的關鍵字比對（2026-12-08 使用者同意：只查「Discord」找不到 RustCord 的卡片），列出最像的幾張；
 // 只用 Workers AI 一次嵌入，不花 Claude 費用。這裡只放純函式：查詢文字、混合排名與回覆文字。
 import { pageUrl } from "./cards.ts";
-import { nearestCards, type SimilarCard } from "./vectors.ts";
+import type { SimilarCard } from "./vectors.ts";
 
 /** 一次列幾張卡片。 */
 export const FIND_LIMIT = 8;
@@ -19,31 +19,98 @@ const RRF_K = 60;
 /** 關鍵字名次的平滑常數：比向量小，命中關鍵字多的卡片明顯排前面（只查「Rust Discord」時兩個都中的排第一）。 */
 const RRF_K_KEYWORD = 10;
 
-/**
- * 查詢拆成關鍵字：轉小寫，以空白與標點分開，去掉重複與只有一個字元的詞。中文沒有空白，一整段算一個詞，
- * 所以模糊的一句話通常不會命中，排名和只用向量相同。
- */
-export function keywordTerms(query: string): string[] {
-  const terms = query.toLowerCase().split(/[\s\p{P}\p{S}]+/u).filter((t) => [...t].length >= 2);
-  return [...new Set(terms)];
+const CN_DIGITS: Readonly<Record<string, number>> = { 零: 0, 〇: 0, 一: 1, 二: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const CN_UNITS: Readonly<Record<string, number>> = { 十: 10, 百: 100, 千: 1000 };
+
+/** 一段中文數字（至少含一個數字字）轉成整數：「三千」3000、「兩萬三千」23000、「二零二六」2026（沒有單位時逐字讀）。 */
+function chineseNumber(s: string): number {
+  const chars = [...s];
+  if (!chars.some((c) => c in CN_UNITS || c === "萬")) return Number(chars.map((c) => CN_DIGITS[c]).join(""));
+  let total = 0;
+  let section = 0;
+  let digit = 0;
+  for (const c of chars) {
+    if (c in CN_DIGITS) digit = CN_DIGITS[c];
+    else if (c === "萬") { total += (section + digit || 1) * 10_000; section = 0; digit = 0; }
+    else { section += (digit || 1) * CN_UNITS[c]; digit = 0; }
+  }
+  return total + section + digit;
 }
 
 /**
- * /find 的混合排名：向量相似度的名次和關鍵字的名次用 reciprocal rank fusion 合併（向量 1／(60＋名次)、關鍵字 1／(10＋名次) 相加）。
- * 關鍵字分數：每個詞在標題出現得 2 分、只在內文出現得 1 分，乘上 IDF（越少卡片有越重要）；
- * 超過四分之一卡片（至少 2 張）都有的詞不算，避免「AI」這類常見字把整批卡片拉上來。
- * score 仍是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
+ * 數字寫法互通（#256，「3000 PR」找不到寫「三千 PR」的卡片）：中文數字、千分位、「3k」、「3千」「1.5萬」都轉成阿拉伯數字。
+ * 查詢和卡片兩邊都轉，所以一般詞裡的數字字（「統一」→「統1」）兩邊一致，比對結果不變。只用在關鍵字比對，不改送去嵌入的文字。
  */
-export function hybridRank<T extends { title: string; text: string; vector: Float32Array }>(
+export function normalizeNumbers(text: string): string {
+  return text
+    .replace(/(\d)[,，](?=\d{3}(?!\d))/gu, "$1")
+    .replace(/(\d+(?:\.\d+)?)\s*([kK千萬])(?![a-zA-Z])/gu, (_, n: string, unit: string) =>
+      String(Math.round(Number(n) * (unit === "萬" ? 10_000 : 1000))))
+    .replace(/[零〇一二兩三四五六七八九十百千萬]+/gu, (m) => /[零〇一二兩三四五六七八九]/u.test(m) ? String(chineseNumber(m)) : m);
+}
+
+/** 關鍵字比對用的寫法：轉小寫、數字寫法互通。查詢與卡片文字都用這個。 */
+export function searchForm(text: string): string {
+  return normalizeNumbers(text.toLowerCase());
+}
+
+/**
+ * 查詢拆成關鍵字：轉成 searchForm（小寫、數字寫法互通），以空白與標點分開，去掉重複與只有一個字元的詞。中文沒有空白，一整段算一個詞，
+ * 所以模糊的一句話通常不會命中，排名和只用向量相同。
+ */
+export function keywordTerms(query: string): string[] {
+  const terms = searchForm(query).split(/[\s\p{P}\p{S}]+/u).filter((t) => [...t].length >= 2);
+  return [...new Set(terms)];
+}
+
+/** 中文查詢詞和聯想詞「部分相同」的門檻：查詢詞至少幾個字、兩字組至少幾成出現在同一個聯想詞（「抓封包」對「網路封包分析」）。 */
+const PARTIAL_MIN_CHARS = 3;
+const PARTIAL_RATIO = 0.5;
+const bigrams = (s: string): string[] => { const a = [...s]; return a.slice(0, -1).map((x, i) => x + a[i + 1]); };
+
+/** 查詢詞在一張卡片得幾分：標題 2、和聯想詞完全相同 1.8、在聯想詞裡 1.5、在內文 1、和聯想詞部分相同 0.5。 */
+function termPoint(c: { title: string; text: string; terms: readonly string[] }, term: string): number {
+  if (c.title.includes(term)) return 2;
+  if (c.terms.some((t) => t === term)) return 1.8;
+  if (c.terms.some((t) => t.includes(term))) return 1.5;
+  if (c.text.includes(term)) return 1;
+  if ([...term].length >= PARTIAL_MIN_CHARS) {
+    const want = bigrams(term);
+    if (c.terms.some((t) => { const have = new Set(bigrams(t)); return want.filter((b) => have.has(b)).length / want.length >= PARTIAL_RATIO; })) {
+      return 0.5;
+    }
+  }
+  return 0;
+}
+
+const dot = (a: Float32Array, b: Float32Array): number => {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+  return s;
+};
+
+/**
+ * /find 的混合排名：向量相似度的名次和關鍵字的名次用 reciprocal rank fusion 合併（向量 1／(60＋名次)、關鍵字 1／(10＋名次) 相加）。
+ * 向量相似度：卡片有聯想詞的短向量（「標題＋聯想詞」，#256）時取兩個向量的較高者。
+ * 關鍵字分數：termPoint（標題 > 聯想詞 > 內文 > 和聯想詞部分相同）乘上 IDF（越少卡片有越重要）；
+ * 超過四分之一卡片（至少 2 張）都有的詞不算，避免「AI」這類常見字把整批卡片拉上來。
+ * 卡片的 search（先算好的 searchForm 標題與文字）優先，沒有時這裡轉；terms 是 searchForm 過的聯想詞。
+ * score 是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
+ */
+export function hybridRank<T extends { title: string; text: string; vector: Float32Array; search?: { title: string; text: string };
+  terms?: readonly string[]; short?: Float32Array }>(
   query: Float32Array, raw: string, cards: readonly T[], limit: number): Array<T & { score: number; keyword: boolean }> {
-  const ranked = nearestCards(query, cards, cards.length);
-  const lower = ranked.map((c) => ({ title: c.title.toLowerCase(), text: c.text.toLowerCase() }));
+  const ranked = cards.filter((c) => c.vector.length === query.length && query.length > 0)
+    .map((c) => ({ ...c, score: Math.max(dot(query, c.vector), c.short?.length === query.length ? dot(query, c.short) : -Infinity) }))
+    .sort((a, b) => b.score - a.score);
+  const forms = ranked.map((c) => ({ ...(c.search ?? { title: searchForm(c.title), text: searchForm(c.text) }), terms: c.terms ?? [] }));
   const n = ranked.length;
-  const weights = keywordTerms(raw).map((term) => {
-    const df = lower.filter((c) => c.text.includes(term) || c.title.includes(term)).length;
-    return { term, idf: df > 0 && df <= Math.max(2, n / 4) ? Math.log(1 + n / df) : 0 };
-  }).filter((w) => w.idf > 0);
-  const kw = lower.map((c) => weights.reduce((s, w) => s + (c.title.includes(w.term) ? 2 : c.text.includes(w.term) ? 1 : 0) * w.idf, 0));
+  const points = keywordTerms(raw).map((term) => forms.map((c) => termPoint(c, term)));
+  const weights = points.map((p) => {
+    const df = p.filter((x) => x > 0).length;
+    return df > 0 && df <= Math.max(2, n / 4) ? Math.log(1 + n / df) : 0;
+  });
+  const kw = forms.map((_, i) => points.reduce((s, p, j) => s + p[i] * weights[j], 0));
   // 關鍵字名次：分數相同的卡片同名次（1 起算）；沒命中的不加分。
   const distinct = [...new Set(kw.filter((s) => s > 0))].sort((a, b) => b - a);
   const fused = ranked.map((c, i) => {
