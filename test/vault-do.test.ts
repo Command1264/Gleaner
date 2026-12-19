@@ -4,7 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../src/http.ts";
 import { periodId, resetAt } from "../src/core/usage.ts";
-import { FIND_KEEP } from "../src/core/find.ts";
+import { FIND_KEEP, SEARCH_FORM_VERSION, searchForm } from "../src/core/find.ts";
 import { AUDIT_RANK_CHUNK, CARD_MAX_ATTEMPTS, IMAGE_MAX_ATTEMPTS, vaultConfig } from "../src/vault-do.ts";
 import type { VaultDO } from "../src/vault-do.ts";
 import { MAX_BLOCK_CALLS, NotionCards } from "../src/notion-cards.ts";
@@ -924,6 +924,49 @@ describe("卡片向量（#14）", () => {
     });
   });
 
+  it("比對文字（#256 後續）：先算好存著、不等聯想詞；寫法換版本或卡片改了就重算，不重寫聯想詞", async () => {
+    await setup(async ({ vault, notion, run }) => {
+      let terms = false;
+      const ai = fakeAi((text) => text.includes("網路") ? ["抓包"] : []);
+      Object.assign(vault, { ai: { run: async (m: string, i: Record<string, unknown>) => {
+        if (!terms && i.messages) throw new Error("boom");
+        return ai.run(m, i);
+      } } });
+      notion.add("n1", "網路封包工具");
+      notion.add("d1", "開發工具");
+      await vault.scan();
+      vault.setMeta("scan_due", 1);
+      await run();
+      // 聯想詞還沒寫（模型失敗），比對文字已經先存好；簡體字查詢找得到。
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE hash = '' AND form LIKE ?", `${SEARCH_FORM_VERSION}:%`).one().n).toBe(2);
+      expect(vault.sql.exec("SELECT title FROM vault_find WHERE page_id = 'n1'").one().title).toBe(searchForm("網路封包工具"));
+      expect((await vault.similarCards("网路封包", 2, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
+      // 聯想詞寫好後，轉好的聯想詞也存著。
+      terms = true;
+      Object.assign(vault, { clock: () => 1800000000 + 601 });
+      vault.setMeta("find_terms_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(2);
+      expect(vault.sql.exec("SELECT search_terms FROM vault_find WHERE page_id = 'n1'").one().search_terms).toBe('["抓包"]');
+      // 寫法換版本（加欄位之前算的）：重算前即時轉，照樣找得到；重算不重寫聯想詞。
+      vault.sql.exec("UPDATE vault_find SET form = NULL, title = 'old', text = 'old', search_terms = NULL");
+      expect((await vault.similarCards("网路封包", 2, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
+      expect((await vault.similarCards("抓包", 2, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
+      expect(vault.findFormStep()).toBe(true);
+      expect(vault.findFormStep()).toBe(false);
+      expect(vault.sql.exec("SELECT title FROM vault_find WHERE page_id = 'n1'").one().title).toBe(searchForm("網路封包工具"));
+      expect(vault.sql.exec("SELECT search_terms FROM vault_find WHERE page_id = 'n1'").one().search_terms).toBe('["抓包"]');
+      vault.setMeta("find_terms_due", 1);
+      await run();
+      expect(ai.chats).toHaveLength(2);
+      // 卡片改了：比對文字跟著重算。
+      notion.edit("d1", "开发工具箱");
+      vault.setMeta("scan_due", 1);
+      await run();
+      expect(vault.sql.exec("SELECT title FROM vault_find WHERE page_id = 'd1'").one().title).toBe("開發工具箱");
+    });
+  });
+
   it("聯想詞：模型失敗時 10 分鐘後再試；Workers AI 當天用到 60% 就先不寫（留給分類）", async () => {
     await setup(async ({ vault, notion, run }) => {
       let fail = true;
@@ -937,15 +980,15 @@ describe("卡片向量（#14）", () => {
       vault.setMeta("scan_due", 1);
       await run();
       expect(await vault.vectorCounts()).toEqual({ cards: 1, done: 1 });
-      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(0);
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE hash != ''").one().n).toBe(0);
       fail = false;
       vault.exchangeUsage({ ai_neurons: 6_100 });
       Object.assign(vault, { clock: () => 1800000000 + 601 });
       await run();
-      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(0);
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE hash != ''").one().n).toBe(0);
       vault.exchangeUsage({ ai_neurons: 0 });
       await run();
-      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find").one().n).toBe(1);
+      expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE hash != ''").one().n).toBe(1);
     });
   });
 
