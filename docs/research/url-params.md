@@ -31,6 +31,6 @@
   Instagram 的 4 個字母參數與 `img_index`，`utm_*`。沒有發現現有規則以外的新追蹤參數。
 - 現有規則保留的參數：YouTube `v`（38 張，必要）、chcg.gov.tw `bull_id`（必要），以及各只出現在 1 張卡片的
   YouTube `drli`、GitHub `ref`、ai.ettoday.net 的 `ref`、`from`（`news_id` 是文章編號，必要）。
-  這幾個沒有官方說明能確認用途，照「不認得的參數一律保留」不去掉。
+  這幾個沒有官方說明能確認用途；2026-12-21 使用者實測去掉後打開的頁面相同，加入 `HOST_TRACKING`（只在這些網站去掉；GitHub 只限 `github.com`，API 的 `ref` 是分支）。
 - 2026-12-21 起 `/find` 與 `find_cards` 列網址時先用 `cardSourceUrl` 清理，既有卡片在 Telegram 上也不再顯示這些參數；
   Notion 與 Obsidian 裡的舊卡片內容沒有改。

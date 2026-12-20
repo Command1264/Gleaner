@@ -9,9 +9,12 @@ const TRACKING = new Set([
 /** 只在特定網站去掉的追蹤參數：同名參數在其他網站可能有意義（例如 si）。 */
 const HOST_TRACKING: Array<[RegExp, Set<string>]> = [
   [/^(?:(?:www|m|music)\.)?youtube\.com$|^youtu\.be$/iu,
-    new Set(['si', 'pp', 'feature', 'ab_channel', 'embeds_referring_euri', 'embeds_referring_origin', 'source_ve_path'])],
+    new Set(['si', 'pp', 'feature', 'ab_channel', 'embeds_referring_euri', 'embeds_referring_origin', 'source_ve_path', 'drli'])],
   [/^(?:(?:www|m|web|mbasic)\.)?facebook\.com$|^fb\.watch$/iu,
     new Set(['rdid', 'share_url', 'mibextid', 'sfnsn', '__cft__[0]', '__tn__', 'ref'])],
+  // 2026-12-21 使用者實測：去掉後打開的頁面相同（GitHub 的 ref 是從哪個網站點過來；只限 github.com，API 的 ref 是分支）。
+  [/^github\.com$/iu, new Set(['ref'])],
+  [/^(?:[\w-]+\.)*ettoday\.net$/iu, new Set(['ref', 'from'])],
 ];
 
 /**

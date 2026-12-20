@@ -96,6 +96,17 @@ describe("canonicalize", () => {
     expect(canonicalize("https://example.com/a?si=1")).toBe("https://example.com/a?si=1");
   });
 
+  it("使用者實測過的追蹤參數：YouTube 的 drli、GitHub 的 ref、ETtoday 的 ref／from（2026-12-21）", () => {
+    expect(canonicalize("https://youtube.com/watch?v=xefpHEg5UIA&drli=1")).toBe("https://youtube.com/watch?v=xefpHEg5UIA");
+    expect(canonicalize("https://github.com/owner/repo?ref=aiposthub.com")).toBe("https://github.com/owner/repo");
+    expect(canonicalize("https://ai.ettoday.net/amp/amp_news.php7?news_id=3286790&ref=mw&from=googlequicksearchbox"))
+      .toBe("https://ai.ettoday.net/amp/amp_news.php7?news_id=3286790");
+    expect(canonicalize("https://www.ettoday.net/news/20261221/1.htm?from=fb")).toBe("https://www.ettoday.net/news/20261221/1.htm");
+    // 只在這些網站去掉：其他網站的 ref、from 可能是內容參數；GitHub API 的 ref 是分支。
+    expect(canonicalize("https://example.com/a?ref=main&from=2026")).toBe("https://example.com/a?ref=main&from=2026");
+    expect(canonicalize("https://api.github.com/repos/o/r/contents/a?ref=main")).toBe("https://api.github.com/repos/o/r/contents/a?ref=main");
+  });
+
   it("保守去追蹤參數，不混併內容、順序、fragment、http/https", () => {
     expect(canonicalize("https://EXAMPLE.com/p?utm_source=x&id=3#part")).toBe("https://example.com/p?id=3#part");
     expect(canonicalize("https://x.com/p?a=1&b=2")).not.toBe(canonicalize("https://x.com/p?b=2&a=1"));
