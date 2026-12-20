@@ -98,7 +98,7 @@ const SYSTEM_HEAD = [
 
 /** 一次找幾張相似的既有卡片給模型（#26，2026-12-04 使用者同意：不設門檻，由模型從嚴判斷）。 */
 export const SIMILAR_CARDS = 10;
-/** 自動整理剛建立、可能還沒算向量的卡片：多久內的列在 R 編號、最多幾張（向量在匯出後才算，最多晚 15 分鐘）。 */
+/** 自動整理剛建立、可能還沒算向量的卡片：多久內的列在 R 編號、最多幾張（向量在寫進 Notion 之後才算，平常十幾秒，失敗時最多晚 15 分鐘）。 */
 export const RECENT_CARD_SECONDS = 3600;
 export const RECENT_CARDS = 10;
 

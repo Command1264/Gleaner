@@ -346,6 +346,18 @@ export const MIGRATIONS: readonly string[] = [
      cards TEXT NOT NULL,
      page INTEGER NOT NULL DEFAULT 0,
      at REAL NOT NULL);`,
+  // 卡片存好就立刻更新（#266，src/inbox/card-sync.ts）：整理或復原改了哪張卡片、VaultDO 更新到哪了；都好了就刪掉。
+  // keyword_only：那次 /find 只用關鍵字找（Workers AI 不能用），翻頁時說明相同。
+  `CREATE TABLE card_syncs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     organized INTEGER NOT NULL,
+     card_page_id TEXT NOT NULL,
+     gone INTEGER NOT NULL DEFAULT 0,
+     state TEXT NOT NULL DEFAULT 'queued',
+     deadline REAL NOT NULL,
+     missing TEXT NOT NULL DEFAULT '[]');
+   CREATE INDEX card_syncs_organized ON card_syncs(organized);
+   ALTER TABLE find_results ADD COLUMN keyword_only INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /**

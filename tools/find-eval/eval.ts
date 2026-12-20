@@ -112,7 +112,7 @@ if (show) {
   for (const [name, rows] of [["只用卡片文字", base], ["加上聯想詞", withTerms]] as const) {
     console.log(`\n「${show}」${name}：`);
     hybridRank(vec(show), show, rows, FIND_LIMIT).forEach((c, i) =>
-      console.log(`${i + 1}. ${c.title}（${c.score.toFixed(3)}${c.keyword ? "，含關鍵字" : ""}）`));
+      console.log(`${i + 1}. ${c.title}（${(c.score ?? 0).toFixed(3)}${c.keyword ? "，含關鍵字" : ""}）`));
   }
 }
 if (only) {

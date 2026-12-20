@@ -66,7 +66,7 @@ Telegram ──webhook──▶ Worker（fetch）
                                  → 讀回確認 → 刪除收件匣頁面（每份提案經使用者同意一次，見 3.5）
 自動整理（階段 e，Worker 裡）：alarm 分類 → 整理（LaneDO 通道同時最多 3 則，ADR 0005、0006）→ Claude 寫卡片
                                  → 讀回確認 → 刪除收件匣頁面 → 回覆附「復原」按鈕；Claude Code 整理（階段 d）保留為備援
-匯出（VaultDO，每 15 分鐘或 /export）：Notion 卡片資料庫 → 加密寫進 R2 → Remotely Save 同步到電腦與手機的 Obsidian（ADR 0004）
+匯出（VaultDO，卡片存好就做；每 15 分鐘掃描或 /export 補上其他變更）：Notion 卡片資料庫 → 加密寫進 R2 → Remotely Save 同步到電腦與手機的 Obsidian（ADR 0004）
 ```
 
 Webhook 細節（步驟 3，2026-11-24 實作）：
@@ -798,6 +798,19 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   每 5 分鐘與開啟時同步。bucket 與給外掛用的 token 由使用者在 Cloudflare 畫面上建立，token 與加密密碼只輸入到外掛（平台能力 F6）。
 - **匯出到 R2**（2026-11-30 決定並實作，ADR 0004；`src/vault-do.ts`）：Notion 卡片資料庫是唯一來源。
   - Durable Object `VaultDO`：Cron 每 15 分鐘排一次掃描；Telegram `/export` 立即掃描（使用者要求的手動同步），`/status` 顯示匯出狀態。
+  - **卡片存好就立刻更新**（#266，2026-12-19 使用者要求：看到「已整理成卡片」時所有功能都要能用）。15 分鐘的掃描改當備援，
+    也負責使用者直接在 Notion 改的內容：
+    - InboxDO 寫好整理紀錄後在 `card_syncs` 記一列（`src/inbox/card-sync.ts`），用 RPC `syncCards` 交給 VaultDO，馬上返回；
+      回覆停在「正在整理成卡片…」。VaultDO 把這張排在掃描前面（`vault_syncs`），每次 alarm 做一小步：匯出 → 向量 → 比對文字 →
+      聯想詞（不受平常 60% 的限制，只看 Workers AI 熔斷）→ 圖片，做完呼叫 InboxDO `reportCardSync`，回覆才改成「已整理成卡片」。
+      分開做是因為 Workers Free 每次執行只有 50 個 subrequest、CPU 10 ms。
+    - 向量在寫進 Notion **之後**才算：文字雜湊依 Notion 讀回來的內容算，先算的若差一個字就要重算。
+    - 更新失敗不影響整理，也不重建卡片：VaultDO 沒回應、用量熔斷或 120 秒（`SYNC_WAIT_SECONDS`）沒做完，就照樣收尾並在回覆寫明
+      「搜尋和 Obsidian 還沒更新」；只少向量、聯想詞或 R2 時寫明少哪一項。之後補上了、又回報時會拿掉說明。
+    - 復原新卡片：RPC 一回來就搜尋不到、不算張數；復原併入：等重新匯出好才顯示「已復原」。每次要求帶編號（`card_syncs.id`），
+      較早要求的回報不會讓較晚的提早收尾。
+    - 稽核的套用與復原、分類與標籤的改名也會要求更新（`CardSync.touch`），不等也不追蹤。
+    - 沒有開卡片匯出時 `syncCards` 回 `ready: false`，回覆照舊、不等。
   - 掃描只讀卡片 ID 與最後編輯時間（`filter_properties` 只取標題）；新的或改過的卡片排入匯出，不在列表裡的（進了垃圾桶）排入刪除。
   - 每次 alarm 只做一件事（掃描、刪一則舊分類筆記、一張卡片、一張圖片或一個刪除），讓每次執行的 CPU 與 subrequest 都很小。
   - 卡片：讀頁面欄位與區塊，區塊轉 Markdown（`src/core/notion-markdown.ts`，收合區塊不匯出），frontmatter 與整理工具共用
@@ -869,7 +882,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 自動整理寫卡片前也用卡片向量找相似卡片（#26、#29，見「自動整理」的可能同主題）；查詢文字的 Neurons 一樣記在卡片向量。
   - `/find 一句話`（2026-12-06 使用者同意，ADR 0008）：InboxDO 把指令後面的文字（最多 500 字）交給 VaultDO `similarCards`，
     列出最像的 8 張卡片（標題、分類、相似度、Notion 連結），不呼叫 Claude。沒有文字時立刻回用法；最像的一張低於 0.52 時加註
-    「可能還沒有相關的卡片」。沒有 VaultDO、Workers AI 沒開或熔斷（`similarCards` 回 null）、嵌入失敗時各自說明，不重試。
+    「可能還沒有相關的卡片」。沒有 VaultDO、VaultDO 失敗時各自說明，不重試；Workers AI 沒開、熔斷或嵌入失敗時只用關鍵字找並說明（`keywordOnly`，#266）。
+    還沒算好向量的卡片也列入，只是沒有相似度（#266；之前只搜尋已算好向量的卡片）。
     回覆文字在 `Replies.prepareFind`（立刻回覆與 alarm 都會跑，同時只跑一個）決定。命中率評估見 `docs/research/find-eval.md`。
     2026-12-08 起混入關鍵字比對（`similarCards(text, limit, { keywords: true })`、`core/find.ts` 的 `hybridRank`，ADR 0008 修訂）：
     標題或摘要、重點有查詢字詞的卡片排到前面；自動整理找「可能同主題」不加關鍵字。
@@ -1122,7 +1136,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   每次檢查都把還沒解決的事項存在 meta `taxonomy_sync_open`（不論通知有沒有送出），管理畫面的「分類」分頁列出來。
 - 「分類」分頁（#133 第 3 步，2026-12-11 使用者同意 Q31～Q37，`src/miniapp/ui/taxonomy.tsx`）：切到這個分頁時才讀
   `GET /app/api/taxonomy`，回 `page`（InboxDO `taxonomyPage()`）：分類樹與用量、每個分類與標籤用了幾張卡片（VaultDO `labelCounts()`
-  用已匯出的卡片算，不讀 Notion，最多晚 15 分鐘；還沒掃描過或讀不到時是 `null`，畫面顯示「—」，Q31）、正在跑的工作的進度
+  用已匯出的卡片算，不讀 Notion；Gleaner 寫的卡片立刻更新，直接在 Notion 改的最多晚 15 分鐘（#266）；還沒掃描過或讀不到時是 `null`，畫面顯示「—」，Q31）、正在跑的工作的進度
   （`TaxonomyJobs.progress()`，有完成比例）、最近 10 筆改名合併刪除（`notion` 的是跟著 Notion 改名排的，不放復原按鈕，Q35）、
   Notion 不一致的事項（Q37）。由上到下：用量（主分類數＝「主分類／子分類」的主分類去重）、不一致的事項（有才顯示）、正在修改
   （有才顯示，每 5 秒安靜重讀，最多 30 分鐘）、分類、標籤（依分組）、最近的修改。點一項展開說明與「改名、改說明、合併到…、刪除」；
@@ -1165,13 +1179,13 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   `server/discover`）與舊版的 `initialize`（2025-11-25、2025-06-18、2025-03-26），因為官方文件沒寫 Claude Code 先用哪一版。
   瀏覽器送來的 `Origin` 不是 Worker 自己時回 403。沒有加 `agents` 套件（Q47）。
 - 工具（`src/core/agent-tools.ts`，Q45）：`get_taxonomy`（分類樹、說明、分組、卡片張數、Notion 選項用量、等同意的提案數）、
-  `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，最多晚 15 分鐘，沒有 Obsidian
+  `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，更新時機同上，沒有 Obsidian
   同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`、
   `clear_undo`（#216：用來源 Key 或分享的網址，提出清掉來源的「已復原」紀錄；來源不存在或沒被復原過直接回錯誤）。用法錯誤回 `isError` 的結果，
   讓模型看得到原因。
 - 不經過 Notion 的讀取工具（2026-12-19，[Notion 替代品](research/storage-alternatives.md) 驗證順序第 1 步）：
   `find_cards`（和 `/find` 相同的 `similarCards(…, { keywords: true })`，回 Notion 連結、相似度、是否命中關鍵字，
-  第一名偏低時 `weak: true`；每次一個 Workers AI 嵌入，熔斷或匯出沒開時回錯誤說明）、
+  第一名偏低時 `weak: true`；每次一個 Workers AI 嵌入，熔斷時只用關鍵字找並回 `keywordOnly: true`，匯出沒開時回錯誤說明）、
   `get_card`（VaultDO `cardBody()`：匯出時存下的欄位與 Markdown 內文，不含逐字稿，超過 3 萬字元截斷）、
   `get_status`（和 `/status` 相同的文字，`Replies.statusNow()`，會檢查一次 Notion 連線）。
 - `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），

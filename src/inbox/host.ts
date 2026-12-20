@@ -36,6 +36,7 @@ import type { Video } from "./video.ts";
 import type { Governor } from "./governor.ts";
 import type { Intake } from "./ingest.ts";
 import type { Organize } from "./organize.ts";
+import type { CardSync } from "./card-sync.ts";
 import type { CardsSetup } from "./cards-setup.ts";
 import type { NotionCheck } from "../core/notion-check.ts";
 import type { Reading } from "./reading.ts";
@@ -222,8 +223,12 @@ export interface VaultClient {
   auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null>;
   /** /audit 給使用者看過的卡片（#30）：分類與標籤是看的時候的值；applied 是套用後的新值。 */
   markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
-  /** 找相似卡片（自動整理 #26、/find）；keywords：/find 混入關鍵字比對。Workers AI 沒開或用量到 95% 時為 null。 */
-  similarCards(text: string, limit: number, options?: { keywords?: boolean }): Promise<{ cards: SimilarCard[] } | null>;
+  /** 找相似卡片（自動整理 #26、/find）；Workers AI 沒開或用量到 95% 時為 null。
+   * keywords：/find 混入關鍵字比對；Workers AI 不能用時只用關鍵字找（keywordOnly）。 */
+  similarCards(text: string, limit: number, options?: { keywords?: boolean }):
+    Promise<{ cards: SimilarCard[]; keywordOnly?: boolean } | null>;
+  /** 卡片剛寫進 Notion 或改過（#266）：立刻更新副本與 R2；有 seq 的做完回報。測試用的假 client 可以沒有。 */
+  syncCards?(items: Array<{ id: string; seq?: number; gone?: boolean }>): Promise<{ ready: boolean; paused: boolean }>;
   /** 每個分類與標籤用了幾張卡片（#133 第 3 步）。測試用的假 client 可以沒有。 */
   labelCounts?(): Promise<LabelCounts>;
   /** 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP）。測試用的假 client 可以沒有。 */
@@ -343,6 +348,7 @@ export interface InboxHost {
   readonly organize: Organize;
   /** 卡片資料庫的設定狀態（#224）。 */
   readonly cardsSetup: CardsSetup;
+  readonly cardSync: CardSync;
   readonly backfill: Backfill;
   readonly replies: Replies;
   readonly governor: Governor;

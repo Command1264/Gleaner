@@ -410,6 +410,119 @@ describe("自動整理：新卡片", () => {
   });
 });
 
+describe("卡片存好就立刻更新（#266）", () => {
+  type Item = { id: string; seq?: number; gone?: boolean };
+  const withSync = async (t: Awaited<ReturnType<typeof setup>>) => {
+    const vault = { asked: [] as Item[][], result: { ready: true, paused: false }, fail: false };
+    await t.run((i) => { Object.assign(i.vault!, { syncCards: async (items: Item[]) => {
+      vault.asked.push(items);
+      if (vault.fail) throw new Error("vault_timeout");
+      return vault.result;
+    } }); });
+    return vault;
+  };
+  const lastText = (t: Awaited<ReturnType<typeof setup>>) => t.telegram.edits.at(-1)?.text ?? t.telegram.sent.at(-1)?.text;
+  const done = "已存入 Notion 收件匣。\n已整理成卡片〈好用的 MCP server〉。";
+
+  it("VaultDO 回報更新好之前都是「正在整理」；回報後立刻改成「已整理成卡片」", async () => {
+    const t = await setup();
+    const vault = await withSync(t);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect(vault.asked).toEqual([[{ id: "card-1", seq: 1 }]]);
+    expect(lastText(t)).toBe("已存入 Notion 收件匣。\n正在整理成卡片…");
+    await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: [] }));
+    expect(t.telegram.edits.at(-1)).toMatchObject({ text: done, buttons: [{ text: "復原" }] });
+    expect(await t.sql("SELECT * FROM card_syncs")).toEqual([]);
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+  });
+
+  it("少了向量、聯想詞或 R2：照樣完成，寫明哪一項會自動補上", async () => {
+    for (const [missing, note] of [[["vector"], "目前只能用關鍵字搜尋到"], [["terms"], "用相關的詞還搜尋不到"],
+      [["obsidian"], "Obsidian 匯出暫停中"]] as const) {
+      const t = await setup();
+      await withSync(t);
+      await t.share("https://example.com/tool");
+      await t.drain();
+      await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: [...missing] }));
+      expect(lastText(t)).toContain(`${done}${note}`);
+    }
+  });
+
+  it("VaultDO 沒回應、用量熔斷：不等，寫明還沒更新；之後真的回報了就拿掉說明", async () => {
+    for (const kind of ["fail", "paused"] as const) {
+      const t = await setup();
+      const vault = await withSync(t);
+      if (kind === "fail") vault.fail = true; else vault.result = { ready: true, paused: true };
+      await t.share("https://example.com/tool");
+      await t.drain();
+      expect(lastText(t)).toBe(`${done}搜尋和 Obsidian 還沒更新，會自動補上（最慢約 15 分鐘）。`);
+      expect(t.cards.cards.size).toBe(1);
+      await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: [] }));
+      expect(lastText(t)).toBe(done);
+    }
+  });
+
+  it("一直等不到回報：2 分鐘後照樣收尾", async () => {
+    const t = await setup();
+    await withSync(t);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    t.advance(121);
+    await t.drain();
+    expect(lastText(t)).toContain(`${done}搜尋和 Obsidian 還沒更新`);
+    expect(await runInDurableObject(t.stub, (_i, state) => state.storage.getAlarm())).toSatisfy((at: number | null) => at === null || at > t.clock.now * 1000);
+  });
+
+  it("沒有開卡片匯出：不等，也不說明", async () => {
+    const t = await setup();
+    (await withSync(t)).result = { ready: false, paused: false };
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(lastText(t)).toBe(done);
+  });
+
+  it("用量熔斷時復原新卡片：搜尋已經拿掉，不寫「還沒更新」", async () => {
+    const t = await setup();
+    const vault = await withSync(t);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: [] }));
+    vault.result = { ready: true, paused: true };
+    await t.run((i) => i.pressButton("cb", "undo:ok:1"));
+    await t.drain();
+    expect(lastText(t)).toContain("已復原");
+    expect(lastText(t)).not.toContain("還沒更新");
+    expect(await t.sql("SELECT * FROM card_syncs")).toEqual([]);
+  });
+
+  it("復原新卡片：馬上請 VaultDO 拿掉；復原併入：重新匯出好了才顯示「已復原」", async () => {
+    const t = await setup();
+    const vault = await withSync(t);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: [] }));
+    t.advance(60);
+    await t.share("再看一次 https://example.com/tool");
+    await t.drain();
+    expect(vault.asked.at(-1)).toEqual([{ id: "card-1", seq: 2 }]);
+    await t.run((i) => i.reportCardSync({ id: "card-1", seq: 2, missing: [] }));
+    expect(lastText(t)).toContain("已併入原本的卡片");
+    await t.run((i) => i.pressButton("cb", "undo:ok:2"));
+    await t.drain();
+    expect(vault.asked.at(-1)).toEqual([{ id: "card-1", seq: 3 }]);
+    expect(t.telegram.edits.at(-1)!.buttons).toMatchObject([{ text: "⏳ 正在復原…" }]);
+    await t.run((i) => i.reportCardSync({ id: "card-1", seq: 3, missing: [] }));
+    expect(lastText(t)).toContain("已復原併入");
+    await t.run((i) => i.pressButton("cb", "undo:ok:1"));
+    await t.drain();
+    expect(vault.asked.at(-1)).toEqual([{ id: "card-1", seq: 4, gone: true }]);
+    expect(lastText(t)).toContain("已復原〈好用的 MCP server〉：卡片已移到垃圾桶");
+    expect(await t.sql("SELECT * FROM card_syncs")).toEqual([]);
+  });
+});
+
 describe("自動整理：建立卡片的結果不明（#138）", () => {
   it("建立卡片前先記下「建立中」：中途被中斷時，下一次不會把那張卡片當成既有卡片併入", async () => {
     const t = await setup();

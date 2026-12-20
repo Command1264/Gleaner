@@ -352,6 +352,7 @@ export class TaxonomyJobs {
     const adopt = isAdopt(parse<TaxonomyEdit>(job.edit, { kind: "deleteTag", name: "" }));
     const rows = this.host.sql.exec<PageRow>(`SELECT * FROM taxonomy_job_pages WHERE job = ? AND state = 'todo'
       ORDER BY rowid LIMIT ?`, job.id, PAGES_PER_STEP).toArray();
+    const touched: string[] = [];
     for (const row of rows) {
       const db = this.db(row.db);
       let state = "failed";
@@ -368,6 +369,7 @@ export class TaxonomyJobs {
             await db.setPageLabels(row.page_id, next, { withTags: row.db === "cards" });
             const back = await db.pageLabels(row.page_id);
             state = back && same(back, next) ? "done" : "failed";
+            if (row.db === "cards") touched.push(row.page_id);
             // 原本的值只記第一次改的那一個（之後又被改回舊名稱、再改一次時，復原仍回到最早的值）。
             before ??= JSON.stringify(now);
             after = JSON.stringify(next);
@@ -380,6 +382,8 @@ export class TaxonomyJobs {
       this.host.sql.exec("UPDATE taxonomy_job_pages SET state = ?, before = ?, after = ? WHERE job = ? AND page_id = ?",
         state, before, after, job.id, row.page_id);
     }
+    // 搜尋結果與張數跟著改（#266）。
+    await this.host.cardSync.touch(touched);
     const left = this.host.sql.exec("SELECT 1 FROM taxonomy_job_pages WHERE job = ? AND state = 'todo' LIMIT 1", job.id).toArray();
     if (left.length) return;
     if (adopt) this.finish(job.id, "done");
@@ -554,6 +558,7 @@ export class TaxonomyJobs {
   private async undoApply(job: JobRow): Promise<void> {
     const rows = this.host.sql.exec<PageRow>(`SELECT * FROM taxonomy_job_pages WHERE job = ? AND state = 'done' AND undo_state IS NULL
       ORDER BY rowid LIMIT ?`, job.id, PAGES_PER_STEP).toArray();
+    const touched: string[] = [];
     for (const row of rows) {
       const db = this.db(row.db);
       const before = parse<PageLabels | null>(row.before, null);
@@ -569,12 +574,14 @@ export class TaxonomyJobs {
           await db.setPageLabels(row.page_id, before, { withTags: row.db === "cards" });
           const back = await db.pageLabels(row.page_id);
           result = back && same(back, before) ? "reverted" : "failed";
+          if (row.db === "cards") touched.push(row.page_id);
         }
       } catch (error) {
         log("WARN", "taxonomy_undo_page_failed", { status: statusOf(error) });
       }
       this.host.sql.exec("UPDATE taxonomy_job_pages SET undo_state = ? WHERE job = ? AND page_id = ?", result, job.id, row.page_id);
     }
+    await this.host.cardSync.touch(touched);
     if (rows.length < PAGES_PER_STEP) this.set(job.id, { phase: "undo-remove" });
   }
 

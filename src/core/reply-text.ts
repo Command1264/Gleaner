@@ -1,4 +1,5 @@
 // 網址分享的回覆文字，依事件狀態決定。移植自 prototype/node-inbox/src/inbox.mjs 的 refreshReplies。
+import type { CardSyncGap } from "./card-sync-gap.ts";
 import { NO_URL_TEXT as NO_URL_REPLY } from "../telegram.ts";
 import { barCells } from "./status-text.ts";
 // 「已存入」只在全部事件都讀回確認後出現（架構第 1 節 #4、GLOSSARY.md）。
@@ -122,6 +123,14 @@ export function batchReplyText({ messages, noUrl, noUrlNote = null, events, atta
 }
 
 /** 自動整理的結果（src/inbox/organize.ts 的 batchStatus）。 */
+/** 卡片寫好了，搜尋或匯出還沒更新的說明（#266）；都好了是空字串。 */
+function gapNote(gaps: readonly CardSyncGap[] = []): string {
+  if (gaps.includes("export")) return "搜尋和 Obsidian 還沒更新，會自動補上（最慢約 15 分鐘）。";
+  const search = gaps.includes("vector") ? "目前只能用關鍵字搜尋到，用意思找的部分會自動補上。"
+    : gaps.includes("terms") ? "用相關的詞還搜尋不到，會自動補上。" : "";
+  return `${search}${gaps.includes("obsidian") ? "Obsidian 匯出暫停中，恢復後會自動補上。" : ""}`;
+}
+
 export type OrganizeLine =
   /** ahead：排在這個來源前面、還在等整理的來源數（#86）。 */
   | { kind: "waiting"; ahead?: number }
@@ -141,6 +150,8 @@ export type OrganizeLine =
   /** confirming：使用者按了「復原」，回覆換成「確定復原」「取消」（#213）。 */
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
     topic?: boolean; confirming?: boolean;
+    /** 卡片寫好了，但搜尋或匯出還沒更新的部分（#266）：寫在後面，之後自動補上。 */
+    gaps?: CardSyncGap[];
     /** 按了「確定復原」、正在復原：按鈕原地顯示「⏳ 正在復原…」，其他收掉（#213）。 */
     busy?: boolean;
     /** 已復原、30 天內：可以按「重新整理」救回來（#215）；redoing 是按下後正在處理，按鈕原地顯示「⏳ 整理中…」。 */
@@ -219,7 +230,7 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
       if (line.undone) {
         out.push(`${many ? "・" : ""}${line.topic ? `已復原併入${title}：拿掉這次併入的來源與小節，主題摘要改回原本的樣子`
           : line.kind === "merge" ? `已復原併入${title}：拿掉這次的分享紀錄` : `已復原${title}：卡片已移到垃圾桶`}，`
-          + "收件匣頁面已還原並標「不自動整理」。");
+          + `收件匣頁面已還原並標「不自動整理」。${gapNote(line.gaps)}`);
         if (line.redoable || line.redoing) {
           buttons.push({ text: named(line.redoing ? "⏳ 整理中…" : "重新整理"), data: `${undoPrefix}re:${line.id}` });
         }
@@ -228,7 +239,7 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
           : line.kind === "merge" ? `已併入原本的卡片${title}（同一個來源再分享）`
           : `已整理成卡片${title}${line.uncertain ? "（分類沒有把握，可以到 Notion 確認）" : ""}`;
         out.push(`${many ? "・" : ""}${head}${line.incomplete
-          ? `，但 ${INCOMPLETE_NOTE}：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片` : ""}。`);
+          ? `，但 ${INCOMPLETE_NOTE}：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片` : ""}。${gapNote(line.gaps)}`);
         if (line.undoable) {
           if (line.confirming || line.busy) {
             // 「復原」是破壞性的：按下去先問，確定了才動 Notion（#213，2026-12-16 使用者誤觸後要求）。

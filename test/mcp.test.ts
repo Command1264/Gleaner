@@ -384,7 +384,7 @@ describe("提案（Q48）", () => {
     });
   });
 
-  it("find_cards 與 get_card 用匯出的卡片（VaultDO），不讀 Notion；匯出沒開、Workers AI 暫停時回錯誤", async () => {
+  it("find_cards 與 get_card 用匯出的卡片（VaultDO），不讀 Notion；匯出沒開時回錯誤，Workers AI 不能用時只用關鍵字找", async () => {
     await withInbox(async (i) => {
       const asked: unknown[] = [];
       Object.assign(i.vault!, {
@@ -402,8 +402,9 @@ describe("提案（Q48）", () => {
         tags: ["Claude"], urls: ["https://x.test/"], created: "2026-12-01", updated: "2026-12-02", body: "摘要", truncated: false,
         exportedAt: "2023-11-14T22:13:20.000Z" } });
       expect(await i.agentCard("cd")).toEqual({ card: null });
-      Object.assign(i.vault!, { similarCards: async () => null });
-      expect(await i.agentFind("x", 8)).toMatchObject({ error: expect.stringMatching(/Workers AI/u) });
+      Object.assign(i.vault!, { similarCards: async () => ({ keywordOnly: true,
+        cards: [{ id: "a-b", title: "卡片 A", category: "VTuber", tags: [], score: null, keyword: true }] }) });
+      expect(await i.agentFind("卡片", 8)).toMatchObject({ weak: false, keywordOnly: true, cards: [{ score: null, keyword: true }] });
       Object.assign(i, { vault: null });
       expect(await i.agentFind("x", 8)).toMatchObject({ error: expect.stringMatching(/export/u) });
       expect(await i.agentCard("ab")).toMatchObject({ error: expect.stringMatching(/export/u) });

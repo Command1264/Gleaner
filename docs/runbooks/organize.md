@@ -23,7 +23,8 @@
 
 ## 匯出到 Obsidian（Worker）
 
-- 每 15 分鐘 Cron 掃描卡片資料庫，只匯出有變更的卡片；`/export` 立即掃描一次。`/status` 最後一行是匯出狀態。
+- Bot 自動整理、併入、復原與稽核改的卡片立刻匯出（#266）。每 15 分鐘 Cron 另外掃描卡片資料庫，只匯出有變更的卡片
+  （Claude Code 整理的、直接在 Notion 改的）；`/export` 立即掃描一次。`/status` 最後一行是匯出狀態。
 - 檔案在 R2 bucket `gleaner-vault` 的 `<vault 資料夾>/` 底下，名稱與內容都用 RClone Crypt 加密（和 Remotely Save 相同）。
   vault 資料夾正式用 `Gleaner`，測試用 `gleaner-test`；就是 Remotely Save 設定裡的 Remote Base Directory。
 - vault 裡的位置：卡片 `Gleaner/卡片/`、圖片 `Gleaner/附件/`。卡片標籤寫在 `tags`，分類只在「分類」屬性，沒有分類筆記。

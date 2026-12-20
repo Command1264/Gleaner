@@ -993,6 +993,231 @@ describe("卡片向量（#14）", () => {
     });
   });
 
+  describe("卡片存好就立刻更新（#266）", () => {
+    const track = (vault: VaultDO) => {
+      const reports: Array<{ id: string; seq: number; missing: string[] }> = [];
+      Object.assign(vault, { inbox: { reportCardSync: async (r: typeof reports[number]) => { reports.push(r); },
+        reportExportProgress: async () => {}, reportVaultPause: async () => {} } });
+      return reports;
+    };
+
+    it("不等掃描：副本、向量、聯想詞、圖片與 R2 都好了才回報；之後的掃描不重算向量與聯想詞", async () => {
+      await setup(async ({ vault, notion, read, run, alarmAt }) => {
+        const ai = fakeAi(() => ["人體"]);
+        Object.assign(vault, { ai });
+        const reports = track(vault);
+        notion.add("n1", "3D 建模專案", { images: ["b1"] });
+        expect(await vault.syncCards([{ id: "n1", seq: 7 }])).toEqual({ ready: true, paused: false });
+        expect(await alarmAt()).toBe(1800000000 * 1000);
+        await run();
+        expect(reports).toEqual([{ id: "n1", seq: 7, missing: [] }]);
+        expect((await vault.similarCards("建模", 3, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
+        expect((await vault.similarCards("人體", 3, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
+        expect(vault.labelCounts()).toMatchObject({ cards: 1, at: 1800000000 });
+        expect(vault.cardBody("n1")).toMatchObject({ title: "3D 建模專案" });
+        expect(Object.keys(await read()).sort()).toEqual(["Gleaner/附件/3D 建模專案-1.png", "Gleaner/卡片/3D 建模專案.md"].sort());
+        const [calls, chats] = [ai.calls.length, ai.chats.length];
+        await vault.scan();
+        await run();
+        expect([ai.calls.length, ai.chats.length]).toEqual([calls, chats]);
+        expect(reports).toHaveLength(1);
+      });
+    });
+
+    it("排在掃描與其他等著匯出的卡片前面，步驟之間不停頓", async () => {
+      await setup(async ({ vault, notion, alarmAt }) => {
+        const reports = track(vault);
+        for (let i = 0; i < 5; i++) notion.add(`old${i}`, `舊卡片${i}`);
+        await vault.scan();
+        await vault.step();
+        notion.add("n1", "新卡片");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        await vault.alarm();
+        expect(await alarmAt()).toBe(1800000000 * 1000);
+        expect(vault.cardBody("n1")).not.toBeNull();
+        for (let i = 0; i < 3 && !reports.length; i++) await vault.alarm();
+        expect(reports).toHaveLength(1);
+        expect(vault.cardBody("old0")).toBeNull();
+      });
+    });
+
+    it("Notion 的列表還查不到剛存好的卡片：掃描不當成被刪除", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        track(vault);
+        notion.add("n1", "新卡片");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        await run();
+        notion.listCards = async () => [];
+        await vault.scan();
+        await run();
+        expect(vault.cardBody("n1")).not.toBeNull();
+        Object.assign(vault, { clock: () => 1800000000 + 3600 });
+        await vault.scan();
+        await run();
+        expect(vault.cardBody("n1")).toBeNull();
+      });
+    });
+
+    it("復原：標成刪除後立刻搜尋不到、不算張數，R2 的檔案接著刪", async () => {
+      await setup(async ({ vault, notion, bucket, run }) => {
+        Object.assign(vault, { ai: fakeAi() });
+        track(vault);
+        notion.add("n1", "新卡片");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        await run();
+        notion.pages.delete("n1");
+        await vault.syncCards([{ id: "n1", seq: 2, gone: true }]);
+        expect((await vault.similarCards("新卡片", 3, { keywords: true }))!.cards).toEqual([]);
+        expect(vault.labelCounts().cards).toBe(0);
+        expect(vault.cardBody("n1")).toBeNull();
+        await run();
+        expect(bucket.objects.size).toBe(0);
+      });
+    });
+
+    it("匯出途中又併入一次：舊內容不算數，再讀一次才回報最新的編號", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const reports = track(vault);
+        notion.add("n1", "舊標題");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        const blocks = notion.blocks.bind(notion);
+        notion.blocks = async (id) => {
+          notion.blocks = blocks;
+          const old = structuredClone(await blocks(id));
+          notion.edit("n1", "新標題");
+          await vault.syncCards([{ id: "n1", seq: 2 }]);
+          return old;
+        };
+        await run();
+        expect(reports).toEqual([{ id: "n1", seq: 2, missing: [] }]);
+        expect(vault.cardBody("n1")).toMatchObject({ title: "新標題", body: "新標題 的摘要。" });
+      });
+    });
+
+    it("匯出途中復原：不會把卡片寫回來", async () => {
+      await setup(async ({ vault, notion, bucket, run }) => {
+        track(vault);
+        notion.add("n1", "卡片");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        const put = bucket.put.bind(bucket);
+        bucket.put = async (key, bytes) => { await put(key, bytes); await vault.syncCards([{ id: "n1", gone: true }]); };
+        notion.pages.delete("n2");
+        await run();
+        expect(vault.cardBody("n1")).toBeNull();
+        expect(bucket.objects.size).toBe(0);
+      });
+    });
+
+    it("模型失敗或額度到 95%：其他部分照做，回報少了什麼；關鍵字找得到，之後的步驟補上", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        let fail = true;
+        const ai = fakeAi(() => ["人體"]);
+        Object.assign(vault, { ai: { run: async (m: string, i: Record<string, unknown>) => {
+          if (fail) throw new Error("boom");
+          return ai.run(m, i);
+        } } });
+        const reports = track(vault);
+        notion.add("n1", "建模專案");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        await run();
+        expect(reports).toEqual([{ id: "n1", seq: 1, missing: ["vector"] }]);
+        // 查詢也轉不成向量：只用關鍵字找。
+        expect(await vault.similarCards("建模", 3, { keywords: true })).toMatchObject({ keywordOnly: true, cards: [{ id: "n1", keyword: true, score: null }] });
+        fail = false;
+        // 查詢有向量、卡片還沒有：照樣用關鍵字找到。
+        expect((await vault.similarCards("建模", 3, { keywords: true }))!.cards).toMatchObject([{ id: "n1", keyword: true, score: null }]);
+        expect((await vault.similarCards("無關的字", 3, { keywords: true }))!.cards).toEqual([]);
+        Object.assign(vault, { clock: () => 1800000000 + 601 });
+        await vault.scan();
+        await run();
+        expect((await vault.similarCards("建模", 3, { keywords: true }))!.cards[0].score).toBeGreaterThan(0.9);
+
+        vault.exchangeUsage({ ai_neurons: 9_600 });
+        notion.add("n2", "剪輯專案");
+        await vault.syncCards([{ id: "n2", seq: 2 }]);
+        await run();
+        expect(reports.at(-1)).toEqual({ id: "n2", seq: 2, missing: ["vector"] });
+      });
+    });
+
+    it("聯想詞：當天用到 60% 時剛存好的卡片照寫；Gemma 失敗只少聯想詞", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const ai = fakeAi(() => ["人體"]);
+        let fail = false;
+        Object.assign(vault, { ai: { run: async (m: string, i: Record<string, unknown>) => {
+          if (fail && i.messages) throw new Error("boom");
+          return ai.run(m, i);
+        } } });
+        const reports = track(vault);
+        vault.exchangeUsage({ ai_neurons: 6_100 });
+        notion.add("n1", "建模專案");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        await run();
+        expect(reports[0].missing).toEqual([]);
+        fail = true;
+        notion.add("n2", "剪輯專案");
+        await vault.syncCards([{ id: "n2", seq: 2 }]);
+        await run();
+        expect(reports[1]).toEqual({ id: "n2", seq: 2, missing: ["terms"] });
+      });
+    });
+
+    it("R2 到上限：不寫檔案，搜尋照樣更新並回報 obsidian", async () => {
+      await setup(async ({ vault, notion, bucket, run }) => {
+        Object.assign(vault, { ai: fakeAi() });
+        const reports = track(vault);
+        vault.usagePuts = () => 100_000;
+        notion.add("n1", "建模專案");
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        await run();
+        expect(reports).toEqual([{ id: "n1", seq: 1, missing: ["obsidian"] }]);
+        expect(bucket.objects.size).toBe(0);
+        expect((await vault.similarCards("建模", 3, { keywords: true }))!.cards[0].id).toBe("n1");
+      });
+    });
+
+    it("Notion 暫時失敗：幾秒後再試；回報失敗也再試", async () => {
+      await setup(async ({ vault, notion, run, alarmAt }) => {
+        let now = 1800000000;
+        Object.assign(vault, { clock: () => now });
+        const reports = track(vault);
+        const report = vault.inbox!.reportCardSync;
+        let down = true;
+        vault.inbox!.reportCardSync = async (r) => { if (down) { down = false; throw new Error("busy"); } return report(r); };
+        notion.add("n1", "建模專案");
+        notion.failPage = true;
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        await vault.alarm();
+        expect(await alarmAt()).toBeLessThanOrEqual((now + 10) * 1000);
+        notion.failPage = false;
+        now += 10;
+        await run();
+        expect(reports).toEqual([]);
+        now += 10;
+        await run();
+        expect(reports).toEqual([{ id: "n1", seq: 1, missing: [] }]);
+      });
+    });
+
+    it("沒有編號（自動稽核、改標籤名稱）：排進一般的匯出，不回報；沒開匯出時回 ready: false", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const reports = track(vault);
+        notion.add("n1", "舊標題");
+        await vault.scan();
+        await run();
+        notion.edit("n1", "新標題");
+        await vault.syncCards([{ id: "n1" }]);
+        // 重新匯出途中不會從張數與清單消失。
+        expect(vault.labelCounts().cards).toBe(1);
+        await run();
+        expect(vault.cardBody("n1")).toMatchObject({ title: "新標題" });
+        expect(reports).toEqual([]);
+        Object.assign(vault, { missing: ["VAULT_BUCKET"] });
+        expect(await vault.syncCards([{ id: "n1", seq: 1 }])).toEqual({ ready: false, paused: false });
+      });
+    });
+  });
+
   it("找相似卡片：沒有開啟 Workers AI 時回 null；模型回傳格式不對時丟出錯誤", async () => {
     await setup(async ({ vault }) => {
       Object.assign(vault, { ai: null });
