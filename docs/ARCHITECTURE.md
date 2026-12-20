@@ -909,6 +909,14 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     按鈕帶目標頁碼，連按也停在同一頁。結果和回覆一樣保留 30 天，過期後按鈕請使用者重新傳 `/find`。
     張數可以在管理畫面「設定」分頁的「/find 最多找幾張」改（`GLEANER_FIND_KEEP`，8～80 張、預設 24，`core/find.ts` 的 `findKeep`；
     和「自動建議的門檻」一樣只在管理畫面設定）。張數多不多花 Workers AI：每次搜尋都只嵌入一次查詢、比對全部卡片。
+    2026-12-21 起（#267，使用者要求）：主題卡併入的小節也能搜尋。`core/sections.ts` 的 `cardSections` 從匯出的內文找出小節，
+    VaultDO 存在 `vault_sections`（標題、內文、比對文字、原文網址、向量）：`sectionFormStep` 在卡片重新匯出後一步算一張，
+    `sectionVectorStep` 一次最多嵌入 20 個小節，內容沒變的小節不重算。小節命中標題 1.5 分、內文 1 分，相似度取卡片、短向量與小節的最高者。
+    `embedText` 與 `text_hash` 不變，`/audit`、「可能同主題」不看小節。小節裡沒有網址，只能用分享日期與時間對「來源」清單；
+    同一天的數量不同，或來源清單不是由舊到新（後分享的先併入）時不猜，只列標題。
+    回覆每張依序是標題、原文網址（`來源網址` 的第一個）、Notion 網址、縮排的小節（最多 3 個）；超過 Telegram 的 4096 字時每張少列小節，
+    長度超過 300 字的網址不列。`GLEANER_FIND_NOTION_URL` 關掉時不列 Notion 網址，沒有原文網址的卡片例外；
+    當時的開關存在 `find_results.hide_notion`，之後改設定，翻頁的寫法仍一致。
     說不出關鍵字、只有模糊概念時，在 Claude Code 用 `/gleaner-find`（`.claude/skills/gleaner-find/`，2026-12-08 使用者同意）：
     Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；只讀 Notion，用使用者自己的 Claude 訂閱，不花 Worker 的額度。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
@@ -955,7 +963,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     來源還不到 20 個、而且這則分享沒有圖片時，不建新卡片：在「來源」清單最後加一行、主題摘要下面插入一個小節
     （`### 分享日期｜這個來源的標題`，接著摘要、重點與細節；Notion 的 `position: after_block`），再呼叫一次模型重寫主題摘要
     （最多 10 句；第一次併入時順便把標題改成主題名稱），最後才把來源 Key 與網址加進卡片欄位，記一筆 `organized`（`action = merge`，
-    `card.topic` 存併入前的標題、摘要、來源 Key 與網址）。分類與標籤不變。舊版面或來源滿了：照舊建新卡片並把那張標「可能同主題」。
+    `card.topic` 存併入前的標題、摘要、來源 Key 與網址）。分類與標籤不變。舊版面、來源滿了，或設定「併入舊卡片」（`GLEANER_MERGE_TOPICS`）關著（#267）：照舊建新卡片並把那張標「可能同主題」。
     每一步做完就把進度記在 meta `organize_topic:<key>`，失敗重試時接著做，不重新起草（來源 Key 可能已寫進那張卡片）。
     插入區塊前先在進度記下「送出過」；重試時先讀插入位置後面的區塊，已經是這次的區塊（類型依序相同、第一個的文字相同）就沿用，不再插一次。
     Notion 插入的回應除了新區塊，還列出插入位置後面原有的區塊，所以只取前面幾個並核對類型（2026-12-13 用測試卡片資料庫實測，
@@ -1086,7 +1094,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - 不用部署就能改的設定（第六版，`POST /app/api/settings` 收 JSON `{key, value, test?}`，`value` 是 `null` 時改回部署設定；
   InboxDO `settingAction()` → `src/inbox/settings.ts`）：可改的項目列在 `SETTING_DEFS`（`src/miniapp/types.ts`），2026-12-09 使用者
   決定第一批只放只有 InboxDO 用到的設定：`GLEANER_AUTO_ORGANIZE`、`GLEANER_AUTO_AUDIT`、`GLEANER_AUTO_AUDIT_DAYS`、
-  `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`（自動分類、時區、模型 VaultDO
+  `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`、
+  `GLEANER_FIND_KEEP`、`GLEANER_FIND_NOTION_URL`、`GLEANER_MERGE_TOPICS`（自動分類、時區、模型 VaultDO
   或 Worker 也會讀，要同步到其他 DO，之後再做）。改的值存在 InboxDO 的 `settings` 表（schema v20），每筆同時記下改的時候部署設定的值；
   InboxDO 以「部署設定 + 還生效的管理畫面設定」重算跟著設定的欄位（`applySettings()`，建構時與每次改設定後），立刻生效。
   最後改的生效（使用者決定）：重新部署後部署設定的值和記下的不同，那筆就不再生效，改用部署設定。檢查新版本的開關也以 InboxDO
@@ -1185,7 +1194,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   `clear_undo`（#216：用來源 Key 或分享的網址，提出清掉來源的「已復原」紀錄；來源不存在或沒被復原過直接回錯誤）。用法錯誤回 `isError` 的結果，
   讓模型看得到原因。
 - 不經過 Notion 的讀取工具（2026-12-19，[Notion 替代品](research/storage-alternatives.md) 驗證順序第 1 步）：
-  `find_cards`（和 `/find` 相同的 `similarCards(…, { keywords: true })`，回 Notion 連結、相似度、是否命中關鍵字，
+  `find_cards`（和 `/find` 相同的 `similarCards(…, { keywords: true })`，回 Notion 連結、原文網址、相似度、是否命中關鍵字與符合的小節，
   第一名偏低時 `weak: true`；每次一個 Workers AI 嵌入，熔斷時只用關鍵字找並回 `keywordOnly: true`，匯出沒開時回錯誤說明）、
   `get_card`（VaultDO `cardBody()`：匯出時存下的欄位與 Markdown 內文，不含逐字稿，超過 3 萬字元截斷）、
   `get_status`（和 `/status` 相同的文字，`Replies.statusNow()`，會檢查一次 Notion 連線）。

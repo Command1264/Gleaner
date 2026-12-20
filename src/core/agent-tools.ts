@@ -7,6 +7,7 @@
 import { type CardReread, MAX_REREAD_URLS } from "./card-reread.ts";
 import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE } from "./find.ts";
 import { type McpServer, type McpTool, type ToolOutput, ToolError } from "./mcp.ts";
+import type { FoundSection } from "./vectors.ts";
 import { MAX_HINT, MAX_NAME, type TaxonomyEdit, parseTaxonomyEdit } from "./taxonomy.ts";
 
 /** 清掉來源的「已復原」紀錄（#216）：key 是來源 Key，title 是被復原的卡片標題（給使用者看）。 */
@@ -44,8 +45,8 @@ export const MAX_FIND = 20;
 export const MAX_CARD_BODY = 30_000;
 
 /** find_cards 的結果：score 是向量相似度（null：只用關鍵字找到的），keyword 是標題或內文命中查詢的詞；weak 是第一名也不太像
- * （同 /find 的提示）；keywordOnly 是 Workers AI 不能用、這次只用關鍵字找。 */
-export interface AgentFound { cards: Array<AgentCard & { score: number | null; keyword: boolean }>; weak: boolean; keywordOnly?: boolean }
+ * （同 /find 的提示）；keywordOnly 是 Workers AI 不能用、這次只用關鍵字找；sourceUrl 是原文網址，sections 是併入的小節裡符合查詢的（#267）。 */
+export interface AgentFound { cards: Array<AgentCard & { score: number | null; keyword: boolean; sourceUrl: string | null; sections: FoundSection[] }>; weak: boolean; keywordOnly?: boolean }
 /** get_card 的結果：最後一次匯出時的卡片（Markdown 內文，不含逐字稿）。 */
 export interface AgentCardBody extends AgentCard {
   urls: string[];
@@ -218,9 +219,11 @@ export const AGENT_TOOLS: readonly McpTool[] = [
     name: "find_cards",
     title: "用一句話找卡片",
     description: "Find cards by meaning, the same ranking as the Telegram /find command: a bge-m3 vector of the card's title, "
-      + "summary and key points, mixed with keyword matches in the title and that text. It does not search details, "
-      + "transcripts or sources. Returns title, Notion URL, category, tags, vector similarity (score) and whether a keyword "
-      + "matched. weak: true means even the first card is not very similar, so there may be no card on this topic. "
+      + "summary and key points, mixed with keyword matches in the title and that text. Sections merged "
+      + "into a topic card are searched too, by their title, summary, points and details. It does not search the details of other "
+      + "cards, transcripts or sources. Returns title, Notion URL (url; pass it to get_card), the original link (sourceUrl, null for "
+      + "media shares), category, tags, vector similarity (score), whether a keyword matched, and up to 3 matching sections with "
+      + "their original link (null when it cannot be determined). weak: true means even the first card is not very similar, so there may be no card on this topic. "
       + "Each call uses one small Workers AI embedding (well under 1 Neuron). Cards are searchable as soon as Gleaner has organized them. "
       + "keywordOnly: true means Workers AI is unavailable and only keyword matches were searched (score is null).",
     inputSchema: {

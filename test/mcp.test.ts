@@ -161,7 +161,8 @@ describe("工具的參數（core/agent-tools.ts）", () => {
 
   it("find_cards（storage-alternatives 第 1 步）：要有查詢、張數有上限；服務不能用時回清楚的錯誤", async () => {
     const asked: Array<[string, number]> = [];
-    const found = { cards: [{ title: "T", url: "https://www.notion.so/ab", category: "C", tags: [], score: 0.6, keyword: true }], weak: false };
+    const found = { cards: [{ title: "T", url: "https://www.notion.so/ab", category: "C", tags: [], score: 0.6, keyword: true,
+      sourceUrl: "https://x.test/a", sections: [{ title: "小節", url: null }] }], weak: false };
     const ok = agentServer(backend({ find: async (q, n) => { asked.push([q, n]); return found; } }), "c", "1");
     expect((await ok.call("find_cards", { query: "  三千 PR " })).data).toEqual(found);
     await ok.call("find_cards", { query: "x", limit: 20 });
@@ -390,13 +391,15 @@ describe("提案（Q48）", () => {
       Object.assign(i.vault!, {
         similarCards: async (text: string, n: number, options: unknown) => {
           asked.push([text, n, options]);
-          return { cards: [{ id: "a-b", title: "卡片 A", category: "VTuber", tags: [], score: 0.4, keyword: false }] };
+          return { cards: [{ id: "a-b", title: "卡片 A", category: "VTuber", tags: [], score: 0.4, keyword: false,
+            url: "https://x.test/", sections: [{ title: "小節", url: "https://x.test/s" }] }] };
         },
         cardBody: async (page: string) => (page === "ab" ? { id: "a-b", title: "卡片 A", category: "VTuber", tags: ["Claude"],
           urls: ["https://x.test/"], created: "2026-12-01", updated: "2026-12-02", body: "摘要", at: 1_700_000_000 } : null),
       });
       expect(await i.agentFind("三千 PR", 8)).toEqual({ weak: true,
-        cards: [{ title: "卡片 A", url: "https://www.notion.so/ab", category: "VTuber", tags: [], score: 0.4, keyword: false }] });
+        cards: [{ title: "卡片 A", url: "https://www.notion.so/ab", category: "VTuber", tags: [], score: 0.4, keyword: false,
+          sourceUrl: "https://x.test/", sections: [{ title: "小節", url: "https://x.test/s" }] }] });
       expect(asked).toEqual([["三千 PR", 8, { keywords: true }]]);
       expect(await i.agentCard("ab")).toEqual({ card: { title: "卡片 A", url: "https://www.notion.so/ab", category: "VTuber",
         tags: ["Claude"], urls: ["https://x.test/"], created: "2026-12-01", updated: "2026-12-02", body: "摘要", truncated: false,
@@ -404,7 +407,7 @@ describe("提案（Q48）", () => {
       expect(await i.agentCard("cd")).toEqual({ card: null });
       Object.assign(i.vault!, { similarCards: async () => ({ keywordOnly: true,
         cards: [{ id: "a-b", title: "卡片 A", category: "VTuber", tags: [], score: null, keyword: true }] }) });
-      expect(await i.agentFind("卡片", 8)).toMatchObject({ weak: false, keywordOnly: true, cards: [{ score: null, keyword: true }] });
+      expect(await i.agentFind("卡片", 8)).toMatchObject({ weak: false, keywordOnly: true, cards: [{ score: null, keyword: true, sourceUrl: null, sections: [] }] });
       Object.assign(i, { vault: null });
       expect(await i.agentFind("x", 8)).toMatchObject({ error: expect.stringMatching(/export/u) });
       expect(await i.agentCard("ab")).toMatchObject({ error: expect.stringMatching(/export/u) });

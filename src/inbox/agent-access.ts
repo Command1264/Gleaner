@@ -517,7 +517,8 @@ export class AgentAccess {
     }
     if (!got) return { error: "Card search is not available right now. Try again in a minute." };
     return { weak: weakFind(got.cards), ...(got.keywordOnly ? { keywordOnly: true } : {}), cards: got.cards.map((c) => ({ title: c.title, url: notionUrl(c.id), category: c.category,
-      tags: c.tags, score: c.score === null ? null : Math.round(c.score * 1000) / 1000, keyword: Boolean(c.keyword) })) };
+      tags: c.tags, score: c.score === null ? null : Math.round(c.score * 1000) / 1000, keyword: Boolean(c.keyword),
+      sourceUrl: c.url ?? null, sections: c.sections ?? [] })) };
   }
 
   /** get_card：匯出時存下的卡片內容，不讀 Notion。 */

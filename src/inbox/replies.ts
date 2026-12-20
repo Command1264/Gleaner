@@ -323,8 +323,8 @@ export class Replies {
     // /find 的翻頁（#260）：文字還是目前那一頁時才附。
     if (kind === "find") {
       const found = this.findResult(messageId);
-      if (!found || findText(found.query, { kind: "cards", cards: found.cards, keywordOnly: found.keywordOnly }, found.page) !== text) return [];
-      return findButtons(found.page, findPageCount(found.cards.length), number);
+      if (!found || findText(found.query, found.outcome, found.page) !== text) return [];
+      return findButtons(found.page, findPageCount(found.outcome.cards.length), number);
     }
     if (!["links", "no_url", "media"].includes(kind)) return [];
     const reply = this.batchReply(messageId);
@@ -361,11 +361,11 @@ export class Replies {
       if (!found) return "這次搜尋的結果已經過期了，請重新傳 /find。";
       const page = /^p(\d{1,2})$/u.exec(press.action);
       const target = page ? Number(page[1]) : -1;
-      if (target < 0 || target >= findPageCount(found.cards.length)) return "這個按鈕已經不能用了。";
+      if (target < 0 || target >= findPageCount(found.outcome.cards.length)) return "這個按鈕已經不能用了。";
       if (target === found.page) return "";
       host.sql.exec("UPDATE find_results SET page = ? WHERE message_id = ?", target, id);
       host.sql.exec(`UPDATE replies SET text = ?, state = 'pending', next_at = 0, attempts = 0, reason = NULL, last_at = ?
-        WHERE message_id = ?`, findText(found.query, { kind: "cards", cards: found.cards, keywordOnly: found.keywordOnly }, target), host.clock(), id);
+        WHERE message_id = ?`, findText(found.query, found.outcome, target), host.clock(), id);
       return "";
     }
     if (press.kind === "usage") {
@@ -394,13 +394,14 @@ export class Replies {
   }
 
   /** /find 保留的結果（#260）；沒有或過期時為 null。 */
-  findResult(messageId: string): { query: string; cards: SimilarCard[]; page: number; keywordOnly: boolean } | null {
-    const row = this.host.sql.exec<{ query: string; cards: string; page: number; keyword_only: number }>(
-      "SELECT query, cards, page, keyword_only FROM find_results WHERE message_id = ?", messageId).toArray()[0];
+  findResult(messageId: string): { query: string; outcome: FindOutcome & { kind: "cards" }; page: number } | null {
+    const row = this.host.sql.exec<{ query: string; cards: string; page: number; keyword_only: number; hide_notion: number }>(
+      "SELECT query, cards, page, keyword_only, hide_notion FROM find_results WHERE message_id = ?", messageId).toArray()[0];
     if (!row) return null;
     const cards: unknown = JSON.parse(row.cards);
     return Array.isArray(cards) && cards.length
-      ? { query: row.query, cards: cards as SimilarCard[], page: row.page, keywordOnly: row.keyword_only === 1 } : null;
+      ? { query: row.query, page: row.page, outcome: { kind: "cards", cards: cards as SimilarCard[], keywordOnly: row.keyword_only === 1,
+        hideNotion: row.hide_notion === 1 } } : null;
   }
 
   // 之後不會再變的回覆：固定說明，或整批的事件全部完成（窗口內再併入新訊息時會重新打開）。
@@ -541,12 +542,13 @@ export class Replies {
           return "failed" as const;
         });
         outcome = result === "failed" ? { kind: "failed" } : result
-          ? { kind: "cards", cards: result.cards, ...(result.keywordOnly ? { keywordOnly: true } : {}) } : { kind: "failed" };
+          ? { kind: "cards", cards: result.cards, ...(result.keywordOnly ? { keywordOnly: true } : {}),
+            ...(host.findNotionUrl ? {} : { hideNotion: true }) } : { kind: "failed" };
       }
       // 結果留著給「上一頁」「下一頁」用（#260），翻頁不再搜尋。
       if (outcome.kind === "cards") {
-        host.sql.exec("INSERT OR REPLACE INTO find_results (message_id, query, cards, page, at, keyword_only) VALUES (?, ?, ?, 0, ?, ?)",
-          row.message_id, query, JSON.stringify(outcome.cards), host.clock(), outcome.keywordOnly ? 1 : 0);
+        host.sql.exec("INSERT OR REPLACE INTO find_results (message_id, query, cards, page, at, keyword_only, hide_notion) VALUES (?, ?, ?, 0, ?, ?, ?)",
+          row.message_id, query, JSON.stringify(outcome.cards), host.clock(), outcome.keywordOnly ? 1 : 0, outcome.hideNotion ? 1 : 0);
       }
       host.sql.exec("UPDATE replies SET text = ? WHERE message_id = ?", findText(query, outcome), row.message_id);
     }

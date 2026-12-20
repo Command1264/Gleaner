@@ -358,6 +358,8 @@ export const MIGRATIONS: readonly string[] = [
      missing TEXT NOT NULL DEFAULT '[]');
    CREATE INDEX card_syncs_organized ON card_syncs(organized);
    ALTER TABLE find_results ADD COLUMN keyword_only INTEGER NOT NULL DEFAULT 0;`,
+  // hide_notion：那次 /find 的設定「/find 顯示 Notion 網址」關著（#267）；跟著結果存，之後改設定，翻頁的寫法才一致。
+  "ALTER TABLE find_results ADD COLUMN hide_notion INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /**

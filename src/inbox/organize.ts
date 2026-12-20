@@ -560,13 +560,14 @@ export class Organize {
     }
     // 同一個主題的既有卡片（ADR 0009 Q58）：併入那張卡片，不建新卡片。有圖片的分享照舊建新卡片（圖片要跟著卡片）。
     const target = sameTopicId(parsed.draft.sameTopic, prompt.refs);
-    if (target && !this.hasImages(row.key) && await this.topicMerge(row, card, target, events, at)) {
+    // 「併入舊卡片」關著時不併入（#267）；已經併到一半的照樣做完，卡片才不會只有來源、沒有小節。
+    if (target && (host.mergeTopics || this.topicProgress(row.key)) && !this.hasImages(row.key) && await this.topicMerge(row, card, target, events, at)) {
       if (parsed.draft.suggest) {
         host.taxonomySuggest.record("tag", parsed.draft.suggest, { page: target, sourceKey: row.key, title: card.title, from: card.category });
       }
       return;
     }
-    // 沒有併入（舊版面、來源滿了，Q68）：至少標「可能同主題」。
+    // 沒有併入（舊版面、來源滿了，Q68；或設定關著）：至少標「可能同主題」。
     if (target && !card.related?.includes(target)) card.related = [target, ...(card.related ?? [])].slice(0, MAX_RELATED);
     at("images");
     const images = await this.images(row.key);
