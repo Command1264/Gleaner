@@ -219,6 +219,8 @@ export class Writer {
     const { host } = this;
     host.storage.transactionSync(() => {
       this.savePage(event.source_key, page);
+      // 舊頁面已經不在、這次寫進新頁面：按過「復原」的來源當成新的分享（2026-12-21 使用者決定），下面照常排入分類。
+      if (replaced) host.organize.forgetUndone(event.source_key);
       // 之前自動整理過、舊頁面已刪除，這次寫進新頁面：排入併入（單純轉傳不會重新分類，ADR 0005）。
       host.organize.enqueueReshare(event.source_key);
       this.change(event.id, "done", 0);
@@ -226,11 +228,11 @@ export class Writer {
       host.store.setMeta("notion_down", 0);
       // 排入分類：從沒分類過的來源，或這次分享帶了新備註（網址以外的文字）。單純轉傳不重新分類。
       // 例外：舊頁面已經不在、這個來源也沒排進併入（從沒變成卡片，例如自動整理打開前分享過）時，新頁面是空白的，
-      // 不重新分類就一直停在「待整理」、也不會整理成卡片（2026-12-21 驗收）；自動整理關著時也讓新頁面有分類。按過「復原」的來源照舊不動（使用者不要自動整理）。
+      // 不重新分類就一直停在「待整理」、也不會整理成卡片（2026-12-21 驗收）；自動整理關著時也讓新頁面有分類。按過「復原」的來源上面已清掉紀錄。
       if (host.classifier) {
         host.sql.exec(`UPDATE sources SET classify_state = 'pending', classify_attempts = 0, classify_next_at = ?,
             classify_reason = NULL WHERE key = ? AND (classify_state IS NULL OR ?
-              OR (? AND classify_state != 'pending' AND organize_state IS NOT 'pending' AND organize_reason IS NOT 'undone'))`,
+              OR (? AND classify_state != 'pending' AND organize_state IS NOT 'pending'))`,
         host.clock(), event.source_key, noteText(event.raw_text) ? 1 : 0, replaced ? 1 : 0);
       }
     });
