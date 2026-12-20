@@ -1082,6 +1082,24 @@ describe("卡片向量（#14）", () => {
       });
     });
 
+    it("升級後補算分批做：一步最多標 20 張卡片，其中有小節的只算一張", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        for (let i = 0; i < 25; i++) {
+          notion.add(`c${i}`, `卡片${i}`);
+          if (i < 2) notion.pages.get(`c${i}`)!.blocks = topic("量化教學");
+        }
+        await vault.scan();
+        await run(500);
+        vault.sql.exec("UPDATE vault_cards SET sections_form = NULL");
+        const left = () => vault.sql.exec<{ n: number }>("SELECT count(*) AS n FROM vault_cards WHERE sections_form IS NULL").one().n;
+        expect(vault.sectionFormStep()).toBe(true);
+        expect(left()).toBeGreaterThanOrEqual(5);
+        for (let i = 0; i < 3; i++) vault.sectionFormStep();
+        expect(left()).toBe(0);
+        expect(vault.sectionFormStep()).toBe(false);
+      });
+    });
+
     it("立刻更新（#266）：小節的向量也好了才回報；模型失敗時寫明缺向量，小節仍能用關鍵字找到", async () => {
       await setup(async ({ vault, notion, run }) => {
         const reports: Array<{ missing: string[] }> = [];

@@ -1005,15 +1005,15 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
-   * 併入的小節（#267）：卡片重新匯出過、還沒算過或規則換版本時，從內文找出小節並算好比對文字。沒有小節的卡片一次記完，
-   * 有小節的一步一張（CPU 10 ms）。標題與內文沒變的小節留著原本的向量。only：只看這一張。有算時回傳 true。
+   * 併入的小節（#267）：卡片重新匯出過、還沒算過或規則換版本時，從內文找出小節並算好比對文字。一步最多看 FIND_FORM_BATCH 張，
+   * 其中有小節的只算一張（CPU 10 ms）。標題與內文沒變的小節留著原本的向量。only：只看這一張。有算時回傳 true。
    */
   sectionFormStep(only: string | null = null): boolean {
     const stale = `card IS NOT NULL AND body IS NOT NULL AND state != 'delete' AND sections_form IS NOT ? || ':' || exported_at
       ${only === null ? "" : "AND page_id = ?"}`;
     const args = [SECTIONS_FORM, ...(only === null ? [] : [only])];
     const rows = this.sql.exec<{ page_id: string; has: number }>(
-      `SELECT page_id, instr(body, char(10) || '### ') > 0 AS has FROM vault_cards WHERE ${stale}`, ...args).toArray();
+      `SELECT page_id, instr(body, char(10) || '### ') > 0 AS has FROM vault_cards WHERE ${stale} LIMIT ?`, ...args, FIND_FORM_BATCH).toArray();
     if (!rows.length) return false;
     const mark = (id: string): void => {
       this.sql.exec("UPDATE vault_cards SET sections_form = ? || ':' || exported_at WHERE page_id = ?", SECTIONS_FORM, id);

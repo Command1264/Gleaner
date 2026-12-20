@@ -36,7 +36,8 @@ function sourcesOf(body: string): Array<{ url: string | null; at: string }> {
 /**
  * 卡片內文的小節，照內文順序（新的在前）。小節裡沒有網址，只能用分享日期對來源：
  * - 同一天只有一個小節、一個來源：就是它。
- * - 同一天有好幾個：數量相同、來源都有不同的分享時間時，照時間由新到舊一一對上（小節也是新的在前）。
+ * - 同一天有好幾個：數量相同、來源清單由舊到新（時間都不同）時，反過來一一對上（小節是後併入的在前）。
+ *   清單不是由舊到新，表示後分享的先併入了：小節的順序可能照併入、也可能照時間，分不出來。
  * - 卡片原本的那個來源沒有小節（第一次併入時只替新來源加），來源剛好多一個時拿掉第一個再對。
  * 其他情況對不準，url 留 null：附錯網址比沒有更糟。
  */
@@ -56,10 +57,10 @@ export function cardSections(body: string): CardSection[] {
   const sources = all.length === sections.length + 1 ? all.slice(1) : all;
   for (const date of new Set(sections.map((s) => s.date))) {
     const mine = sections.filter((s) => s.date === date);
-    const same = sources.filter((s) => s.at.startsWith(date)).sort((a, b) => b.at.localeCompare(a.at));
+    const same = sources.filter((s) => s.at.startsWith(date));
     if (mine.length !== same.length) continue;
-    if (same.length > 1 && (same.some((s) => s.at.length <= 10) || new Set(same.map((s) => s.at)).size < same.length)) continue;
-    mine.forEach((s, i) => { s.url = same[i].url; });
+    if (same.length > 1 && same.some((s, i) => s.at.length <= 10 || (i > 0 && s.at <= same[i - 1].at))) continue;
+    mine.forEach((s, i) => { s.url = same[same.length - 1 - i].url; });
   }
   return sections.map(({ lines, ...s }) => ({ ...s, text: lines.filter((l) => l && l !== "細節" && !/^(?:連結失效|這次沒讀到連結|（)/u.test(l)).join("\n") }));
 }

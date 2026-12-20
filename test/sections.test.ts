@@ -67,5 +67,8 @@ describe("卡片的小節", () => {
     expect(cardSections(lines.join("\n")).map((s) => [s.title, s.url])).toEqual([["乙", "https://example.com/2"], ["甲", null]]);
     const sameDay = merged(first, [card("丙", "2026-12-13", "https://example.com/3"), card("丁", "2026-12-13", "https://example.com/4")]);
     expect(cardSections(sameDay).map((s) => s.url)).toEqual([null, null]);
+    // 後分享的先併入（同時處理、重試）：小節照併入的順序，用時間對會互換。
+    const swapped = merged(first, [card("晚上的", "2026-12-14T20:00:00+08:00", "https://example.com/n"), card("早上的", "2026-12-14T08:00:00+08:00", "https://example.com/m")]);
+    expect(cardSections(swapped).map((s) => s.url)).toEqual([null, null]);
   });
 });
