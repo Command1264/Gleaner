@@ -326,7 +326,7 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
         1.1.0 也在真實複本實測過升級保留設定（使用者 2026-12-18 決定）。#194 關閉。
 4. 🔄 Notion 替代品（2026-12-06 使用者提出，2026-12-19 開始評估）：逐步找雲端託管、有 MCP 與 API 的替代品，候選與驗證順序見
    [Notion 替代品候選](research/storage-alternatives.md)，方向見 [ADR 0011](adr/0011-storage-direction.md)（提議中）。
-   - 🔄 第 1 步：遠端 MCP 加 `find_cards`、`get_card`、`get_status`，不經過 Notion 讀卡片（PR #257）。
+   - ✅ 第 1 步：遠端 MCP 加 `find_cards`、`get_card`、`get_status`，不經過 Notion 讀卡片（PR #257，2026-12-18 合併；2026-12-21 驗收時在正式環境使用）。
    - ⏳ 第 2 步以後：等使用者決定 ADR 0011 的待決定事項（自建儲存放 VaultDO 還是 D1、要不要另存 GitHub repo、Notion 最後的角色）。
 5. ✅ 分類與標籤可以編輯（#133，2026-12-09 使用者提出，2026-12-13 完成）：使用者與本機 Agent 都能新增、改名、合併分類與標籤。
    各平台的限制見 [編輯分類與標籤的限制](research/taxonomy-editing-limits.md)。
@@ -371,4 +371,4 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
         7 張舊卡片移到垃圾桶。其餘 8 組與公司／系列主題卡不做（只是同一領域、同一家公司或同一個名字）。
       - ✅ 單張卡片改成新版面（2026-12-14）：只搬區塊順序（「來源」移到最前面），不重抓、不呼叫模型；522 張中 492 張搬好、30 張原本就是新版面。
         卡片資料庫的「來源Key」「來源網址」在頁面上隱藏（給程式用）。正式環境要再查 Workers Logs，確認舊卡片不再擋住自動併入。
-7. 依賴升級：2026-12-17 以後（7 天冷卻期）一起升級 wrangler 與 `@cloudflare/vitest-plugin`。
+7. ✅ 依賴升級（2026-12-21）：wrangler 4.173.1 → 4.176.0、`@cloudflare/vitest-plugin` 1.11.3 → 1.13.0，兩個都在 2026-12-17 發布、滿 3 天冷卻期後一起升級。
