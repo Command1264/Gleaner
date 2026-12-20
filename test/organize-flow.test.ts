@@ -1244,7 +1244,7 @@ describe("自動整理：可能同主題（第 4 段，#26 改用卡片向量）
 
 describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
   /** 先建一張卡片（card-1），再分享另一個網址、模型說和 C1 同主題。 */
-  async function merged(extra: { title?: string; rewrite?: unknown; before?: (t: Awaited<ReturnType<typeof setup>>) => void } = {}) {
+  async function merged(extra: { title?: string; rewrite?: unknown; before?: (t: Awaited<ReturnType<typeof setup>>) => unknown } = {}) {
     const t = await setup();
     await t.share("https://example.com/tool");
     await t.drain();
@@ -1253,7 +1253,7 @@ describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
     t.writer.drafts.push(draft({ title: extra.title ?? "MCP server 的進階用法", summary: "進階用法。", points: ["可以批次寫入"],
       details: ["v2 支援 OAuth"], same_topic: "C1" }));
     t.writer.drafts.push(extra.rewrite ?? { title: "Notion MCP server", summary: "主題摘要：基本與進階用法。" });
-    extra.before?.(t);
+    await extra.before?.(t);
     await t.share("用法補充 https://example.com/advanced");
     await t.drain();
     return t;
@@ -1281,6 +1281,20 @@ describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
     expect(t.notion.pages.get("page-2")!.trashed).toBe(true);
     expect(t.telegram.edits.at(-1)!.text).toBe("已存入 Notion 收件匣。\n已併入同主題的卡片〈Notion MCP server〉，主題摘要已更新。");
     expect(t.telegram.edits.at(-1)!.buttons[0].text).toBe("復原");
+  });
+
+  it("設定「併入舊卡片」關著（#267）：建新卡片、標「可能同主題」，不改舊卡片；同一個網址再分享照舊併入", async () => {
+    // 直接關掉欄位：settingAction 會照部署設定重建模型與 Notion client，蓋掉這裡的替身。設定到欄位在 miniapp-settings.test.ts 驗。
+    const t = await merged({ before: (x) => x.run((i) => { i.mergeTopics = false; }) });
+    expect(t.cards.cards.size).toBe(2);
+    expect(t.cards.inserts).toEqual([]);
+    expect(t.cards.props.get("card-1")!.title).toBe("好用的 MCP server");
+    expect(t.cards.cards.get("card-2")!.card.related).toEqual(["card-1"]);
+    t.advance(86400);
+    await t.share("https://example.com/advanced");
+    await t.drain();
+    expect(t.cards.cards.size).toBe(2);
+    expect(t.cards.cards.get("card-2")!.shares).toHaveLength(1);
   });
 
   it("第二次併入：標題不改，只重寫主題摘要；小節插在主題摘要下面（新的在上面）", async () => {

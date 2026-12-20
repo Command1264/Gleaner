@@ -202,6 +202,14 @@ function termPoint(c: { title: string; text: string; terms: readonly string[] },
   return 0;
 }
 
+/** 卡片併入的一個小節（#267）：title、text 是 searchForm 過的；vector 是小節文字的向量，還沒算時沒有。 */
+export interface FindSection { title: string; text: string; vector?: Float32Array | null }
+/** 命中小節標題、小節內文的分數：小節標題多半是產品名稱或主題，但不如卡片標題。 */
+const SECTION_TITLE_POINT = 1.5;
+const sectionPoint = (s: FindSection, term: string): number => (s.title.includes(term) ? SECTION_TITLE_POINT : s.text.includes(term) ? 1 : 0);
+/** 小節的相似度離這張卡片的最高相似度多近，才算「意思符合」而列出來。 */
+const SECTION_NEAR = 0.05;
+
 const dot = (a: Float32Array, b: Float32Array): number => {
   let s = 0;
   for (let i = 0; i < a.length; i++) s += a[i] * b[i];
@@ -216,18 +224,25 @@ const dot = (a: Float32Array, b: Float32Array): number => {
  * 只有命中標題才加關鍵字分（#263）。
  * 卡片的 search（先算好的 searchForm 標題與文字）優先，沒有時這裡轉；terms 是 searchForm 過的聯想詞。
  * score 是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
+ * sections（#267）：併入的小節也比對關鍵字與向量，hits 是符合查詢的小節（索引，最符合的在前）。
  * 沒有向量的卡片（剛存好還沒算，或 query 是 null：這次只用關鍵字找，#266）score 是 null，命中關鍵字才列出。
  */
 export function hybridRank<T extends { title: string; text: string; vector: Float32Array | null; search?: { title: string; text: string };
-  terms?: readonly string[]; short?: Float32Array }>(
-  query: Float32Array | null, raw: string, cards: readonly T[], limit: number): Array<T & { score: number | null; keyword: boolean }> {
+  terms?: readonly string[]; short?: Float32Array; sections?: readonly FindSection[] }>(
+  query: Float32Array | null, raw: string, cards: readonly T[], limit: number): Array<T & { score: number | null; keyword: boolean; hits: number[] }> {
+  const near = (c: T): Array<number | null> => (c.sections ?? [])
+    .map((s) => (query?.length && s.vector?.length === query.length ? dot(query, s.vector) : null));
   const ranked = cards.map((c) => {
-    if (!query?.length || c.vector?.length !== query.length) return { ...c, score: null };
-    return { ...c, score: Math.max(dot(query, c.vector), c.short?.length === query.length ? dot(query, c.short) : -Infinity) };
+    if (!query?.length || c.vector?.length !== query.length) return { ...c, score: null, near: near(c) };
+    const sims = near(c);
+    return { ...c, near: sims, score: Math.max(dot(query, c.vector), c.short?.length === query.length ? dot(query, c.short) : -Infinity,
+      ...sims.map((s) => s ?? -Infinity)) };
   }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || 0);
   const forms = ranked.map((c) => ({ ...(c.search ?? { title: searchForm(c.title), text: searchForm(c.text) }), terms: c.terms ?? [] }));
   const n = ranked.length;
-  const points = keywordTerms(raw).map((term) => forms.map((c) => termPoint(c, term)));
+  const terms = keywordTerms(raw);
+  const points = terms.map((term) => forms.map((c, i) => (ranked[i].sections ?? [])
+    .reduce((best, s) => Math.max(best, sectionPoint(s, term)), termPoint(c, term))));
   const weights = points.map((p) => {
     const df = p.filter((x) => x > 0).length;
     return df > 0 && df <= Math.max(2, n / 4) ? Math.log(1 + n / df) : 0;
@@ -243,9 +258,18 @@ export function hybridRank<T extends { title: string; text: string; vector: Floa
   const distinct = [...new Set(kw.filter((s) => s > 0))].sort((a, b) => b - a);
   const fused = ranked.map((c, i) => {
     const k = kw[i] > 0 ? 1 / (RRF_K_KEYWORD + distinct.indexOf(kw[i]) + 1) : 0;
-    return { card: { ...c, keyword: kw[i] > 0 }, fused: (c.score === null ? 0 : 1 / (RRF_K + i + 1)) + k };
+    return { i, card: { ...c, keyword: kw[i] > 0 }, fused: (c.score === null ? 0 : 1 / (RRF_K + i + 1)) + k };
   }).filter((f) => f.card.score !== null || f.card.keyword);
-  return fused.sort((a, b) => b.fused - a.fused).slice(0, limit).map((f) => f.card);
+  /** 這張卡片符合查詢的小節：命中關鍵字的在前（分數高的先），再來是意思夠接近的。 */
+  const hits = (i: number): number[] => (ranked[i].sections ?? []).map((s, at) => {
+    const word = kw[i] > 0 ? terms.reduce((sum, term, j) => sum + sectionPoint(s, term) * weights[j], 0) : 0;
+    const sim = ranked[i].near[at] ?? -Infinity;
+    return { at, word, sim, hit: word > 0 || (sim >= FIND_WEAK_SCORE && sim >= (ranked[i].score ?? 0) - SECTION_NEAR) };
+  }).filter((x) => x.hit).sort((a, b) => b.word - a.word || b.sim - a.sim).map((x) => x.at);
+  return fused.sort((a, b) => b.fused - a.fused).slice(0, limit).map((f) => {
+    const { near: _near, ...card } = f.card;
+    return { ...card, hits: hits(f.i) } as unknown as T & { score: number | null; keyword: boolean; hits: number[] };
+  });
 }
 
 /** 查詢轉不成向量時的說明：Workers AI 沒有開啟、今天的額度快用完，或暫時失敗。 */
@@ -255,7 +279,8 @@ export const FIND_USAGE_TEXT = "用一句話描述想找的內容，例如：\n/
 
 /** /find 的結果：找到的卡片（keywordOnly：Workers AI 沒開、額度快用完或失敗，只用關鍵字找）；沒有開卡片匯出；搜尋失敗。 */
 export type FindOutcome =
-  | { kind: "cards"; cards: SimilarCard[]; keywordOnly?: boolean }
+  /** hideNotion：設定「/find 顯示 Notion 網址」關著，只列原文網址。 */
+  | { kind: "cards"; cards: SimilarCard[]; keywordOnly?: boolean; hideNotion?: boolean }
   | { kind: "no_vault" }
   | { kind: "failed" };
 
@@ -281,8 +306,23 @@ export function findButtons(page: number, pages: number, messageNumber: number):
   return buttons;
 }
 
+/** 一張卡片最多列幾個符合的小節（#267）。 */
+export const FIND_SECTIONS = 3;
+/** Telegram 一則訊息最多 4096 字：超過時每張少列小節。 */
+const MESSAGE_MAX = 4096;
+/** 比這長的網址不列（改附 Notion 網址）：8 張都列網址也不會超過 MESSAGE_MAX。 */
+const SHOWN_URL_MAX = 300;
+const shown = (url: string | null | undefined): string | null => (url && url.length <= SHOWN_URL_MAX ? url : null);
+
+/** 一張卡片的網址與符合的小節（縮排）；沒有原文網址的卡片（例如只有截圖）一律附 Notion 網址。 */
+function cardLines(c: SimilarCard, hideNotion: boolean, sections: number): string[] {
+  const url = shown(c.url);
+  return [...(url ? [url] : []), ...(url && hideNotion ? [] : [pageUrl(c.id)]),
+    ...(c.sections ?? []).slice(0, sections).flatMap((s) => [`    • ${s.title}`, ...(shown(s.url) ? [`       ${s.url}`] : [])])];
+}
+
 /**
- * /find 的回覆：最像的在前，每張一行標題（分類、相似度）、一行 Notion 連結。
+ * /find 的回覆：最像的在前，每張一行標題（分類、相似度）、原文網址、Notion 網址，再縮排列出符合的小節與它的原文網址（#267）。
  * page 從 0 起算，每頁 FIND_LIMIT 張、編號接續；超過一頁時標題寫「第幾／幾頁」，相似度偏低的提醒只放第一頁。
  */
 export function findText(query: string, outcome: FindOutcome, page = 0): string {
@@ -295,15 +335,18 @@ export function findText(query: string, outcome: FindOutcome, page = 0): string 
   const pages = findPageCount(cards.length);
   const at = Math.min(Math.max(0, page), pages - 1);
   const title = outcome.keywordOnly ? `含有「${query}」關鍵字的 ${cards.length} 張卡片` : `和「${query}」最像的 ${cards.length} 張卡片`;
-  const lines = [pages > 1 ? `${title}（第 ${at + 1}／${pages} 頁）：` : `${title}：`];
-  if (at === 0 && outcome.keywordOnly) lines.push(`（${KEYWORD_ONLY_NOTE}）`);
-  else if (at === 0 && (cards[0].score ?? 0) < FIND_WEAK_SCORE && !cards[0].keyword) lines.push("（相似度都偏低，可能還沒有相關的卡片。）");
+  const head = [pages > 1 ? `${title}（第 ${at + 1}／${pages} 頁）：` : `${title}：`];
+  if (at === 0 && outcome.keywordOnly) head.push(`（${KEYWORD_ONLY_NOTE}）`);
+  else if (at === 0 && (cards[0].score ?? 0) < FIND_WEAK_SCORE && !cards[0].keyword) head.push("（相似度都偏低，可能還沒有相關的卡片。）");
   const first = at * FIND_LIMIT;
-  cards.slice(first, first + FIND_LIMIT).forEach((c, n) => {
+  const body = (sections: number): string => cards.slice(first, first + FIND_LIMIT).flatMap((c, n) => {
     const i = first + n;
     // 命中關鍵字的卡片可能排在相似度較高的卡片前面（hybridRank），標出來免得看起來排錯（2026-12-08 使用者要求）。
     const marks = [c.category, ...(c.keyword ? ["含關鍵字"] : []), ...(c.score === null ? [] : [`相似度 ${c.score.toFixed(2)}`])];
-    lines.push("", `${i + 1}. ${c.title}（${marks.join("，")}）`, pageUrl(c.id));
-  });
-  return lines.join("\n");
+    return ["", `${i + 1}. ${c.title}（${marks.join("，")}）`, ...cardLines(c, outcome.hideNotion === true, sections)];
+  }).join("\n");
+  let sections = FIND_SECTIONS;
+  let text = `${head.join("\n")}\n${body(sections)}`;
+  while (text.length > MESSAGE_MAX && sections > 0) text = `${head.join("\n")}\n${body(--sections)}`;
+  return text;
 }

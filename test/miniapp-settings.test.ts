@@ -70,6 +70,9 @@ describe("設定值的檢查", () => {
   it("沒設定時顯示實際生效的預設值；檢查新版本沒設定是開", () => {
     expect(normalSetting("GLEANER_UPDATE_CHECK", "")).toBe("1");
     expect(normalSetting("GLEANER_UPDATE_CHECK", "0")).toBe("0");
+    for (const key of ["GLEANER_FIND_NOTION_URL", "GLEANER_MERGE_TOPICS"] as const) {
+      expect([normalSetting(key, ""), normalSetting(key, "0")]).toEqual(["1", "0"]);
+    }
     expect(normalSetting("GLEANER_AUTO_AUDIT", "")).toBe("0");
     expect(normalSetting("GLEANER_BUDGET_RESET_DAY", "")).toBe("1");
     expect(normalSetting("GLEANER_LANES", "")).toBe("0");
@@ -92,6 +95,12 @@ describe("InboxDO 的可改設定", () => {
     const off = await stub.settingAction("GLEANER_UPDATE_CHECK", "0");
     expect(off.done).toBe(true);
     await runInDurableObject(stub, (instance) => { expect(instance.updateCheck).toBe(false); });
+
+    // 預設開的兩個開關（#267）：關掉立刻生效。
+    await runInDurableObject(stub, (instance) => { expect([instance.findNotionUrl, instance.mergeTopics]).toEqual([true, true]); });
+    expect((await stub.settingAction("GLEANER_FIND_NOTION_URL", "0")).message).toContain("改成 關");
+    await stub.settingAction("GLEANER_MERGE_TOPICS", "0");
+    await runInDurableObject(stub, (instance) => { expect([instance.findNotionUrl, instance.mergeTopics]).toEqual([false, false]); });
 
     const reset = await stub.settingAction("GLEANER_MONTHLY_BUDGET_USD", null);
     expect(reset.done).toBe(true);

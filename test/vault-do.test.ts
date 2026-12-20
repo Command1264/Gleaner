@@ -874,7 +874,7 @@ describe("卡片向量（#14）", () => {
       await run();
       const found = await vault.similarCards("卡片", FIND_KEEP, { keywords: true });
       expect(found!.cards).toHaveLength(12);
-      for (const card of found!.cards) expect(Object.keys(card).sort()).toEqual(["category", "id", "keyword", "score", "tags", "title"]);
+      for (const card of found!.cards) expect(Object.keys(card).sort()).toEqual(["category", "id", "keyword", "score", "tags", "title", "url"]);
     });
   });
 
@@ -992,6 +992,119 @@ describe("卡片向量（#14）", () => {
       vault.exchangeUsage({ ai_neurons: 0 });
       await run();
       expect(vault.sql.exec("SELECT count(*) AS n FROM vault_find WHERE hash != ''").one().n).toBe(1);
+    });
+  });
+
+  describe("併入的小節（#267）", () => {
+    const heading = (id: string, type: string, text: string) => ({ id, type, [type]: { rich_text: [t(text)] }, children: [] as unknown[] });
+    const link = (id: string, url: string, at: string) => ({ id, type: "bulleted_list_item",
+      bulleted_list_item: { rich_text: [{ plain_text: "作者：原文", href: url, annotations: {} }] },
+      children: [heading(`${id}-t`, "bulleted_list_item", `分享時間：${at}`)] });
+    const topic = (...titles: string[]) => [heading("h", "heading_2", "來源"), link("s0", "https://example.com/first", "2026-12-01 08:00:00"),
+      ...titles.map((_x, i) => link(`s${i + 1}`, `https://example.com/${i + 1}`, `2026-12-0${i + 2} 08:00:00`)),
+      heading("p", "paragraph", "主題摘要。"),
+      ...titles.map((x, i) => ({ x, i })).reverse().flatMap(({ x, i }) => [heading(`h${i}`, "heading_3", `2026-12-0${i + 2}｜${x}`),
+        heading(`p${i}`, "paragraph", `${x}的內容。`)])] as never[];
+
+    let edits = 0;
+    const change = (notion: FakeCards, id: string, blocks: never[]) => {
+      Object.assign(notion.pages.get(id)!, { blocks, edited: new Date(Date.UTC(2026, 11, 2, 0, ++edits)).toISOString() });
+    };
+
+    it("匯出後小節就能用關鍵字與意思找到，附上小節與卡片的原文網址；/audit 的文字雜湊不變", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const ai = fakeAi();
+        Object.assign(vault, { ai });
+        notion.add("t1", "開發主題", { over: { 來源網址: { rich_text: [t("https://example.com/first\nhttps://example.com/1")] } } });
+        notion.add("o1", "別的工具");
+        await vault.scan();
+        await run();
+        const hash = () => vault.sql.exec("SELECT text_hash FROM vault_cards WHERE page_id = 't1'").one().text_hash;
+        change(notion, "t1", topic("量化教學"));
+        vault.setMeta("scan_due", 1);
+        await run();
+        const before = hash();
+        change(notion, "t1", topic("量化教學", "健康檢查"));
+        vault.setMeta("scan_due", 1);
+        await run();
+        expect(vault.sql.exec("SELECT count(*) AS n FROM vault_sections WHERE vec IS NOT NULL").one().n).toBe(2);
+        expect((await vault.similarCards("量化", 2, { keywords: true }))!.cards[0]).toMatchObject({ id: "t1", keyword: true,
+          url: "https://example.com/first", sections: [{ title: "量化教學", url: "https://example.com/1" }] });
+        const near = (await vault.similarCards("健康的吃法", 2, { keywords: true }))!.cards[0];
+        expect(near).toMatchObject({ id: "t1", sections: [{ title: "健康檢查", url: "https://example.com/2" }] });
+        expect(near.score).toBeGreaterThan(0.9);
+        const other = (await vault.similarCards("別的工具", 2, { keywords: true }))!.cards[0];
+        expect(other).toMatchObject({ id: "o1", url: "https://example.com/a" });
+        expect(other).not.toHaveProperty("sections");
+        expect(hash()).toBe(before);
+      });
+    });
+
+    it("內容沒變的小節不重算向量；拿掉的小節找不到了；刪除卡片時一起刪掉", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const ai = fakeAi();
+        Object.assign(vault, { ai });
+        notion.add("t1", "開發主題");
+        notion.pages.get("t1")!.blocks = topic("量化教學");
+        await vault.scan();
+        await run();
+        ai.calls.length = 0;
+        change(notion, "t1", topic("量化教學", "新的一節"));
+        vault.setMeta("scan_due", 1);
+        await run();
+        expect(ai.calls).toEqual([["新的一節\n新的一節的內容。"]]);
+        change(notion, "t1", topic());
+        vault.setMeta("scan_due", 1);
+        await run();
+        expect((await vault.similarCards("量化", 1, { keywords: true }))!.cards[0]).not.toHaveProperty("sections");
+        change(notion, "t1", topic("量化教學"));
+        vault.setMeta("scan_due", 1);
+        await run();
+        await vault.deleteCard("t1");
+        expect(vault.sql.exec("SELECT count(*) AS n FROM vault_sections").one().n).toBe(0);
+      });
+    });
+
+    it("升級前匯出的卡片自動補上；回退到舊版本期間改過的內文，升級回來也會重算", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        notion.add("t1", "開發主題");
+        notion.pages.get("t1")!.blocks = topic("量化教學");
+        await vault.scan();
+        await run();
+        vault.sql.exec("DELETE FROM vault_sections");
+        vault.sql.exec("UPDATE vault_cards SET sections_form = NULL");
+        await run();
+        expect(vault.sql.exec("SELECT title FROM vault_sections").toArray()).toEqual([{ title: "量化教學" }]);
+        vault.sql.exec("UPDATE vault_cards SET body = replace(body, '量化教學', '蒸餾教學'), exported_at = exported_at + 60");
+        await run();
+        expect(vault.sql.exec("SELECT title FROM vault_sections").toArray()).toEqual([{ title: "蒸餾教學" }]);
+        expect(vault.sectionFormStep()).toBe(false);
+      });
+    });
+
+    it("立刻更新（#266）：小節的向量也好了才回報；模型失敗時寫明缺向量，小節仍能用關鍵字找到", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const reports: Array<{ missing: string[] }> = [];
+        let fail = false;
+        const ai = fakeAi();
+        Object.assign(vault, { ai: { run: async (m: string, i: Record<string, unknown>) => {
+          if (fail && (i.text as string[] | undefined)?.some((x) => x.startsWith("蒸餾"))) throw new Error("boom");
+          return ai.run(m, i);
+        } }, inbox: { reportCardSync: async (r: typeof reports[number]) => { reports.push(r); }, reportExportProgress: async () => {},
+          reportVaultPause: async () => {} } });
+        notion.add("t1", "開發主題");
+        notion.pages.get("t1")!.blocks = topic("量化教學");
+        await vault.syncCards([{ id: "t1", seq: 1 }]);
+        await run();
+        expect(reports).toMatchObject([{ missing: [] }]);
+        expect(vault.sql.exec("SELECT count(*) AS n FROM vault_sections WHERE vec IS NOT NULL").one().n).toBe(1);
+        fail = true;
+        notion.pages.get("t1")!.blocks = topic("量化教學", "蒸餾教學");
+        await vault.syncCards([{ id: "t1", seq: 2 }]);
+        await run();
+        expect(reports.at(-1)!.missing).toEqual(["vector"]);
+        expect((await vault.similarCards("蒸餾", 1, { keywords: true }))!.cards[0].sections).toEqual([{ title: "蒸餾教學", url: "https://example.com/2" }]);
+      });
     });
   });
 

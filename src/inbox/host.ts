@@ -330,6 +330,10 @@ export interface InboxHost {
   autoAudit: number | null;
   /** /find 一次找幾張（#260，設定「/find 最多找幾張」，core/find.ts 的 findKeep）。 */
   findKeep: number;
+  /** /find 要不要列 Notion 網址（#267，設定「/find 顯示 Notion 網址」）。 */
+  findNotionUrl: boolean;
+  /** 自動整理時要不要併入同主題的舊卡片（#267，設定「併入舊卡片」）。 */
+  mergeTopics: boolean;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
   /** 看影片專用的通道（ADR 0009 Q53）；沒有通道或沒有設定 GEMINI_API_KEY 時為 null，改在 alarm 裡看。 */

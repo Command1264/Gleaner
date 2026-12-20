@@ -348,7 +348,7 @@ describe("/find", () => {
     const text = await t.share("/find 微調");
     expect(text).toContain("含有「微調」關鍵字的 9 張卡片（第 1／2 頁）");
     expect(text).toContain("Workers AI 目前不能用");
-    expect(await runInDurableObject(t.stub, (i) => i.replies.findResult(`${OWNER}:1`)?.keywordOnly)).toBe(true);
+    expect(await runInDurableObject(t.stub, (i) => i.replies.findResult(`${OWNER}:1`)?.outcome.keywordOnly)).toBe(true);
   });
 
   it("VaultDO 失敗時回覆稍後再試，不卡住其他回覆", async () => {
@@ -366,6 +366,55 @@ describe("/find", () => {
 
 const many = (n: number) => Array.from({ length: n }, (_, i) =>
   ({ ...PEFT, id: `1234abcd-0000-0000-0000-${String(i).padStart(12, "0")}`, title: `卡片${i + 1}` }));
+
+describe("原文網址與併入的小節（#267）", () => {
+  const url = "https://example.com/original";
+  it("標題下面先列原文網址、再列 Notion 網址，最後縮排列出符合的小節與它的網址", () => {
+    const sections = [{ title: "小節甲", url: "https://example.com/a" }, { title: "小節乙", url: null }];
+    const lines = findText("微調", { kind: "cards", cards: [{ ...PEFT, url, sections }] }).split("\n").slice(3);
+    expect(lines).toEqual([url, expect.stringContaining("notion.so"), "    • 小節甲", "       https://example.com/a", "    • 小節乙"]);
+  });
+
+  it("不顯示 Notion 網址時只留原文網址；沒有原文網址（只有截圖）或網址太長的卡片仍附 Notion 網址", () => {
+    const text = (c: object) => findText("微調", { kind: "cards", hideNotion: true, cards: [{ ...PEFT, ...c }] });
+    expect(text({ url })).toContain(url);
+    expect(text({ url })).not.toContain("notion.so");
+    expect(text({})).toContain("notion.so");
+    expect(text({ url: `${url}?x=${"a".repeat(300)}` })).toContain("notion.so");
+  });
+
+  it("超過 Telegram 4096 字時每張少列小節；8 張都有很長的網址也放得下", () => {
+    const long = (n: number) => `https://example.com/${"a".repeat(n - 20)}`;
+    const cards = (n: number) => many(8).map((c) => ({ ...c, title: "標".repeat(50), url: long(n),
+      sections: [1, 2, 3].map((i) => ({ title: `小節${i}${"題".repeat(45)}`, url: long(n) })) }));
+    const fits = findText("微調", { kind: "cards", cards: cards(100) });
+    expect(fits.length).toBeLessThanOrEqual(4096);
+    expect(fits).toContain("小節1");
+    expect(fits).not.toContain("小節3");
+    const longest = findText("問".repeat(FIND_QUERY_MAX), { kind: "cards", cards: cards(300) });
+    expect(longest.length).toBeLessThanOrEqual(4096);
+    expect(longest).toContain("8. ");
+  });
+
+  const v = (...xs: number[]) => Float32Array.from(xs);
+  const base = { text: "摘要", vector: v(1, 0) };
+  const topic = { id: "t", title: "主題", ...base, vector: v(0.6, 0.8), sections: [
+    { title: "模型量化", text: "省顯存的作法", vector: v(0.8, 0.6) }, { title: "其他", text: "無關", vector: v(0, 1) }] };
+  const other = { id: "o", title: "別張", ...base, vector: v(0.7, 0.71) };
+
+  it("關鍵字只在小節裡也找得到卡片，並指出是哪個小節；小節意思夠接近也算", () => {
+    const [hit] = hybridRank(v(0, 1), "量化", [other, topic], 2);
+    expect(hit).toMatchObject({ id: "t", keyword: true });
+    expect(hit.hits[0]).toBe(0);
+    const [near] = hybridRank(v(1, 0), "沒有這個字", [other, topic], 2);
+    expect(near).toMatchObject({ id: "t", keyword: false, hits: [0] });
+    expect(near.score).toBeCloseTo(0.8);
+  });
+
+  it("只用關鍵字找（沒有向量）時，小節一樣能命中", () => {
+    expect(hybridRank(null, "量化", [other, topic], 2)).toMatchObject([{ id: "t", score: null, keyword: true, hits: [0] }]);
+  });
+});
 
 describe("/find 翻頁（#260）", () => {
   it("一次保留 24 張、每頁 8 張", () => {
@@ -451,6 +500,22 @@ describe("/find 翻頁（#260）", () => {
     expect(t.telegram.edits.at(-1)!.text).toBe(reply.text);
     expect(t.vault.queries).toHaveLength(1);
     expect(t.telegram.sent).toHaveLength(first + 1);
+  });
+
+  it("設定「/find 顯示 Notion 網址」關掉後只列原文網址；之後改設定，舊的結果照原本的寫法翻頁（#267）", async () => {
+    const t = await setup();
+    t.vault.result = { cards: many(20).map((c) => ({ ...c, url: `https://example.com/${c.id}` })) };
+    await t.stub.settingAction("GLEANER_FIND_NOTION_URL", "0");
+    await t.share("/find 微調");
+    expect(t.telegram.sent.at(-1)!.text).toContain("https://example.com/");
+    expect(t.telegram.sent.at(-1)!.text).not.toContain("notion.so");
+    expect(t.telegram.sent.at(-1)!.buttons).toHaveLength(1);
+    await t.stub.settingAction("GLEANER_FIND_NOTION_URL", "1");
+    await t.press("find:p1:1");
+    expect(t.telegram.edits.at(-1)!.text).not.toContain("notion.so");
+    expect(t.telegram.edits.at(-1)!.buttons).toHaveLength(2);
+    await t.share("/find 微調");
+    expect(t.telegram.sent.at(-1)!.text).toContain("notion.so");
   });
 
   it("同一個按鈕連按兩次停在同一頁；超出範圍的頁數不換頁", async () => {

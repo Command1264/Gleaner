@@ -29,8 +29,9 @@ import { HISTORY_KEYS, USAGE_METRICS, breakState, periodId } from "./core/usage.
 import type { UsageHistoryRow } from "./core/usage.ts";
 import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
   labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
-import type { AuditCandidate, Groups, SimilarCard } from "./core/vectors.ts";
-import { SEARCH_FORM_VERSION, hybridRank, searchForm } from "./core/find.ts";
+import type { AuditCandidate, FoundSection, Groups, SimilarCard } from "./core/vectors.ts";
+import { FIND_SECTIONS, SEARCH_FORM_VERSION, hybridRank, searchForm } from "./core/find.ts";
+import { SECTIONS_VERSION, cardSections, sectionText } from "./core/sections.ts";
 import type { CardSyncGap, CardSyncReport } from "./core/card-sync-gap.ts";
 import { FIND_TERMS_VERSION, findShortText, findTermsPrompt, parseFindTerms } from "./core/find-terms.ts";
 import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel } from "./llm.ts";
@@ -106,6 +107,8 @@ const STALL_FAILS = 3;
 /** 掃描時讀的卡片資料列。 */
 type ScanRow = { page_id: string; edited: string; exported_at: number; state: string; synced_at: number };
 /** 要算向量或聯想詞的卡片：轉向量的文字、它的雜湊、已存的向量的雜湊。 */
+/** 還要算向量的小節（vault_sections）。 */
+type SectionRow = { page_id: string; n: number; title: string; text: string };
 type VectorRow = { page_id: string; card: ExportCard; text: string; hash: string; stored: string | null };
 /** 圖片資料列（SELECT *）。 */
 type ImageRow = {
@@ -184,6 +187,10 @@ const SCHEMA = `
   -- 比對用的標題與卡片文字（searchForm，不含聯想詞），以及「標題＋聯想詞」的短向量（沒有聯想詞時是 NULL）。
   CREATE TABLE IF NOT EXISTS vault_find (page_id TEXT PRIMARY KEY, hash TEXT NOT NULL, terms TEXT NOT NULL, title TEXT NOT NULL,
     text TEXT NOT NULL, vec BLOB, at REAL NOT NULL);
+  -- 主題卡併入的小節（#267，/find 用）：標題、原文網址（對不到是 NULL）、內文、比對文字（searchForm），
+  -- 以及小節文字的向量與算它的模型（還沒算時是 NULL）。和 vault_vectors 分開：/audit 的文字雜湊不受小節影響。
+  CREATE TABLE IF NOT EXISTS vault_sections (page_id TEXT NOT NULL, n INTEGER NOT NULL, title TEXT NOT NULL, url TEXT, text TEXT NOT NULL,
+    form_title TEXT NOT NULL, form_text TEXT NOT NULL, vec BLOB, model TEXT, PRIMARY KEY (page_id, n));
   -- /audit 分段排名（#30 之後）：標籤（t:）與分類（c:）的中心，以及排好的候選；新的 /audit 開始時清空。
   CREATE TABLE IF NOT EXISTS vault_audit_groups (key TEXT PRIMARY KEY, sum BLOB NOT NULL, count INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS vault_audit_rank (page_id TEXT PRIMARY KEY, score REAL NOT NULL, tags TEXT NOT NULL,
@@ -201,10 +208,12 @@ const SCHEMA = `
 // vault_find.form：比對文字（title、text、search_terms）是用哪一版 searchForm、哪一份卡片文字算的
 // （「SEARCH_FORM_VERSION:文字雜湊」）；NULL 是加這欄之前算的。和聯想詞分開：還沒有聯想詞的卡片也先存比對文字（hash 是空字串）。
 // vault_find.search_terms：轉成 searchForm 的聯想詞（JSON），查詢時不必每次轉（#256 後續）。
+// vault_cards.sections_form：vault_sections 是用哪一版規則、哪一次匯出的內文算的（「小節版本:比對版本:exported_at」）；
+// 重新匯出時清成 NULL。帶 exported_at 是因為回退到舊版本時，舊程式改了內文不會清這一欄（#267）。
 const COUNT = "INTEGER NOT NULL DEFAULT 0";
 const ADDED_COLUMNS = [["vault_cards", "bytes", COUNT], ["vault_images", "bytes", COUNT], ["vault_notes", "bytes", COUNT],
   ["vault_cards", "first_at", COUNT], ["vault_cards", "text_hash", "TEXT"],
-  ["vault_cards", "synced_at", "REAL NOT NULL DEFAULT 0"], ["vault_cards", "sync_gen", COUNT], ["vault_audit", "text_hash", "TEXT"],
+  ["vault_cards", "synced_at", "REAL NOT NULL DEFAULT 0"], ["vault_cards", "sync_gen", COUNT], ["vault_cards", "sections_form", "TEXT"], ["vault_audit", "text_hash", "TEXT"],
   ["vault_audit", "labels", "TEXT"], ["vault_audit", "applied", "TEXT"], ["vault_find", "form", "TEXT"], ["vault_find", "search_terms", "TEXT"]];
 function migrate(sql: Pick<SqlStorage, "exec">): void {
   for (const [table, column, type] of ADDED_COLUMNS) {
@@ -230,6 +239,9 @@ export function vaultConfig(env: Partial<Env> | null | undefined): { cipher: Vau
 const findHash = (textHash: string): string => `${FIND_TERMS_VERSION}:${textHash}`;
 /** vault_find.form：比對用寫法的版本加卡片的文字雜湊，換了 searchForm 的規則或卡片文字都會重算比對文字。 */
 const formHash = (textHash: string): string => `${SEARCH_FORM_VERSION}:${textHash}`;
+
+/** vault_cards.sections_form 的前半（後半是 exported_at）。 */
+const SECTIONS_FORM = `${SECTIONS_VERSION}:${SEARCH_FORM_VERSION}`;
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -776,6 +788,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_syncs");
         this.sql.exec("DELETE FROM vault_vectors");
         this.sql.exec("DELETE FROM vault_find");
+        this.sql.exec("DELETE FROM vault_sections");
         this.sql.exec("DELETE FROM vault_audit");
         this.sql.exec("DELETE FROM vault_audit_groups");
         this.sql.exec("DELETE FROM vault_audit_rank");
@@ -820,7 +833,8 @@ export class VaultDO extends DurableObject<Env> {
     try {
       if (await this.writeStep(now)) return true;
       if (await this.vectorStep(now)) return true;
-      if (this.findFormStep()) return true;
+      if (this.findFormStep() || this.sectionFormStep()) return true;
+      if (await this.sectionVectorStep(now)) return true;
       return await this.findTermsStep(now);
     } catch (error) {
       if (!(error instanceof UsagePaused)) throw error;
@@ -886,6 +900,10 @@ export class VaultDO extends DurableObject<Env> {
       miss("export");
       return this.reportSync(sync, missing, now);
     }
+    // 併入的小節（#267）：標題、比對文字，再來是向量。
+    if (this.sectionFormStep(id)) return true;
+    const sections = this.ai && !missing.has("vector") ? this.sectionRows(id) : [];
+    if (sections.length) return !this.aiBreak(now) && await this.embedSections(sections, now) ? true : miss("vector");
     const [row] = await this.vectorRows(id);
     if (row?.text && this.ai) {
       if (row.stored !== row.hash && !missing.has("vector")) {
@@ -972,21 +990,96 @@ export class VaultDO extends DurableObject<Env> {
     return await this.embedCards(todo.slice(0, EMBED_BATCH), now) && todo.length > EMBED_BATCH;
   }
 
-  /** 算這幾張卡片的向量並存起來；模型失敗時記下重試時間、回 false。 */
-  private async embedCards(batch: VectorRow[], now: number): Promise<boolean> {
-    const texts = batch.map((r) => r.text);
+  /** 呼叫 bge-m3 把幾段文字轉成向量；失敗或回傳格式不對時丟出錯誤。 */
+  private async embed(texts: string[]): Promise<number[][]> {
     // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
     const neurons = embedNeurons(texts);
     this.meter.add("ai_neurons", neurons);
     this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+    const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+    const data = result?.data;
+    if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
+      throw new Error("invalid_embedding");
+    }
+    return data as number[][];
+  }
+
+  /**
+   * 併入的小節（#267）：卡片重新匯出過、還沒算過或規則換版本時，從內文找出小節並算好比對文字。沒有小節的卡片一次記完，
+   * 有小節的一步一張（CPU 10 ms）。標題與內文沒變的小節留著原本的向量。only：只看這一張。有算時回傳 true。
+   */
+  sectionFormStep(only: string | null = null): boolean {
+    const stale = `card IS NOT NULL AND body IS NOT NULL AND state != 'delete' AND sections_form IS NOT ? || ':' || exported_at
+      ${only === null ? "" : "AND page_id = ?"}`;
+    const args = [SECTIONS_FORM, ...(only === null ? [] : [only])];
+    const rows = this.sql.exec<{ page_id: string; has: number }>(
+      `SELECT page_id, instr(body, char(10) || '### ') > 0 AS has FROM vault_cards WHERE ${stale}`, ...args).toArray();
+    if (!rows.length) return false;
+    const mark = (id: string): void => {
+      this.sql.exec("UPDATE vault_cards SET sections_form = ? || ':' || exported_at WHERE page_id = ?", SECTIONS_FORM, id);
+    };
+    this.ctx.storage.transactionSync(() => {
+      for (const r of rows.filter((x) => !x.has)) {
+        this.sql.exec("DELETE FROM vault_sections WHERE page_id = ?", r.page_id);
+        mark(r.page_id);
+      }
+      const id = rows.find((r) => r.has)?.page_id;
+      if (id === undefined) return;
+      const { body } = this.sql.exec<{ body: string }>("SELECT body FROM vault_cards WHERE page_id = ?", id).one();
+      const old = this.sql.exec<{ title: string; text: string; vec: ArrayBuffer | null; model: string | null }>(
+        "SELECT title, text, vec, model FROM vault_sections WHERE page_id = ?", id).toArray();
+      this.sql.exec("DELETE FROM vault_sections WHERE page_id = ?", id);
+      cardSections(body).forEach((s, n) => {
+        const same = old.find((o) => o.title === s.title && o.text === s.text);
+        this.sql.exec(`INSERT INTO vault_sections (page_id, n, title, url, text, form_title, form_text, vec, model)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, n, s.title, s.url, s.text, searchForm(s.title), searchForm(s.text),
+          same?.vec ?? null, same?.model ?? null);
+      });
+      mark(id);
+    });
+    log("INFO", "vault_section_forms", { count: rows.length });
+    return true;
+  }
+
+  /** 還沒有向量（或換了模型）的小節，最多 EMBED_BATCH 個。 */
+  private sectionRows(only: string | null = null): SectionRow[] {
+    return this.sql.exec<SectionRow>(`SELECT page_id, n, title, text FROM vault_sections WHERE model IS NOT ?
+      ${only === null ? "" : "AND page_id = ?"} LIMIT ?`, EMBED_MODEL, ...(only === null ? [] : [only]), EMBED_BATCH).toArray();
+  }
+
+  /** 小節的向量（#267），只給 /find 用；額度與重試的規則同 vectorStep。還有要算的回傳 true。 */
+  async sectionVectorStep(now: number): Promise<boolean> {
+    if (!this.ai) return false;
+    const rows = this.sectionRows();
+    if (!rows.length || Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
+    return await this.embedSections(rows, now) && rows.length === EMBED_BATCH;
+  }
+
+  /** 算這幾個小節的向量並存起來；模型失敗時記下重試時間、回 false。 */
+  private async embedSections(rows: SectionRow[], now: number): Promise<boolean> {
     let vectors: number[][];
     try {
-      const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
-      const data = result?.data;
-      if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
-        throw new Error("invalid_embedding");
-      }
-      vectors = data as number[][];
+      vectors = await this.embed(rows.map(sectionText));
+    } catch (error) {
+      this.setMeta("vector_retry_at", now + VECTOR_RETRY_SECONDS);
+      log("WARN", "vault_section_embed_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0, count: rows.length });
+      return false;
+    }
+    this.ctx.storage.transactionSync(() => {
+      // 等模型時卡片可能又匯出過：標題與內文都沒變才寫。
+      rows.forEach((r, i) => this.sql.exec("UPDATE vault_sections SET vec = ?, model = ? WHERE page_id = ? AND n = ? AND title = ? AND text = ?",
+        encodeVector(normalize(vectors[i])), EMBED_MODEL, r.page_id, r.n, r.title, r.text));
+    });
+    log("INFO", "vault_sections_embedded", { count: rows.length });
+    return true;
+  }
+
+  /** 算這幾張卡片的向量並存起來；模型失敗時記下重試時間、回 false。 */
+  private async embedCards(batch: VectorRow[], now: number): Promise<boolean> {
+    const texts = batch.map((r) => r.text);
+    let vectors: number[][];
+    try {
+      vectors = await this.embed(texts);
     } catch (error) {
       this.setMeta("vector_retry_at", now + VECTOR_RETRY_SECONDS);
       log("WARN", "vault_embed_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0, count: texts.length });
@@ -1069,16 +1162,8 @@ export class VaultDO extends DurableObject<Env> {
     const texts = withTerms.map((r) => findShortText(r.card.title, r.terms));
     let vectors: number[][] = [];
     if (texts.length) {
-      const neurons = embedNeurons(texts);
-      this.meter.add("ai_neurons", neurons);
-      this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
       try {
-        const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
-        const data = result?.data;
-        if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
-          throw new Error("invalid_embedding");
-        }
-        vectors = data as number[][];
+        vectors = await this.embed(texts);
       } catch (error) {
         this.setMeta("find_terms_retry_at", now + VECTOR_RETRY_SECONDS);
         log("WARN", "vault_find_embed_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0, count: texts.length });
@@ -1352,20 +1437,13 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 查詢文字轉成向量；模型失敗時丟出錯誤。 */
   private async embedQuery(text: string): Promise<Float32Array> {
-    // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
-    const neurons = embedNeurons([text]);
-    this.meter.add("ai_neurons", neurons);
-    this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
-    const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: [text] }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
-    const data = result?.data;
-    if (!Array.isArray(data) || data.length !== 1 || !Array.isArray(data[0]) || !data[0].length) throw new Error("invalid_embedding");
-    return normalize(data[0] as number[]);
+    return normalize((await this.embed([text]))[0]);
   }
 
   /**
    * /find：關鍵字比對標題與轉向量的文字（標題＋摘要＋重點，和向量看的範圍相同），加上向量相似度。
    * 比對文字（form 和目前的寫法版本、文字雜湊相同時）用先算好的，沒有時即時轉；聯想詞（#256）與「標題＋聯想詞」的短向量
-   * 只在聯想詞版本與文字雜湊都和目前相同時用。
+   * 只在聯想詞版本與文字雜湊都和目前相同時用。併入的小節（#267）也比對關鍵字與向量，每張最多回 FIND_SECTIONS 個符合的。
    */
   private async findCards(text: string, limit: number): Promise<{ cards: SimilarCard[]; keywordOnly?: boolean }> {
     let query: Float32Array | null = null;
@@ -1374,6 +1452,14 @@ export class VaultDO extends DurableObject<Env> {
         log("WARN", "vault_find_query_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
         return null;
       });
+    }
+    type Section = { title: string; text: string; vector: Float32Array | null; shown: FoundSection };
+    const sections = new Map<string, Section[]>();
+    for (const s of this.sql.exec<{ page_id: string; title: string; url: string | null; form_title: string; form_text: string;
+      vec: ArrayBuffer | null }>("SELECT page_id, title, url, form_title, form_text, vec FROM vault_sections ORDER BY page_id, n").toArray()) {
+      const list = sections.get(s.page_id) ?? [];
+      list.push({ title: s.form_title, text: s.form_text, vector: query && s.vec ? decodeVector(s.vec) : null, shown: { title: s.title, url: s.url } });
+      sections.set(s.page_id, list);
     }
     const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer | null; fvec: ArrayBuffer | null;
       ftitle: string | null; ftext: string | null; fterms: string | null; fsearch: string | null; forms: number; fresh: number }>(
@@ -1389,11 +1475,16 @@ export class VaultDO extends DurableObject<Env> {
         const terms = r.fresh !== 1 ? [] : forms && r.fsearch ? JSON.parse(r.fsearch) as string[]
           : (JSON.parse(r.fterms ?? "[]") as string[]).map(searchForm);
         return { id: r.page_id, card, title: card.title, vector: query && r.vec ? decodeVector(r.vec) : null, terms,
+          sections: sections.get(r.page_id) ?? [],
           ...(forms ? { text: "", search: { title: r.ftitle!, text: r.ftext! } } : { text: embedText(card.title, r.body ?? "") }),
           ...(query && r.fresh === 1 && r.fvec ? { short: decodeVector(r.fvec) } : {}) };
       });
     const cards = hybridRank(query, text, rows, limit)
-      .map(({ id, card, score, keyword }) => ({ id, title: card.title, category: card.category, tags: card.tags, score, keyword }));
+      .map(({ id, card, score, keyword, hits, sections: all }) => {
+        const url = card.urls.find((u) => /^https?:\/\//u.test(u));
+        return { id, title: card.title, category: card.category, tags: card.tags, score, keyword, ...(url ? { url } : {}),
+          ...(hits.length ? { sections: hits.slice(0, FIND_SECTIONS).map((i) => all[i].shown) } : {}) };
+      });
     return { cards, ...(query ? {} : { keywordOnly: true }) };
   }
 
@@ -1584,7 +1675,8 @@ export class VaultDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       for (const r of stale) this.sql.exec("DELETE FROM vault_images WHERE block_id = ?", r.block_id);
       if (stale.length) this.stored = null;
-      this.sql.exec(`UPDATE vault_cards SET path = ?, body = ?, card = ?, edited = ?, state = 'render', attempts = 0, text_hash = ?
+      this.sql.exec(`UPDATE vault_cards SET path = ?, body = ?, card = ?, edited = ?, state = 'render', attempts = 0, text_hash = ?,
+        sections_form = NULL
         WHERE page_id = ?`, path, body, JSON.stringify(card), String(page.last_edited_time ?? ""), hash, pageId);
       // 卡片內容可能改了：之後檢查向量與聯想詞要不要重算（文字沒變就不算）。
       this.setMeta("vectors_due", 1);
@@ -1721,6 +1813,7 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM vault_cards WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_vectors WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_find WHERE page_id = ?", pageId);
+      this.sql.exec("DELETE FROM vault_sections WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_audit WHERE page_id = ?", pageId);
     });
     // 刪除不常見：已存大小下次重算，暫停中的匯出才能立刻恢復。

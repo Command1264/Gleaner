@@ -12,7 +12,7 @@ import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
 import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
-import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
+import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingOn, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
@@ -121,6 +121,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** 自動稽核（ADR 0007 補充）：每幾天一次；關閉時為 null。 */
   autoAudit!: number | null;
   findKeep!: number;
+  findNotionUrl!: boolean;
+  mergeTopics!: boolean;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients!: LaneClient[] | null;
   videoClient!: LaneClient | null;
@@ -244,7 +246,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
     this.autoAudit = autoAuditDays(env);
     // /find 一次找幾張（#260）：管理畫面的「/find 最多找幾張」，預設 24。
-    this.findKeep = findKeep((env as unknown as Record<string, string | undefined>).GLEANER_FIND_KEEP);
+    const values = env as unknown as Record<string, string | undefined>;
+    this.findKeep = findKeep(values.GLEANER_FIND_KEEP);
+    this.findNotionUrl = settingOn("GLEANER_FIND_NOTION_URL", values.GLEANER_FIND_NOTION_URL);
+    this.mergeTopics = settingOn("GLEANER_MERGE_TOPICS", values.GLEANER_MERGE_TOPICS);
     this.auditCards = env.NOTION_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
