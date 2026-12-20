@@ -621,7 +621,8 @@ describe("自動整理用的卡片清單（階段 (e) 第 4 步）", () => {
 });
 
 describe("卡片向量（#14）", () => {
-  // 假的 bge-m3：依文字裡有沒有「開發」「健康」決定方向，記下每次送出的文字。
+  // 假的 bge-m3：依文字裡有沒有「健康」（或聯想詞測試用的「通知」）決定方向，記下每次送出的文字。
+  // 「標題＋聯想詞」的短向量含「通知」時和查詢「通知」同方向，和真的 bge-m3 一樣（#263：意思太遠的卡片不加關鍵字分）。
   // 假的 Gemma（聯想詞，#256）：有 messages 時回 terms(卡片文字) 的結果，預設沒有聯想詞；chats 記下卡片文字。
   const fakeAi = (terms: (text: string) => string[] = () => []) => {
     const calls: string[][] = [];
@@ -634,7 +635,7 @@ describe("卡片向量（#14）", () => {
       }
       const texts = input.text as string[];
       calls.push(texts);
-      return { shape: [texts.length, 2], data: texts.map((t) => t.includes("健康") ? [0.05, 1] : [1, 0.05]) };
+      return { shape: [texts.length, 2], data: texts.map((t) => t.includes("健康") || t.includes("通知") ? [0.05, 1] : [1, 0.05]) };
     } };
   };
 

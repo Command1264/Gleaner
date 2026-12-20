@@ -35,6 +35,12 @@ export const FIND_WEAK_SCORE = 0.52;
 const RRF_K = 60;
 /** 關鍵字名次的平滑常數：比向量小，命中關鍵字多的卡片明顯排前面（只查「Rust Discord」時兩個都中的排第一）。 */
 const RRF_K_KEYWORD = 10;
+/**
+ * 向量相似度比第一名低超過這個值的卡片，只有命中標題時才加關鍵字分（#263）：查詢裡的常見詞（「送給」）剛好出現在
+ * 意思不相關的卡片內文時，關鍵字名次的權重比向量大，會把意思最接近的卡片擠下去。命中標題（多半是產品名稱）照常加分。
+ * 2026-12-19 用 638 張卡片評估：4 組查詢名次變好、沒有變差，150 組產品名稱查詢不變（docs/research/find-eval.md）。
+ */
+const KEYWORD_GAP = 0.15;
 
 // 數字寫法互通（#256；各國寫法是 #256 的後續）：查詢和卡片兩邊都轉，只用在關鍵字比對，不改送去嵌入的文字。
 const CN_DIGITS: Readonly<Record<string, number>> = {
@@ -179,9 +185,11 @@ const PARTIAL_MIN_CHARS = 3;
 const PARTIAL_RATIO = 0.5;
 const bigrams = (s: string): string[] => { const a = [...s]; return a.slice(0, -1).map((x, i) => x + a[i + 1]); };
 
+/** 命中標題的分數。 */
+const TITLE_POINT = 2;
 /** 查詢詞在一張卡片得幾分：標題 2、和聯想詞完全相同 1.8、在聯想詞裡 1.5、在內文 1、和聯想詞部分相同 0.5。 */
 function termPoint(c: { title: string; text: string; terms: readonly string[] }, term: string): number {
-  if (c.title.includes(term)) return 2;
+  if (c.title.includes(term)) return TITLE_POINT;
   if (c.terms.some((t) => t === term)) return 1.8;
   if (c.terms.some((t) => t.includes(term))) return 1.5;
   if (c.text.includes(term)) return 1;
@@ -204,7 +212,8 @@ const dot = (a: Float32Array, b: Float32Array): number => {
  * /find 的混合排名：向量相似度的名次和關鍵字的名次用 reciprocal rank fusion 合併（向量 1／(60＋名次)、關鍵字 1／(10＋名次) 相加）。
  * 向量相似度：卡片有聯想詞的短向量（「標題＋聯想詞」，#256）時取兩個向量的較高者。
  * 關鍵字分數：termPoint（標題 > 聯想詞 > 內文 > 和聯想詞部分相同）乘上 IDF（越少卡片有越重要）；
- * 超過四分之一卡片（至少 2 張）都有的詞不算，避免「AI」這類常見字把整批卡片拉上來。
+ * 超過四分之一卡片（至少 2 張）都有的詞不算，避免「AI」這類常見字把整批卡片拉上來；向量相似度比第一名低超過 KEYWORD_GAP 的卡片
+ * 只有命中標題才加關鍵字分（#263）。
  * 卡片的 search（先算好的 searchForm 標題與文字）優先，沒有時這裡轉；terms 是 searchForm 過的聯想詞。
  * score 是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
  */
@@ -223,6 +232,9 @@ export function hybridRank<T extends { title: string; text: string; vector: Floa
   });
   const kw = forms.map((_, i) => points.reduce((s, p, j) => s + p[i] * weights[j], 0));
   // 關鍵字名次：分數相同的卡片同名次（1 起算）；沒命中的不加分。
+  const top = ranked[0]?.score ?? 0;
+  const titleHit = (i: number): boolean => points.some((p, j) => p[i] === TITLE_POINT && weights[j] > 0);
+  for (let i = 0; i < n; i++) if (ranked[i].score < top - KEYWORD_GAP && !titleHit(i)) kw[i] = 0;
   const distinct = [...new Set(kw.filter((s) => s > 0))].sort((a, b) => b - a);
   const fused = ranked.map((c, i) => {
     const k = kw[i] > 0 ? 1 / (RRF_K_KEYWORD + distinct.indexOf(kw[i]) + 1) : 0;

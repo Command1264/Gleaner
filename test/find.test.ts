@@ -72,13 +72,14 @@ describe("關鍵字混合排名（2026-12-08 使用者同意，ADR 0008 修訂�
   const q = vec(1);
   const card = (id: string, title: string, text: string, x: number) => ({ id, title, text: `${title}
 ${text}`, vector: vec(x) });
-  // RustCord 的向量排得很後面（單字查詢時常見），但標題有查詢的字。
+  // RustCord 的向量排得比較後面（單字查詢時常見），但標題有查詢的字。相似度都在第一名的 KEYWORD_GAP（0.15）以內：
+  // 真實卡片的相似度多在 0.4～0.7 之間（#263）。
   const cards = [
-    card("a", "LoRA 原理", "低秩微調", 0.9),
-    card("b", "PEFT 參數高效微調", "省顯卡記憶體", 0.8),
-    card("c", "RustCord：Rust 寫的原生 Discord 用戶端", "不用 Electron", 0.1),
-    card("d", "Codewhale Rust 編程代理", "開源程式代理", 0.2),
-    card("e", "聊天軟體比較", "內文提到 discord 的語音頻道", 0.15),
+    card("a", "LoRA 原理", "低秩微調", 0.62),
+    card("b", "PEFT 參數高效微調", "省顯卡記憶體", 0.6),
+    card("c", "RustCord：Rust 寫的原生 Discord 用戶端", "不用 Electron", 0.5),
+    card("d", "Codewhale Rust 編程代理", "開源程式代理", 0.52),
+    card("e", "聊天軟體比較", "內文提到 discord 的語音頻道", 0.49),
   ];
 
   it("查詢拆成關鍵字：英文不分大小寫，標點與空白分開，一個字的不算", () => {
@@ -94,7 +95,21 @@ ${text}`, vector: vec(x) });
     expect(found[0].keyword).toBe(true);
     expect(found[2].keyword).toBe(false);
     // 顯示的仍是向量相似度。
-    expect(found[0].score).toBeCloseTo(0.1, 5);
+    expect(found[0].score).toBeCloseTo(0.5, 5);
+  });
+
+  it("向量相似度比第一名低超過 0.15 的卡片，只命中內文不加分（#263：常見詞不把意思最接近的卡片擠下去）", () => {
+    const pool = [card("target", "Presidio 送 AI 前遮蔽個資", "個資遮蔽", 0.72), card("near", "其他工具", "內容", 0.7),
+      card("far", "零成本自架工具箱", "把檔案送給朋友", 0.5), card("far2", "滑鼠設定", "送給玩家", 0.37)];
+    const found = hybridRank(q, "送給 AI 前先遮蔽個人資料", pool, 4);
+    expect(found[0].id).toBe("target");
+    expect(found.find((c) => c.id === "far")!.keyword).toBe(false);
+    // 差距在 0.15 以內照常加分。
+    const close = [card("top", "其他", "內容", 0.72), card("kw", "零成本自架工具箱", "把檔案送給朋友", 0.6)];
+    expect(hybridRank(q, "送給 AI 前先遮蔽個人資料", close, 2)[0]).toMatchObject({ id: "kw", keyword: true });
+    // 命中標題（產品名稱）時，差距再大也照常加分。
+    const named = [card("top", "其他", "內容", 0.72), card("name", "RustCord：Discord 用戶端", "沒有", 0.3)];
+    expect(hybridRank(q, "RustCord", named, 2)[0]).toMatchObject({ id: "name", keyword: true });
   });
 
   it("同時有兩個關鍵字的卡片排第一", () => {
@@ -103,7 +118,7 @@ ${text}`, vector: vec(x) });
   });
 
   it("沒有卡片含關鍵字時（模糊的一句話），順序和只用向量相同", () => {
-    expect(hybridRank(q, "怎麼用很少的顯卡記憶體訓練大模型", cards, 5).map((c) => c.id)).toEqual(["a", "b", "d", "e", "c"]);
+    expect(hybridRank(q, "怎麼用很少的顯卡記憶體訓練大模型", cards, 5).map((c) => c.id)).toEqual(["a", "b", "d", "c", "e"]);
   });
 
   it("數字寫法互通（#256）：中文數字、千分位、k、數字加單位都轉成阿拉伯數字", () => {
@@ -174,7 +189,7 @@ ${text}`, vector: vec(x) });
   });
 
   it("查詢用簡體字、卡片用繁體字（或反過來）都算命中關鍵字", () => {
-    const pool = [card("zh", "網路封包分析工具", "抓包", 0.1), card("x", "其他", "內容", 0.9),
+    const pool = [card("zh", "網路封包分析工具", "抓包", 0.8), card("x", "其他", "內容", 0.9),
       card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7)];
     for (const query of ["封包分析", "网路封包"]) {
       expect(hybridRank(q, query, pool, 1)[0]).toMatchObject({ id: "zh", keyword: true });
@@ -185,7 +200,7 @@ ${text}`, vector: vec(x) });
   it("查詢寫 3000、卡片寫三千（或反過來）都算命中關鍵字（#256）", () => {
     expect(keywordTerms("3000 PR")).toEqual(["3000", "pr"]);
     expect(keywordTerms("三千 PR")).toEqual(["3000", "pr"]);
-    const pool = [card("pr", "一個月合進三千 PR 的三招", "SpaceX 工程師", 0.1), card("x", "其他", "內容", 0.9),
+    const pool = [card("pr", "一個月合進三千 PR 的三招", "SpaceX 工程師", 0.8), card("x", "其他", "內容", 0.9),
       card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7)];
     for (const query of ["3000 PR", "三千 PR", "3k PR"]) {
       expect(hybridRank(q, query, pool, 1)[0]).toMatchObject({ id: "pr", keyword: true });
@@ -193,20 +208,20 @@ ${text}`, vector: vec(x) });
   });
 
   it("卡片可以先算好比對用的文字（search），就不必每次查詢再轉一次", () => {
-    const pool = [{ ...card("p", "PixelPerch", "Dynamic Island", 0.1), search: { title: "pixelperch", text: "dynamic island 通知" } },
+    const pool = [{ ...card("p", "PixelPerch", "Dynamic Island", 0.8), search: { title: "pixelperch", text: "dynamic island 通知" } },
       card("x", "其他", "內容", 0.9), card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7)];
     expect(hybridRank(q, "通知", pool, 1)[0]).toMatchObject({ id: "p", keyword: true });
   });
 
   it("聯想詞（#256）：命中聯想詞比命中內文優先，標題仍最優先", () => {
-    const pool = [card("body", "甲", "內文寫到通知", 0.9), { ...card("term", "乙", "沒有", 0.1), terms: ["通知中心", "動態島"] },
-      card("title", "通知小幫手", "沒有", 0.05),
+    const pool = [card("body", "甲", "內文寫到通知", 0.9), { ...card("term", "乙", "沒有", 0.8), terms: ["通知中心", "動態島"] },
+      card("title", "通知小幫手", "沒有", 0.78),
       ...Array.from({ length: 10 }, (_, k) => card(`f${k}`, `其他 ${k}`, "內容", 0.8 - k * 0.01))];
     expect(hybridRank(q, "通知", pool, 3).map((c) => c.id)).toEqual(["title", "term", "body"]);
   });
 
   it("聯想詞（#256）：中文查詢和聯想詞只有部分相同（「抓封包」對「網路封包分析」）也算命中，但比完整命中弱", () => {
-    const pool = [{ ...card("part", "Sniffnet", "流量監控", 0.1), terms: ["網路封包分析"] }, card("x", "其他", "內容", 0.9),
+    const pool = [{ ...card("part", "Sniffnet", "流量監控", 0.8), terms: ["網路封包分析"] }, card("x", "其他", "內容", 0.9),
       card("y", "又一張", "內容", 0.8), card("z", "第三張", "內容", 0.7), card("w", "第四張", "內容", 0.6)];
     expect(hybridRank(q, "抓封包", pool, 1)[0]).toMatchObject({ id: "part", keyword: true });
     // 兩個字的查詢詞不做部分比對（太容易碰巧對上）。
