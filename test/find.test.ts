@@ -55,9 +55,14 @@ describe("/find 的文字", () => {
   });
 
   it("沒有卡片、沒有開啟、暫時不能用與失敗時各自說明", () => {
-    expect(findText("x", { kind: "cards", cards: [] })).toContain("還沒有算好向量的卡片");
+    expect(findText("x", { kind: "cards", cards: [] })).toContain("還沒有可以搜尋的卡片");
+    expect(findText("x", { kind: "cards", cards: [], keywordOnly: true })).toContain("沒有卡片含有「x」的關鍵字");
+    const keywordOnly = findText("PEFT", { kind: "cards", keywordOnly: true, cards: [{ ...PEFT, score: null, keyword: true }] });
+    expect(keywordOnly).toContain("含有「PEFT」關鍵字的 1 張卡片：\n（Workers AI 目前不能用");
+    expect(keywordOnly).toContain("（AI／工具，含關鍵字）");
+    // 剛存好、還沒有向量的卡片：沒有相似度，不說「相似度偏低」。
+    expect(findText("PEFT", { kind: "cards", cards: [{ ...PEFT, score: null, keyword: true }] })).not.toContain("相似度");
     expect(findText("x", { kind: "no_vault" })).toContain("卡片匯出");
-    expect(findText("x", { kind: "unavailable" })).toContain("Workers AI");
     expect(findText("x", { kind: "failed" })).toContain("稍後再傳一次");
   });
 
@@ -273,7 +278,7 @@ class FakeTelegram {
 }
 class FakeVault {
   queries: Array<{ text: string; limit: number; keywords?: boolean }> = [];
-  result: { cards: typeof PEFT[] } | null = { cards: [PEFT] };
+  result: { cards: Array<Omit<typeof PEFT, "score"> & { score: number | null }>; keywordOnly?: boolean } | null = { cards: [PEFT] };
   error: Error | null = null;
   async similarCards(text: string, limit: number, options?: { keywords?: boolean }) {
     this.queries.push({ text, limit, keywords: options?.keywords });
@@ -337,10 +342,13 @@ describe("/find", () => {
     expect(text).toContain("/find 怎麼用很少的顯卡記憶體訓練大模型");
   });
 
-  it("Workers AI 沒開或額度快用完（VaultDO 回 null）時說明暫時不能搜尋", async () => {
+  it("Workers AI 沒開或額度快用完（VaultDO 回 keywordOnly）：只用關鍵字找並說明；翻頁後仍是同一種結果（#266）", async () => {
     const t = await setup();
-    t.vault.result = null;
-    expect(await t.share("/find 微調")).toContain("Workers AI");
+    t.vault.result = { keywordOnly: true, cards: Array.from({ length: 9 }, (_, n) => ({ ...PEFT, title: `微調 ${n}`, score: null, keyword: true })) };
+    const text = await t.share("/find 微調");
+    expect(text).toContain("含有「微調」關鍵字的 9 張卡片（第 1／2 頁）");
+    expect(text).toContain("Workers AI 目前不能用");
+    expect(await runInDurableObject(t.stub, (i) => i.replies.findResult(`${OWNER}:1`)?.keywordOnly)).toBe(true);
   });
 
   it("VaultDO 失敗時回覆稍後再試，不卡住其他回覆", async () => {

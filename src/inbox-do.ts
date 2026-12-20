@@ -17,6 +17,8 @@ import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
+import type { CardSyncReport } from "./core/card-sync-gap.ts";
+import { CardSync } from "./inbox/card-sync.ts";
 import { CardsSetup } from "./inbox/cards-setup.ts";
 import type { SetupCheck } from "./home.ts";
 import type { NotionCheck } from "./core/notion-check.ts";
@@ -158,6 +160,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly video = new Video(this);
   readonly organize = new Organize(this);
   readonly cardsSetup = new CardsSetup(this);
+  readonly cardSync = new CardSync(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
   readonly governor = new Governor(this);
@@ -608,7 +611,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   }
 
   /**
-   * 通道做完就依新的狀態改回覆（#227）。同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 scheduleNext
+   * 通道做完、或卡片更新好了（#266）就依新的狀態改回覆（#227）。同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 scheduleNext
    * 找不到要醒來的事、把通道排的 alarm 刪掉；不在這裡改，回覆會一直停在「正在整理成卡片…」。失敗只記 log，留給下一次 alarm。
    */
   private async repliesAfterJob(): Promise<void> {
@@ -637,6 +640,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
         if (!used) break;
         slots += used;
       }
+      // 整理途中被中斷、還沒交給 VaultDO 的卡片（#266）。
+      await this.cardSync.flush();
       // 寫入確認後的回覆先送，不等分類（分類可能要等模型幾十秒，#41）。兩次送出共用每次 alarm 的回覆上限。
       this.replies.refreshReplies();
       this.audit.queue();
@@ -833,6 +838,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** VaultDO 在 /export 之後回報匯出進度（#86）：立刻更新進度回覆，不等下一次 alarm。 */
   async reportExportProgress(): Promise<void> {
     await this.replies.progressNow();
+    this.meter.flush(this.clock());
+  }
+
+  /** VaultDO 回報一張卡片更新好了（#266）：立刻把回覆改成「已整理成卡片」，不等下一次 alarm。 */
+  async reportCardSync(report: CardSyncReport): Promise<void> {
+    this.cardSync.report(report);
+    await this.repliesAfterJob();
+    // 沒送完的（例如 Telegram 限流）留給 alarm。
+    await this.schedule.scheduleAt(this.clock());
     this.meter.flush(this.clock());
   }
 

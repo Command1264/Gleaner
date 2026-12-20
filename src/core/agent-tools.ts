@@ -43,8 +43,9 @@ export const MAX_FIND = 20;
 /** get_card 回傳的內文上限（字元）。 */
 export const MAX_CARD_BODY = 30_000;
 
-/** find_cards 的結果：score 是向量相似度，keyword 是標題或內文命中查詢的詞；weak 是第一名也不太像（同 /find 的提示）。 */
-export interface AgentFound { cards: Array<AgentCard & { score: number; keyword: boolean }>; weak: boolean }
+/** find_cards 的結果：score 是向量相似度（null：只用關鍵字找到的），keyword 是標題或內文命中查詢的詞；weak 是第一名也不太像
+ * （同 /find 的提示）；keywordOnly 是 Workers AI 不能用、這次只用關鍵字找。 */
+export interface AgentFound { cards: Array<AgentCard & { score: number | null; keyword: boolean }>; weak: boolean; keywordOnly?: boolean }
 /** get_card 的結果：最後一次匯出時的卡片（Markdown 內文，不含逐字稿）。 */
 export interface AgentCardBody extends AgentCard {
   urls: string[];
@@ -60,8 +61,8 @@ export interface AgentCardBody extends AgentCard {
 export const notionUrl = (id: string): string => `https://www.notion.so/${id.replace(/-/gu, "")}`;
 
 /** /find 同樣的判斷：第一名相似度偏低、也沒有命中關鍵字。 */
-export const weakFind = (cards: Array<{ score: number; keyword?: boolean }>): boolean =>
-  !cards.length || (cards[0].score < FIND_WEAK_SCORE && !cards[0].keyword);
+export const weakFind = (cards: Array<{ score: number | null; keyword?: boolean }>): boolean =>
+  !cards.length || ((cards[0].score ?? 0) < FIND_WEAK_SCORE && !cards[0].keyword);
 
 export type ProposalState = "pending" | "approved" | "applied" | "rejected" | "failed";
 export interface ProposalStatus {
@@ -138,7 +139,7 @@ export const AGENT_TOOLS: readonly McpTool[] = [
     name: "list_cards",
     title: "列出某分類或標籤的卡片",
     description: "List the cards (title, Notion URL, category, tags) that use one category or one tag. Give exactly one of "
-      + "`category` or `tag`. Counts come from the last export to Obsidian, so they can lag Notion by about 15 minutes.",
+      + "`category` or `tag`. Counts come from Gleaner's own copy of the cards: cards Gleaner writes show up at once, edits made directly in Notion within about 15 minutes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -220,7 +221,8 @@ export const AGENT_TOOLS: readonly McpTool[] = [
       + "summary and key points, mixed with keyword matches in the title and that text. It does not search details, "
       + "transcripts or sources. Returns title, Notion URL, category, tags, vector similarity (score) and whether a keyword "
       + "matched. weak: true means even the first card is not very similar, so there may be no card on this topic. "
-      + "Each call uses one small Workers AI embedding (well under 1 Neuron); cards appear after the next export (about 15 minutes).",
+      + "Each call uses one small Workers AI embedding (well under 1 Neuron). Cards are searchable as soon as Gleaner has organized them. "
+      + "keywordOnly: true means Workers AI is unavailable and only keyword matches were searched (score is null).",
     inputSchema: {
       type: "object",
       properties: {
@@ -235,7 +237,7 @@ export const AGENT_TOOLS: readonly McpTool[] = [
   {
     name: "get_card",
     title: "讀取卡片內容",
-    description: "Read one card as Gleaner last exported it (about every 15 minutes), without Notion: title, category, tags, "
+    description: "Read one card from Gleaner's own copy (updated as soon as Gleaner writes the card; edits made directly in Notion take about 15 minutes), without Notion: title, category, tags, "
       + "source URLs, created and updated dates, and the Markdown body (summary, key points, details, sources). Transcripts "
       + `and screen descriptions are not included; use reread_card for those and for the source text. Bodies over ${MAX_CARD_BODY} `
       + "characters are cut (truncated: true).",
@@ -385,7 +387,7 @@ export function agentServer(backend: AgentBackend, client: string, version: stri
           if (!page) throw new ToolError("card must be a Notion page URL or ID, as list_cards returns it");
           const got = await backend.card(page);
           if ("error" in got) throw new ToolError(got.error);
-          if (!got.card) throw new ToolError("No such card: it was deleted, or it is new and has not been exported yet (about 15 minutes).");
+          if (!got.card) throw new ToolError("No such card: it was deleted, or it was added directly in Notion and has not been copied yet (about 15 minutes).");
           return json({ ...got.card });
         }
         case "get_status": {

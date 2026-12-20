@@ -448,7 +448,7 @@ export interface TaxonomyView {
 }
 
 /**
- * 每個分類與標籤用了幾張卡片（#133 第 3 步，Q31）：用匯出到 Obsidian 時存下的卡片算（VaultDO，最多晚 15 分鐘），
+ * 每個分類與標籤用了幾張卡片（#133 第 3 步，Q31）：用匯出到 Obsidian 時存下的卡片算（VaultDO；Gleaner 寫的立刻更新，直接在 Notion 改的最多晚 15 分鐘），
  * 不用向 Notion 讀。at 是匯出最後一次掃描 Notion 的時間（秒），還沒掃描過是 null。
  */
 export interface LabelCounts { cards: number; categories: Record<string, number>; tags: Record<string, number>; at: number | null }

@@ -31,6 +31,7 @@ import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, emb
   labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
 import type { AuditCandidate, Groups, SimilarCard } from "./core/vectors.ts";
 import { SEARCH_FORM_VERSION, hybridRank, searchForm } from "./core/find.ts";
+import type { CardSyncGap, CardSyncReport } from "./core/card-sync-gap.ts";
 import { FIND_TERMS_VERSION, findShortText, findTermsPrompt, parseFindTerms } from "./core/find-terms.ts";
 import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel } from "./llm.ts";
 import type { AiBinding } from "./llm.ts";
@@ -80,12 +81,20 @@ const FIND_TERMS_SHARE = 0.6;
 /** 比對用寫法換版本時，一步重算幾張卡片的比對文字（不呼叫模型；Workers Free 每次執行 CPU 10 ms）。 */
 const FIND_FORM_BATCH = 20;
 const FIND_TERMS_TIMEOUT_MS = 30_000;
+/** 立刻更新（#266）：讀 Notion 失敗後隔幾秒再試、回報 InboxDO 失敗時最多試幾次。 */
+const SYNC_RETRY_SECONDS = 5;
+const SYNC_REPORT_TRIES = 5;
+/** 一直讀不到 Notion 時，密集重試多久（秒）就回報沒更新、交回一般匯出的退避；比 InboxDO 等的 120 秒短。 */
+const SYNC_EXPORT_SECONDS = 60;
+/** 剛要求立刻更新的卡片，Notion 的列表可能還查不到（索引延遲，或列表是在建立前查的）：這段時間內不當成被刪除。 */
+const SYNC_GRACE_SECONDS = 600;
 const AI_DAILY_NEURONS = USAGE_METRICS.find((m) => m.key === "ai_neurons")!.limit;
 
 /** VaultDO 呼叫 InboxDO 的 RPC（只列用到的方法，不直接 import InboxDO）。 */
 export interface InboxStub {
   reportVaultPause(tag: string): Promise<void>;
   reportExportProgress(): Promise<void>;
+  reportCardSync(report: CardSyncReport): Promise<void>;
 }
 
 /** /export 之後回報進度給 InboxDO 的期間（和 InboxDO 追蹤進度回覆的 30 分鐘相同）與最短間隔（#86）。 */
@@ -95,7 +104,9 @@ const NOTIFY_EVERY_SECONDS = 20;
 const STALL_FAILS = 3;
 
 /** 掃描時讀的卡片資料列。 */
-type ScanRow = { page_id: string; edited: string; exported_at: number; state: string };
+type ScanRow = { page_id: string; edited: string; exported_at: number; state: string; synced_at: number };
+/** 要算向量或聯想詞的卡片：轉向量的文字、它的雜湊、已存的向量的雜湊。 */
+type VectorRow = { page_id: string; card: ExportCard; text: string; hash: string; stored: string | null };
 /** 圖片資料列（SELECT *）。 */
 type ImageRow = {
   block_id: string;
@@ -122,6 +133,7 @@ type CardRow = {
   attempts: number;
   next_at: number;
   bytes: number;
+  sync_gen: number;
 };
 /** 下載圖片的結果：Notion 上已刪除時是 "gone"。 */
 type DownloadResult = "gone" | { bytes: Uint8Array; ext: string };
@@ -160,6 +172,9 @@ const SCHEMA = `
     attempts INTEGER NOT NULL DEFAULT 0,
     last_at REAL NOT NULL DEFAULT 0);
   CREATE TABLE IF NOT EXISTS vault_notes (path TEXT PRIMARY KEY, r2_key TEXT NOT NULL);
+  -- 存好就立刻更新的卡片（#266）：做完回報 InboxDO 後刪除。seq 是 InboxDO 給的編號，missing 是沒做到的部分（CardSyncGap 的 JSON）。
+  CREATE TABLE IF NOT EXISTS vault_syncs (page_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, missing TEXT NOT NULL DEFAULT '[]',
+    tries INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0);
   -- 從 Obsidian 刪掉的卡片與時間：/export 回報「上次回報之後刪除幾張」用；回報過的下次 /export 時清掉。
   CREATE TABLE IF NOT EXISTS vault_deleted (page_id TEXT PRIMARY KEY, at REAL NOT NULL);
   -- 卡片向量（#14）：「標題＋摘要＋重點」的 bge-m3 向量（Float32 位元組）與那段文字的雜湊；文字改了才重算。
@@ -181,13 +196,15 @@ const SCHEMA = `
 // 已部署的資料表後來加的欄位（SQLite 沒有 ADD COLUMN IF NOT EXISTS，先查欄位再加）。
 // vault_cards.first_at：第一次寫進 R2 的時間（秒），分辨 /export 回報的「新增」與「修改」；這欄加上之前就匯出過的卡片是 0。
 // vault_cards.text_hash：轉向量的文字的雜湊（匯出時算好，/audit 排名不必每張重算）；NULL 是還沒算。
+// vault_cards.synced_at：最近一次要求立刻更新的時間；sync_gen：要求的次數，匯出途中又變的要再匯出一次（#266）。
 // vault_audit 的 text_hash、labels、applied（#30 之後）：看的時候的文字雜湊與分類標籤、套用後的分類標籤；舊格式的紀錄只有 hash。
 // vault_find.form：比對文字（title、text、search_terms）是用哪一版 searchForm、哪一份卡片文字算的
 // （「SEARCH_FORM_VERSION:文字雜湊」）；NULL 是加這欄之前算的。和聯想詞分開：還沒有聯想詞的卡片也先存比對文字（hash 是空字串）。
 // vault_find.search_terms：轉成 searchForm 的聯想詞（JSON），查詢時不必每次轉（#256 後續）。
 const COUNT = "INTEGER NOT NULL DEFAULT 0";
 const ADDED_COLUMNS = [["vault_cards", "bytes", COUNT], ["vault_images", "bytes", COUNT], ["vault_notes", "bytes", COUNT],
-  ["vault_cards", "first_at", COUNT], ["vault_cards", "text_hash", "TEXT"], ["vault_audit", "text_hash", "TEXT"],
+  ["vault_cards", "first_at", COUNT], ["vault_cards", "text_hash", "TEXT"],
+  ["vault_cards", "synced_at", "REAL NOT NULL DEFAULT 0"], ["vault_cards", "sync_gen", COUNT], ["vault_audit", "text_hash", "TEXT"],
   ["vault_audit", "labels", "TEXT"], ["vault_audit", "applied", "TEXT"], ["vault_find", "form", "TEXT"], ["vault_find", "search_terms", "TEXT"]];
 function migrate(sql: Pick<SqlStorage, "exec">): void {
   for (const [table, column, type] of ADDED_COLUMNS) {
@@ -430,6 +447,40 @@ export class VaultDO extends DurableObject<Env> {
     this.meter.flush(this.clock());
   }
 
+  /**
+   * 卡片剛寫進 Notion 或剛改過（RPC，#266）：排到最前面立刻更新副本、向量、聯想詞與 R2，不等定時掃描；馬上回傳。
+   * gone：卡片進了垃圾桶，這裡標成要刪除，搜尋、張數與 Claude 連線立刻不再出現，R2 的檔案接著刪。
+   * 有 seq 的做完回報 InboxDO（reportCardSync）；沒有 seq 的只排進一般的匯出。
+   * ready 是 false：沒有開卡片匯出；paused 是 true：用量熔斷中，重置後才更新。
+   */
+  async syncCards(items: Array<{ id: string; seq?: number; gone?: boolean }>): Promise<{ ready: boolean; paused: boolean }> {
+    this.meter.request(0);
+    if (!this.ready()) return { ready: false, paused: false };
+    const now = this.clock();
+    this.ctx.storage.transactionSync(() => {
+      for (const { id, seq, gone } of items) {
+        if (gone) {
+          this.sql.exec("UPDATE vault_cards SET state = 'delete', synced_at = ?, sync_gen = sync_gen + 1 WHERE page_id = ?", now, id);
+          this.sql.exec("DELETE FROM vault_syncs WHERE page_id = ?", id);
+          continue;
+        }
+        this.sql.exec(`INSERT INTO vault_cards (page_id, path, state, synced_at, sync_gen) VALUES (?, ?, 'pending', ?, 1)
+          ON CONFLICT(page_id) DO UPDATE SET state = 'pending', attempts = 0, next_at = 0, synced_at = excluded.synced_at,
+            sync_gen = vault_cards.sync_gen + 1`, id, `pending:${id}`, now);
+        if (seq === undefined) continue;
+        this.sql.exec(`INSERT INTO vault_syncs (page_id, seq) VALUES (?, ?)
+          ON CONFLICT(page_id) DO UPDATE SET seq = excluded.seq, missing = '[]', tries = 0, next_at = 0`, id, seq);
+      }
+      // 這一輪匯出從現在開始算（finishRun 記「上次匯出」用）。
+      if (!Number(this.meta("run_at") ?? 0)) this.setMeta("run_at", now);
+      this.setMeta("last_sync_at", now);
+    });
+    const paused = this.usageBreakUntil() > 0;
+    await this.schedule(Math.max(now, this.usageBreakUntil()));
+    this.meter.flush(now);
+    return { ready: true, paused };
+  }
+
   /** 用量熔斷到什麼時候（秒）；0 = 沒有熔斷。 */
   usageBreakUntil(): number {
     const now = this.clock();
@@ -550,8 +601,13 @@ export class VaultDO extends DurableObject<Env> {
   /** 每個分類與標籤用了幾張卡片（#133 第 3 步，管理畫面的「分類」分頁）：用已匯出的卡片算，不讀 Notion。 */
   labelCounts(): LabelCounts {
     const rows = this.sql.exec<{ card: string }>(
-      "SELECT card FROM vault_cards WHERE state IN ('done', 'incomplete') AND card IS NOT NULL").toArray();
-    return countLabels(rows.map((r) => JSON.parse(r.card) as ExportCard), Number(this.meta("last_scan_at") ?? 0) || null);
+      "SELECT card FROM vault_cards WHERE state != 'delete' AND card IS NOT NULL").toArray();
+    return countLabels(rows.map((r) => JSON.parse(r.card) as ExportCard), this.copyAt());
+  }
+
+  /** 卡片副本最近一次更新的時間：定時掃描或存好就更新（#266），取較晚的；都還沒有時是 null。 */
+  private copyAt(): number | null {
+    return Math.max(Number(this.meta("last_scan_at") ?? 0), Number(this.meta("last_sync_at") ?? 0)) || null;
   }
 
   /**
@@ -561,14 +617,14 @@ export class VaultDO extends DurableObject<Env> {
   labelCards(field: "category" | "tag", name: string, limit: number, offset: number):
     { total: number; cards: Array<{ id: string; title: string; category: string; tags: string[] }>; at: number | null } {
     const rows = this.sql.exec<{ page_id: string; card: string }>(
-      "SELECT page_id, card FROM vault_cards WHERE state IN ('done', 'incomplete') AND card IS NOT NULL").toArray();
+      "SELECT page_id, card FROM vault_cards WHERE state != 'delete' AND card IS NOT NULL").toArray();
     const match = rows.map((r) => ({ id: r.page_id, card: JSON.parse(r.card) as ExportCard }))
       .filter(({ card }) => (field === "category" ? card.category === name : card.tags.includes(name)))
       .sort((a, b) => a.card.title.localeCompare(b.card.title, "zh-Hant"));
     return {
       total: match.length,
       cards: match.slice(offset, offset + limit).map(({ id, card }) => ({ id, title: card.title, category: card.category, tags: card.tags })),
-      at: Number(this.meta("last_scan_at") ?? 0) || null,
+      at: this.copyAt(),
     };
   }
 
@@ -584,7 +640,7 @@ export class VaultDO extends DurableObject<Env> {
     if (!row) return null;
     const card = JSON.parse(row.card) as ExportCard;
     return { id: row.page_id, title: card.title, category: card.category, tags: card.tags, urls: card.urls, created: card.created,
-      updated: card.updated, body: row.body ?? "", at: Number(this.meta("last_scan_at") ?? 0) || null };
+      updated: card.updated, body: row.body ?? "", at: this.copyAt() };
   }
 
   stats() {
@@ -663,7 +719,9 @@ export class VaultDO extends DurableObject<Env> {
     // /export 追蹤的這一輪做完：下一次 /export 的回報從這裡算起。
     if (!more && Number(this.meta("notify_until") ?? 0)) this.setMeta("summary_end", this.clock());
     await this.notifyProgress(more);
-    if (more) await this.setAlarmAt(Math.ceil((this.clock() + STEP_SECONDS) * 1000));
+    // 有卡片等著立刻更新（#266）：步驟之間不停頓，使用者在等回覆。
+    const gap = this.sql.exec("SELECT 1 FROM vault_syncs WHERE next_at <= ? LIMIT 1", this.clock()).toArray().length ? 0 : STEP_SECONDS;
+    if (more) await this.setAlarmAt(Math.ceil((this.clock() + gap) * 1000));
   }
 
   /**
@@ -715,6 +773,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_notes");
         this.sql.exec("DELETE FROM vault_images");
         this.sql.exec("DELETE FROM vault_cards");
+        this.sql.exec("DELETE FROM vault_syncs");
         this.sql.exec("DELETE FROM vault_vectors");
         this.sql.exec("DELETE FROM vault_find");
         this.sql.exec("DELETE FROM vault_audit");
@@ -747,10 +806,11 @@ export class VaultDO extends DurableObject<Env> {
     });
   }
 
-  /** 做一件事；還有事要做時回傳 true。順序：上次中止的圖片 → 掃描 → 刪除 → 刪舊分類筆記 → 卡片 → 圖片 → 重寫卡片。 */
+  /** 做一件事；還有事要做時回傳 true。順序：上次中止的圖片 → 存好就更新的卡片（#266） → 掃描 → 刪除 → 刪舊分類筆記 → 卡片 → 圖片 → 重寫卡片。 */
   async step(): Promise<boolean> {
     const now = this.clock();
     if (this.recoverInterrupted()) return true;
+    if (await this.syncStep(now)) return true;
     if (this.meta("scan_due") === "1") { await this.scanCards(now); return true; }
     const del = this.sql.exec<{ page_id: string }>("SELECT page_id FROM vault_cards WHERE state = 'delete' LIMIT 1").toArray()[0];
     if (del) { await this.deleteCard(del.page_id); return true; }
@@ -769,6 +829,103 @@ export class VaultDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * 存好就更新（#266）：一張卡片的一小步。順序是讀 Notion 更新副本並寫 R2 → 向量 → 比對文字 → 聯想詞 → 圖片 → 重寫卡片 → 回報。
+   * 做不到的部分（模型失敗、額度到上限、R2 到上限）記在 missing、不擋其他部分，平常的步驟之後會補。沒有要做的回傳 false。
+   */
+  private async syncStep(now: number): Promise<boolean> {
+    const sync = this.sql.exec<{ page_id: string; seq: number; missing: string; tries: number; state: string | null; card_next: number | null;
+      synced_at: number | null }>(
+      `SELECT s.page_id, s.seq, s.missing, s.tries, c.state, c.next_at AS card_next, c.synced_at FROM vault_syncs s
+      LEFT JOIN vault_cards c ON c.page_id = s.page_id WHERE s.next_at <= ? ORDER BY s.seq LIMIT 1`, now).toArray()[0];
+    if (!sync) {
+      const at = this.sql.exec<{ at: number | null }>("SELECT min(next_at) AS at FROM vault_syncs").one().at;
+      if (at !== null) await this.schedule(Math.max(at, now + STEP_SECONDS));
+      return false;
+    }
+    const id = sync.page_id;
+    const missing = new Set(JSON.parse(sync.missing) as CardSyncGap[]);
+    const miss = (gap: CardSyncGap): boolean => {
+      this.sql.exec("UPDATE vault_syncs SET missing = ? WHERE page_id = ? AND seq = ?", JSON.stringify([...missing.add(gap)]), id, sync.seq);
+      return true;
+    };
+    /** 寫 R2 的步驟；到上限時記下 obsidian，其他部分照做。 */
+    const write = async (work: () => Promise<void>): Promise<boolean> => {
+      try {
+        await work();
+        return true;
+      } catch (error) {
+        if (error instanceof UsagePaused) return miss("obsidian");
+        throw error;
+      }
+    };
+    // 還沒更新完就被刪除（復原）或卡片已不在：不用回報。
+    if (sync.state === null || sync.state === "delete") {
+      this.sql.exec("DELETE FROM vault_syncs WHERE page_id = ?", id);
+      return true;
+    }
+    if (sync.state === "pending") {
+      if ((sync.card_next ?? 0) > now) {
+        this.sql.exec("UPDATE vault_syncs SET next_at = ? WHERE page_id = ?", sync.card_next, id);
+        return true;
+      }
+      try {
+        return await write(() => this.exportCard(id));
+      } catch (error) {
+        // 使用者在等：不照一般匯出等 30 秒以上，幾秒後就再試（Notion 給的 Retry-After 由 work 處理）。
+        // 這裡的嘗試不計入 CARD_MAX_ATTEMPTS，否則幾十秒的中斷就會讓卡片停在 failed、不再自動補上。
+        const giveUp = now - (sync.synced_at ?? 0) >= SYNC_EXPORT_SECONDS;
+        this.sql.exec("UPDATE vault_cards SET attempts = 0, next_at = ? WHERE page_id = ? AND state = 'pending'",
+          now + (giveUp ? backoff(1, { base: 30, max: MAX_BACKOFF_SECONDS }) : SYNC_RETRY_SECONDS), id);
+        if (!giveUp) throw error;
+        log("WARN", "vault_sync_export_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+        return this.reportSync(sync, missing.add("export"), now);
+      }
+    }
+    if (sync.state === "failed" || sync.state === "incomplete") {
+      miss("export");
+      return this.reportSync(sync, missing, now);
+    }
+    const [row] = await this.vectorRows(id);
+    if (row?.text && this.ai) {
+      if (row.stored !== row.hash && !missing.has("vector")) {
+        return !this.aiBreak(now) && await this.embedCards([row], now) ? true : miss("vector");
+      }
+      if (this.findFormStep()) return true;
+      const terms = this.sql.exec<{ hash: string }>("SELECT hash FROM vault_find WHERE page_id = ?", id).toArray()[0]?.hash;
+      // 一張卡片約 7 Neurons：不受 FIND_TERMS_SHARE（60%，大量補寫用）限制，到 95% 才停。
+      if (row.stored === row.hash && terms !== findHash(row.hash) && !missing.has("terms")) {
+        return !this.aiBreak(now) && await this.writeTerms([row], now) ? true : miss("terms");
+      }
+    } else if (this.findFormStep()) return true;
+    if (!missing.has("obsidian")) {
+      const image = this.sql.exec<{ block_id: string }>("SELECT block_id FROM vault_images WHERE page_id = ? AND state = 'pending' LIMIT 1", id)
+        .toArray()[0];
+      if (image) return write(() => this.exportImage(image.block_id));
+      if (sync.state === "render") return write(() => this.renderCard(id));
+    }
+    return this.reportSync(sync, missing, now);
+  }
+
+  /** 回報 InboxDO 這張卡片更新好了；回報失敗時隔幾秒再試，試完就放掉（回覆到期限時會自己說明）。 */
+  private async reportSync(sync: { page_id: string; seq: number; tries: number }, missing: ReadonlySet<CardSyncGap>, now: number): Promise<boolean> {
+    log("INFO", "vault_card_synced", { state: [...missing].join(",") || "complete" });
+    let sent = true;
+    try {
+      await this.inbox?.reportCardSync({ id: sync.page_id, seq: sync.seq, missing: [...missing] });
+    } catch (error) {
+      sent = sync.tries + 1 >= SYNC_REPORT_TRIES;
+      log("WARN", "vault_sync_report_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0, attempt: sync.tries + 1 });
+    }
+    // 回報途中又要求更新（seq 變了）：留著，重新做一次。
+    if (sent) this.sql.exec("DELETE FROM vault_syncs WHERE page_id = ? AND seq = ?", sync.page_id, sync.seq);
+    else {
+      this.sql.exec("UPDATE vault_syncs SET tries = tries + 1, next_at = ? WHERE page_id = ? AND seq = ?",
+        now + SYNC_RETRY_SECONDS, sync.page_id, sync.seq);
+    }
+    return true;
+  }
+
   /** 要寫 R2 的工作：刪舊分類筆記 → 卡片 → 圖片 → 重寫卡片。 */
   async writeStep(now: number): Promise<boolean> {
     if (this.meta("notes_done") !== "1") { await this.removeNotes(); return true; }
@@ -780,7 +937,7 @@ export class VaultDO extends DurableObject<Env> {
     const render = this.sql.exec<{ page_id: string }>("SELECT page_id FROM vault_cards WHERE state = 'render' LIMIT 1").toArray()[0];
     if (render) { await this.renderCard(render.page_id); return true; }
     const waiting = this.sql.exec<{ at: number | null }>("SELECT min(next_at) AS at FROM vault_cards WHERE state = 'pending'").one().at;
-    if (waiting !== null) await this.setAlarmAt(Math.ceil(Math.max(waiting, now + STEP_SECONDS) * 1000));
+    if (waiting !== null) await this.schedule(Math.max(waiting, now + STEP_SECONDS));
     return false;
   }
 
@@ -789,11 +946,12 @@ export class VaultDO extends DurableObject<Env> {
     return breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now).groups.includes("ai");
   }
 
-  /** 目前每張卡片要轉成向量的文字、雜湊與已存的向量雜湊（刪除中與還沒讀過 Notion 的卡片不算）。 */
-  async vectorRows(): Promise<Array<{ page_id: string; card: ExportCard; text: string; hash: string; stored: string | null }>> {
+  /** 目前每張卡片（only：只看這一張）要轉成向量的文字、雜湊與已存的向量雜湊（刪除中與還沒讀過 Notion 的卡片不算）。 */
+  async vectorRows(only: string | null = null): Promise<VectorRow[]> {
     const rows = this.sql.exec<{ page_id: string; card: string; body: string; text_hash: string | null; stored: string | null }>(
       `SELECT c.page_id, c.card, c.body, c.text_hash, v.hash AS stored FROM vault_cards c LEFT JOIN vault_vectors v ON v.page_id = c.page_id
-      WHERE c.card IS NOT NULL AND c.body IS NOT NULL AND c.state != 'delete'`).toArray();
+      WHERE c.card IS NOT NULL AND c.body IS NOT NULL AND c.state != 'delete'${only === null ? "" : " AND c.page_id = ?"}`,
+      ...(only === null ? [] : [only])).toArray();
     // 文字雜湊匯出時就算好（text_hash）；這欄加上之前匯出的卡片才在這裡算。
     return Promise.all(rows.map(async (r) => {
       const card = JSON.parse(r.card) as ExportCard;
@@ -811,7 +969,11 @@ export class VaultDO extends DurableObject<Env> {
     if (Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
     const todo = (await this.vectorRows()).filter((r) => r.text && r.stored !== r.hash);
     if (!todo.length) { this.setMeta("vectors_due", 0); return false; }
-    const batch = todo.slice(0, EMBED_BATCH);
+    return await this.embedCards(todo.slice(0, EMBED_BATCH), now) && todo.length > EMBED_BATCH;
+  }
+
+  /** 算這幾張卡片的向量並存起來；模型失敗時記下重試時間、回 false。 */
+  private async embedCards(batch: VectorRow[], now: number): Promise<boolean> {
     const texts = batch.map((r) => r.text);
     // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
     const neurons = embedNeurons(texts);
@@ -819,7 +981,7 @@ export class VaultDO extends DurableObject<Env> {
     this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
     let vectors: number[][];
     try {
-      const result = await withTimeout(this.ai.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+      const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
       const data = result?.data;
       if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
         throw new Error("invalid_embedding");
@@ -836,7 +998,7 @@ export class VaultDO extends DurableObject<Env> {
         r.page_id, r.hash, encodeVector(normalize(vectors[i])), now));
     });
     log("INFO", "vault_embedded", { count: batch.length });
-    return todo.length > batch.length;
+    return true;
   }
 
   /**
@@ -882,8 +1044,12 @@ export class VaultDO extends DurableObject<Env> {
     // 只處理向量已經是目前文字的卡片（向量還沒算好時 vectorStep 會先做）；聯想詞版本換了也重寫。
     const todo = (await this.vectorRows()).filter((r) => r.text && r.stored === r.hash && done.get(r.page_id) !== findHash(r.hash));
     if (!todo.length) { this.setMeta("find_terms_due", 0); return false; }
-    const batch = todo.slice(0, FIND_TERMS_BATCH);
-    const model = new WorkersAiModel(this.ai, DEFAULT_WORKERS_AI_MODEL, { timeoutMs: FIND_TERMS_TIMEOUT_MS });
+    return await this.writeTerms(todo.slice(0, FIND_TERMS_BATCH), now) && todo.length > FIND_TERMS_BATCH;
+  }
+
+  /** 替這幾張卡片寫聯想詞與短向量；模型失敗時記下重試時間、回 false（已寫好的照存）。 */
+  private async writeTerms(batch: VectorRow[], now: number): Promise<boolean> {
+    const model = new WorkersAiModel(this.ai!, DEFAULT_WORKERS_AI_MODEL, { timeoutMs: FIND_TERMS_TIMEOUT_MS });
     const written: Array<(typeof batch)[number] & { terms: string[] }> = [];
     let failed = false;
     for (const r of batch) {
@@ -907,7 +1073,7 @@ export class VaultDO extends DurableObject<Env> {
       this.meter.add("ai_neurons", neurons);
       this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
       try {
-        const result = await withTimeout(this.ai.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+        const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
         const data = result?.data;
         if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
           throw new Error("invalid_embedding");
@@ -936,7 +1102,7 @@ export class VaultDO extends DurableObject<Env> {
       return false;
     }
     log("INFO", "vault_find_terms", { count: written.length, terms: withTerms.length });
-    return todo.length > batch.length;
+    return true;
   }
 
   /** 當天 Workers AI（和 InboxDO 合計）用到 FIND_TERMS_SHARE 了嗎：聯想詞可以等，先把額度留給分類與向量。 */
@@ -1166,44 +1332,15 @@ export class VaultDO extends DurableObject<Env> {
    * 自動整理寫卡片前找相似卡片（RPC，#26、#29）：把查詢文字轉成向量，和已算好的卡片向量比，回最像的 limit 張。
    * 沒有開啟 Workers AI、或 Workers AI 用量到 95% 時回 null（這張卡片不找「可能同主題」）；模型失敗時丟出錯誤。
    * 不比對文字雜湊：卡片剛改過、還沒重算時用舊向量，只是參考。
+   * keywords（/find）：還沒有向量的卡片也用關鍵字比對；查詢轉不成向量時（沒開、到上限、模型失敗）只用關鍵字找，
+   * 回 keywordOnly（#266）。
    */
-  async similarCards(text: string, limit: number, options: { keywords?: boolean } = {}): Promise<{ cards: SimilarCard[] } | null> {
+  async similarCards(text: string, limit: number, options: { keywords?: boolean } = {}):
+    Promise<{ cards: SimilarCard[]; keywordOnly?: boolean } | null> {
     this.meter.request(0);
-    const now = this.clock();
-    if (!this.ai || this.aiBreak(now)) return null;
-    // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
-    const neurons = embedNeurons([text]);
-    this.meter.add("ai_neurons", neurons);
-    this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
-    const result = await withTimeout(this.ai.run(EMBED_MODEL, { text: [text] }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
-    const data = result?.data;
-    if (!Array.isArray(data) || data.length !== 1 || !Array.isArray(data[0]) || !data[0].length) throw new Error("invalid_embedding");
-    const query = normalize(data[0] as number[]);
-    if (options.keywords) {
-      // /find：關鍵字比對標題與轉向量的文字（標題＋摘要＋重點，和向量看的範圍相同）。
-      // 比對文字（form 和目前的寫法版本、文字雜湊相同時）用先算好的，沒有時即時轉；聯想詞（#256）與「標題＋聯想詞」的短向量
-      // 只在聯想詞版本與文字雜湊都和目前相同時用。
-      const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer; fvec: ArrayBuffer | null;
-        ftitle: string | null; ftext: string | null; fterms: string | null; fsearch: string | null; forms: number; fresh: number }>(
-        `SELECT c.page_id, c.card, c.body, v.vec, f.vec AS fvec, f.title AS ftitle, f.text AS ftext, f.terms AS fterms,
-          f.search_terms AS fsearch, coalesce(f.form = ? || ':' || c.text_hash, 0) AS forms,
-          coalesce(f.hash = ? || ':' || c.text_hash, 0) AS fresh
-        FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
-        LEFT JOIN vault_find f ON f.page_id = c.page_id
-        WHERE c.card IS NOT NULL AND c.state != 'delete'`, SEARCH_FORM_VERSION, FIND_TERMS_VERSION).toArray()
-        .map((r) => {
-          const card = JSON.parse(r.card) as ExportCard;
-          const forms = r.forms === 1 && r.ftitle !== null && r.ftext !== null;
-          const terms = r.fresh !== 1 ? [] : forms && r.fsearch ? JSON.parse(r.fsearch) as string[]
-            : (JSON.parse(r.fterms ?? "[]") as string[]).map(searchForm);
-          return { id: r.page_id, card, title: card.title, vector: decodeVector(r.vec), terms,
-            ...(forms ? { text: "", search: { title: r.ftitle!, text: r.ftext! } } : { text: embedText(card.title, r.body ?? "") }),
-            ...(r.fresh === 1 && r.fvec ? { short: decodeVector(r.fvec) } : {}) };
-        });
-      const cards = hybridRank(query, text, rows, limit)
-        .map(({ id, card, score, keyword }) => ({ id, title: card.title, category: card.category, tags: card.tags, score, keyword }));
-      return { cards };
-    }
+    if (options.keywords) return this.findCards(text, limit);
+    if (!this.ai || this.aiBreak(this.clock())) return null;
+    const query = await this.embedQuery(text);
     const rows = this.sql.exec<{ page_id: string; card: string; vec: ArrayBuffer }>(`SELECT c.page_id, c.card, v.vec
       FROM vault_vectors v JOIN vault_cards c ON c.page_id = v.page_id
       WHERE c.card IS NOT NULL AND c.state != 'delete'`).toArray()
@@ -1211,6 +1348,53 @@ export class VaultDO extends DurableObject<Env> {
     const cards = nearestCards(query, rows, limit)
       .map(({ id, card, score }) => ({ id, title: card.title, category: card.category, tags: card.tags, score }));
     return { cards };
+  }
+
+  /** 查詢文字轉成向量；模型失敗時丟出錯誤。 */
+  private async embedQuery(text: string): Promise<Float32Array> {
+    // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
+    const neurons = embedNeurons([text]);
+    this.meter.add("ai_neurons", neurons);
+    this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+    const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: [text] }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+    const data = result?.data;
+    if (!Array.isArray(data) || data.length !== 1 || !Array.isArray(data[0]) || !data[0].length) throw new Error("invalid_embedding");
+    return normalize(data[0] as number[]);
+  }
+
+  /**
+   * /find：關鍵字比對標題與轉向量的文字（標題＋摘要＋重點，和向量看的範圍相同），加上向量相似度。
+   * 比對文字（form 和目前的寫法版本、文字雜湊相同時）用先算好的，沒有時即時轉；聯想詞（#256）與「標題＋聯想詞」的短向量
+   * 只在聯想詞版本與文字雜湊都和目前相同時用。
+   */
+  private async findCards(text: string, limit: number): Promise<{ cards: SimilarCard[]; keywordOnly?: boolean }> {
+    let query: Float32Array | null = null;
+    if (this.ai && !this.aiBreak(this.clock())) {
+      query = await this.embedQuery(text).catch((error: unknown) => {
+        log("WARN", "vault_find_query_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+        return null;
+      });
+    }
+    const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; vec: ArrayBuffer | null; fvec: ArrayBuffer | null;
+      ftitle: string | null; ftext: string | null; fterms: string | null; fsearch: string | null; forms: number; fresh: number }>(
+      `SELECT c.page_id, c.card, c.body, v.vec, f.vec AS fvec, f.title AS ftitle, f.text AS ftext, f.terms AS fterms,
+        f.search_terms AS fsearch, coalesce(f.form = ? || ':' || c.text_hash, 0) AS forms,
+        coalesce(f.hash = ? || ':' || c.text_hash, 0) AS fresh
+      FROM vault_cards c LEFT JOIN vault_vectors v ON v.page_id = c.page_id
+      LEFT JOIN vault_find f ON f.page_id = c.page_id
+      WHERE c.card IS NOT NULL AND c.state != 'delete'`, SEARCH_FORM_VERSION, FIND_TERMS_VERSION).toArray()
+      .map((r) => {
+        const card = JSON.parse(r.card) as ExportCard;
+        const forms = r.forms === 1 && r.ftitle !== null && r.ftext !== null;
+        const terms = r.fresh !== 1 ? [] : forms && r.fsearch ? JSON.parse(r.fsearch) as string[]
+          : (JSON.parse(r.fterms ?? "[]") as string[]).map(searchForm);
+        return { id: r.page_id, card, title: card.title, vector: query && r.vec ? decodeVector(r.vec) : null, terms,
+          ...(forms ? { text: "", search: { title: r.ftitle!, text: r.ftext! } } : { text: embedText(card.title, r.body ?? "") }),
+          ...(query && r.fresh === 1 && r.fvec ? { short: decodeVector(r.fvec) } : {}) };
+      });
+    const cards = hybridRank(query, text, rows, limit)
+      .map(({ id, card, score, keyword }) => ({ id, title: card.title, category: card.category, tags: card.tags, score, keyword }));
+    return { cards, ...(query ? {} : { keywordOnly: true }) };
   }
 
   /** 還停在「處理中」的圖片：上一次執行被中止（多半是 CPU 超限），算失敗一次。 */
@@ -1243,10 +1427,10 @@ export class VaultDO extends DurableObject<Env> {
   async scanCards(now: number): Promise<void> {
     const gen = this.meta("scan_gen");
     const live = await this.notion.listCards();
-    const rows = this.sql.exec<ScanRow>("SELECT page_id, edited, exported_at, state FROM vault_cards").toArray();
+    const rows = this.sql.exec<ScanRow>("SELECT page_id, edited, exported_at, state, synced_at FROM vault_cards").toArray();
     const known = new Map(rows.map((r): [string, ScanRow] => [r.page_id, r]));
     const liveIds = new Set(live.map((c) => c.id));
-    const missing = rows.filter((r) => !liveIds.has(r.page_id) && r.state !== "delete");
+    const missing = rows.filter((r) => !liveIds.has(r.page_id) && r.state !== "delete" && now - r.synced_at > SYNC_GRACE_SECONDS);
     const confirmed = this.meta("delete_confirmed") === "1";
     const massive = missing.length >= MASS_DELETE_MIN && missing.length > rows.length * MASS_DELETE_RATIO;
     this.ctx.storage.transactionSync(() => {
@@ -1375,6 +1559,7 @@ export class VaultDO extends DurableObject<Env> {
       attempts, this.clock() + backoff(attempts, { base: 30, max: MAX_BACKOFF_SECONDS }), pageId);
     const page = await this.notion.page(pageId);
     if (!page) { this.sql.exec("UPDATE vault_cards SET state = 'delete' WHERE page_id = ?", pageId); return; }
+    if (this.interrupted(row)) return;
     const card = cardFromProperties(pageId, page.properties, this.timeZone, page.created_time);
     if (!card) {
       // 欄位不完整（例如還沒選分類）：先不匯出，等下次編輯後的掃描。
@@ -1395,6 +1580,7 @@ export class VaultDO extends DurableObject<Env> {
     const staleKeys = stale.map((r) => r.r2_key).filter((key): key is string => Boolean(key));
     if (staleKeys.length) await this.target().bucket.delete(staleKeys);
     const hash = await textHash(card.title, body);
+    if (this.interrupted(row)) return;
     this.ctx.storage.transactionSync(() => {
       for (const r of stale) this.sql.exec("DELETE FROM vault_images WHERE block_id = ?", r.block_id);
       if (stale.length) this.stored = null;
@@ -1414,6 +1600,12 @@ export class VaultDO extends DurableObject<Env> {
       }
     });
     await this.renderCard(pageId);
+  }
+
+  /** 讀 Notion 途中又有人要求更新或刪除這張卡片（#266）：這次讀到的可能是舊內容，不寫；狀態已經排好，下一步重做。 */
+  private interrupted(row: CardRow): boolean {
+    const now = this.sql.exec<{ sync_gen: number }>("SELECT sync_gen FROM vault_cards WHERE page_id = ?", row.page_id).toArray()[0];
+    return now?.sync_gen !== row.sync_gen;
   }
 
   choosePath(card: ExportCard): string {
@@ -1442,9 +1634,9 @@ export class VaultDO extends DurableObject<Env> {
     const { key, size } = await this.put(row.path, new TextEncoder().encode(markdown));
     // 還沒寫過 R2（r2_key 是 NULL）的是新卡片：記下第一次匯出的時間（SET 裡的欄位都是更新前的值）。
     const now = this.clock();
-    this.sql.exec(`UPDATE vault_cards SET r2_key = ?, bytes = ?, exported_at = ?, state = 'done',
-      first_at = CASE WHEN r2_key IS NULL THEN ? ELSE first_at END
-      WHERE page_id = ? AND state = 'render'`, key, size, now, now, pageId);
+    this.sql.exec(`UPDATE vault_cards SET r2_key = ?, bytes = ?, exported_at = ?,
+      first_at = CASE WHEN r2_key IS NULL THEN ? ELSE first_at END,
+      state = CASE WHEN state = 'render' THEN 'done' ELSE state END WHERE page_id = ?`, key, size, now, now, pageId);
   }
 
   /** 可能同主題的卡片在 vault 裡的路徑（不含 .md）；還沒匯出或已刪除的不連。 */

@@ -211,7 +211,7 @@ export interface TaxonomyJobItem { id: number; what: string; phase: string; when
 
 /**
  * 管理畫面「分類」分頁（#133 第 3 步）的資料（GET /app/api/taxonomy）。
- * counts：每個分類與標籤用了幾張卡片（用匯出存下的卡片算，最多晚 15 分鐘，Q31）；沒有匯出服務或讀不到時是 null。
+ * counts：每個分類與標籤用了幾張卡片（用匯出存下的卡片算，直接在 Notion 改的最多晚 15 分鐘，Q31）；沒有匯出服務或讀不到時是 null。
  * progress：正在跑的改名、合併、刪除；notes：Notion 選項和分類樹不一致、還沒解決的事項（2d，Q37）。
  */
 export interface TaxonomyPage {

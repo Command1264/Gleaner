@@ -182,8 +182,8 @@ export function nearestCards<T extends { vector: Float32Array }>(query: Float32A
     .slice(0, limit);
 }
 
-/** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度。 */
-export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number;
+/** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度；null 是只用關鍵字找到的（只有 /find，#266）。 */
+export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number | null;
   /** /find 才有：標題或內文命中查詢的關鍵字（core/find.ts 的 hybridRank）。 */
   keyword?: boolean }
 

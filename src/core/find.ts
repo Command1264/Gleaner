@@ -216,13 +216,15 @@ const dot = (a: Float32Array, b: Float32Array): number => {
  * 只有命中標題才加關鍵字分（#263）。
  * 卡片的 search（先算好的 searchForm 標題與文字）優先，沒有時這裡轉；terms 是 searchForm 過的聯想詞。
  * score 是向量相似度（回覆裡顯示的值）；keyword 表示有命中關鍵字。
+ * 沒有向量的卡片（剛存好還沒算，或 query 是 null：這次只用關鍵字找，#266）score 是 null，命中關鍵字才列出。
  */
-export function hybridRank<T extends { title: string; text: string; vector: Float32Array; search?: { title: string; text: string };
+export function hybridRank<T extends { title: string; text: string; vector: Float32Array | null; search?: { title: string; text: string };
   terms?: readonly string[]; short?: Float32Array }>(
-  query: Float32Array, raw: string, cards: readonly T[], limit: number): Array<T & { score: number; keyword: boolean }> {
-  const ranked = cards.filter((c) => c.vector.length === query.length && query.length > 0)
-    .map((c) => ({ ...c, score: Math.max(dot(query, c.vector), c.short?.length === query.length ? dot(query, c.short) : -Infinity) }))
-    .sort((a, b) => b.score - a.score);
+  query: Float32Array | null, raw: string, cards: readonly T[], limit: number): Array<T & { score: number | null; keyword: boolean }> {
+  const ranked = cards.map((c) => {
+    if (!query?.length || c.vector?.length !== query.length) return { ...c, score: null };
+    return { ...c, score: Math.max(dot(query, c.vector), c.short?.length === query.length ? dot(query, c.short) : -Infinity) };
+  }).sort((a, b) => (b.score ?? -Infinity) - (a.score ?? -Infinity) || 0);
   const forms = ranked.map((c) => ({ ...(c.search ?? { title: searchForm(c.title), text: searchForm(c.text) }), terms: c.terms ?? [] }));
   const n = ranked.length;
   const points = keywordTerms(raw).map((term) => forms.map((c) => termPoint(c, term)));
@@ -234,22 +236,27 @@ export function hybridRank<T extends { title: string; text: string; vector: Floa
   // 關鍵字名次：分數相同的卡片同名次（1 起算）；沒命中的不加分。
   const top = ranked[0]?.score ?? 0;
   const titleHit = (i: number): boolean => points.some((p, j) => p[i] === TITLE_POINT && weights[j] > 0);
-  for (let i = 0; i < n; i++) if (ranked[i].score < top - KEYWORD_GAP && !titleHit(i)) kw[i] = 0;
+  for (let i = 0; i < n; i++) {
+    const { score } = ranked[i];
+    if (score !== null && score < top - KEYWORD_GAP && !titleHit(i)) kw[i] = 0;
+  }
   const distinct = [...new Set(kw.filter((s) => s > 0))].sort((a, b) => b - a);
   const fused = ranked.map((c, i) => {
     const k = kw[i] > 0 ? 1 / (RRF_K_KEYWORD + distinct.indexOf(kw[i]) + 1) : 0;
-    return { card: { ...c, keyword: kw[i] > 0 }, fused: 1 / (RRF_K + i + 1) + k };
-  });
+    return { card: { ...c, keyword: kw[i] > 0 }, fused: (c.score === null ? 0 : 1 / (RRF_K + i + 1)) + k };
+  }).filter((f) => f.card.score !== null || f.card.keyword);
   return fused.sort((a, b) => b.fused - a.fused).slice(0, limit).map((f) => f.card);
 }
 
+/** 查詢轉不成向量時的說明：Workers AI 沒有開啟、今天的額度快用完，或暫時失敗。 */
+const KEYWORD_ONLY_NOTE = "Workers AI 目前不能用，這次只比對關鍵字，沒有找意思相近的卡片。";
+
 export const FIND_USAGE_TEXT = "用一句話描述想找的內容，例如：\n/find 怎麼用很少的顯卡記憶體訓練大模型";
 
-/** /find 的結果：找到的卡片；沒有開卡片匯出；Workers AI 沒開或額度快用完；嵌入失敗。 */
+/** /find 的結果：找到的卡片（keywordOnly：Workers AI 沒開、額度快用完或失敗，只用關鍵字找）；沒有開卡片匯出；搜尋失敗。 */
 export type FindOutcome =
-  | { kind: "cards"; cards: SimilarCard[] }
+  | { kind: "cards"; cards: SimilarCard[]; keywordOnly?: boolean }
   | { kind: "no_vault" }
-  | { kind: "unavailable" }
   | { kind: "failed" };
 
 /** 指令後面的文字（去掉 /find 與 Bot 名稱、頭尾空白）；沒有時為空字串。 */
@@ -279,22 +286,24 @@ export function findButtons(page: number, pages: number, messageNumber: number):
  * page 從 0 起算，每頁 FIND_LIMIT 張、編號接續；超過一頁時標題寫「第幾／幾頁」，相似度偏低的提醒只放第一頁。
  */
 export function findText(query: string, outcome: FindOutcome, page = 0): string {
-  if (outcome.kind === "no_vault") return "還沒有開啟卡片匯出，沒有卡片向量可以搜尋。";
-  if (outcome.kind === "unavailable") return "Workers AI 沒有開啟，或今天的額度快用完了，暫時不能搜尋；明天再試。";
+  if (outcome.kind === "no_vault") return "還沒有開啟卡片匯出，沒有卡片可以搜尋。";
   if (outcome.kind === "failed") return "搜尋暫時失敗，請稍後再傳一次。";
-  if (!outcome.cards.length) return "還沒有算好向量的卡片；卡片匯出到 Obsidian 後會自動計算，稍後再試。";
+  if (!outcome.cards.length) {
+    return outcome.keywordOnly ? `沒有卡片含有「${query}」的關鍵字。${KEYWORD_ONLY_NOTE}` : "還沒有可以搜尋的卡片。";
+  }
   const { cards } = outcome;
   const pages = findPageCount(cards.length);
   const at = Math.min(Math.max(0, page), pages - 1);
-  const title = `和「${query}」最像的 ${cards.length} 張卡片`;
+  const title = outcome.keywordOnly ? `含有「${query}」關鍵字的 ${cards.length} 張卡片` : `和「${query}」最像的 ${cards.length} 張卡片`;
   const lines = [pages > 1 ? `${title}（第 ${at + 1}／${pages} 頁）：` : `${title}：`];
-  if (at === 0 && cards[0].score < FIND_WEAK_SCORE && !cards[0].keyword) lines.push("（相似度都偏低，可能還沒有相關的卡片。）");
+  if (at === 0 && outcome.keywordOnly) lines.push(`（${KEYWORD_ONLY_NOTE}）`);
+  else if (at === 0 && (cards[0].score ?? 0) < FIND_WEAK_SCORE && !cards[0].keyword) lines.push("（相似度都偏低，可能還沒有相關的卡片。）");
   const first = at * FIND_LIMIT;
   cards.slice(first, first + FIND_LIMIT).forEach((c, n) => {
     const i = first + n;
     // 命中關鍵字的卡片可能排在相似度較高的卡片前面（hybridRank），標出來免得看起來排錯（2026-12-08 使用者要求）。
-    const mark = c.keyword ? "含關鍵字，" : "";
-    lines.push("", `${i + 1}. ${c.title}（${c.category}，${mark}相似度 ${c.score.toFixed(2)}）`, pageUrl(c.id));
+    const marks = [c.category, ...(c.keyword ? ["含關鍵字"] : []), ...(c.score === null ? [] : [`相似度 ${c.score.toFixed(2)}`])];
+    lines.push("", `${i + 1}. ${c.title}（${marks.join("，")}）`, pageUrl(c.id));
   });
   return lines.join("\n");
 }
