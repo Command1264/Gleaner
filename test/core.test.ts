@@ -1,7 +1,7 @@
 // 移植自 prototype/node-inbox/test/core.test.mjs、titles.test.mjs、api.test.mjs 與
 // reliability.test.mjs 中只涉及純函式的案例；在本機 workerd 執行。
 import { describe, expect, it } from "vitest";
-import { canonicalize, extractUrls } from "../src/core/urls.ts";
+import { canonicalize, displayUrl, extractUrls, readableLinks } from "../src/core/urls.ts";
 import { localTitle, sanitizeTitle } from "../src/core/titles.ts";
 import { sourceKey } from "../src/core/keys.ts";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
@@ -120,6 +120,37 @@ describe("canonicalize", () => {
   it("簽章網址的查詢參數完全保留", () => {
     const signed = "https://bucket.example/obj?X-Amz-Signature=abc&utm_source=x";
     expect(canonicalize(signed)).toBe(signed);
+  });
+});
+
+describe("網址顯示成看得懂的字（2026-12-21）", () => {
+  it("中文網域與百分比編碼的中文還原；空白、控制字元與英數符號維持編碼", () => {
+    expect(displayUrl("https://xn--pssy23gqgbz2d718b.com/zh-hant/")).toBe("https://蓝色大肥鱼.com/zh-hant/");
+    expect(displayUrl("https://zh.wikipedia.org/wiki/%E6%8B%BE%E7%A9%97%E8%80%85?q=%E9%BA%A5%E7%A9%97#%E6%AD%B7%E5%8F%B2"))
+      .toBe("https://zh.wikipedia.org/wiki/拾穗者?q=麥穗#歷史");
+    expect(displayUrl("https://example.com/a%20b%2Fc%3Fd?x=%26%3D")).toBe("https://example.com/a%20b%2Fc%3Fd?x=%26%3D");
+    // 全形空白、零寬字元、改變文字方向的字元也維持編碼（看不見或會讓網址看起來像別的網址）。
+    expect(displayUrl("https://example.com/%E3%80%80%E2%80%8B%E2%80%AE")).toBe("https://example.com/%E3%80%80%E2%80%8B%E2%80%AE");
+    // 不完整的 UTF-8 維持原樣；中文前後的編碼各自判斷。
+    expect(displayUrl("https://example.com/%E6%8B%2F%E6%8B%BE")).toBe("https://example.com/%E6%8B%2F拾");
+    expect(displayUrl("https://example.com/path")).toBe("https://example.com/path");
+    // 每個標籤各自還原（RFC 3492 的範例與常見的中文、日文網域）；看不懂的 xn-- 標籤維持原樣。
+    for (const name of ["蓝色大肥鱼", "中文域名", "例え", "bücher", "ünicode-test", "русский"]) {
+      expect(displayUrl(new URL(`https://${name}.example.com/`).href)).toBe(`https://${name}.example.com/`);
+    }
+    expect(displayUrl("https://xn--fsqu00a.xn--55qw42g/")).toBe("https://例子.公益/");
+    expect(displayUrl("https://xn--zz.example.com/")).toBe("https://xn--zz.example.com/");
+    expect(displayUrl("不是網址")).toBe("不是網址");
+  });
+
+  it("Telegram 訊息裡的網址顯示成看得懂的字，連結仍指向原本的網址（位置用 UTF-16 計算）", () => {
+    const text = "1. 卡片😀\nhttps://xn--pssy23gqgbz2d718b.com/zh-hant/\nhttps://example.com/ascii";
+    const { text: shown, entities } = readableLinks(text);
+    expect(shown).toBe("1. 卡片😀\nhttps://蓝色大肥鱼.com/zh-hant/\nhttps://example.com/ascii");
+    expect(entities).toEqual([{ type: "text_link", offset: 8, length: "https://蓝色大肥鱼.com/zh-hant/".length,
+      url: "https://xn--pssy23gqgbz2d718b.com/zh-hant/" }]);
+    expect(shown.slice(8, 8 + entities[0].length)).toBe("https://蓝色大肥鱼.com/zh-hant/");
+    expect(readableLinks("沒有網址")).toEqual({ text: "沒有網址", entities: [] });
   });
 });
 
