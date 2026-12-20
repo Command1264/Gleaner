@@ -95,6 +95,11 @@ describe("來源標題（#199）", () => {
     expect(rich.map((r) => r.text.content).join("")).toBe("Hooks 入門 — 某作者・example.com");
     expect(rich.at(-1)).toMatchObject({ text: { content: "example.com" }, annotations: { code: true } });
   });
+  it("顯示的網址與網域是看得懂的字（中文網域、編碼過的中文），連結仍是原本的網址（2026-12-21）", () => {
+    const raw = "https://xn--pssy23gqgbz2d718b.com/%E8%A1%A8%E6%83%85";
+    expect(notionContent(titled({ url: raw }))).toContain(`- [Hooks 入門](${raw}) — 某作者・蓝色大肥鱼.com`);
+    expect(notionContent(titled({ url: raw, title: "" }))).toContain(`- [某作者：https://蓝色大肥鱼.com/表情](${raw})`);
+  });
   it("來源標題不是字串時卡片不合格", () => {
     expect(validateCard(titled({ title: 3 }))).toContain("sources");
     expect(validateCard(titled())).toEqual([]);
