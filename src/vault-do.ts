@@ -84,6 +84,8 @@ const FIND_TERMS_TIMEOUT_MS = 30_000;
 /** 立刻更新（#266）：讀 Notion 失敗後隔幾秒再試、回報 InboxDO 失敗時最多試幾次。 */
 const SYNC_RETRY_SECONDS = 5;
 const SYNC_REPORT_TRIES = 5;
+/** 一直讀不到 Notion 時，密集重試多久（秒）就回報沒更新、交回一般匯出的退避；比 InboxDO 等的 120 秒短。 */
+const SYNC_EXPORT_SECONDS = 60;
 /** 剛要求立刻更新的卡片，Notion 的列表可能還查不到（索引延遲，或列表是在建立前查的）：這段時間內不當成被刪除。 */
 const SYNC_GRACE_SECONDS = 600;
 const AI_DAILY_NEURONS = USAGE_METRICS.find((m) => m.key === "ai_neurons")!.limit;
@@ -832,8 +834,9 @@ export class VaultDO extends DurableObject<Env> {
    * 做不到的部分（模型失敗、額度到上限、R2 到上限）記在 missing、不擋其他部分，平常的步驟之後會補。沒有要做的回傳 false。
    */
   private async syncStep(now: number): Promise<boolean> {
-    const sync = this.sql.exec<{ page_id: string; seq: number; missing: string; tries: number; state: string | null; card_next: number | null }>(
-      `SELECT s.page_id, s.seq, s.missing, s.tries, c.state, c.next_at AS card_next FROM vault_syncs s
+    const sync = this.sql.exec<{ page_id: string; seq: number; missing: string; tries: number; state: string | null; card_next: number | null;
+      synced_at: number | null }>(
+      `SELECT s.page_id, s.seq, s.missing, s.tries, c.state, c.next_at AS card_next, c.synced_at FROM vault_syncs s
       LEFT JOIN vault_cards c ON c.page_id = s.page_id WHERE s.next_at <= ? ORDER BY s.seq LIMIT 1`, now).toArray()[0];
     if (!sync) {
       const at = this.sql.exec<{ at: number | null }>("SELECT min(next_at) AS at FROM vault_syncs").one().at;
@@ -870,8 +873,13 @@ export class VaultDO extends DurableObject<Env> {
         return await write(() => this.exportCard(id));
       } catch (error) {
         // 使用者在等：不照一般匯出等 30 秒以上，幾秒後就再試（Notion 給的 Retry-After 由 work 處理）。
-        this.sql.exec("UPDATE vault_cards SET next_at = ? WHERE page_id = ? AND state = 'pending'", now + SYNC_RETRY_SECONDS, id);
-        throw error;
+        // 這裡的嘗試不計入 CARD_MAX_ATTEMPTS，否則幾十秒的中斷就會讓卡片停在 failed、不再自動補上。
+        const giveUp = now - (sync.synced_at ?? 0) >= SYNC_EXPORT_SECONDS;
+        this.sql.exec("UPDATE vault_cards SET attempts = 0, next_at = ? WHERE page_id = ? AND state = 'pending'",
+          now + (giveUp ? backoff(1, { base: 30, max: MAX_BACKOFF_SECONDS }) : SYNC_RETRY_SECONDS), id);
+        if (!giveUp) throw error;
+        log("WARN", "vault_sync_export_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+        return this.reportSync(sync, missing.add("export"), now);
       }
     }
     if (sync.state === "failed" || sync.state === "incomplete") {

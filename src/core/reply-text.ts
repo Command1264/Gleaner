@@ -122,15 +122,15 @@ export function batchReplyText({ messages, noUrl, noUrlNote = null, events, atta
   return { text: lines.join("\n"), final: waiting === 0, progress };
 }
 
-/** 自動整理的結果（src/inbox/organize.ts 的 batchStatus）。 */
 /** 卡片寫好了，搜尋或匯出還沒更新的說明（#266）；都好了是空字串。 */
 function gapNote(gaps: readonly CardSyncGap[] = []): string {
-  if (gaps.includes("export")) return "搜尋和 Obsidian 還沒更新，會自動補上（最慢約 15 分鐘）。";
+  if (gaps.includes("export")) return "搜尋和 Obsidian 還沒更新完，會自動補上（最慢約 15 分鐘）。";
   const search = gaps.includes("vector") ? "目前只能用關鍵字搜尋到，用意思找的部分會自動補上。"
     : gaps.includes("terms") ? "用相關的詞還搜尋不到，會自動補上。" : "";
   return `${search}${gaps.includes("obsidian") ? "Obsidian 匯出暫停中，恢復後會自動補上。" : ""}`;
 }
 
+/** 自動整理的結果（src/inbox/organize.ts 的 batchStatus）。 */
 export type OrganizeLine =
   /** ahead：排在這個來源前面、還在等整理的來源數（#86）。 */
   | { kind: "waiting"; ahead?: number }

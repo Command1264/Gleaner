@@ -92,6 +92,8 @@ interface Ctx {
   text: (bytes: Uint8Array) => string;
   run: (max?: number) => Promise<number>;
   alarmAt: () => Promise<number | null>;
+  /** 平台執行 alarm 時會先拿掉它；測試直接呼叫 alarm() 時要自己拿掉。 */
+  clearAlarm: () => Promise<void>;
 }
 async function setup<R = void>(fn: (ctx: Ctx) => Promise<R>): Promise<R> {
   const key = await deriveVaultKey("test-password-not-real");
@@ -119,7 +121,7 @@ async function setup<R = void>(fn: (ctx: Ctx) => Promise<R>): Promise<R> {
       throw new Error("step loop did not finish");
     };
     const alarmAt = () => state.storage.getAlarm();
-    return fn({ vault, notion, bucket, read, text, run, alarmAt });
+    return fn({ vault, notion, bucket, read, text, run, alarmAt, clearAlarm: () => state.storage.deleteAlarm() });
   });
 }
 
@@ -1196,6 +1198,37 @@ describe("卡片向量（#14）", () => {
         now += 10;
         await run();
         expect(reports).toEqual([{ id: "n1", seq: 1, missing: [] }]);
+      });
+    });
+
+    it("Notion 中斷 1 分鐘以上：回報沒更新、不再密集重試；恢復後一般匯出照樣補上，不會停在 failed", async () => {
+      await setup(async ({ vault, notion, alarmAt, clearAlarm }) => {
+        let now = 1800000000;
+        Object.assign(vault, { clock: () => now });
+        const reports = track(vault);
+        notion.add("n1", "建模專案");
+        notion.failPage = true;
+        await vault.syncCards([{ id: "n1", seq: 1 }]);
+        const until = async (end: number) => {
+          for (let i = 0; i < 200; i++) {
+            const at = await alarmAt();
+            if (at === null || at > end * 1000) return;
+            await clearAlarm();
+            now = Math.max(now, at / 1000);
+            await vault.alarm();
+          }
+          throw new Error("too many alarms");
+        };
+        await until(1800000000 + 130);
+        expect(reports).toEqual([{ id: "n1", seq: 1, missing: ["export"] }]);
+        expect(vault.sql.exec("SELECT * FROM vault_syncs").toArray()).toEqual([]);
+        const calls = notion.calls;
+        await until(1800000000 + 600);
+        expect(notion.calls - calls).toBeLessThan(8);
+        notion.failPage = false;
+        vault.sql.exec("UPDATE vault_cards SET next_at = 0");
+        await vault.step();
+        expect(vault.cardBody("n1")).toMatchObject({ title: "建模專案" });
       });
     });
 

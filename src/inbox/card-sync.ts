@@ -6,7 +6,7 @@ import { log } from "../log.ts";
 import type { InboxHost } from "./host.ts";
 import { statusOf } from "./store.ts";
 
-/** 最多等 VaultDO 幾秒：過了就先回覆「已整理成卡片」並說明還沒更新。平常約 10～20 秒。 */
+/** 最多等 VaultDO 幾秒：過了就先回覆「已整理成卡片」並說明還沒更新完。 */
 export const SYNC_WAIT_SECONDS = 120;
 /** 「還沒更新」的說明最多留多久（秒）：之後回覆又重新整理時，平常的步驟早就補上了。 */
 const SYNC_NOTE_SECONDS = 86400;
@@ -28,12 +28,23 @@ export class CardSync {
   queue(organizedId: number, card: string, gone = false): void {
     const { host } = this;
     if (!host.vault?.syncCards) return;
+    // 同一次整理只看最後一次：復原之後，建立時「少了向量」之類的說明不再適用。
+    host.sql.exec("DELETE FROM card_syncs WHERE organized = ?", organizedId);
     host.sql.exec("INSERT INTO card_syncs (organized, card_page_id, gone, deadline) VALUES (?, ?, ?, ?)",
       organizedId, card, gone ? 1 : 0, host.clock() + SYNC_WAIT_SECONDS);
   }
 
   /** 把記下的卡片交給 VaultDO，馬上回來、不等更新完。不丟錯。 */
   async flush(): Promise<void> {
+    try {
+      await this.send();
+    } catch (error) {
+      // 沒交代到的停在 queued 或 sent：下一次 alarm 再送，或到期限時收尾。
+      log("WARN", "card_sync_flush_failed", { status: statusOf(error) });
+    }
+  }
+
+  private async send(): Promise<void> {
     const { host } = this;
     const rows = host.sql.exec<SyncRow>("SELECT * FROM card_syncs WHERE state = 'queued' ORDER BY id").toArray();
     if (!rows.length) return;
@@ -50,8 +61,10 @@ export class CardSync {
       // 沒有開卡片匯出：沒有副本可以更新，回覆不用等、也不用說明。
       if (!result?.ready) host.sql.exec("DELETE FROM card_syncs WHERE id IN (SELECT value FROM json_each(?))", ids);
       else {
-        // 復原的卡片交代完就已經搜尋不到，不用等回報（用量熔斷時也是，只有 R2 的檔案晚一點刪）。
-        host.sql.exec("DELETE FROM card_syncs WHERE gone = 1 AND id IN (SELECT value FROM json_each(?))", ids);
+        // 復原的卡片交代完就已經搜尋不到，不用等回報（用量熔斷時也是，只有 R2 的檔案晚一點刪）；同一張更早的要求也不會再回報。
+        for (const r of rows.filter((x) => x.gone)) {
+          host.sql.exec("DELETE FROM card_syncs WHERE card_page_id = ? AND id <= ?", r.card_page_id, r.id);
+        }
         if (result.paused) set("late");
       }
     } catch (error) {

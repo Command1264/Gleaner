@@ -10,6 +10,7 @@ import { ApiError } from "../src/http.ts";
 import type { NotionCheck } from "../src/core/notion-check.ts";
 import { usageRows } from "../src/core/usage.ts";
 import { ORGANIZE_MAX_ATTEMPTS } from "../src/inbox/organize.ts";
+import { deriveVaultKey, vaultCipher } from "../src/vault-crypt.ts";
 
 const OWNER = 42;
 const START = 1800000000; // 2027-01-15 08:00 UTC
@@ -457,7 +458,7 @@ describe("卡片存好就立刻更新（#266）", () => {
       if (kind === "fail") vault.fail = true; else vault.result = { ready: true, paused: true };
       await t.share("https://example.com/tool");
       await t.drain();
-      expect(lastText(t)).toBe(`${done}搜尋和 Obsidian 還沒更新，會自動補上（最慢約 15 分鐘）。`);
+      expect(lastText(t)).toBe(`${done}搜尋和 Obsidian 還沒更新完，會自動補上（最慢約 15 分鐘）。`);
       expect(t.cards.cards.size).toBe(1);
       await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: [] }));
       expect(lastText(t)).toBe(done);
@@ -495,6 +496,77 @@ describe("卡片存好就立刻更新（#266）", () => {
     expect(lastText(t)).toContain("已復原");
     expect(lastText(t)).not.toContain("還沒更新");
     expect(await t.sql("SELECT * FROM card_syncs")).toEqual([]);
+  });
+
+  it("建立時少了向量、或逾時：復原後不再寫建立時的說明", async () => {
+    for (const kind of ["vector", "timeout"] as const) {
+      const t = await setup();
+      await withSync(t);
+      await t.share("https://example.com/tool");
+      await t.drain();
+      if (kind === "vector") await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: ["vector"] }));
+      else { t.advance(121); await t.drain(); }
+      expect(lastText(t)).toContain("會自動補上");
+      await t.run((i) => i.pressButton("cb", "undo:ok:1"));
+      await t.drain();
+      expect(lastText(t)).toContain("已復原");
+      expect(lastText(t)).not.toContain("自動補上");
+    }
+  });
+
+  it("併入與復原併入時少了一項或沒回應：一樣寫明", async () => {
+    const t = await setup();
+    const vault = await withSync(t);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await t.run((i) => i.reportCardSync({ id: "card-1", seq: 1, missing: [] }));
+    t.advance(60);
+    await t.share("再看一次 https://example.com/tool");
+    await t.drain();
+    await t.run((i) => i.reportCardSync({ id: "card-1", seq: 2, missing: ["obsidian"] }));
+    expect(lastText(t)).toMatch(/已併入原本的卡片.*。Obsidian 匯出暫停中/u);
+    vault.fail = true;
+    await t.run((i) => i.pressButton("cb", "undo:ok:2"));
+    await t.drain();
+    expect(lastText(t)).toMatch(/已復原併入.*還沒更新完/u);
+    expect(lastText(t)).not.toContain("Obsidian 匯出暫停中");
+  });
+
+  it("平行通道整理、真的 VaultDO 匯出後回報：回覆改成「已整理成卡片」時已經搜尋得到，也寫進 R2", async () => {
+    const t = await setup({ lanes: 3 });
+    // 每個 Durable Object 用自己建立的 stub，不能共用測試這邊的。
+    const vaultId = env.VAULT.newUniqueId();
+    const vaultStub = env.VAULT.get(vaultId);
+    const inboxId = t.stub.id;
+    const objects = new Map<string, Uint8Array>();
+    const text = (value: string) => ({ rich_text: [{ plain_text: value, annotations: {} }] });
+    const cipher = vaultCipher(await deriveVaultKey("test-password-not-real"));
+    await runInDurableObject(vaultStub, async (vault) => {
+      Object.assign(vault, { missing: [], cipher, base: "gleaner-test", ai: null, clock: () => t.clock.now,
+        inbox: { reportCardSync: (r: Parameters<typeof t.stub.reportCardSync>[0]) => env.INBOX.get(inboxId).reportCardSync(r),
+          reportExportProgress: async () => {}, reportVaultPause: async () => {} },
+        bucket: { put: async (k: string, v: Uint8Array) => { objects.set(k, v); }, delete: async () => {}, head: async () => null },
+        notion: { token: "fake", listCards: async () => [], blocks: async () => ({ blocks: [], truncated: false }),
+          page: async (id: string) => ({ id, last_edited_time: "2027-01-15T08:00:00.000Z", created_time: "2027-01-15T08:00:00.000Z",
+            in_trash: false, properties: { Name: { title: [{ plain_text: "好用的 MCP server", annotations: {} }] },
+              分類: { select: { name: "自動化與MCP" } }, 建議: { select: { name: "試用" } }, 標籤: { multi_select: [{ name: "MCP" }] },
+              來源網址: text("https://example.com/tool"), 來源Key: text("k"), 建立日期: { date: { start: "2027-01-15" } },
+              更新日期: { date: { start: "2027-01-15" } }, 連結狀態: { select: { name: "正常" } }, Obsidian路徑: { rich_text: [] } } }) } });
+      vault.setMeta("notes_done", 1);
+      await vault.checkConfig();
+      vault.setMeta("scan_due", 0);
+    });
+    await t.run((i) => { Object.assign(i.vault!, { syncCards: (items: Item[]) => env.VAULT.get(vaultId).syncCards(items) }); });
+    await t.share("https://example.com/tool");
+    for (let n = 0; n < 2; n++) {
+      await t.drain();
+      await t.stub.runJob(t.starts[n].key, t.starts[n].lane);
+    }
+    expect(lastText(t)).toContain("正在整理成卡片…");
+    for (let n = 0; n < 10 && lastText(t) !== done; n++) await runInDurableObject(vaultStub, (vault) => vault.alarm());
+    expect(lastText(t)).toBe(done);
+    expect(await vaultStub.similarCards("MCP", 3, { keywords: true })).toMatchObject({ keywordOnly: true, cards: [{ id: "card-1", keyword: true }] });
+    expect(objects.size).toBe(1);
   });
 
   it("復原新卡片：馬上請 VaultDO 拿掉；復原併入：重新匯出好了才顯示「已復原」", async () => {
