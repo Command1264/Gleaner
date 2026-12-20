@@ -1011,6 +1011,27 @@ describe("卡片向量（#14）", () => {
       Object.assign(notion.pages.get(id)!, { blocks, edited: new Date(Date.UTC(2026, 11, 2, 0, ++edits)).toISOString() });
     };
 
+    it("搜尋結果的網址去掉追蹤參數；小節網址和卡片網址是同一篇時不再附小節網址", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const shared = "https://news.example.com/27421?fbclid=AAA";
+        notion.add("t1", "顯示卡驅動", { over: { 來源網址: { rich_text: [t(shared)] } } });
+        await vault.scan();
+        await run();
+        change(notion, "t1", [heading("h", "heading_2", "來源"), link("s0", shared, "2026-12-01 08:00:00"),
+          link("s1", "https://news.example.com/27421?fbclid=BBB&utm_source=fb", "2026-12-02 08:00:00"),
+          link("s2", "https://news.example.com/27500?fbclid=CCC", "2026-12-03 08:00:00"),
+          heading("p", "paragraph", "主題摘要。"),
+          heading("h1", "heading_3", "2026-12-03｜移植到筆電"), heading("p1", "paragraph", "移植到筆電的內容。"),
+          heading("h0", "heading_3", "2026-12-02｜移植到伺服器"), heading("p0", "paragraph", "移植到伺服器的內容。")] as never[]);
+        vault.setMeta("scan_due", 1);
+        await run();
+        const [card] = (await vault.similarCards("移植", 1, { keywords: true }))!.cards;
+        expect(card.url).toBe("https://news.example.com/27421");
+        expect(card.sections).toEqual(expect.arrayContaining([{ title: "移植到伺服器", url: null },
+          { title: "移植到筆電", url: "https://news.example.com/27500" }]));
+      });
+    });
+
     it("匯出後小節就能用關鍵字與意思找到，附上小節與卡片的原文網址；/audit 的文字雜湊不變", async () => {
       await setup(async ({ vault, notion, run }) => {
         const ai = fakeAi();

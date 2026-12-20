@@ -10,7 +10,7 @@
 //   到上限就暫停匯出並請 InboxDO 用 Telegram 通知一次；刪除照常（免費，還會讓儲存量下降）。下個月寫入次數歸零後自動恢復。
 import { DurableObject } from "cloudflare:workers";
 import { cleanEnv } from "./config.ts";
-import { CARD_DIR, ATTACHMENT_DIR, cardFileName, cardPath } from "./core/cards.ts";
+import { CARD_DIR, ATTACHMENT_DIR, cardFileName, cardPath, cardSourceUrl } from "./core/cards.ts";
 import { blocksToMarkdown } from "./core/notion-markdown.ts";
 import { cardFromProperties, cardMarkdown, fillImages } from "./core/vault-card.ts";
 import type { ExportCard } from "./core/vault-card.ts";
@@ -1481,9 +1481,14 @@ export class VaultDO extends DurableObject<Env> {
       });
     const cards = hybridRank(query, text, rows, limit)
       .map(({ id, card, score, keyword, hits, sections: all }) => {
-        const url = card.urls.find((u) => /^https?:\/\//u.test(u));
+        // 顯示的網址去掉追蹤參數（舊卡片存的是分享的原始網址）；小節和卡片是同一篇時不重複列網址。
+        const url = cardSourceUrl(card.urls.find((u) => /^https?:\/\//u.test(u)));
+        const shown = ({ title, url: own }: FoundSection): FoundSection => {
+          const clean = cardSourceUrl(own) ?? null;
+          return { title, url: clean === url ? null : clean };
+        };
         return { id, title: card.title, category: card.category, tags: card.tags, score, keyword, ...(url ? { url } : {}),
-          ...(hits.length ? { sections: hits.slice(0, FIND_SECTIONS).map((i) => all[i].shown) } : {}) };
+          ...(hits.length ? { sections: hits.slice(0, FIND_SECTIONS).map((i) => shown(all[i].shown)) } : {}) };
       });
     return { cards, ...(query ? {} : { keywordOnly: true }) };
   }
