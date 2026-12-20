@@ -190,6 +190,24 @@ export class Organize {
   }
 
   /**
+   * 再分享寫進新的收件匣頁面（舊頁面已經不在）時呼叫：按過「復原」的來源當成新的分享（2026-12-21 使用者決定）。
+   * 「不自動整理」標在收件匣頁面上，頁面不在了標記也就不在；做法同「重新整理」遇到頁面不在時：
+   * 重新打開舊回覆、刪掉已復原的紀錄（舊回覆拿掉「已復原」那行與「重新整理」按鈕），之後由 writer.done 排入分類、整理。
+   */
+  forgetUndone(key: string): void {
+    const { host } = this;
+    const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
+      || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
+    if (!undone) return;
+    host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+    host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
+    host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL
+      WHERE key = ? AND organize_reason = 'undone'`, key);
+    log("INFO", "organize_undo_forgotten", { state: "reshare" });
+  }
+
+  /**
    * 自動整理關閉時（2026-12-06）：X 長文或文章只讀到開頭的來源記成 skipped／incomplete，回覆提醒貼上原文；
    * 補了人工補充、重新分類後清掉。自動整理打開時由整理這一步處理，這裡不記。
    */

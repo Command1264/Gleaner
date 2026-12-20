@@ -1481,7 +1481,7 @@ describe("自動整理：舊來源再分享", () => {
     expect(t.telegram.edits.at(-1)!.text).toMatch(/^已存入 Notion 收件匣。\n已整理成卡片〈/u);
   });
 
-  it("按過「復原」的來源：收件匣頁面被刪掉後再分享，照舊不重新分類、不建卡片", async () => {
+  it("按過「復原」的來源：收件匣頁面被刪掉後再分享，當成新的分享整理成卡片，舊回覆拿掉「已復原」（2026-12-21 使用者決定）", async () => {
     const t = await setup();
     const classify = vi.spyOn(t.model, "classify");
     await t.share("https://example.com/tool");
@@ -1489,12 +1489,32 @@ describe("自動整理：舊來源再分享", () => {
     await t.run((i) => i.pressButton("cb-1", "undo:ok:1"));
     await t.drain();
     expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(0);
+    expect(t.notion.pages.get("page-1")!.status).toBe("不自動整理");
     t.notion.pages.get("page-1")!.trashed = true;
+    t.advance(86400);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(classify.mock.calls).toHaveLength(2);
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+    expect(await t.sql("SELECT count(*) AS n FROM organized WHERE undone_at IS NOT NULL")).toEqual([{ n: 0 }]);
+    const texts = t.telegram.edits.map((e) => e.text);
+    expect(texts.at(-1)).toMatch(/^已存入 Notion 收件匣。\n已整理成卡片〈/u);
+    expect((await t.sql("SELECT text FROM replies")).filter((r) => String(r.text).includes("已復原"))).toEqual([]);
+  });
+
+  it("按過「復原」、收件匣頁面還在（標著「不自動整理」）時再分享：照舊不重新分類、不建卡片", async () => {
+    const t = await setup();
+    const classify = vi.spyOn(t.model, "classify");
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await t.run((i) => i.pressButton("cb-1", "undo:ok:1"));
+    await t.drain();
     t.advance(86400);
     await t.share("https://example.com/tool");
     await t.drain();
     expect(classify.mock.calls).toHaveLength(1);
     expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(0);
+    expect(await t.sql("SELECT count(*) AS n FROM organized WHERE undone_at IS NOT NULL")).toEqual([{ n: 1 }]);
   });
 
   it("同一頁收件匣頁面再分享（頁面還在）：照舊不重新分類", async () => {
