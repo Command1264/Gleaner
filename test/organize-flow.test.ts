@@ -1460,6 +1460,56 @@ describe("自動整理：不自動整理", () => {
   });
 });
 
+describe("自動整理：舊來源再分享", () => {
+  it("分類過、沒變成卡片的來源，收件匣頁面被刪掉後再分享：新頁面重新分類並整理成卡片", async () => {
+    const t = await setup();
+    const classify = vi.spyOn(t.model, "classify");
+    // 自動整理還沒開的時候分享過：分類好了，但沒有卡片。
+    await t.run((i) => { i.cardWriter = null; });
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(classify.mock.calls).toHaveLength(1);
+    await t.run((i) => { i.cardWriter = t.writer; });
+    // 使用者在 Notion 刪掉那頁收件匣頁面。
+    t.notion.pages.get("page-1")!.trashed = true;
+    t.advance(86400);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(classify.mock.calls).toHaveLength(2);
+    expect(t.notion.pages.get("page-2")!.props.model).toBeTruthy();
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(1);
+    expect(t.telegram.edits.at(-1)!.text).toMatch(/^已存入 Notion 收件匣。\n已整理成卡片〈/u);
+  });
+
+  it("按過「復原」的來源：收件匣頁面被刪掉後再分享，照舊不重新分類、不建卡片", async () => {
+    const t = await setup();
+    const classify = vi.spyOn(t.model, "classify");
+    await t.share("https://example.com/tool");
+    await t.drain();
+    await t.run((i) => i.pressButton("cb-1", "undo:ok:1"));
+    await t.drain();
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(0);
+    t.notion.pages.get("page-1")!.trashed = true;
+    t.advance(86400);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(classify.mock.calls).toHaveLength(1);
+    expect([...t.cards.cards.values()].filter((c) => !c.trashed)).toHaveLength(0);
+  });
+
+  it("同一頁收件匣頁面再分享（頁面還在）：照舊不重新分類", async () => {
+    const t = await setup();
+    const classify = vi.spyOn(t.model, "classify");
+    await t.run((i) => { i.cardWriter = null; });
+    await t.share("https://example.com/tool");
+    await t.drain();
+    t.advance(60);
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(classify.mock.calls).toHaveLength(1);
+  });
+});
+
 describe("回覆與復原（第 5 步）", () => {
   const press = (t: Awaited<ReturnType<typeof setup>>, data: string) =>
     t.run((i) => i.pressButton("cb-1", data)).then(() => t.drain());

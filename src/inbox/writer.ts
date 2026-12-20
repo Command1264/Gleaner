@@ -74,6 +74,8 @@ export class Writer {
     let writing = false;
     try {
       const pageState = page ? await host.notion.pageState(page) : "live";
+      // 舊頁面已經不在、這次寫進新頁面（上一次嘗試已清掉頁面 ID 的重試也算）：新頁面上沒有分類，done 要判斷是否重新分類。
+      const replaced = pageState !== "live" || (!page && priorRemoved > 0);
       if (pageState !== "live") {
         // 收件匣頁面已整理成卡片並刪除，或已不在收件匣：之後開新頁並註明（架構 3.5 刪除規則第 3 點）。
         priorRemoved = pageState === "removed" ? 1 : 2;
@@ -86,7 +88,7 @@ export class Writer {
         if (page) this.savePage(e.source_key, page);
       }
       if (page && (await host.notion.hasEvent(page, e.id))) {
-        this.done(e, page);
+        this.done(e, page, replaced);
         log("INFO", "event_confirmed", { attempt });
         return cost;
       }
@@ -108,7 +110,7 @@ export class Writer {
         this.savePage(e.source_key, page);
       }
       if (await host.notion.hasEvent(page, e.id)) {
-        this.done(e, page);
+        this.done(e, page, replaced);
         log("INFO", "event_written", { attempt });
       } else {
         this.change(e.id, "uncertain", now + retryDelay(attempt), "readback_missing");
@@ -212,7 +214,8 @@ export class Writer {
     this.host.sql.exec("UPDATE sources SET notion_page_id = ? WHERE key = ?", page, key);
   }
 
-  done(event: Pick<ReadyEvent, "id" | "source_key" | "raw_text">, page: string): void {
+  /** replaced：舊收件匣頁面已經不在，這次寫進的是新頁面。 */
+  done(event: Pick<ReadyEvent, "id" | "source_key" | "raw_text">, page: string, replaced = false): void {
     const { host } = this;
     host.storage.transactionSync(() => {
       this.savePage(event.source_key, page);
@@ -222,10 +225,13 @@ export class Writer {
       host.store.setMeta("last_written_at", host.clock());
       host.store.setMeta("notion_down", 0);
       // 排入分類：從沒分類過的來源，或這次分享帶了新備註（網址以外的文字）。單純轉傳不重新分類。
+      // 例外：舊頁面已經不在、這個來源也沒排進併入（從沒變成卡片，例如自動整理打開前分享過）時，新頁面是空白的，
+      // 不重新分類就一直停在「待整理」、也不會整理成卡片（2026-12-21 驗收）；自動整理關著時也讓新頁面有分類。按過「復原」的來源照舊不動（使用者不要自動整理）。
       if (host.classifier) {
         host.sql.exec(`UPDATE sources SET classify_state = 'pending', classify_attempts = 0, classify_next_at = ?,
-            classify_reason = NULL WHERE key = ? AND (classify_state IS NULL OR ?)`,
-        host.clock(), event.source_key, noteText(event.raw_text) ? 1 : 0);
+            classify_reason = NULL WHERE key = ? AND (classify_state IS NULL OR ?
+              OR (? AND classify_state != 'pending' AND organize_state IS NOT 'pending' AND organize_reason IS NOT 'undone'))`,
+        host.clock(), event.source_key, noteText(event.raw_text) ? 1 : 0, replaced ? 1 : 0);
       }
     });
   }
