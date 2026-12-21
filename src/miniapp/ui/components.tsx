@@ -1,6 +1,6 @@
 // 管理畫面（#52）可以重複使用的元件：卡片、進度條、長條圖、鍵值清單、分頁列。
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { barIndexAt } from "./chart.ts";
 import { hostSegments } from "./wrap.ts";
 
@@ -49,6 +49,15 @@ export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLab
   bars: ChartBar[]; max: number; limit?: number; ticks?: ChartTick[]; labelEvery?: number; ariaLabel: string;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  const chart = useRef<SVGSVGElement>(null);
+  // 觸控放開後小卡片會留著給人看；按到這張圖以外的地方（包括另一張圖）就收掉，畫面上只會有一張小卡片（#122）。
+  const open = active !== null;
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => { if (!chart.current?.contains(e.target as Node)) setActive(null); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
   const width = 320;
   const height = 132;
   const gutter = ticks.length ? 34 : 0;
@@ -76,7 +85,7 @@ export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLab
   };
   return (
     <div class="chart-wrap">
-      <svg class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel} onPointerMove={drag}
+      <svg ref={chart} class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel} onPointerMove={drag}
         onPointerLeave={(e) => { if (e.pointerType === "mouse") setActive(null); }}>
         {ticks.map((t) => (
           <g key={t.value}>

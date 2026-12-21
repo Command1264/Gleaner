@@ -180,6 +180,15 @@ export class Governor {
    * 換月日改了也能馬上算出新週期用了多少；每日的 Claude 紀錄從 2026-12-02 起才有。
    */
   private periodHistory(): { spend: number; organize: number; audit: number; calls: number; hits: number; readTokens: number } {
+    const totals = this.periodTotals();
+    const sum = (key: (k: ClaudeKind) => string) => CLAUDE_KINDS.reduce((n, k) => n + (totals[key(k)] ?? 0), 0);
+    return { spend: sum(HISTORY_KEYS.spend), organize: totals[HISTORY_KEYS.spend("organize")] ?? 0,
+      audit: totals[HISTORY_KEYS.spend("audit")] ?? 0,
+      calls: sum(HISTORY_KEYS.calls), hits: sum(HISTORY_KEYS.hits), readTokens: sum(HISTORY_KEYS.read) };
+  }
+
+  /** 本期（換月日到今天）每個項目的合計，從每天的用量紀錄加總。 */
+  private periodTotals(): Record<string, number> {
     const { host } = this;
     const now = host.clock();
     const from = periodId("day", budgetPeriodStart(now, host.budgetResetDay));
@@ -187,10 +196,7 @@ export class Governor {
     for (const r of host.meter.history(from, periodId("day", now), now)) {
       if (r.period.length === 10) totals[r.metric] = (totals[r.metric] ?? 0) + r.amount;
     }
-    const sum = (key: (k: ClaudeKind) => string) => CLAUDE_KINDS.reduce((n, k) => n + (totals[key(k)] ?? 0), 0);
-    return { spend: sum(HISTORY_KEYS.spend), organize: totals[HISTORY_KEYS.spend("organize")] ?? 0,
-      audit: totals[HISTORY_KEYS.spend("audit")] ?? 0,
-      calls: sum(HISTORY_KEYS.calls), hits: sum(HISTORY_KEYS.hits), readTokens: sum(HISTORY_KEYS.read) };
+    return totals;
   }
 
   /** 本期花費（美元）。只讀不寫：換期時從每天的紀錄算，實際寫回由 rolloverMonth 做（issue #53）。 */
@@ -273,12 +279,9 @@ export class Governor {
     return { calls: store.meta("cache_calls"), hits: store.meta("cache_hits"), readTokens: store.meta("cache_read_tokens") };
   }
 
-  /** 本月分類與整理各自的快取（從用量歷史算；Claude 的項目只在 InboxDO 記，不必問 VaultDO）。 */
+  /** 本期各用途的快取，和花費、cacheStats 同樣從換月日算起（從用量歷史算；Claude 的項目只在 InboxDO 記，不必問 VaultDO）。 */
   cacheByKind(): Record<ClaudeKind, CacheKindStats> {
-    const now = this.host.clock();
-    const month = periodId("month", now);
-    const totals: Record<string, number> = {};
-    for (const r of this.host.meter.history(month, `${month}-99`, now)) totals[r.metric] = (totals[r.metric] ?? 0) + r.amount;
+    const totals = this.periodTotals();
     const v = (key: string) => totals[key] ?? 0;
     return Object.fromEntries(CLAUDE_KINDS.map((k) => [k, { calls: v(HISTORY_KEYS.calls(k)), hits: v(HISTORY_KEYS.hits(k)),
       readTokens: v(HISTORY_KEYS.read(k)), writeTokens: v(HISTORY_KEYS.write(k)), savedUsd: v(HISTORY_KEYS.saved(k)) }])) as
