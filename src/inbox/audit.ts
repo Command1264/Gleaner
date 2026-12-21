@@ -13,7 +13,9 @@ import { AUDIT_APPLYING_TEXT, AUDIT_CANDIDATES, AUDIT_LEAD, AUDIT_MAX, AUDIT_PRE
   parseAudit } from "../core/audit.ts";
 import { AUDIT_LEGACY_ACTIONS, type CommandButton, type CommandPress, auditApplyButtons, auditBusyButton, auditNextButton,
   autoAuditUndoButton } from "../core/command-buttons.ts";
+import { PROVIDER_LABEL } from "../core/openai-config.ts";
 import { type AuditCandidate, labelsKey } from "../core/vectors.ts";
+import { authStatusOf, chargedCaches, chargedCost } from "../llm.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
 import type { InboxHost } from "./host.ts";
@@ -125,7 +127,7 @@ export class Audit {
   private view(b: BatchRow): View {
     const run = this.run(b.run);
     // 還沒判斷好：第一批是 /audit 那則（正在檢查），之後的批次是新訊息（正在準備）。
-    if (b.state === "waiting") return { text: b.seq === 0 ? AUDIT_RUNNING_TEXT : AUDIT_PREPARING_TEXT, buttons: [] };
+    if (b.state === "waiting") return { text: (b.seq === 0 ? AUDIT_RUNNING_TEXT : AUDIT_PREPARING_TEXT).replace("Claude", this.by()), buttons: [] };
     // 排名失敗、讀不到候選：只有說明。
     if (b.candidates === null) return { text: b.note ?? AUDIT_NONE_TEXT, buttons: [] };
     const { remaining, canNext } = this.nextInfo(b, run);
@@ -135,7 +137,7 @@ export class Audit {
       judged: (run?.judged ?? 0) + Math.min(run?.total ?? 0, (b.seq + 1) * AUDIT_CANDIDATES), remaining };
     // 不能請 Claude 判斷（預算用完、暫停、失敗）：只列向量候選，不能套用。
     if (b.note) {
-      return { text: [auditCandidatesText(candidates, stats, b.note), ...(canNext ? auditNextLines(remaining) : [])].join("\n"),
+      return { text: [auditCandidatesText(candidates, stats, b.note, this.by()), ...(canNext ? auditNextLines(remaining) : [])].join("\n"),
         buttons: next };
     }
     const changes = this.changesOf(b);
@@ -144,7 +146,7 @@ export class Audit {
     if (b.state === "cancelled") return { text: [AUDIT_CANCEL_TEXT, ...(canNext ? auditNextLines(remaining) : [])].join("\n"), buttons: next };
     const open = this.open(b);
     const applicable = b.state === "shown" && open.length > 0 && !this.expired(b);
-    const lines = [auditProposalText(changes, stats, { apply: applicable, next: canNext })];
+    const lines = [auditProposalText(changes, stats, { apply: applicable, next: canNext, by: this.by() })];
     if (results.length) lines.push("", `已處理第 ${results.map((r) => r.n).join("、")} 筆（結果見各自的回覆）。`);
     if (b.state === "skipped") lines.push("", AUDIT_SKIPPED_TEXT);
     if (b.state === "applying") return { text: lines.join("\n"), buttons: [auditBusyButton(b.id), ...next] };
@@ -319,8 +321,8 @@ export class Audit {
     const waiting = run ? this.host.sql.exec<BatchRow>(`SELECT * FROM audit_batches WHERE run = ? AND state = 'waiting'
       AND message_id IS NOT NULL ORDER BY seq LIMIT 1`, run.id).toArray()[0] : undefined;
     if (!run || !waiting || run.phase === "failed") return null;
-    return waiting.seq === 0 ? "正在檢查標籤與分類：用卡片向量找候選，再請 Claude 判斷，大約要 1 分鐘"
-      : "正在準備下一批：請 Claude 判斷這批可疑的卡片";
+    return waiting.seq === 0 ? `正在檢查標籤與分類：用卡片向量找候選，再請 ${this.by()} 判斷，大約要 1 分鐘`
+      : `正在準備下一批：請 ${this.by()} 判斷這批可疑的卡片`;
   }
 
   /**
@@ -368,7 +370,7 @@ export class Audit {
       host.sql.exec(`INSERT INTO messages (id, chat_id, raw_text, kind, shared_at, received_at) VALUES (?, ?, '/audit', 'audit', ?, ?)
         ON CONFLICT(id) DO NOTHING`, id, chat, at, at);
       host.sql.exec(`INSERT INTO replies (message_id, chat_id, text, state, last_at) VALUES (?, ?, ?, 'pending', ?)
-        ON CONFLICT(message_id) DO NOTHING`, id, chat, AUDIT_PREPARING_TEXT, host.clock());
+        ON CONFLICT(message_id) DO NOTHING`, id, chat, AUDIT_PREPARING_TEXT.replace("Claude", this.by()), host.clock());
       this.update(following.id, { message_id: id });
     });
     return "";
@@ -500,12 +502,17 @@ export class Audit {
     }
   }
 
-  /** Claude 現在不能用的原因（沒有設定、暫停、預算用完）；可以用時為 null。 */
-  private claudeUnavailable(): string | null {
+  /** 判斷標籤的模型是哪一家，給使用者看的名稱（預設 Claude，#21）。 */
+  by(): string {
+    return PROVIDER_LABEL[this.host.auditor?.provider ?? "anthropic"];
+  }
+
+  /** 稽核模型現在不能用的原因（沒有設定、暫停、預算用完）；可以用時為 null。 */
+  private modelUnavailable(): string | null {
     const { host } = this;
-    return !host.auditor || !host.classifier ? "沒有設定 Claude"
-      : host.governor.claudePaused() ? "Claude 暫停中（額度用完或金鑰失效）"
-        : !host.governor.paidAllowed() ? "本期 Claude 預算已用完" : null;
+    if (!host.auditor || !host.classifier) return host.missingKeys?.unusable?.length ? "稽核模型沒有設定好" : "沒有設定 Claude";
+    return host.governor.providerPaused(host.auditor.provider) ? `${this.by()} 暫停中（額度用完或金鑰失效）`
+      : !host.governor.paidAllowed(host.auditor) ? `本期 ${host.auditor.provider === "openai" ? "AI" : "Claude"} 預算已用完` : null;
   }
 
   /** 判斷一批：讀候選、沿用內容沒變的卡片的判斷，其餘一次請 Claude 判斷；不能用 Claude 時只列向量候選。 */
@@ -532,19 +539,24 @@ export class Audit {
     }
     const todo = page.filter((c) => !cached.has(c.id));
     if (todo.length) {
-      const reason = this.claudeUnavailable();
+      const reason = this.modelUnavailable();
       if (reason) return this.finishJudge(b, { candidates: page, note: reason });
       let judged: AuditChange[];
       try {
         const taxonomy = host.taxonomy.current();
         const out = await host.auditor!.write(auditPrompt(todo, taxonomy));
-        host.governor.claudeOk();
-        host.governor.addSpend(out.costUsd, "audit");
+        host.governor.providerOk(host.auditor!.provider);
+        host.governor.addSpend(out.costUsd, "audit", out.openaiUsd);
         host.governor.addCache(out.cache, "audit");
         judged = parseAudit(out.raw, todo, Infinity, taxonomy);
       } catch (error) {
         log("WARN", "audit_model_failed", { status: statusOf(error) });
-        return this.finishJudge(b, { candidates: page, note: "Claude 這次判斷失敗" });
+        // 失敗也可能已經計費；金鑰失效或額度用完時暫停這一家，不讓每一批都再試一次。
+        const { costUsd, openaiUsd } = chargedCost(error);
+        if (costUsd) host.governor.addSpend(costUsd, "audit", openaiUsd);
+        for (const cache of chargedCaches(error)) host.governor.addCache(cache, "audit");
+        if (error instanceof ApiError) host.governor.noteStatus(host.auditor!.provider ?? "anthropic", authStatusOf(error));
+        return this.finishJudge(b, { candidates: page, note: `${this.by()} 這次判斷失敗` });
       }
       const now = host.clock();
       host.storage.transactionSync(() => {
@@ -703,7 +715,7 @@ export class Audit {
     const now = host.clock();
     if (due === null || now < due || this.manualBusy()) return;
     host.store.setMeta(AUTO_LAST_KEY, now);
-    const reason = !host.vault ? "no_vault" : this.claudeUnavailable() ? "no_claude" : null;
+    const reason = !host.vault ? "no_vault" : this.modelUnavailable() ? "no_claude" : null;
     if (reason) {
       log("INFO", "audit_auto_skipped", { reason });
       return;

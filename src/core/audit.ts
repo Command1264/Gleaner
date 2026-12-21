@@ -128,10 +128,10 @@ function coverage({ cards, done }: { cards: number; done: number }): string[] {
 }
 
 /** 分批進度（#30）：判斷過的卡片內容與標籤沒變就不再判斷，每批 AUDIT_CANDIDATES 張。 */
-function progress({ judged, remaining }: { judged: number; remaining: number }): string {
+function progress({ judged, remaining }: { judged: number; remaining: number }, by: string): string {
   // 「已檢查」是累計檢查過的卡片，不是現在還有問題的卡片（2026-12-05 使用者覺得「可疑」容易誤會）。
-  return remaining > 0 ? `已檢查 ${judged} 張（向量挑出、Claude 看過），還有 ${remaining} 張還沒檢查。`
-    : `已檢查 ${judged} 張（向量挑出、Claude 看過），全部檢查完了（卡片內容、標籤或分類改了才會再檢查）。`;
+  return remaining > 0 ? `已檢查 ${judged} 張（向量挑出、${by} 看過），還有 ${remaining} 張還沒檢查。`
+    : `已檢查 ${judged} 張（向量挑出、${by} 看過），全部檢查完了（卡片內容、標籤或分類改了才會再檢查）。`;
 }
 
 /** 還有沒判斷的卡片時，「下一批」的說明（#30）。 */
@@ -152,20 +152,20 @@ function changeLines(c: AuditChange, reason = true): string[] {
 
 /**
  * /audit 的稽核建議。judged：連這批在內已判斷的卡片數；remaining：還沒判斷的可疑卡片（#30）。
- * apply：還能套用時寫出套用說明；next：有「下一批」按鈕時寫出說明（預設還有沒判斷的卡片就寫）。
+ * by：判斷的模型是哪一家（給使用者看的名稱，#21）。apply：還能套用時寫出套用說明；next：有「下一批」按鈕時寫出說明（預設還有沒判斷的卡片就寫）。
  */
 export function auditProposalText(changes: readonly AuditChange[],
   stats: { cards: number; done: number; candidates: number; judged: number; remaining: number },
-  { apply = true, next = stats.remaining > 0 }: { apply?: boolean; next?: boolean } = {}): string {
-  const head = ["標籤與分類稽核", ...coverage(stats), progress(stats)];
+  { apply = true, next = stats.remaining > 0, by = "Claude" }: { apply?: boolean; next?: boolean; by?: string } = {}): string {
+  const head = ["標籤與分類稽核", ...coverage(stats), progress(stats, by)];
   const nextLines = next ? auditNextLines(stats.remaining) : [];
   if (!stats.candidates) return [...head, "這次沒有新的可疑卡片。"].join("\n");
   if (!changes.length) {
-    return [...head, `這批 ${stats.candidates} 張候選，Claude 判斷後沒有建議修改的卡片。`, ...nextLines].join("\n");
+    return [...head, `這批 ${stats.candidates} 張候選，${by} 判斷後沒有建議修改的卡片。`, ...nextLines].join("\n");
   }
   return [
     ...head,
-    `這批 ${stats.candidates} 張候選，Claude 建議修改 ${changes.length} 張：`,
+    `這批 ${stats.candidates} 張候選，${by} 建議修改 ${changes.length} 張：`,
     "",
     ...changes.flatMap((c, i) => [`${i + 1}. ${c.title}`, ...changeLines(c)]),
     ...(apply ? ["", `${AUDIT_APPLY_HINT}改 Notion；只套用其中幾筆請傳「/audit apply 1 3」（編號用空白分開）。不套用就按「不套用」或不理它。`]
@@ -176,8 +176,8 @@ export function auditProposalText(changes: readonly AuditChange[],
 
 /** 不能用 Claude 判斷時（預算用完、暫停或沒設定）：只列向量找到的候選，請使用者自己到 Notion 確認，不能套用。 */
 export function auditCandidatesText(candidates: readonly AuditCandidate[], stats: { cards: number; done: number },
-  reason: string): string {
-  const head = ["標籤與分類稽核", ...coverage(stats), `${reason}，這次沒有請 Claude 判斷；以下是向量找到的候選，請到 Notion 確認：`];
+  reason: string, by = "Claude"): string {
+  const head = ["標籤與分類稽核", ...coverage(stats), `${reason}，這次沒有請 ${by} 判斷；以下是向量找到的候選，請到 Notion 確認：`];
   if (!candidates.length) return [...coverage(stats), "向量沒有找到可疑的卡片。"].join("\n");
   return [
     ...head,

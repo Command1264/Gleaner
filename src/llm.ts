@@ -3,7 +3,9 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { ApiError, withTimeout } from "./http.ts";
 import { RESULT_SCHEMA } from "./core/classify.ts";
+import { type Provider, openAiModel } from "./core/openai-config.ts";
 import { log } from "./log.ts";
+import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 
 // Workers AI 的備援模型（2026-12-13 使用者決定由 Llama 3.3 改）：Gemma 4 26B A4B 為主、Qwen3.8 27B 為後備。
 // 20 則 X 長文實測（架構第 3 節「自動分類」）：Gemma 4 與 Sonnet 同分類 15／20、中位數 3.8 秒、約 23 Neurons／次；
@@ -76,11 +78,24 @@ export interface CacheUsage { read: number; write: number; savedUsd?: number }
  * 分類模型的回傳：raw 交給 core/classify.ts 的 parseResult 驗證。
  * failedCaches：同一次分類裡先失敗（拒答、截斷）、已計費的 Claude 呼叫的快取用量，用量歷史照樣記下。
  */
-export interface ClassifyOutput { raw: unknown; costUsd: number; name: string; cache?: CacheUsage; failedCaches?: CacheUsage[] }
+export interface ClassifyOutput {
+  raw: unknown; costUsd: number; name: string; cache?: CacheUsage; failedCaches?: CacheUsage[];
+  /** costUsd 裡屬於 OpenAI 相容服務的部分（#21）；沒有時不寫。 */
+  openaiUsd?: number;
+}
 
-/** 一個分類模型（Claude 或 Workers AI）。 */
+/** 這次呼叫說明金鑰是什麼狀態：0 被接受；401／403 被拒、402 額度用完；null 看不出來（忙碌、逾時）。 */
+export function authStatusOf(error: ApiError): number | null {
+  if (error.status === 401 || error.status === 403 || error.status === 402) return error.status;
+  return error.costUsd !== undefined ? 0 : null; // 拒答等：請求有被接受
+}
+
+/** 一個分類模型（Claude、OpenAI 相容服務或 Workers AI）。 */
 export interface ClassifierModel {
+  /** 會花錢，受每月上限管。 */
   paid: boolean;
+  /** 有金鑰的供應者：金鑰失效或額度用完時暫停這一家。Workers AI 沒有。 */
+  provider?: Provider;
   readonly name: string;
   classify(prompt: ClassifyPrompt): Promise<ClassifyOutput>;
 }
@@ -149,6 +164,7 @@ export class WorkersAiModel implements ClassifierModel {
 
 export class ClaudeModel implements ClassifierModel {
   paid = true;
+  readonly provider = "anthropic";
   // 欄位由建構子的 Object.assign 設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare client: Anthropic;
   declare model: string;
@@ -181,6 +197,25 @@ export class ClaudeModel implements ClassifierModel {
   }
 }
 
+/** OpenAI 相容服務當分類模型（#21）。沒有 Claude 的快取統計，所以不回傳 cache。 */
+export class OpenAiModel implements ClassifierModel {
+  readonly provider = "openai";
+  private readonly chat: OpenAiChat;
+
+  constructor(chat: OpenAiChat) {
+    this.chat = chat;
+  }
+
+  get paid(): boolean { return this.chat.paid; }
+  get name(): string { return this.chat.name; }
+
+  async classify({ system, user, schema = RESULT_SCHEMA }: ClassifyPrompt): Promise<ClassifyOutput> {
+    const out = await this.chat.chat({ messages: [{ role: "system", content: system }, { role: "user", content: user }],
+      schema, maxTokens: CLAUDE_MAX_TOKENS, timeoutMs: CLAUDE_TIMEOUT_MS });
+    return { ...out, name: this.name };
+  }
+}
+
 /**
  * Claude 回應的文字、花費與快取用量。input_tokens 只算沒有快取的部分；快取寫入與命中分開計價。
  * 拒答、輸出被截斷或沒有文字時丟出 ApiError（附上已計費的花費）。
@@ -201,6 +236,12 @@ function claudeResult(response: Anthropic.Message, model: string): { raw: string
   const raw = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("");
   if (!raw) throw Object.assign(new ApiError("model_empty_response", 502), { costUsd, cache });
   return { raw, costUsd, cache };
+}
+
+/** 錯誤上已計費的花費（例如拒答、截斷）；沒有時是 0。openaiUsd 是其中屬於 OpenAI 相容服務的部分。 */
+export function chargedCost(error: unknown): { costUsd: number; openaiUsd: number } {
+  const { costUsd, openaiUsd } = (error !== null && typeof error === "object" ? error : {}) as { costUsd?: unknown; openaiUsd?: unknown };
+  return { costUsd: typeof costUsd === "number" ? costUsd : 0, openaiUsd: typeof openaiUsd === "number" ? openaiUsd : 0 };
 }
 
 /** 失敗但已計費的 Claude 呼叫的快取用量（claudeResult 的 cache、ModelRouter 的 failedCaches），給用量歷史記錄。 */
@@ -233,10 +274,18 @@ const ORGANIZE_TIMEOUT_MS = 120_000;
 const TITLE_SCHEMA = { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false };
 
 /** 寫卡片模型的回傳：raw 交給 core/organize.ts 的 parseDraft 驗證。 */
-export interface DraftOutput { raw: string; costUsd: number; cache: CacheUsage }
+export interface DraftOutput {
+  raw: string; costUsd: number;
+  /** 只有 Claude 有。 */
+  cache?: CacheUsage;
+  /** costUsd 裡屬於 OpenAI 相容服務的部分（#21）。 */
+  openaiUsd?: number;
+}
 
 /** 寫卡片的模型（Claude）。 */
 export class CardWriter {
+  readonly provider: Provider = "anthropic";
+  readonly paid = true;
   // 欄位由建構子的 Object.assign 設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare client: Anthropic;
   declare model: string;
@@ -276,6 +325,59 @@ export class CardWriter {
   }
 }
 
+/** 用 OpenAI 相容服務寫卡片（#21），介面和 CardWriter 相同。 */
+export class OpenAiCardWriter {
+  readonly provider: Provider = "openai";
+  private readonly chat: OpenAiChat;
+  private readonly schema: Record<string, unknown>;
+
+  constructor(chat: OpenAiChat, schema: Record<string, unknown>) {
+    this.chat = chat;
+    this.schema = schema;
+  }
+
+  get paid(): boolean { return this.chat.paid; }
+  get name(): string { return this.chat.name; }
+
+  write({ system, page, schema = this.schema }: { system: string; page: string; schema?: Record<string, unknown> }): Promise<DraftOutput> {
+    return this.chat.chat({ messages: [{ role: "system", content: system }, { role: "user", content: page }],
+      schema, maxTokens: ORGANIZE_MAX_TOKENS, timeoutMs: ORGANIZE_TIMEOUT_MS });
+  }
+
+  shorten(title: string, max: number): Promise<DraftOutput> {
+    return this.chat.chat({ messages: [{ role: "system", content: shortenPrompt(title, max) }, { role: "user", content: title }],
+      schema: TITLE_SCHEMA, maxTokens: 2000, timeoutMs: ORGANIZE_TIMEOUT_MS });
+  }
+}
+
+/** 整理與稽核的模型設定：Claude 模型 ID，或 `openai:<模型>`；其他寫法用預設值。畫面顯示與實際建立都用它，才不會不一致。 */
+export function writerModel(value: string | undefined, fallback: string): string {
+  const text = (value ?? "").trim();
+  return Object.hasOwn(ANTHROPIC_PRICES, text) || openAiModel(text) ? text : fallback;
+}
+
+/** 看圖與 /find 聯想詞的模型設定：預設的 Gemma 4，或 `openai:<模型>`。 */
+export const GEMMA_ENTRY = `workers-ai:${DEFAULT_WORKERS_AI_MODEL}`;
+export function gemmaOrOpenAi(value: string | undefined): string {
+  const text = (value ?? "").trim();
+  return openAiModel(text) ? text : GEMMA_ENTRY;
+}
+
+/**
+ * 建立整理或稽核的模型。選了 OpenAI 相容服務但沒設定好時回 null，不退回 Claude：
+ * 使用者換掉 Claude 之後，不能在沒說明的情況下又花 Claude 的錢（/status 會說明原因）。
+ */
+function writerFor(model: string, env: Partial<Env>, schema: Record<string, unknown>,
+  { fetch }: { fetch?: typeof globalThis.fetch }): CardWriter | OpenAiCardWriter | null {
+  if (openAiModel(model)) {
+    const chat = openAiChatFromEnv(model, env, { fetch });
+    return chat && new OpenAiCardWriter(chat, schema);
+  }
+  if (!env.ANTHROPIC_API_KEY) return null;
+  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: ORGANIZE_TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
+  return new CardWriter(client, model, schema);
+}
+
 /**
  * 縮短標題的指示。只說上限時模型常照抄原標題（2026-12-13 實測：61 字元的標題縮短後仍是 61 字元），
  * 所以寫出目前字數與至少要刪掉幾個字元，並說明怎麼數。
@@ -287,40 +389,38 @@ export function shortenPrompt(title: string, max: number): string {
 }
 
 /**
- * 依設定建立寫卡片的模型。開關 GLEANER_AUTO_ORGANIZE 是 "1"、有 ANTHROPIC_API_KEY 與卡片資料庫時才建立；
- * 模型可用 GLEANER_ORGANIZE_MODEL 改（必須在 ANTHROPIC_PRICES 裡），否則用 Opus 5.5。
+ * 依設定建立寫卡片的模型。開關 GLEANER_AUTO_ORGANIZE 是 "1"、有模型的金鑰與卡片資料庫時才建立；
+ * 模型可用 GLEANER_ORGANIZE_MODEL 改（writerModel），否則用 Opus 5.5。
  */
-export function cardWriterFromEnv(env: (Partial<Env> & { GLEANER_ORGANIZE_MODEL?: string }) | null | undefined,
-  schema: Record<string, unknown>, { fetch }: { fetch?: typeof globalThis.fetch } = {}): CardWriter | null {
-  if (env?.GLEANER_AUTO_ORGANIZE !== "1" || !env.ANTHROPIC_API_KEY || !env.NOTION_CARDS_DATA_SOURCE_ID) return null;
-  const model = env.GLEANER_ORGANIZE_MODEL && Object.hasOwn(ANTHROPIC_PRICES, env.GLEANER_ORGANIZE_MODEL)
-    ? env.GLEANER_ORGANIZE_MODEL : DEFAULT_ORGANIZE_MODEL;
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: ORGANIZE_TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
-  return new CardWriter(client, model, schema);
+export function cardWriterFromEnv(env: Partial<Env> | null | undefined,
+  schema: Record<string, unknown>, options: { fetch?: typeof globalThis.fetch } = {}): CardWriter | OpenAiCardWriter | null {
+  if (env?.GLEANER_AUTO_ORGANIZE !== "1" || !env.NOTION_CARDS_DATA_SOURCE_ID) return null;
+  return writerFor(writerModel(env.GLEANER_ORGANIZE_MODEL, DEFAULT_ORGANIZE_MODEL), env, schema, options);
 }
 
 /**
- * /audit 判斷標籤與分類的模型（#14，2026-12-04 使用者同意用 Sonnet）。有 Claude 金鑰、自動分類開啟時才有：
- * 花費記在分類的每月預算裡（Governor 只在分類開啟時管預算）。model、schema 由呼叫端傳入（core/audit.ts），llm.ts 不依賴稽核流程。
+ * /audit 判斷標籤與分類的模型（#14，2026-12-04 使用者同意用 Sonnet；GLEANER_AUDIT_MODEL 可改，#21）。有金鑰、自動分類開啟時才有：
+ * 花費記在分類的每月預算裡（Governor 只在分類開啟時管預算）。model 是預設模型，和 schema 由呼叫端傳入（core/audit.ts），llm.ts 不依賴稽核流程。
  */
 export function auditorFromEnv(env: Partial<Env> | null | undefined, model: string, schema: Record<string, unknown>,
-  { fetch }: { fetch?: typeof globalThis.fetch } = {}): CardWriter | null {
-  if (env?.GLEANER_CLASSIFY !== "1" || !env.ANTHROPIC_API_KEY) return null;
-  const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY, maxRetries: 0, timeout: ORGANIZE_TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
-  return new CardWriter(client, model, schema);
+  options: { fetch?: typeof globalThis.fetch } = {}): CardWriter | OpenAiCardWriter | null {
+  if (env?.GLEANER_CLASSIFY !== "1") return null;
+  return writerFor(writerModel(env.GLEANER_AUDIT_MODEL, model), env, schema, options);
 }
 
 /**
- * 依序呼叫多個模型。allowPaid = false（本月花費到上限）時跳過付費模型。
+ * 依序呼叫多個模型。allowPaid = false（本月花費到上限）時跳過付費模型；paused 是額度用完或金鑰失效、暫時不呼叫的供應者。
  * 全部失敗時丟出狀態 503 的 ApiError（不沿用 429：那會被當成 Notion 限流而暫停整個佇列），附上已花的費用。
  */
 export class ModelRouter {
   models: ClassifierModel[];
   authStatus: number | null;
+  /** 同 authStatus，OpenAI 相容服務的。 */
+  openaiStatus: number | null = null;
 
   constructor(models: ClassifierModel[]) {
     this.models = models;
-    // 付費模型的金鑰狀態：null = 還沒呼叫過；0 = 最近一次被接受；401／403 = 最近一次被拒（失效、過期或沒有權限）；
+    // Claude 的金鑰狀態：null = 還沒呼叫過；0 = 最近一次被接受；401／403 = 最近一次被拒（失效、過期或沒有權限）；
     // 402 = API 額度用完（#151）。
     this.authStatus = null;
   }
@@ -333,40 +433,55 @@ export class ModelRouter {
     return this.models.some((m) => !m.paid);
   }
 
-  async classify(prompt: ClassifyPrompt, { allowPaid = true }: { allowPaid?: boolean } = {}): Promise<ClassifyOutput> {
+  private noteStatus(model: ClassifierModel, status: number | null): void {
+    if (status === null) return;
+    if (model.provider === "openai") this.openaiStatus = status;
+    else if (model.paid) this.authStatus = status;
+  }
+
+  async classify(prompt: ClassifyPrompt, { allowPaid = true, paused = [] }: { allowPaid?: boolean; paused?: readonly Provider[] } = {}):
+    Promise<ClassifyOutput> {
     let costUsd = 0;
+    let openaiUsd = 0;
     const failedCaches: CacheUsage[] = [];
     let last: ApiError | null = null;
     for (const model of this.models) {
-      if (model.paid && !allowPaid) continue;
+      if ((model.paid && !allowPaid) || (model.provider && paused.includes(model.provider))) continue;
       try {
         const result = await model.classify(prompt);
-        if (model.paid) this.authStatus = 0;
-        return { ...result, costUsd: costUsd + result.costUsd, ...(failedCaches.length ? { failedCaches } : {}) };
+        this.noteStatus(model, 0);
+        openaiUsd += result.openaiUsd ?? 0;
+        return { ...result, costUsd: costUsd + result.costUsd, ...(openaiUsd ? { openaiUsd } : {}), ...(failedCaches.length ? { failedCaches } : {}) };
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
-        if (model.paid && (error.status === 401 || error.status === 403 || error.status === 402)) this.authStatus = error.status;
-        else if (model.paid && error.costUsd !== undefined) this.authStatus = 0; // 拒答等：請求有被接受
+        this.noteStatus(model, authStatusOf(error));
         costUsd += error.costUsd ?? 0;
+        openaiUsd += error.openaiUsd ?? 0;
         const cache = (error as ApiError & { cache?: CacheUsage }).cache;
         if (cache) failedCaches.push(cache);
         last = error;
         log("WARN", "model_fallback", { status: error.status, state: error.code });
       }
     }
-    throw Object.assign(new ApiError(last?.code ?? "model_unavailable", 503), { costUsd, failedCaches });
+    throw Object.assign(new ApiError(last?.code ?? "model_unavailable", 503), { costUsd, failedCaches, ...(openaiUsd ? { openaiUsd } : {}) });
   }
 }
 
 /**
  * 解析模型順序設定：逗號分隔，每項是「供應者:模型」，例如
  * `anthropic:claude-opus-5-5,workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast`。
- * 缺少 API key 或 binding、不認得的項目略過並記 log（不記值）。
+ * OpenAI 相容服務寫 `openai:<模型>`（#21）。缺少 API key、價格或 binding、不認得的項目略過並記 log（不記值）。
  */
 export function modelsFromSpec(spec: unknown, env: Partial<Env> | null | undefined, { fetch }: { fetch?: typeof globalThis.fetch } = {}): ClassifierModel[] {
   const models: ClassifierModel[] = [];
   let client: Anthropic | null = null;
   for (const entry of String(spec ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    if (openAiModel(entry)) {
+      const chat = openAiChatFromEnv(entry, env, { fetch });
+      if (chat) models.push(new OpenAiModel(chat));
+      else log("WARN", "classify_model_skipped", { state: "openai_not_ready" });
+      continue;
+    }
     const at = entry.indexOf(":");
     const provider = at > 0 ? entry.slice(0, at) : "";
     const model = at > 0 ? entry.slice(at + 1) : "";

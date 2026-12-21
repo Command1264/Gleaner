@@ -63,7 +63,13 @@ export interface BackfillStatus { listing?: boolean; total?: number; remaining?:
 
 /** 卡片匯出（ADR 0004）的狀態。 */
 /** 沒有設定的選用金鑰（新手模式，#54）；config.ts 的 missingKeysFromEnv 產生。 */
-export interface MissingKeys { anthropic: boolean; youtube: boolean; autoOrganize: boolean }
+export interface MissingKeys {
+  anthropic: boolean; youtube: boolean; autoOrganize: boolean;
+  /** 有用 OpenAI 相容服務時（#21）：還選著 Claude 模型的功能；沒有這個欄位時，沒有 Claude key 就是全部。 */
+  claudeFor?: string[];
+  /** 選了 OpenAI 相容服務卻不能用的模型與原因（#21）。 */
+  unusable?: string[];
+}
 
 export interface VaultStatus {
   ready: boolean;
@@ -126,9 +132,11 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   return sections.map((lines) => lines.join("\n")).join("\n\n");
 }
 
-export function keyLines({ anthropic, youtube, autoOrganize }: MissingKeys): string[] {
-  const lines: string[] = [];
-  if (anthropic) {
+export function keyLines({ anthropic, youtube, autoOrganize, claudeFor, unusable = [] }: MissingKeys): string[] {
+  const lines: string[] = [...unusable];
+  if (anthropic && claudeFor) {
+    if (claudeFor.length) lines.push(`Claude：沒有設定 API key（ANTHROPIC_API_KEY）。這些設定選了 Claude 模型，不能用：${claudeFor.join("、")}。`);
+  } else if (anthropic) {
     lines.push("Claude：沒有設定 API key（ANTHROPIC_API_KEY）。自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。");
     if (autoOrganize) lines.push("自動整理已開啟（GLEANER_AUTO_ORGANIZE），但沒有 Claude key，不會寫卡片。");
   }

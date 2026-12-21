@@ -22,6 +22,7 @@ import type { TaxonomyDb, TaxonomyJobs } from "./taxonomy-jobs.ts";
 import type { TaxonomySuggest } from "./taxonomy-suggest.ts";
 import type { AgentAccess } from "./agent-access.ts";
 import type { AppSetting } from "../miniapp/types.ts";
+import type { Provider } from "../core/openai-config.ts";
 import type { CacheUsage, ClassifyPrompt, DraftOutput } from "../llm.ts";
 import type { PageMeta, VideoRef } from "../metadata.ts";
 import type { PageFields } from "../notion.ts";
@@ -119,6 +120,9 @@ export interface AuditCardsClient extends TaxonomyDb {
 /** 寫卡片的模型（src/llm.ts 的 CardWriter）。 */
 export interface CardWriterClient {
   name: string;
+  /** 供應者與會不會花錢（#21）；沒寫時當成 Claude。 */
+  provider?: Provider;
+  paid?: boolean;
   /** schema：這次要的 JSON 結構（分類樹變了，標籤清單也跟著變）；沒給時用建立時的 schema。 */
   write(prompt: { system: string; page: string; schema?: Record<string, unknown> }): Promise<DraftOutput>;
   shorten(title: string, max: number): Promise<DraftOutput>;
@@ -143,6 +147,7 @@ export interface FileSource {
 export interface ClassifierModel {
   name: string;
   paid?: boolean;
+  provider?: Provider;
   takeNeurons?(): number;
 }
 
@@ -151,10 +156,12 @@ export interface Classifier {
   name: string;
   hasFree?: boolean;
   models?: ClassifierModel[];
-  /** 付費模型的金鑰狀態：null 還沒呼叫過；0 正常；401／403 被拒。 */
+  /** Claude 的金鑰狀態：null 還沒呼叫過；0 正常；401／403 被拒。 */
   authStatus?: number | null;
-  classify(prompt: ClassifyPrompt, options: { allowPaid: boolean }): Promise<{ raw: unknown; costUsd: number; name?: string; cache?: CacheUsage;
-    failedCaches?: CacheUsage[] }>;
+  /** 同上，OpenAI 相容服務的（#21）。 */
+  openaiStatus?: number | null;
+  classify(prompt: ClassifyPrompt, options: { allowPaid: boolean; paused?: Provider[] }): Promise<{ raw: unknown; costUsd: number;
+    openaiUsd?: number; name?: string; cache?: CacheUsage; failedCaches?: CacheUsage[] }>;
 }
 
 /** 讀附件內容（src/reader.ts 的 MediaReader）。 */
@@ -313,6 +320,8 @@ export interface InboxHost {
   owner: number | null;
   classifier: Classifier | null;
   budgetUsd: number;
+  /** 有沒有設定好 OpenAI 相容服務（#21）：決定用量畫面要不要列它。 */
+  openai?: boolean;
   /** 每月 Claude 預算的換月日（1～28，#151）。 */
   budgetResetDay: number;
   reader: Reader | null;

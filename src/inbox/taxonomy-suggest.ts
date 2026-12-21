@@ -168,8 +168,8 @@ export class TaxonomySuggest {
       if (!counts || counts.at === null) return null;
       const taxonomy = this.store.current();
       const prompt = buildMergePrompt(field, taxonomy, field === "category" ? counts.categories : counts.tags);
-      const out = await classifier.classify(prompt, { allowPaid: host.governor.paidAllowed() });
-      host.governor.addSpend(out.costUsd);
+      const out = await classifier.classify(prompt, host.governor.classifyOptions());
+      host.governor.addSpend(out.costUsd, "classify", out.openaiUsd);
       host.governor.addCache(out.cache);
       host.governor.recordModelAuth();
       return parseMergePick(out.raw, field, taxonomy);

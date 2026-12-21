@@ -59,12 +59,19 @@ export interface ClassifyUsage {
   /** 本月 Gemini 看了幾支沒有字幕的 YouTube 影片（ADR 0009 Q53，只算成功的）；沒有設定 Gemini 時沒有這個欄位。 */
   geminiVideos?: number;
   cacheByKind?: Record<ClaudeKind, CacheKindStats>;
+  /** 本月 OpenAI 相容服務各用途的花費（#21，包含在 spendUsd 裡）；沒有設定也沒花過時沒有這個欄位。 */
+  openai?: Record<AiKind, number>;
 }
 
 /** Claude 呼叫的用途：分類、自動整理、標籤與分類稽核（/audit，#14）。 */
 export type ClaudeKind = "classify" | "organize" | "audit";
 export const CLAUDE_KINDS: readonly ClaudeKind[] = ["classify", "organize", "audit"];
 export const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", organize: "整理", audit: "稽核" };
+/** 所有會花模型費用的用途（#21）：看圖與聯想詞只有 OpenAI 相容服務會花錢，預設的 Gemma 4 用免費額度。 */
+export type AiKind = ClaudeKind | "vision" | "terms";
+export const AI_KINDS: readonly AiKind[] = [...CLAUDE_KINDS, "vision", "terms"];
+export const AI_KIND_LABEL: Record<AiKind, string> = { ...KIND_LABEL, vision: "看圖", terms: "聯想詞" };
+export const isClaudeKind = (k: AiKind): k is ClaudeKind => (CLAUDE_KINDS as readonly string[]).includes(k);
 
 /**
  * 只為用量歷史記錄的項目（2026-12-02 使用者要求）：每天一列，和 USAGE_METRICS 存在同一張 usage 表，不參與熔斷。
@@ -72,6 +79,7 @@ export const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", orga
  */
 export const HISTORY_KEYS = {
   spend: (k: ClaudeKind) => `claude_${k}_usd`,
+  openaiSpend: (k: AiKind) => `openai_${k}_usd`,
   calls: (k: ClaudeKind) => `cache_${k}_calls`,
   hits: (k: ClaudeKind) => `cache_${k}_hits`,
   read: (k: ClaudeKind) => `cache_${k}_read_tokens`,
