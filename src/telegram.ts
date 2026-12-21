@@ -2,6 +2,7 @@
 // 刻意不提供 getUpdates、setWebhook、deleteWebhook：正式 Bot 的更新來源不能被這個程式動到（AGENTS.md）。
 // 部署按鈕裝的 Worker 的自動設定 webhook 在 home.ts，只在 GLEANER_AUTO_WEBHOOK=1 時執行，正式部署一律關閉。
 import { ApiError, readCapped, request } from "./http.ts";
+import { readableLinks } from "./core/urls.ts";
 
 export const HELP_TEXT = [
   "把網址與備註轉傳或分享給我，我會存進 Notion 收件匣。",
@@ -132,7 +133,7 @@ export class Telegram {
    */
   async send(chat: number, text: string, replyTo: number, buttons: ReplyButton[] = []): Promise<number> {
     if (!positive(chat) || !positive(replyTo)) throw new ApiError("invalid_reply_target", 400);
-    const result = await this.call("sendMessage", { chat_id: chat, text, link_preview_options: { is_disabled: true },
+    const result = await this.call("sendMessage", { chat_id: chat, ...readable(text), link_preview_options: { is_disabled: true },
       reply_parameters: { message_id: replyTo, allow_sending_without_reply: false }, ...(buttons.length ? markup(buttons) : {}) });
     return checked(result, chat);
   }
@@ -144,7 +145,7 @@ export class Telegram {
   async notify(chat: number, text: string, { silent = false, buttons = [] }: { silent?: boolean; buttons?: ReplyButton[] } = {}):
     Promise<number> {
     if (!positive(chat)) throw new ApiError("invalid_reply_target", 400);
-    const result = await this.call("sendMessage", { chat_id: chat, text, link_preview_options: { is_disabled: true },
+    const result = await this.call("sendMessage", { chat_id: chat, ...readable(text), link_preview_options: { is_disabled: true },
       ...(silent ? { disable_notification: true } : {}), ...(buttons.length ? markup(buttons) : {}) });
     return checked(result, chat);
   }
@@ -159,7 +160,7 @@ export class Telegram {
   async edit(chat: number, text: string, messageId: number, buttons: ReplyButton[] = []): Promise<number> {
     if (!positive(chat) || !positive(messageId)) throw new ApiError("invalid_reply_target", 400);
     try {
-      const result = await this.call("editMessageText", { chat_id: chat, message_id: messageId, text,
+      const result = await this.call("editMessageText", { chat_id: chat, message_id: messageId, ...readable(text),
         link_preview_options: { is_disabled: true }, ...(buttons.length ? markup(buttons) : {}) });
       return checked(result, chat, messageId);
     } catch (error) {
@@ -167,6 +168,12 @@ export class Telegram {
       throw error;
     }
   }
+}
+
+/** 訊息裡的網址顯示成看得懂的字（中文網域、編碼過的中文），點下去仍是原本的網址（2026-12-21）。 */
+function readable(raw: string): { text: string; entities?: ReturnType<typeof readableLinks>["entities"] } {
+  const { text, entities } = readableLinks(raw);
+  return entities.length ? { text, entities } : { text };
 }
 
 function checked(raw: unknown, chat: number, expected?: number): number {

@@ -1,6 +1,7 @@
 // 管理畫面（#52）可以重複使用的元件：卡片、進度條、長條圖、鍵值清單、分頁列。
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
+import { hostSegments } from "./wrap.ts";
 
 export function Card({ title, children }: { title: string; children: ComponentChildren }) {
   return (
@@ -140,7 +141,8 @@ export function KeyValues({ items }: { items: Array<{ label: string; value: stri
       {items.map((item) => (
         <div class="kv-row" key={item.label}>
           <dt>{item.label}</dt>
-          <dd>{item.value}</dd>
+          {/* 網址只在「.」後面換行（wrap.ts）。 */}
+          <dd>{hostSegments(item.value).map((part, i) => (i ? [<wbr key={i} />, part] : part))}</dd>
         </div>
       ))}
     </dl>

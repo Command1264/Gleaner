@@ -1,0 +1,7 @@
+{
+  // /find 評估（tools/find-eval/README.md）：只用 Workers AI 的遠端 binding，不部署、不讀 secret。
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "gleaner-find-eval",
+  "compatibility_date": "2026-11-20",
+  "ai": { "binding": "AI", "remote": true }
+}

@@ -338,6 +338,28 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE sources ADD COLUMN video_notes TEXT;`,
   // 「復原」先確認（#213）：undo_asked_at 是使用者按了「復原」、回覆改成「確定復原」「取消」的時間；NULL 是沒在詢問。
   `ALTER TABLE organized ADD COLUMN undo_asked_at REAL;`,
+  // /find 的翻頁（#260）：一次搜尋保留的結果（cards 是 SimilarCard 陣列的 JSON），page 是目前顯示第幾頁（從 0 起算）。
+  // 按「上一頁」「下一頁」只讀這裡，不再搜尋；超過保留期（DATA_RETENTION_SECONDS）刪除，按鈕改成請使用者重新搜尋。
+  `CREATE TABLE find_results (
+     message_id TEXT PRIMARY KEY,
+     query TEXT NOT NULL,
+     cards TEXT NOT NULL,
+     page INTEGER NOT NULL DEFAULT 0,
+     at REAL NOT NULL);`,
+  // 卡片存好就立刻更新（#266，src/inbox/card-sync.ts）：整理或復原改了哪張卡片、VaultDO 更新到哪了；都好了就刪掉。
+  // keyword_only：那次 /find 只用關鍵字找（Workers AI 不能用），翻頁時說明相同。
+  `CREATE TABLE card_syncs (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     organized INTEGER NOT NULL,
+     card_page_id TEXT NOT NULL,
+     gone INTEGER NOT NULL DEFAULT 0,
+     state TEXT NOT NULL DEFAULT 'queued',
+     deadline REAL NOT NULL,
+     missing TEXT NOT NULL DEFAULT '[]');
+   CREATE INDEX card_syncs_organized ON card_syncs(organized);
+   ALTER TABLE find_results ADD COLUMN keyword_only INTEGER NOT NULL DEFAULT 0;`,
+  // hide_notion：那次 /find 的設定「/find 顯示 Notion 網址」關著（#267）；跟著結果存，之後改設定，翻頁的寫法才一致。
+  "ALTER TABLE find_results ADD COLUMN hide_notion INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /**

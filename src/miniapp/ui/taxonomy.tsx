@@ -321,7 +321,7 @@ export function TaxonomyTab({ page, act, undo, suggest, propose, acting, pending
         <Meter label="標籤" detail={usage ? `${usage.tagOptions}／${usage.limit}` : "--"}
           pct={usage ? Math.floor((usage.tagOptions / usage.limit) * 100) : null}
           level={usage ? level(usage.tagOptions, usage.limit) : "ok"} />
-        <p class="note">＊卡片張數用匯出到 Obsidian 的資料算，最多晚 15 分鐘</p>
+        <p class="note">＊直接在 Notion 改的卡片，張數最多晚 15 分鐘</p>
       </Card>
       {page ? <Suggestions page={page} disabled={!ready} pending={pending} onAct={suggest} onProposal={propose} /> : null}
       {page?.notes.length ? (

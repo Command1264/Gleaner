@@ -32,11 +32,13 @@ describe("vaultClient", () => {
     const stub = {
       labelCounts: async () => { calls.push(["labelCounts"]); return { cards: 1, categories: {}, tags: {}, at: 1 }; },
       labelCards: async (...args: unknown[]) => { calls.push(["labelCards", ...args]); return { total: 0, cards: [], at: 1 }; },
-    } as unknown as VaultClient; // 測試只用到這兩個方法
+      cardBody: async (...args: unknown[]) => { calls.push(["cardBody", ...args]); return null; },
+    } as unknown as VaultClient; // 測試只用到這三個方法
     const client = vaultClient(stub);
     expect(await client.labelCounts!()).toMatchObject({ cards: 1 });
     expect(await client.labelCards!("category", "學習資源", 50, 0)).toEqual({ total: 0, cards: [], at: 1 });
-    expect(calls).toEqual([["labelCounts"], ["labelCards", "category", "學習資源", 50, 0]]);
+    expect(await client.cardBody!("ab")).toBeNull();
+    expect(calls).toEqual([["labelCounts"], ["labelCards", "category", "學習資源", 50, 0], ["cardBody", "ab"]]);
   });
 
   it("VaultDO 沒有回應：逾時後丟出暫時性錯誤（vault_timeout，503），呼叫端照既有的失敗處理走", async () => {
