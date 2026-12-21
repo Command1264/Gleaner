@@ -5,6 +5,7 @@
 // X 長文或文章只讀到開頭（2026-12-06）：照常建卡片，但收件匣頁面保留並標「待人工補充」；使用者貼上原文（人工補充）後，
 // 下一次整理這個來源時把原文加進同一張卡片，才刪收件匣頁面。
 // 任何一步失敗都退避重試，用完 ORGANIZE_MAX_ATTEMPTS 次轉 blocked，收件匣頁面留給 Claude Code 的 /gleaner-organize。
+import type { CardSyncGap } from "../core/card-sync-gap.ts";
 import { UNKNOWN_CATEGORY } from "../core/classify.ts";
 import { TITLE_MAX } from "../core/card-rules.ts";
 import { OTHER_TAG, cardSourceUrl, shareLine, validateCard } from "../core/cards.ts";
@@ -88,7 +89,9 @@ export type OrganizeStatus =
     /** 使用者按了「復原」、正在等「確定復原」或「取消」（#213）。 */
     confirming?: boolean;
     /** 正在復原（按了「確定復原」，#213）。 */
-    busy?: boolean }
+    busy?: boolean;
+    /** 卡片寫好了，但搜尋或匯出還沒更新的部分（#266）。 */
+    gaps?: CardSyncGap[] }
   | { kind: "site_wait"; text: string }
   | { kind: "needs_info"; reason?: string }
   | { kind: "incomplete" }
@@ -187,6 +190,24 @@ export class Organize {
   }
 
   /**
+   * 再分享寫進新的收件匣頁面（舊頁面已經不在）時呼叫：按過「復原」的來源當成新的分享（2026-12-21 使用者決定）。
+   * 「不自動整理」標在收件匣頁面上，頁面不在了標記也就不在；做法同「重新整理」遇到頁面不在時：
+   * 重新打開舊回覆、刪掉已復原的紀錄（舊回覆拿掉「已復原」那行與「重新整理」按鈕），之後由 writer.done 排入分類、整理。
+   */
+  forgetUndone(key: string): void {
+    const { host } = this;
+    const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
+      || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
+    if (!undone) return;
+    host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+    host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
+    host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL
+      WHERE key = ? AND organize_reason = 'undone'`, key);
+    log("INFO", "organize_undo_forgotten", { state: "reshare" });
+  }
+
+  /**
    * 自動整理關閉時（2026-12-06）：X 長文或文章只讀到開頭的來源記成 skipped／incomplete，回覆提醒貼上原文；
    * 補了人工補充、重新分類後清掉。自動整理打開時由整理這一步處理，這裡不記。
    */
@@ -219,8 +240,17 @@ export class Organize {
     return keys.length;
   }
 
-  /** 整理一個等待中的來源；有處理（成功、略過或失敗）時回 true。分類還在等的來源先不整理。 */
+  /** 整理一個等待中的來源，寫好的卡片接著交給 VaultDO 立刻更新（#266）；有處理（成功、略過或失敗）時回 true。 */
   async organizeNext(only: string | null = null): Promise<boolean> {
+    try {
+      return await this.organizeOne(only);
+    } finally {
+      await this.host.cardSync.flush();
+    }
+  }
+
+  /** 整理一個等待中的來源。分類還在等的來源先不整理。 */
+  private async organizeOne(only: string | null): Promise<boolean> {
     const { host } = this;
     const now = host.clock();
     if (!this.ready() || host.store.pausedUntil("notion_pause") > now) return false;
@@ -448,8 +478,7 @@ export class Organize {
     at("touch");
     await cards.touchCard(cardId, this.today());
     const summary: OrganizedCard = { lastSeq: this.coveredSeq(row.key), supplemented: true, ...(full ? { reread: true } : {}) };
-    host.sql.exec(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks, at, notice_state)
-      VALUES (?, ?, ?, 'merge', ?, ?, ?, NULL)`, row.key, cardId, page, JSON.stringify(summary), JSON.stringify(blocks), host.clock());
+    this.insertRecord(row.key, cardId, page, "merge", summary, blocks);
     host.store.setMeta(progressKey, "");
     at("trash");
     await host.notion.trashPage(page);
@@ -549,13 +578,14 @@ export class Organize {
     }
     // 同一個主題的既有卡片（ADR 0009 Q58）：併入那張卡片，不建新卡片。有圖片的分享照舊建新卡片（圖片要跟著卡片）。
     const target = sameTopicId(parsed.draft.sameTopic, prompt.refs);
-    if (target && !this.hasImages(row.key) && await this.topicMerge(row, card, target, events, at)) {
+    // 「併入舊卡片」關著時不併入（#267）；已經併到一半的照樣做完，卡片才不會只有來源、沒有小節。
+    if (target && (host.mergeTopics || this.topicProgress(row.key)) && !this.hasImages(row.key) && await this.topicMerge(row, card, target, events, at)) {
       if (parsed.draft.suggest) {
         host.taxonomySuggest.record("tag", parsed.draft.suggest, { page: target, sourceKey: row.key, title: card.title, from: card.category });
       }
       return;
     }
-    // 沒有併入（舊版面、來源滿了，Q68）：至少標「可能同主題」。
+    // 沒有併入（舊版面、來源滿了，Q68；或設定關著）：至少標「可能同主題」。
     if (target && !card.related?.includes(target)) card.related = [target, ...(card.related ?? [])].slice(0, MAX_RELATED);
     at("images");
     const images = await this.images(row.key);
@@ -658,9 +688,7 @@ export class Organize {
       keys: [...new Set([...old.keys, row.key])], urls: [...new Set([...old.urls, ...urls])], updated: this.today() });
     const summary: OrganizedCard = { title: p.rewrite.title, lastSeq: events.at(-1)!.seq, urls,
       topic: { title: old.title, summaryId: old.summaryId, summary: old.summary, keys: old.keys, urls: old.urls, renamed: p.rewrite.renamed } };
-    host.sql.exec(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks, at, notice_state)
-      VALUES (?, ?, ?, 'merge', ?, ?, ?, NULL)`, row.key, cardId, row.notion_page_id, JSON.stringify(summary),
-    JSON.stringify([...p.source, ...(p.section ?? [])]), host.clock());
+    this.insertRecord(row.key, cardId, row.notion_page_id, "merge", summary, [...p.source, ...(p.section ?? [])]);
     host.store.setMeta(progressKey, "");
     log("INFO", "organize_topic_merged", { state: p.rewrite.renamed ? "renamed" : "kept" });
     return true;
@@ -766,16 +794,23 @@ export class Organize {
 
   private record(row: SourceRow, cardId: string, action: "new" | "merge", card: Card | null, events: EventRow[],
     added: string[], url: string | null, uncertain = false, incomplete = false): void {
-    const { host } = this;
     const summary: OrganizedCard = card
       ? { title: card.title, category: card.category, tags: card.tags ?? [], keys: card.sources.map((s) => s.key),
         urls: url ? [url] : [], lastSeq: events.at(-1)!.seq, ...(uncertain ? { uncertain } : {}), ...(incomplete ? { incomplete } : {}) }
       : { lastSeq: events.at(-1)!.seq };
     // 標了「其他」：通知使用者（2026-12-02 使用者要求，另發一則新訊息，回覆原本的分享）。
     const notice = card?.tags?.length === 1 && card.tags[0] === OTHER_TAG ? "pending" : null;
-    host.sql.exec(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks, at, notice_state)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, row.key, cardId, row.notion_page_id, action, JSON.stringify(summary),
-    JSON.stringify(added), host.clock(), notice);
+    this.insertRecord(row.key, cardId, row.notion_page_id, action, summary, added, notice);
+  }
+
+  /** 寫一筆整理紀錄，並記下這張卡片要立刻更新（#266）。 */
+  private insertRecord(key: string, cardId: string, page: string | null, action: "new" | "merge", summary: OrganizedCard,
+    added: string[], notice: string | null = null): void {
+    const { host } = this;
+    const { id } = host.sql.exec<{ id: number }>(`INSERT INTO organized (source_key, card_page_id, inbox_page_id, action, card, added_blocks,
+      at, notice_state) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`, key, cardId, page, action, JSON.stringify(summary),
+    JSON.stringify(added), host.clock(), notice).one();
+    host.cardSync.queue(id, cardId);
   }
 
   /**
@@ -886,8 +921,15 @@ export class Organize {
         at: number; undone_at: number | null; undo_asked_at: number | null }>(
         `SELECT id, action, card, card_page_id, inbox_page_id, at, undone_at, undo_asked_at FROM organized
         WHERE source_key = ? AND json_extract(card, '$.lastSeq') >= ? ORDER BY id LIMIT 1`, s.key, s.seq).toArray()[0];
+      // 卡片寫好了、搜尋與匯出還在更新（#266）：還是「正在整理」；復原的併入還在更新時仍是「正在復原」。
+      const sync = row ? host.cardSync.status(row.id) : null;
+      if (row && sync === "syncing" && row.undone_at === null) return { kind: "waiting" };
+      if (row && sync === "syncing") {
+        return { kind: "merge", id: row.id, title: this.titleOf(row), undone: false, undoable: true, confirming: true, busy: true,
+          ...((JSON.parse(row.card) as OrganizedCard).topic ? { topic: true } : {}) };
+      }
       if (row) {
-        return { kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
+        return { ...(Array.isArray(sync) && sync.length ? { gaps: sync } : {}), kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
           undoable: row.undone_at === null && now - row.at < UNDO_SECONDS,
           ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}),
           ...((JSON.parse(row.card) as OrganizedCard).topic ? { topic: true } : {}),
@@ -1208,6 +1250,9 @@ export class Organize {
       host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
         JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, r.source_key);
     }
+    // 搜尋、張數與 Claude 連線立刻跟著改（#266）：新卡片馬上搜尋不到；併入的重新匯出，好了才顯示「已復原」。
+    host.cardSync.queue(row.id, row.card_page_id, row.action !== "merge");
+    await host.cardSync.flush();
     log("INFO", "organize_undone", { state: row.action });
     if (info.topic) return "已復原：拿掉這次併入的來源與小節，主題摘要與標題改回原本的樣子，收件匣頁面已還原。";
     return row.action === "merge" ? "已復原：拿掉這次的分享紀錄，收件匣頁面已還原。" : "已復原：卡片已移到垃圾桶，收件匣頁面已還原。";

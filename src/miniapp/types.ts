@@ -157,6 +157,12 @@ export const SETTING_DEFS = [
   // 自動建議新增分類或標籤（#133 第 5 步 Q40）：累積到幾筆分享（分類）或幾張卡片（標籤）才通知。
   { key: "GLEANER_SUGGEST_THRESHOLD", label: "自動建議的門檻", kind: "int", min: 2, max: 100 },
   { key: "GLEANER_UPDATE_CHECK", label: "檢查新版本", kind: "bool" },
+  // /find 一次找幾張、每頁 8 張用按鈕翻（#260）。
+  { key: "GLEANER_FIND_KEEP", label: "/find 最多找幾張", kind: "int", min: 8, max: 80 },
+  // 關掉後 /find 只列原文網址；沒有原文網址的卡片仍附 Notion 網址（#267）。
+  { key: "GLEANER_FIND_NOTION_URL", label: "/find 顯示 Notion 網址", kind: "bool" },
+  // 關掉後新的分享一律建新卡片，只標「可能同主題」（#267）。
+  { key: "GLEANER_MERGE_TOPICS", label: "併入舊卡片", kind: "bool" },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; kind: SettingKind; min?: number; max?: number }>;
 export type SettingKey = typeof SETTING_DEFS[number]["key"];
 /** 開關、整數、數字（最多兩位小數）、模型清單（逗號分隔、依序備援）、單一模型。 */
@@ -166,9 +172,11 @@ export type SettingDef = { key: SettingKey; label: string; kind: SettingKind; mi
 export const settingTestable = (kind: SettingKind): boolean => kind === "models" || kind === "model";
 export const settingDef = (key: string): SettingDef | undefined =>
   (SETTING_DEFS as readonly SettingDef[]).find((d) => d.key === key);
-/** 開關是不是開著：檢查新版本預設開（"0" 才關），其他預設關（"1" 才開）。 */
+/** 預設開的開關（"0" 才關）；其他預設關（"1" 才開）。 */
+const ON_BY_DEFAULT: readonly string[] = ["GLEANER_UPDATE_CHECK", "GLEANER_FIND_NOTION_URL", "GLEANER_MERGE_TOPICS"];
+/** 開關是不是開著。 */
 export const settingOn = (key: string, value: string | undefined): boolean =>
-  key === "GLEANER_UPDATE_CHECK" ? value !== "0" : value === "1";
+  ON_BY_DEFAULT.includes(key) ? value !== "0" : value === "1";
 
 /**
  * 一項可以改的設定。value 是目前生效的值，deployValue 是部署設定的值（都已正規化）；
@@ -209,7 +217,7 @@ export interface TaxonomyJobItem { id: number; what: string; phase: string; when
 
 /**
  * 管理畫面「分類」分頁（#133 第 3 步）的資料（GET /app/api/taxonomy）。
- * counts：每個分類與標籤用了幾張卡片（用匯出存下的卡片算，最多晚 15 分鐘，Q31）；沒有匯出服務或讀不到時是 null。
+ * counts：每個分類與標籤用了幾張卡片（用匯出存下的卡片算，直接在 Notion 改的最多晚 15 分鐘，Q31）；沒有匯出服務或讀不到時是 null。
  * progress：正在跑的改名、合併、刪除；notes：Notion 選項和分類樹不一致、還沒解決的事項（2d，Q37）。
  */
 export interface TaxonomyPage {

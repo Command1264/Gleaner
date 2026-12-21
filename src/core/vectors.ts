@@ -182,10 +182,14 @@ export function nearestCards<T extends { vector: Float32Array }>(query: Float32A
     .slice(0, limit);
 }
 
-/** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度。 */
-export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number;
+/** 相似卡片（VaultDO.similarCards 的結果，#26）：score 是餘弦相似度；null 是只用關鍵字找到的（只有 /find，#266）。 */
+export interface SimilarCard { id: string; title: string; category: string; tags: string[]; score: number | null;
   /** /find 才有：標題或內文命中查詢的關鍵字（core/find.ts 的 hybridRank）。 */
-  keyword?: boolean }
+  keyword?: boolean;
+  /** /find 才有（#267）：原文網址（卡片的第一個來源；媒體分享沒有），以及併入的小節裡符合查詢的幾個。 */
+  url?: string; sections?: FoundSection[] }
+/** 符合查詢的小節：url 是那個小節的原文網址，對不到時是 null。 */
+export interface FoundSection { title: string; url: string | null }
 
 /** 分類與標籤合成一個字串（標籤排序，順序不同視為相同）：/audit 判斷紀錄與判斷快取比對用。 */
 export function labelsKey(category: string, tags: readonly string[]): string {

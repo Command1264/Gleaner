@@ -66,7 +66,7 @@ Telegram ──webhook──▶ Worker（fetch）
                                  → 讀回確認 → 刪除收件匣頁面（每份提案經使用者同意一次，見 3.5）
 自動整理（階段 e，Worker 裡）：alarm 分類 → 整理（LaneDO 通道同時最多 3 則，ADR 0005、0006）→ Claude 寫卡片
                                  → 讀回確認 → 刪除收件匣頁面 → 回覆附「復原」按鈕；Claude Code 整理（階段 d）保留為備援
-匯出（VaultDO，每 15 分鐘或 /export）：Notion 卡片資料庫 → 加密寫進 R2 → Remotely Save 同步到電腦與手機的 Obsidian（ADR 0004）
+匯出（VaultDO，卡片存好就做；每 15 分鐘掃描或 /export 補上其他變更）：Notion 卡片資料庫 → 加密寫進 R2 → Remotely Save 同步到電腦與手機的 Obsidian（ADR 0004）
 ```
 
 Webhook 細節（步驟 3，2026-11-24 實作）：
@@ -182,6 +182,10 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   寫入目標的收件匣要先有分類欄位，缺少時分類轉 `blocked`（`notion_fields_missing`），收件照常。
 - **何時分類**：事件寫入並讀回確認後，若來源從沒分類過，或這次分享帶了新備註（網址以外的文字），
   就把來源排入分類（`sources.classify_state = pending`）；單純再轉傳不重新分類。Bot 回覆不等分類。
+  例外：舊收件匣頁面已經不在、這次寫進新頁面，而且來源沒排進併入（從沒變成卡片，例如自動整理打開前分享過）時也重新分類，
+  否則新頁面一直是空白的「待整理」、也不會整理成卡片（2026-12-21 驗收）。按過「復原」的來源也一樣當成新的分享（2026-12-21 使用者決定）：
+  「不自動整理」標在收件匣頁面上，頁面不在了標記也就不在，所以先照「重新整理」遇到頁面不在時的做法清掉已復原紀錄（`Organize.forgetUndone`），
+  舊回覆拿掉「已復原」那行與「重新整理」按鈕；收件匣頁面還在、標著「不自動整理」時，再分享只追加、不整理。
   升級前就存在的來源不補分類，除非之後又被分享，或使用者傳 `/backfill`（見下面「補讀」）。
 - **補讀**（2026-11-30 使用者決定，整理正式收件匣前先做）：舊 Bot 建立的頁面 Gleaner 從沒讀過，影片讀取上線前分類的頁面
   也沒有逐字稿。使用者決定所有「待整理」的頁面都重新讀一次、重新判斷分類與建議（舊值覆蓋），影片跟新分享一樣轉逐字稿。
@@ -798,6 +802,20 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   每 5 分鐘與開啟時同步。bucket 與給外掛用的 token 由使用者在 Cloudflare 畫面上建立，token 與加密密碼只輸入到外掛（平台能力 F6）。
 - **匯出到 R2**（2026-11-30 決定並實作，ADR 0004；`src/vault-do.ts`）：Notion 卡片資料庫是唯一來源。
   - Durable Object `VaultDO`：Cron 每 15 分鐘排一次掃描；Telegram `/export` 立即掃描（使用者要求的手動同步），`/status` 顯示匯出狀態。
+  - **卡片存好就立刻更新**（#266，2026-12-19 使用者要求：看到「已整理成卡片」時所有功能都要能用）。15 分鐘的掃描改當備援，
+    也負責使用者直接在 Notion 改的內容：
+    - InboxDO 寫好整理紀錄後在 `card_syncs` 記一列（`src/inbox/card-sync.ts`），用 RPC `syncCards` 交給 VaultDO，馬上返回；
+      回覆停在「正在整理成卡片…」。VaultDO 把這張排在掃描前面（`vault_syncs`），每次 alarm 做一小步：匯出 → 向量 → 比對文字 →
+      聯想詞（不受平常 60% 的限制，只看 Workers AI 熔斷）→ 圖片，做完呼叫 InboxDO `reportCardSync`，回覆才改成「已整理成卡片」。
+      分開做是因為 Workers Free 每次執行只有 50 個 subrequest、CPU 10 ms。
+    - 向量在寫進 Notion **之後**才算：文字雜湊依 Notion 讀回來的內容算，先算的若差一個字就要重算。
+    - 更新失敗不影響整理，也不重建卡片：VaultDO 沒回應、用量熔斷或 120 秒（`SYNC_WAIT_SECONDS`）沒做完，就照樣收尾並在回覆寫明
+      「搜尋和 Obsidian 還沒更新完」；只少向量、聯想詞或 R2 時寫明少哪一項。之後補上了、又回報時會拿掉說明。
+    - 讀 Notion 失敗時約 5 秒後再試，滿 60 秒（`SYNC_EXPORT_SECONDS`）就回報沒更新、交回一般匯出的退避，次數重新算。
+    - 復原新卡片：RPC 一回來就搜尋不到、不算張數；復原併入：等重新匯出好才顯示「已復原」。每次要求帶編號（`card_syncs.id`），
+      較早要求的回報不會讓較晚的提早收尾。
+    - 稽核的套用與復原、分類與標籤的改名也會要求更新（`CardSync.touch`），不等也不追蹤。
+    - 沒有開卡片匯出時 `syncCards` 回 `ready: false`，回覆照舊、不等。
   - 掃描只讀卡片 ID 與最後編輯時間（`filter_properties` 只取標題）；新的或改過的卡片排入匯出，不在列表裡的（進了垃圾桶）排入刪除。
   - 每次 alarm 只做一件事（掃描、刪一則舊分類筆記、一張卡片、一張圖片或一個刪除），讓每次執行的 CPU 與 subrequest 都很小。
   - 卡片：讀頁面欄位與區塊，區塊轉 Markdown（`src/core/notion-markdown.ts`，收合區塊不匯出），frontmatter 與整理工具共用
@@ -869,10 +887,40 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 自動整理寫卡片前也用卡片向量找相似卡片（#26、#29，見「自動整理」的可能同主題）；查詢文字的 Neurons 一樣記在卡片向量。
   - `/find 一句話`（2026-12-06 使用者同意，ADR 0008）：InboxDO 把指令後面的文字（最多 500 字）交給 VaultDO `similarCards`，
     列出最像的 8 張卡片（標題、分類、相似度、Notion 連結），不呼叫 Claude。沒有文字時立刻回用法；最像的一張低於 0.52 時加註
-    「可能還沒有相關的卡片」。沒有 VaultDO、Workers AI 沒開或熔斷（`similarCards` 回 null）、嵌入失敗時各自說明，不重試。
+    「可能還沒有相關的卡片」。沒有 VaultDO、VaultDO 失敗時各自說明，不重試；Workers AI 沒開、熔斷或嵌入失敗時只用關鍵字找並說明（`keywordOnly`，#266）。
+    還沒算好向量的卡片也列入，只是沒有相似度（#266；之前只搜尋已算好向量的卡片）。
     回覆文字在 `Replies.prepareFind`（立刻回覆與 alarm 都會跑，同時只跑一個）決定。命中率評估見 `docs/research/find-eval.md`。
     2026-12-08 起混入關鍵字比對（`similarCards(text, limit, { keywords: true })`、`core/find.ts` 的 `hybridRank`，ADR 0008 修訂）：
     標題或摘要、重點有查詢字詞的卡片排到前面；自動整理找「可能同主題」不加關鍵字。
+    2026-12-19 起（#256，ADR 0008 修訂之二）：關鍵字比對前兩邊都把數字寫法統一（「三千」「3,000」「3k」→ 3000，`searchForm`）；
+    VaultDO 算完向量後用 Workers AI 的 Gemma 替卡片寫聯想詞（`findTermsStep`、`vault_find`，一步最多 5 張，當天 Workers AI 用到 60% 就停），
+    再算「標題＋聯想詞」的短向量；`/find` 的相似度取卡片向量與短向量的較高者，關鍵字分層計分（標題 > 聯想詞 > 內文 > 和聯想詞部分相同）。
+    `/audit` 與「可能同主題」仍用原本的卡片向量。
+    之後（#256 後續，使用者要求支援各國寫法）`searchForm` 再加上：Unicode NFKC（全形、圈號）、各種文字的十進位數字轉 0～9、
+    簡體字逐字轉台灣繁體字（OpenCC 字表，`scripts/build-s2t.ts` 產生 `core/s2t.generated.ts`；只轉字不轉詞彙，「网络」→「網絡」）、
+    漢字大單位（億、兆＝10¹²，台灣與日本的用法）與大寫數字、阿拉伯數字加韓文單位（3천、3만）、M／B、lakh／crore，
+    以及撇號、空白與印度的千分位。阿拉伯數字只接千以上的單位（「2026 十大」不黏成一個數字）。不轉的寫法：小數點當千分位
+    （德文 3.000，和小數分不出來）、韓文字寫的數字（삼천；구조「結構」這類一般詞也是數字字）、拼出來的數字詞
+    （three thousand、dreitausend），交給向量。
+    `vault_find` 先存好比對文字與轉好的聯想詞（`search_terms`），和聯想詞分開：`findFormStep` 在卡片文字改了、還沒算過，
+    或 `SEARCH_FORM_VERSION` 換了時一步算 20 張（`form` 是「寫法版本:文字雜湊」，不呼叫模型、不重寫聯想詞），
+    沒有聯想詞的卡片也先存（`hash` 是空字串）。查詢時比對文字不是目前版本的卡片才即時轉換（每次執行 CPU 10 ms，
+    即時轉 638 張在本機約 17 ms，所以要先存好）。
+    #263：向量相似度比第一名低超過 0.15 的卡片，只命中內文或聯想詞時不加關鍵字分（`KEYWORD_GAP`），命中標題照常加分；
+    避免查詢裡的常見詞（「送給」）把意思最接近的卡片擠下去。評估見 `docs/research/find-eval.md`。
+    2026-12-19 起（#260，使用者要求）：一次保留最像的 24 張（`FIND_KEEP`），每頁 8 張，回覆下方有「上一頁」「下一頁」按鈕
+    （兩個都有時同一行，只有一個時單獨一行）。結果存在 InboxDO 的 `find_results`，翻頁只讀這裡、改同一則訊息，不再搜尋；
+    按鈕帶目標頁碼，連按也停在同一頁。結果和回覆一樣保留 30 天，過期後按鈕請使用者重新傳 `/find`。
+    張數可以在管理畫面「設定」分頁的「/find 最多找幾張」改（`GLEANER_FIND_KEEP`，8～80 張、預設 24，`core/find.ts` 的 `findKeep`；
+    和「自動建議的門檻」一樣只在管理畫面設定）。張數多不多花 Workers AI：每次搜尋都只嵌入一次查詢、比對全部卡片。
+    2026-12-21 起（#267，使用者要求）：主題卡併入的小節也能搜尋。`core/sections.ts` 的 `cardSections` 從匯出的內文找出小節，
+    VaultDO 存在 `vault_sections`（標題、內文、比對文字、原文網址、向量）：`sectionFormStep` 在卡片重新匯出後一步算一張，
+    `sectionVectorStep` 一次最多嵌入 20 個小節，內容沒變的小節不重算。小節命中標題 1.5 分、內文 1 分，相似度取卡片、短向量與小節的最高者。
+    `embedText` 與 `text_hash` 不變，`/audit`、「可能同主題」不看小節。小節裡沒有網址，只能用分享日期與時間對「來源」清單；
+    同一天的數量不同，或來源清單不是由舊到新（後分享的先併入）時不猜，只列標題。
+    回覆每張依序是標題、原文網址（`來源網址` 的第一個）、Notion 網址、縮排的小節（最多 3 個）；超過 Telegram 的 4096 字時每張少列小節，
+    長度超過 300 字的網址不列。`GLEANER_FIND_NOTION_URL` 關掉時不列 Notion 網址，沒有原文網址的卡片例外；
+    當時的開關存在 `find_results.hide_notion`，之後改設定，翻頁的寫法仍一致。
     說不出關鍵字、只有模糊概念時，在 Claude Code 用 `/gleaner-find`（`.claude/skills/gleaner-find/`，2026-12-08 使用者同意）：
     Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；只讀 Notion，用使用者自己的 Claude 訂閱，不花 Worker 的額度。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
@@ -913,13 +961,13 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 分類成功後記下整理素材（網址讀到的內容、逐字稿、分類結果）到 `sources.organize_input`，下一次 alarm 整理；
     這次 alarm 有寫事件或還有分類要做時不整理（每次 alarm 最多 50 個 subrequest），整理過就不補讀舊頁。
   - 依來源 Key 查卡片資料庫：已有卡片就併入（不呼叫模型，在原卡片的來源底下加分享紀錄、更新日期）；
-    沒有就寫新卡片。單純轉傳不會重新分類，所以收件寫進新的收件匣頁面時也會排入併入。
+    沒有就寫新卡片。單純轉傳不會重新分類，所以收件寫進新的收件匣頁面時也會排入併入；沒有排入併入的來源改成重新分類，分類完照常整理（見上面「何時分類」）。
   - **主題卡併入**（ADR 0009，2026-12-13 使用者同意 Q68～Q73，`src/core/topic.ts`）：寫卡片那一次呼叫多回答 `same_topic`
     （相似卡片清單裡同一個主題的編號，沒把握給空字串）。有答、那張卡片是新版面（第一個區塊是「來源」標題，接著來源清單與摘要段落）、
     來源還不到 20 個、而且這則分享沒有圖片時，不建新卡片：在「來源」清單最後加一行、主題摘要下面插入一個小節
     （`### 分享日期｜這個來源的標題`，接著摘要、重點與細節；Notion 的 `position: after_block`），再呼叫一次模型重寫主題摘要
     （最多 10 句；第一次併入時順便把標題改成主題名稱），最後才把來源 Key 與網址加進卡片欄位，記一筆 `organized`（`action = merge`，
-    `card.topic` 存併入前的標題、摘要、來源 Key 與網址）。分類與標籤不變。舊版面或來源滿了：照舊建新卡片並把那張標「可能同主題」。
+    `card.topic` 存併入前的標題、摘要、來源 Key 與網址）。分類與標籤不變。舊版面、來源滿了，或設定「併入舊卡片」（`GLEANER_MERGE_TOPICS`）關著（#267）：照舊建新卡片並把那張標「可能同主題」。
     每一步做完就把進度記在 meta `organize_topic:<key>`，失敗重試時接著做，不重新起草（來源 Key 可能已寫進那張卡片）。
     插入區塊前先在進度記下「送出過」；重試時先讀插入位置後面的區塊，已經是這次的區塊（類型依序相同、第一個的文字相同）就沿用，不再插一次。
     Notion 插入的回應除了新區塊，還列出插入位置後面原有的區塊，所以只取前面幾個並核對類型（2026-12-13 用測試卡片資料庫實測，
@@ -1050,7 +1098,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
 - 不用部署就能改的設定（第六版，`POST /app/api/settings` 收 JSON `{key, value, test?}`，`value` 是 `null` 時改回部署設定；
   InboxDO `settingAction()` → `src/inbox/settings.ts`）：可改的項目列在 `SETTING_DEFS`（`src/miniapp/types.ts`），2026-12-09 使用者
   決定第一批只放只有 InboxDO 用到的設定：`GLEANER_AUTO_ORGANIZE`、`GLEANER_AUTO_AUDIT`、`GLEANER_AUTO_AUDIT_DAYS`、
-  `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`（自動分類、時區、模型 VaultDO
+  `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`、
+  `GLEANER_FIND_KEEP`、`GLEANER_FIND_NOTION_URL`、`GLEANER_MERGE_TOPICS`（自動分類、時區、模型 VaultDO
   或 Worker 也會讀，要同步到其他 DO，之後再做）。改的值存在 InboxDO 的 `settings` 表（schema v20），每筆同時記下改的時候部署設定的值；
   InboxDO 以「部署設定 + 還生效的管理畫面設定」重算跟著設定的欄位（`applySettings()`，建構時與每次改設定後），立刻生效。
   最後改的生效（使用者決定）：重新部署後部署設定的值和記下的不同，那筆就不再生效，改用部署設定。檢查新版本的開關也以 InboxDO
@@ -1101,7 +1150,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   每次檢查都把還沒解決的事項存在 meta `taxonomy_sync_open`（不論通知有沒有送出），管理畫面的「分類」分頁列出來。
 - 「分類」分頁（#133 第 3 步，2026-12-11 使用者同意 Q31～Q37，`src/miniapp/ui/taxonomy.tsx`）：切到這個分頁時才讀
   `GET /app/api/taxonomy`，回 `page`（InboxDO `taxonomyPage()`）：分類樹與用量、每個分類與標籤用了幾張卡片（VaultDO `labelCounts()`
-  用已匯出的卡片算，不讀 Notion，最多晚 15 分鐘；還沒掃描過或讀不到時是 `null`，畫面顯示「—」，Q31）、正在跑的工作的進度
+  用已匯出的卡片算，不讀 Notion；Gleaner 寫的卡片立刻更新，直接在 Notion 改的最多晚 15 分鐘（#266）；還沒掃描過或讀不到時是 `null`，畫面顯示「—」，Q31）、正在跑的工作的進度
   （`TaxonomyJobs.progress()`，有完成比例）、最近 10 筆改名合併刪除（`notion` 的是跟著 Notion 改名排的，不放復原按鈕，Q35）、
   Notion 不一致的事項（Q37）。由上到下：用量（主分類數＝「主分類／子分類」的主分類去重）、不一致的事項（有才顯示）、正在修改
   （有才顯示，每 5 秒安靜重讀，最多 30 分鐘）、分類、標籤（依分組）、最近的修改。點一項展開說明與「改名、改說明、合併到…、刪除」；
@@ -1144,10 +1193,15 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   `server/discover`）與舊版的 `initialize`（2025-11-25、2025-06-18、2025-03-26），因為官方文件沒寫 Claude Code 先用哪一版。
   瀏覽器送來的 `Origin` 不是 Worker 自己時回 403。沒有加 `agents` 套件（Q47）。
 - 工具（`src/core/agent-tools.ts`，Q45）：`get_taxonomy`（分類樹、說明、分組、卡片張數、Notion 選項用量、等同意的提案數）、
-  `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，最多晚 15 分鐘，沒有 Obsidian
+  `list_cards`（某個分類或標籤的卡片：標題、Notion 連結；用 VaultDO 已匯出的卡片 `labelCards()`，更新時機同上，沒有 Obsidian
   同步時回錯誤說明）、`propose_change`（一次一項，種類同管理畫面的修改，要寫理由）、`get_proposal`、
   `clear_undo`（#216：用來源 Key 或分享的網址，提出清掉來源的「已復原」紀錄；來源不存在或沒被復原過直接回錯誤）。用法錯誤回 `isError` 的結果，
   讓模型看得到原因。
+- 不經過 Notion 的讀取工具（2026-12-19，[Notion 替代品](research/storage-alternatives.md) 驗證順序第 1 步）：
+  `find_cards`（和 `/find` 相同的 `similarCards(…, { keywords: true })`，回 Notion 連結、原文網址、相似度、是否命中關鍵字與符合的小節，
+  第一名偏低時 `weak: true`；每次一個 Workers AI 嵌入，熔斷時只用關鍵字找並回 `keywordOnly: true`，匯出沒開時回錯誤說明）、
+  `get_card`（VaultDO `cardBody()`：匯出時存下的欄位與 Markdown 內文，不含逐字稿，超過 3 萬字元截斷）、
+  `get_status`（和 `/status` 相同的文字，`Replies.statusNow()`，會檢查一次 Notion 連線）。
 - `reread_card`（ADR 0009，Q65；`src/inbox/card-reread.ts`）：重新整理舊卡片前，讀卡片的欄位、內文與收合區塊（逐字稿、畫面描述），
   並照收件時的路重抓「來源網址」（網站或專門處理器；拒絕或在黑名單時改問 Exa；YouTube 字幕、Threads 全文向 Exa 補讀）。
   收件時給模型的內容截在 12,000 字，這裡要完整原文：向 Exa 要最多 3 萬字，網頁正文被截斷的長文章也向 Exa 要全文。
