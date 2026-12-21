@@ -995,11 +995,14 @@ Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語�
 | Groq | `https://api.groq.com/openai/v1` | 只有部分模型；多餘的欄位回 400 | `max_completion_tokens` | 未載明 |
 | DeepSeek | `https://api.deepseek.com`（沒有 `/v1`） | 不支援，只有 `json_object`，提示裡要出現「json」 | `max_tokens` | 402 |
 | Mistral | `https://api.mistral.ai/v1` | 支援 | 文件只列 `max_tokens` | 未載明 |
+| Anthropic 相容層 | `https://api.anthropic.com/v1` | 只收 `json_schema` 加 `strict: true`；`json_object` 回 400 | 兩個都收 | 未載明 |
 | Gemini 相容層 | `https://generativelanguage.googleapis.com/v1beta/openai/` | 細節未確認 | 細節未確認 | 未載明 |
 
 - OpenAI：部分模型的 `temperature` 只接受預設值，所以 Gleaner 不送。拒答在 `message.refusal`，被截斷是 `finish_reason: "length"`，
   內容審查是 `content_filter`。圖片可以用 data URL。提示快取自動套用，命中的 tokens 在 `usage.prompt_tokens_details.cached_tokens`。
 - OpenRouter 可能回 HTTP 200 但內容只有 `error`，或 `finish_reason: "error"`；403 可能是 key 的花費上限或內容審查。
+- Anthropic 相容層用一般的 Claude API key，不支援提示快取。官方說它主要用來測試與比較，不建議正式使用；要長期用 Claude 請選 `anthropic:`。
+  可以拿來驗收這個功能：Gleaner 第一種送出格式就是它接受的（只對照文件，還沒實際呼叫）。
 - DeepSeek 的 `prompt_tokens` 是快取命中加未命中的合計。
 - 本機的 Ollama 是 `http://localhost:11434/v1/`：Worker 連不到使用者電腦的 localhost，而且不是 https，這一版不支援。
 - 設計含意：先送 `json_schema` 加 `max_completion_tokens`，被 400／422 拒絕時依序改 `max_tokens`、`json_object`，並暫時記住哪個模型不接受（`src/openai.ts`）。
@@ -1008,7 +1011,7 @@ Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語�
 https://developers.openai.com/api/docs/guides/structured-outputs 、https://openrouter.ai/docs/api-reference/errors 、
 https://openrouter.ai/docs/features/structured-outputs 、https://console.groq.com/docs/openai 、https://console.groq.com/docs/structured-outputs 、
 https://api-docs.deepseek.com/api/create-chat-completion 、https://docs.mistral.ai/api/endpoint/chat 、
-https://ai.google.dev/gemini-api/docs/openai 、https://docs.ollama.com/api/openai-compatibility
+https://platform.claude.com/docs/en/api/openai-sdk 、https://ai.google.dev/gemini-api/docs/openai 、https://docs.ollama.com/api/openai-compatibility
 
 ## 決策重點摘要
 1. Workers Free 可用 Durable Objects，但僅限 SQLite 後端；Queues 也可用（Free 保留 24 小時，每日 10,000 operations）。DO alarms 可用。
