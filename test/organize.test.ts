@@ -168,11 +168,12 @@ describe("notionProperties 與 notionContent", () => {
   it("@ 開頭、像網域的帳號名整段包起來，電子郵件不動", () => {
     const md = notionContent(card({
       sources: [{ key: "k", url: "https://www.instagram.com/reel/x/", author: "BrewBytes AI @brewbytes.ai", title: "標題" }],
-      points: ["作者 (@your.engineer.ben) 說", "寄到 someone@example.com 詢問"],
+      points: ["作者 (@your.engineer.ben) 說", "寄到 someone@example.com 詢問", "帳號 @jiangwenyi.com.c 與 @chihua.wang.3"],
     }));
     expect(md).toContain("— BrewBytes AI `@brewbytes.ai`・`instagram.com`");
     expect(md).toContain("- 作者 (`@your.engineer.ben`) 說");
     expect(md).toContain("- 寄到 someone@example.com 詢問");
+    expect(md).toContain("- 帳號 `@jiangwenyi.com.c` 與 `@chihua.wang.3`");
   });
   it("斜線開頭的根目錄檔案也整段包起來，網址裡的路徑不動", () => {
     const md = notionContent(card({
