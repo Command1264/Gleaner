@@ -129,14 +129,13 @@ export function UsageView({ data }: { data: Dashboard | null }) {
         <details class="fold">
           <summary><span>提示快取</span><span>{card.cacheSummary}</span></summary>
           <table class="mini">
-            <thead><tr><td />{["呼叫", "命中", "讀取", "寫入", "省下"].map((h) => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+            <thead><tr><td />{["呼叫", "命中", "讀 tokens", "寫 tokens", "省下"].map((h) => <th scope="col" key={h}>{h}</th>)}</tr></thead>
             <tbody>
               {card.cacheRows.map((r) => (
                 <tr key={r.label}><th scope="row">{r.label}</th><td>{r.calls}</td><td>{r.hit}</td><td>{r.read}</td><td>{r.write}</td><td>{r.saved}</td></tr>
               ))}
             </tbody>
           </table>
-          <p class="note">讀取與寫入的單位是 tokens。</p>
         </details>
       </Card>
       <Card title="其他服務">
