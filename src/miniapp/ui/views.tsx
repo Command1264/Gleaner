@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AgentConnection, AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
   ProgressItem, SettingGroup, VaultKeyState } from "../types.ts";
+import { claudeCard } from "../../core/claude-card.ts";
 import { MAX_VAULT_PASSWORD, settingDef, settingTestable } from "../types.ts";
 import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
@@ -103,6 +104,7 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   const daily = usage?.rows.filter((r) => r.period === "day") ?? [];
   const monthly = usage?.rows.filter((r) => r.period === "month") ?? [];
   const claude = usage?.claude ?? null;
+  const card = claudeCard(claude, Boolean(usage));
   const days = usage?.days ?? [];
   const months = usage?.months ?? [];
   const spend = (p: { claudeUsd: Record<string, number> }) => Object.values(p.claudeUsd).reduce((a, b) => a + b, 0);
@@ -114,7 +116,31 @@ export function UsageView({ data }: { data: Dashboard | null }) {
           detail={claude?.resetLabel ? `${claude.resetLabel} 重新計算` : ""}
           pct={claude ? Math.floor((claude.spendUsd / Math.max(claude.budgetUsd, 0.01)) * 100) : null}
           level={claude && claude.spendUsd >= claude.budgetUsd ? "break" : claude && claude.spendUsd >= claude.budgetUsd * 0.8 ? "warn" : "ok"} />
-        <ul class="lines">{(usage?.claudeLines ?? []).slice(1).map((line, i) => <li key={i}>{line}</li>)}</ul>
+        {card.note ? <p class="note">{card.note}</p> : null}
+        <div class="shares">
+          {card.spend.map((r) => (
+            <div class="share" key={r.label}>
+              <span>{r.label}</span>
+              <div class="share-track" aria-hidden="true"><div class="share-fill" style={{ width: `${r.share}%` }} /></div>
+              <span class="share-value">{r.value}</span>
+            </div>
+          ))}
+        </div>
+        <details class="fold">
+          <summary><span>提示快取</span><span>{card.cacheSummary}</span></summary>
+          <table class="mini">
+            <thead><tr><td />{["呼叫", "命中", "讀取", "寫入", "省下"].map((h) => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+            <tbody>
+              {card.cacheRows.map((r) => (
+                <tr key={r.label}><th scope="row">{r.label}</th><td>{r.calls}</td><td>{r.hit}</td><td>{r.read}</td><td>{r.write}</td><td>{r.saved}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          <p class="note">讀取與寫入的單位是 tokens。</p>
+        </details>
+      </Card>
+      <Card title="其他服務">
+        <KeyValues items={card.services} />
       </Card>
       <Card title="Cloudflare 每日額度">
         {daily.length ? daily.map((r) => (

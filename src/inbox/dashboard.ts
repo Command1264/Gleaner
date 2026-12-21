@@ -1,7 +1,7 @@
 // 管理畫面（Telegram Mini App，#52 第一版：唯讀）的資料：狀態、用量、網域名單與 /audit 稽核紀錄。
 // 狀態與用量沿用 /status、/usage 的計算（replies.ts），畫面和指令看到的數字一樣。
 import { AUDIT_CANDIDATES, type AuditChange, type ApplyResult } from "../core/audit.ts";
-import { usageClaudeText, usageRows, usageSeries } from "../core/usage.ts";
+import { usageRows, usageSeries } from "../core/usage.ts";
 import type { DashboardAuditBatch, DashboardAuditItem, DashboardAuditRun, DashboardData, DashboardDomains } from "../miniapp/types.ts";
 import { formatLocal } from "../core/time.ts";
 import { log } from "../log.ts";
@@ -52,7 +52,7 @@ export async function dashboardData(host: InboxHost, replies: Replies): Promise<
     timeZone: host.timeZone,
     status,
     usage: { rows, r2: vault?.usage ?? null, vectors: vault?.vectors ?? null, vaultMissing: vaultMissing || history.vaultMissing,
-      claude: input.classify ?? null, claudeLines: usageClaudeText(input).split("\n").slice(1), ...series },
+      claude: input.classify ?? null, ...series },
     domains: dashboardDomains(host),
     audits: auditRuns(host),
     progress: await appProgress(host),

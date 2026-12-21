@@ -71,8 +71,6 @@ export interface DashboardData {
     vectors: VectorStats | null;
     vaultMissing: boolean;
     claude: ClassifyUsage | null;
-    /** /usage 的「Claude 明細」（去掉標題），快取與 Exa 等細項照文字顯示。 */
-    claudeLines: string[];
     days: UsagePoint[];
     months: UsagePoint[];
   };

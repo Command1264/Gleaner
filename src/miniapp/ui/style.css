@@ -50,6 +50,23 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .level-warn { background: var(--warn); }
 .level-break { background: var(--break); }
 .chart-wrap { position: relative; --tip-height: 52px; --tip-gap: 8px; }
+/* 「Claude 本月花費」（#123）：每項一條橫條（占本月總花費的比例），快取明細收合。 */
+.shares { margin-top: 12px; }
+.share { display: grid; grid-template-columns: auto minmax(0, 1fr) 5.2em; align-items: center; gap: 10px; padding: 3px 0; }
+.share-fill { height: 12px; border-radius: 3px; background: var(--accent); opacity: 0.65; }
+.share-value { text-align: right; font-variant-numeric: tabular-nums; }
+.fold { margin-top: 6px; border-top: 1px solid var(--track); }
+.fold summary { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0 4px; color: var(--muted); cursor: pointer; list-style: none; }
+.fold summary::-webkit-details-marker { display: none; }
+.fold summary span:first-child { flex: none; }
+.fold summary span:last-child { text-align: right; }
+.fold summary span:first-child::before { content: "▸ "; }
+.fold[open] summary span:first-child::before { content: "▾ "; }
+.mini { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.mini th, .mini td { padding: 4px 0 4px 6px; border-bottom: 1px solid var(--track); font-weight: 400; text-align: right; white-space: nowrap; }
+.mini th[scope="row"] { padding-left: 0; text-align: left; }
+.mini thead th { color: var(--muted); font-size: 12px; }
+.mini tbody tr:last-child > * { border-bottom: 0; }
 /* 左右拖移由長條圖處理（#122），上下滑動照常捲動頁面；長按時不選取文字、不跳出選單。 */
 .chart { width: 100%; height: auto; display: block; touch-action: pan-y; user-select: none; -webkit-user-select: none;
   -webkit-touch-callout: none; }
