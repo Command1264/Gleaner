@@ -984,7 +984,7 @@ Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語�
 - 設計含意：Worker 每天查一次、只送固定網址與 `Gleaner (+https://github.com/Command1264/Gleaner)` User-Agent。
   Workers 對外的 IP 可能和其他服務共用，限額可能被別人用完：查不到時一小時後再試，不通知擁有者（未實測頻率）。
 
-## I. OpenAI 相容 API 各家的差異（#21，ADR 0012，2026-12-22 查官方文件，沒有實際呼叫）
+## I. OpenAI 相容 API 各家的差異（#21，ADR 0012，2026-12-22 查官方文件；只有 Anthropic 實測過）
 
 共同點：`POST <位址>/chat/completions`、`Authorization: Bearer <key>`、回應的 `choices[0].message.content` 與 `usage`。差異：
 
@@ -1002,7 +1002,7 @@ Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語�
   內容審查是 `content_filter`。圖片可以用 data URL。提示快取自動套用，命中的 tokens 在 `usage.prompt_tokens_details.cached_tokens`。
 - OpenRouter 可能回 HTTP 200 但內容只有 `error`，或 `finish_reason: "error"`；403 可能是 key 的花費上限或內容審查。
 - Anthropic 相容層用一般的 Claude API key，不支援提示快取。官方說它主要用來測試與比較，不建議正式使用；要長期用 Claude 請選 `anthropic:`。
-  可以拿來驗收這個功能：Gleaner 第一種送出格式就是它接受的（只對照文件，還沒實際呼叫）。
+  可以拿來驗收這個功能：Gleaner 第一種送出格式就是它接受的。2026-12-22 用 `claude-haiku-5-5` 實測：分類、整理、稽核、看圖、聯想詞都成功，圖片可以用 data URL，`usage` 有輸入與輸出的 tokens；模型不存在回 404，key 無效回 401。
 - DeepSeek 的 `prompt_tokens` 是快取命中加未命中的合計。
 - 本機的 Ollama 是 `http://localhost:11434/v1/`：Worker 連不到使用者電腦的 localhost，而且不是 https，這一版不支援。
 - 設計含意：先送 `json_schema` 加 `max_completion_tokens`，被 400／422 拒絕時依序改 `max_tokens`、`json_object`，並暫時記住哪個模型不接受（`src/openai.ts`）。

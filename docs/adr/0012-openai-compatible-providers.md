@@ -35,7 +35,7 @@ status: accepted
 
 ## 限制
 
-- 沒有實際呼叫過任何一家服務；各家差異來自官方文件（[平台查證 I 節](../research/platform-capabilities.md)）。
+- 只實際呼叫過 Anthropic 的相容端點（2026-12-22）；其他服務的差異來自官方文件，格式降級只有模擬測試（[平台查證 I 節](../research/platform-capabilities.md)）。
 - 提示詞是照 Claude 與 Gemma 4 調的，其他模型的品質不保證。
 - 金額是照使用者填的價格估的，以服務的帳單為準。
 - 服務不接受固定輸出格式時，第一次呼叫會多送 1～2 次請求；記住的結果只在記憶體，Durable Object 重新啟動後會再試一次。
