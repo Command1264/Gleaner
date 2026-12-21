@@ -1,21 +1,24 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
 import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
+import { findKeep } from "./core/find.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
 import { TaxonomyJobs } from "./inbox/taxonomy-jobs.ts";
 import { ORIGIN_KEY, TaxonomySuggest } from "./inbox/taxonomy-suggest.ts";
 import { AgentAccess, type LoginState } from "./inbox/agent-access.ts";
-import type { AgentCards, AgentTaxonomy, ProposalStatus, SourceRef } from "./core/agent-tools.ts";
+import type { AgentCardBody, AgentCards, AgentFound, AgentTaxonomy, ProposalStatus, SourceRef } from "./core/agent-tools.ts";
 import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
 import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
-import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingTestable } from "./miniapp/types.ts";
+import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingOn, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
 import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
+import type { CardSyncReport } from "./core/card-sync-gap.ts";
+import { CardSync } from "./inbox/card-sync.ts";
 import { CardsSetup } from "./inbox/cards-setup.ts";
 import type { SetupCheck } from "./home.ts";
 import type { NotionCheck } from "./core/notion-check.ts";
@@ -117,6 +120,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
   auditCards!: AuditCardsClient | null;
   /** 自動稽核（ADR 0007 補充）：每幾天一次；關閉時為 null。 */
   autoAudit!: number | null;
+  findKeep!: number;
+  findNotionUrl!: boolean;
+  mergeTopics!: boolean;
   /** 同時分類與整理的通道（#86 第二段，ADR 0006）；GLEANER_LANES=0 或沒有 LANE binding 時為 null。 */
   laneClients!: LaneClient[] | null;
   videoClient!: LaneClient | null;
@@ -156,6 +162,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly video = new Video(this);
   readonly organize = new Organize(this);
   readonly cardsSetup = new CardsSetup(this);
+  readonly cardSync = new CardSync(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
   readonly governor = new Governor(this);
@@ -238,6 +245,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.missingKeys = missingKeysFromEnv(env);
     // 自動稽核（ADR 0007 補充，2026-12-09 使用者同意）：GLEANER_AUTO_AUDIT=1 才開，預設每 7 天。
     this.autoAudit = autoAuditDays(env);
+    // /find 一次找幾張（#260）：管理畫面的「/find 最多找幾張」，預設 24。
+    const values = env as unknown as Record<string, string | undefined>;
+    this.findKeep = findKeep(values.GLEANER_FIND_KEEP);
+    this.findNotionUrl = settingOn("GLEANER_FIND_NOTION_URL", values.GLEANER_FIND_NOTION_URL);
+    this.mergeTopics = settingOn("GLEANER_MERGE_TOPICS", values.GLEANER_MERGE_TOPICS);
     this.auditCards = env.NOTION_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
@@ -391,6 +403,19 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   async agentCards(field: "category" | "tag", name: string, limit: number, offset: number): Promise<AgentCards | null> {
     return this.agentAccess.cards(field, name, limit, offset);
+  }
+
+  async agentFind(query: string, limit: number): Promise<AgentFound | { error: string }> {
+    return this.agentAccess.find(query, limit);
+  }
+
+  async agentCard(page: string): Promise<{ card: AgentCardBody | null } | { error: string }> {
+    return this.agentAccess.card(page);
+  }
+
+  /** get_status：和 /status 相同的文字（會實際檢查一次 Notion）。 */
+  async agentStatus(): Promise<string> {
+    return this.replies.statusNow();
   }
 
   async agentPropose(edit: TaxonomyEdit, reason: string, client: string):
@@ -591,7 +616,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   }
 
   /**
-   * 通道做完就依新的狀態改回覆（#227）。同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 scheduleNext
+   * 通道做完、或卡片更新好了（#266）就依新的狀態改回覆（#227）。同時在跑的 alarm 可能在這一步之前就重算過回覆，結束時 scheduleNext
    * 找不到要醒來的事、把通道排的 alarm 刪掉；不在這裡改，回覆會一直停在「正在整理成卡片…」。失敗只記 log，留給下一次 alarm。
    */
   private async repliesAfterJob(): Promise<void> {
@@ -620,6 +645,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
         if (!used) break;
         slots += used;
       }
+      // 整理途中被中斷、還沒交給 VaultDO 的卡片（#266）。
+      await this.cardSync.flush();
       // 寫入確認後的回覆先送，不等分類（分類可能要等模型幾十秒，#41）。兩次送出共用每次 alarm 的回覆上限。
       this.replies.refreshReplies();
       this.audit.queue();
@@ -816,6 +843,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** VaultDO 在 /export 之後回報匯出進度（#86）：立刻更新進度回覆，不等下一次 alarm。 */
   async reportExportProgress(): Promise<void> {
     await this.replies.progressNow();
+    this.meter.flush(this.clock());
+  }
+
+  /** VaultDO 回報一張卡片更新好了（#266）：立刻把回覆改成「已整理成卡片」，不等下一次 alarm。 */
+  async reportCardSync(report: CardSyncReport): Promise<void> {
+    this.cardSync.report(report);
+    await this.repliesAfterJob();
+    // 沒送完的（例如 Telegram 限流）留給 alarm。
+    await this.schedule.scheduleAt(this.clock());
     this.meter.flush(this.clock());
   }
 

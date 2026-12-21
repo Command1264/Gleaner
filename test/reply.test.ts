@@ -369,6 +369,17 @@ describe("Telegram client", () => {
       reply_parameters: { message_id: 5, allow_sending_without_reply: false } });
   });
 
+  it("送出、通知與編輯時，訊息裡的中文網域與編碼過的中文顯示成看得懂的字，連結仍是原本的網址", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const tg = client(async (_url, options) => { bodies.push(JSON.parse(String(options?.body))); return ok({ message_id: 77, chat: { id: OWNER } }); });
+    const raw = "https://xn--pssy23gqgbz2d718b.com/zh-hant/";
+    const link = [{ type: "text_link", offset: 3, length: "https://蓝色大肥鱼.com/zh-hant/".length, url: raw }];
+    await tg.send(OWNER, `網址 ${raw}`, 5);
+    await tg.notify(OWNER, `網址 ${raw}`);
+    await tg.edit(OWNER, `網址 ${raw}`, 77);
+    for (const body of bodies) expect(body).toMatchObject({ text: "網址 https://蓝色大肥鱼.com/zh-hant/", entities: link });
+  });
+
   it("editMessageText：「內容沒變」視為成功；其他 400 照常拋出", async () => {
     const tg = client(async () => fail(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message"));
     expect(await tg.edit(OWNER, "same", 77)).toBe(77);

@@ -95,6 +95,11 @@ describe("來源標題（#199）", () => {
     expect(rich.map((r) => r.text.content).join("")).toBe("Hooks 入門 — 某作者・example.com");
     expect(rich.at(-1)).toMatchObject({ text: { content: "example.com" }, annotations: { code: true } });
   });
+  it("顯示的網址與網域是看得懂的字（中文網域、編碼過的中文），連結仍是原本的網址（2026-12-21）", () => {
+    const raw = "https://xn--pssy23gqgbz2d718b.com/%E8%A1%A8%E6%83%85";
+    expect(notionContent(titled({ url: raw }))).toContain(`- [Hooks 入門](${raw}) — 某作者・蓝色大肥鱼.com`);
+    expect(notionContent(titled({ url: raw, title: "" }))).toContain(`- [某作者：https://蓝色大肥鱼.com/表情](${raw})`);
+  });
   it("來源標題不是字串時卡片不合格", () => {
     expect(validateCard(titled({ title: 3 }))).toContain("sources");
     expect(validateCard(titled())).toEqual([]);
@@ -158,6 +163,17 @@ describe("notionProperties 與 notionContent", () => {
     expect(md).toContain("執行 `scripts/install-ime.sh` 安裝，設定寫在 `~/.claude/rules/pstack-models.md`。");
     expect(md).toContain("- 見 `./docs/a.md`、`src/core/cards.ts`。");
     expect(md).toContain("- 資料夾 tools/organize 沒有副檔名不包");
+  });
+  // IG 帳號「@名稱.tld」：以前 @ 開頭的整段跳過，Notion 把 brewbytes.ai 轉成 http://brewbytes.ai（#277 改既有卡片時發現）。
+  it("@ 開頭、像網域的帳號名整段包起來，電子郵件不動", () => {
+    const md = notionContent(card({
+      sources: [{ key: "k", url: "https://www.instagram.com/reel/x/", author: "BrewBytes AI @brewbytes.ai", title: "標題" }],
+      points: ["作者 (@your.engineer.ben) 說", "寄到 someone@example.com 詢問", "帳號 @jiangwenyi.com.c 與 @chihua.wang.3"],
+    }));
+    expect(md).toContain("— BrewBytes AI `@brewbytes.ai`・`instagram.com`");
+    expect(md).toContain("- 作者 (`@your.engineer.ben`) 說");
+    expect(md).toContain("- 寄到 someone@example.com 詢問");
+    expect(md).toContain("- 帳號 `@jiangwenyi.com.c` 與 `@chihua.wang.3`");
   });
   it("斜線開頭的根目錄檔案也整段包起來，網址裡的路徑不動", () => {
     const md = notionContent(card({

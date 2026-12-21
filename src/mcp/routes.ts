@@ -47,6 +47,9 @@ function backend(env: McpEnv): AgentBackend {
     proposal: async (id) => released(await inbox(env).agentProposal(id)),
     reread: async (page, from) => released(await inbox(env).agentReread(page, from)),
     clearUndo: async (ref, reason, client) => released(await inbox(env).agentClearUndo(ref, reason, client)),
+    find: async (query, limit) => released(await inbox(env).agentFind(query, limit)),
+    card: async (page) => released(await inbox(env).agentCard(page)),
+    status: async () => released(await inbox(env).agentStatus()),
   };
 }
 

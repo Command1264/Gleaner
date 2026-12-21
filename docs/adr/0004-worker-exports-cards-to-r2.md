@@ -11,6 +11,7 @@ status: accepted
 所以 `/gleaner-organize` 只寫 Notion 卡片資料庫；Gleaner Worker 每 15 分鐘把有變更的卡片轉成 Markdown 與圖片寫進
 R2 bucket `gleaner-vault`，電腦與 Android 的 Obsidian 都只用 Remotely Save 從 R2 下載。
 使用者也可以用 Telegram 指令立即匯出一次，不必等 15 分鐘。
+2026-12-19 補充（#266，使用者決定）：Gleaner 自己寫的卡片存好就立刻匯出，15 分鐘的掃描只當備援與處理直接在 Notion 改的內容。
 
 ## Considered Options
 

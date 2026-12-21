@@ -196,7 +196,7 @@ export interface ApplyResult { n: number; title: string; result: "applied" | "ch
 /** 套用的結果。remaining：還沒判斷的可疑卡片，大於 0 時提示「下一批」（#30）。 */
 export function auditApplyText(results: readonly ApplyResult[], remaining = 0): string {
   const of = (kind: ApplyResult["result"]) => results.filter((r) => r.result === kind);
-  const lines = [`已更新 ${of("applied").length} 張卡片的標籤或分類（Notion 讀回確認）。Obsidian 最多 15 分鐘內會更新。`];
+  const lines = [`已更新 ${of("applied").length} 張卡片的標籤或分類（Notion 讀回確認）。搜尋和 Obsidian 會接著更新。`];
   const changed = of("changed");
   if (changed.length) lines.push("", "略過（稽核建議之後 Notion 上已經改過，沒有覆蓋）：", ...changed.map((r) => `${r.n}. ${r.title}`));
   const failed = of("failed");
@@ -224,7 +224,7 @@ export function autoAuditNoticeText(changes: readonly AuditChange[], stopped: st
 function noticeLines(changes: readonly AuditChange[], stopped: string | null): string[] {
   const shown = changes.slice(0, AUTO_AUDIT_LIST);
   return [
-    `自動稽核：已更新 ${changes.length} 張卡片的標籤或分類（Notion 讀回確認）。Obsidian 最多 15 分鐘內會更新。`,
+    `自動稽核：已更新 ${changes.length} 張卡片的標籤或分類（Notion 讀回確認）。搜尋和 Obsidian 會接著更新。`,
     ...(stopped ? [`${stopped}，剩下的卡片下次自動稽核再檢查。`] : []),
     "",
     ...shown.flatMap((c, i) => [`${i + 1}. ${c.title}`, ...changeLines(c, false)]),

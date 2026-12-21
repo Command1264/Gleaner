@@ -373,8 +373,9 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 
 ## 10. 連接 Claude Code（選用）
 
-Gleaner 有自己的遠端 MCP：`https://gleaner.<子網域>.workers.dev/mcp`。連上之後，妳電腦上的 Claude Code 可以讀分類樹
-（分類、標籤、各用了幾張卡片）、列出某個分類或標籤的卡片，也可以提出修改。提出的修改要妳在 Telegram 或管理畫面的
+Gleaner 有自己的遠端 MCP：`https://gleaner.<子網域>.workers.dev/mcp`。連上之後，妳電腦上的 Claude Code 可以用一句話找卡片、
+讀卡片內容、查看 Gleaner 的狀態（和 `/find`、`/status` 相同，不經過 Notion），讀分類樹（分類、標籤、各用了幾張卡片）、
+列出某個分類或標籤的卡片，也可以提出修改。提出的修改要妳在 Telegram 或管理畫面的
 「分類」分頁按「同意」才會套用。第一次部署時會建立一個 Workers KV（`OAUTH_KV`），存登入用的資料。
 
 **建議：新增成自訂連接器（不用開終端機）。** 2026-12-13 用 Claude 桌面 App 實測過。

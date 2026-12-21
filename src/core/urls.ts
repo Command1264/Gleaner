@@ -9,9 +9,12 @@ const TRACKING = new Set([
 /** 只在特定網站去掉的追蹤參數：同名參數在其他網站可能有意義（例如 si）。 */
 const HOST_TRACKING: Array<[RegExp, Set<string>]> = [
   [/^(?:(?:www|m|music)\.)?youtube\.com$|^youtu\.be$/iu,
-    new Set(['si', 'pp', 'feature', 'ab_channel', 'embeds_referring_euri', 'embeds_referring_origin', 'source_ve_path'])],
+    new Set(['si', 'pp', 'feature', 'ab_channel', 'embeds_referring_euri', 'embeds_referring_origin', 'source_ve_path', 'drli'])],
   [/^(?:(?:www|m|web|mbasic)\.)?facebook\.com$|^fb\.watch$/iu,
     new Set(['rdid', 'share_url', 'mibextid', 'sfnsn', '__cft__[0]', '__tn__', 'ref'])],
+  // 2026-12-21 使用者實測：去掉後打開的頁面相同（GitHub 的 ref 是從哪個網站點過來；只限 github.com，API 的 ref 是分支）。
+  [/^github\.com$/iu, new Set(['ref'])],
+  [/^(?:[\w-]+\.)*ettoday\.net$/iu, new Set(['ref', 'from'])],
 ];
 
 /**
@@ -122,4 +125,105 @@ export function extractUrls(message: UrlMessage): string[] {
     if (!spans.some(([start, end]) => match.index >= start && match.index < end)) candidates.push(trimProse(match[0]));
   }
   return [...new Set(candidates.filter((url): url is string => typeof url === 'string' && Boolean(canonicalize(url))))];
+}
+
+// ── 給人看的網址（2026-12-21 使用者要求）：中文網域與百分比編碼的中文還原成原本的字。只用在顯示，
+// 連結、Key 與比對一律用原本的網址。
+const PUNY = { base: 36, tMin: 1, tMax: 26, skew: 38, damp: 700, initialBias: 72, initialN: 128 };
+
+/** RFC 3492 punycode 解碼（Worker 沒開 Node.js 相容模式，沒有 node:punycode）；看不懂時回傳 null。 */
+function punycodeDecode(input: string): string | null {
+  const { base, tMin, tMax, skew, damp } = PUNY;
+  const output: number[] = [];
+  const dash = input.lastIndexOf('-');
+  for (const ch of input.slice(0, Math.max(dash, 0))) {
+    if (ch.charCodeAt(0) >= 0x80) return null;
+    output.push(ch.charCodeAt(0));
+  }
+  let n = PUNY.initialN, bias = PUNY.initialBias, i = 0, first = true;
+  for (let at = dash > 0 ? dash + 1 : 0; at < input.length;) {
+    const oldI = i;
+    for (let w = 1, k = base; ; k += base) {
+      if (at >= input.length) return null;
+      const c = input.charCodeAt(at++);
+      const digit = c >= 48 && c <= 57 ? c - 22 : c >= 65 && c <= 90 ? c - 65 : c >= 97 && c <= 122 ? c - 97 : base;
+      if (digit >= base) return null;
+      i += digit * w;
+      const t = k <= bias ? tMin : k >= bias + tMax ? tMax : k - bias;
+      if (digit < t) break;
+      w *= base - t;
+      if (i > 0x10ffff * 64) return null;
+    }
+    const length = output.length + 1;
+    let delta = first ? Math.floor((i - oldI) / damp) : Math.floor((i - oldI) / 2);
+    first = false;
+    delta += Math.floor(delta / length);
+    let k = 0;
+    for (; delta > ((base - tMin) * tMax) >> 1; k += base) delta = Math.floor(delta / (base - tMin));
+    bias = k + Math.floor(((base - tMin + 1) * delta) / (delta + skew));
+    n += Math.floor(i / length);
+    i %= length;
+    if (n > 0x10ffff) return null;
+    output.splice(i++, 0, n);
+  }
+  return String.fromCodePoint(...output);
+}
+
+/** 看不見或會讓網址看起來像別的網址的字（空白、控制字元、零寬與改變文字方向的字元）：維持編碼。 */
+const HIDDEN = /[\p{C}\p{Z}]/u;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** 百分比編碼裡的非 ASCII 字還原；ASCII（含 %2F、%3F、%20 等會改變意思或看不見的）與不完整的 UTF-8 維持原樣。 */
+function decodeText(part: string): string {
+  return part.replace(/(?:%[0-9A-Fa-f]{2})+/gu, (run) => {
+    const bytes = run.match(/%[0-9A-Fa-f]{2}/gu)!.map((h) => parseInt(h.slice(1), 16));
+    let out = '';
+    for (let at = 0; at < bytes.length;) {
+      const lead = bytes[at];
+      const size = lead >= 0xf0 && lead <= 0xf4 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc2 && lead < 0xe0 ? 2 : 1;
+      const hex = (from: number, to: number) => run.slice(from * 3, to * 3);
+      let char: string | null = null;
+      if (size > 1 && at + size <= bytes.length) {
+        try { char = utf8.decode(Uint8Array.from(bytes.slice(at, at + size))); } catch { char = null; }
+      }
+      if (char && !HIDDEN.test(char)) { out += char; at += size; } else { out += hex(at, at + 1); at += 1; }
+    }
+    return out;
+  });
+}
+
+/** 網址給人看的寫法：中文網域（xn--）與百分比編碼的中文還原；不是網址時原樣回傳。 */
+export function displayUrl(url: string): string {
+  const match = /^(https?:\/\/)([^/?#]+)(.*)$/isu.exec(url);
+  if (!match) return url;
+  try { new URL(url); } catch { return url; }
+  const host = match[2].includes('@') ? match[2] : match[2].split('.').map((label) => {
+    if (!/^xn--/iu.test(label)) return label;
+    const decoded = punycodeDecode(label.slice(4).toLowerCase());
+    return decoded && !HIDDEN.test(decoded) ? decoded : label;
+  }).join('.');
+  return `${match[1]}${host}${decodeText(match[3])}`;
+}
+
+/** Telegram 的 text_link 標記：offset 與 length 用 UTF-16 計算（和 JavaScript 字串相同）。 */
+export interface LinkEntity { type: 'text_link'; offset: number; length: number; url: string }
+
+/**
+ * Bot 訊息裡的網址改成給人看的寫法（displayUrl），改過的網址加上 text_link 標記，點下去仍是原本的網址。
+ * 沒有要改的網址時 entities 是空陣列（照舊交給 Telegram 自動判斷連結）。
+ */
+export function readableLinks(text: string): { text: string; entities: LinkEntity[] } {
+  const entities: LinkEntity[] = [];
+  let out = '';
+  let last = 0;
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"]+/giu)) {
+    const raw = trimProse(match[0]);
+    const shown = displayUrl(raw);
+    if (shown === raw) continue;
+    out += text.slice(last, match.index);
+    entities.push({ type: 'text_link', offset: out.length, length: shown.length, url: raw });
+    out += shown;
+    last = match.index + raw.length;
+  }
+  return { text: out + text.slice(last), entities };
 }

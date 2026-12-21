@@ -5,7 +5,7 @@
 import { MAX_CARD_TAGS, OTHER_TAG, TITLE_MAX } from "./card-rules.ts";
 import { ADOPTIONS, UNKNOWN_CATEGORY } from "./classify.ts";
 import { DEFAULT_TAXONOMY, type Taxonomy, cardCategoryNames, cardTagNames } from "./taxonomy.ts";
-import { canonicalize } from "./urls.ts";
+import { canonicalize, displayUrl } from "./urls.ts";
 
 /** 同一個來源的一次分享（重新分享併入時每次一筆）。 */
 export interface CardShare { note?: string | null; sharedAt?: string | null }
@@ -206,7 +206,8 @@ export function sourceLines(sources: CardSource[], text: (s: string) => string =
       const after = [oneLine(s.author), hostOf(s.url)].filter(Boolean).join("・");
       lines.push(`- [${sourceTitle(s.title)}](${mdUrl(s.url)})${after ? ` — ${text(after)}` : ""}`);
     } else {
-      const label = s.author ? `${oneLine(s.author)}：${s.url}` : s.url;
+      // 顯示的網址是看得懂的字（中文網域、編碼過的中文），連結仍是原本的網址（2026-12-21）。
+      const label = s.author ? `${oneLine(s.author)}：${displayUrl(s.url)}` : displayUrl(s.url);
       lines.push(`- [${label.replace(/[[\]]/gu, "")}](${mdUrl(s.url)})`);
     }
     if (s.reposter) lines.push(`  - 轉載者：${text(oneLine(s.reposter))}`);
@@ -234,9 +235,9 @@ const sourceTitle = (title: unknown): string => {
   const chars = [...oneLine(title).replace(/[[\]]/gu, "")];
   return chars.length > SOURCE_TITLE_MAX ? `${chars.slice(0, SOURCE_TITLE_MAX).join("")}…` : chars.join("");
 };
-/** 來源的網域（去掉 www.）；網址看不懂時回空字串。 */
+/** 來源的網域（去掉 www.，中文網域顯示成中文）；網址看不懂時回空字串。 */
 const hostOf = (url: string): string => {
-  try { return new URL(url).hostname.replace(/^www\./u, ""); } catch { return ""; }
+  try { return displayUrl(`https://${new URL(url).hostname}/`).slice("https://".length, -1).replace(/^www\./u, ""); } catch { return ""; }
 };
 
 /** 一次分享的紀錄（來源底下的一行）；沒有備註也沒有日期時回空字串。 */
@@ -329,8 +330,11 @@ const notionText = (s: unknown): string => String(s ?? "").replace(/</gu, "\\<")
 const KEEP = /(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/u;
 const BARE_URL = /https?:\/\/[^\s<>"'`)\]　-〿＀-￯\p{Script=Han}]+/gu;
 // 「名稱.副檔名」或網域，可以帶路徑（github.com/owner/repo）；路徑到空白、全形標點或中文為止。
-const DOTTED = /(?<![\w./@:%-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:\/[^\s`<>"'　-〿＀-￯\p{Script=Han}]*)?(?![\w/-])/gu;
+// 前面的 @ 若接在字母數字後是電子郵件（不動）；單獨的 @ 是帳號名（@brewbytes.ai），連 @ 一起包。
+const DOTTED = /(?<![\w./@:%-])(?:(?<!\w)@)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:\/[^\s`<>"'　-〿＀-￯\p{Script=Han}]*)?(?![\w/-])/gu;
 const isDomainLike = (token: string): boolean => {
+  // 帳號名（@jiangwenyi.com.c）中間就可能有網域，Notion 會轉成連結，有點就包。
+  if (token.startsWith("@")) return true;
   const host = token.split("/")[0]!;
   const last = host.slice(host.lastIndexOf(".") + 1);
   // 數字開頭的是數量（92.6K、1.9k），不是檔名或網域。

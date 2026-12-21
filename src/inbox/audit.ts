@@ -651,6 +651,7 @@ export class Audit {
         if (result === "applied") count++;
         host.sql.exec("UPDATE audit_batches SET results = ?, todo = ? WHERE id = ?", JSON.stringify(results), JSON.stringify(todo), b.id);
       }
+      await host.cardSync.touch(now.flatMap((x) => (x.result === "applied" && changes[x.n - 1] ? [changes[x.n - 1].pageId] : [])));
       const all = changes.every((_, i) => results.some((r) => r.n === i + 1));
       this.update(b.id, { state: all ? "applied" : "shown", apply_reply: null });
       // 套用後的新分類與標籤由 markShown 記到 VaultDO（fill 在套用後接著跑；失敗會重試）。
@@ -838,6 +839,7 @@ export class Audit {
         return "failed" as const;
       }));
     }
+    await host.cardSync.touch(changes.filter((_, i) => results[i] === "reverted").map((c) => c.pageId));
     const failed = results.includes("failed");
     host.sql.exec("UPDATE audit_runs SET undo = ?, undo_results = ? WHERE id = ?", failed ? null : "done", JSON.stringify(results),
       run.id);
