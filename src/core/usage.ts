@@ -46,7 +46,7 @@ export interface CacheStats { calls: number; hits: number; readTokens: number }
 export interface CacheKindStats { calls: number; hits: number; readTokens: number; writeTokens: number; savedUsd: number }
 /**
  * organizeUsd：本月自動整理的花費（包含在 spendUsd 裡）；自動整理沒開時不給。
- * cacheByKind：本月分類與整理各自的快取（從用量歷史算，2026-12-02 起記錄）。
+ * cacheByKind：本期各用途的快取，和花費同樣從換月日算起（從用量歷史算，2026-12-02 起記錄）。
  */
 export interface ClassifyUsage {
   spendUsd: number; budgetUsd: number; hasFree: boolean; cache?: CacheStats; organizeUsd?: number;
