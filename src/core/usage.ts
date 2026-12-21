@@ -64,7 +64,7 @@ export interface ClassifyUsage {
 /** Claude 呼叫的用途：分類、自動整理、標籤與分類稽核（/audit，#14）。 */
 export type ClaudeKind = "classify" | "organize" | "audit";
 export const CLAUDE_KINDS: readonly ClaudeKind[] = ["classify", "organize", "audit"];
-const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", organize: "整理", audit: "稽核" };
+export const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", organize: "整理", audit: "稽核" };
 
 /**
  * 只為用量歷史記錄的項目（2026-12-02 使用者要求）：每天一列，和 USAGE_METRICS 存在同一張 usage 表，不參與熔斷。
@@ -160,9 +160,13 @@ export function usageLevel(used: number, limit: number): UsageLevel {
 const LEVEL_RANK: Record<string, number> = { ok: 0, warn: 1, break: 2 };
 export const levelRank = (level: string): number => LEVEL_RANK[level] ?? 0;
 
-const percent = (used: number, limit: number): number => Math.floor((used / limit) * 100);
+export const percent = (used: number, limit: number): number => Math.floor((used / limit) * 100);
 
-function amount(n: number): string {
+/** Exa 每頁的價格與免費方案每月的額度（官方價目，查證文件 G8）。 */
+export const EXA_PAGE_USD = 0.001;
+export const EXA_FREE_USD = 10;
+
+export function amount(n: number): string {
   if (n >= 10_000) return `${(n / 10_000).toFixed(n >= 1_000_000 ? 0 : 1)} 萬`;
   return Math.round(n).toLocaleString("en-US");
 }
@@ -420,9 +424,9 @@ export function usageCloudflareText({ rows, vault, vaultMissing = false, at }: U
 /** /usage 的「Claude 明細」：本月費用（分類與自動整理）、自訂上限與提示快取（#116）。 */
 export function usageClaudeText({ classify = null }: UsageInput): string {
   if (!classify) return "Claude 用量明細\n自動分類沒有開啟，沒有 Claude 費用。";
-  // Exa（#140）：每頁 US$0.001，免費方案每月 US$10（官方價目，查證文件 G8）。
+  // Exa（#140）。
   const exa = classify.exaPages === undefined ? []
-    : [`Exa（讀不到的網站、YouTube 字幕、Threads 全文）：本月 ${classify.exaPages} 篇，約 US$${(classify.exaPages * 0.001).toFixed(3)}（免費方案每月 US$10）`];
+    : [`Exa（讀不到的網站、YouTube 字幕、Threads 全文）：本月 ${classify.exaPages} 篇，約 US$${(classify.exaPages * EXA_PAGE_USD).toFixed(3)}（免費方案每月 US$${EXA_FREE_USD}）`];
   // Gemini（ADR 0009 Q53）：用免費層，不花錢；每天的次數上限依模型而定（查證文件 G14）。
   const gemini = classify.geminiVideos === undefined ? []
     : [`Gemini 看影片（沒有字幕的 YouTube）：本月 ${classify.geminiVideos} 支（免費層）`];
