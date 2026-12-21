@@ -3,7 +3,7 @@ import { type FindOutcome, findButtons, findPageCount, findQuery, findText } fro
 import type { SimilarCard } from "../core/vectors.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText, workerLine } from "../core/status-text.ts";
-import { type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
+import { type AiKind, type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
 import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, backfillConfirmButton,
   exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
@@ -315,7 +315,7 @@ export class Replies {
     // 白名單的「移出白名單」與「確定封鎖」（#143）也在這裡。
     if (kind === "block") return host.domains.replyButtons(text);
     const number = Number(messageId.split(":")[1]);
-    if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number);
+    if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number, Boolean(this.openAiUsage().openai));
     if (kind === "export") return text.includes(EXPORT_CONFIRM_HINT) ? [exportConfirmButton(number)] : [];
     if (kind === "backfill") return text === BACKFILL_CONFIRM_TEXT ? [backfillConfirmButton(number)] : [];
     // /audit 一批稽核建議的按鈕（#14、#30）：依那一批目前的狀態（套用中、還能套用、有沒有下一批）。
@@ -498,7 +498,16 @@ export class Replies {
         ...(host.gemini ? { geminiVideos: host.governor.geminiVideos() } : {}),
         cache: host.governor.cacheStats(), cacheByKind: host.governor.cacheByKind(),
         ...(host.cardWriter ? { organizeUsd: host.governor.organizeSpend() } : {}),
-        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}) } : null };
+        ...(host.governor.auditSpend() > 0 ? { auditUsd: host.governor.auditSpend() } : {}), ...this.openAiUsage() } : null };
+  }
+
+  /** OpenAI 相容服務的花費（#21）：設定好了，或這個月已經花過才列。 */
+  private openAiUsage(): { openai?: Record<AiKind, number> } {
+    const { governor, openai: ready } = this.host;
+    // 沒設定、這期也沒花過時不必查歷史。
+    if (!ready && governor.monthSpend() <= 0) return {};
+    const openai = governor.openaiSpend();
+    return ready || Object.values(openai).some((usd) => usd > 0) ? { openai } : {};
   }
 
   /** /usage 的回覆：沒有參數是摘要；cloudflare／claude 看本期明細；history 看歷史；年月或日期看那段期間的明細。 */

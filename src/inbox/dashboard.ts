@@ -96,6 +96,7 @@ export function auditRuns(host: InboxHost): DashboardAuditRun[] {
     }
     const seen = Math.min(run.total, (last + 1) * AUDIT_CANDIDATES);
     return { at: localMinute(run.at, host.timeZone), cards: run.cards, vectors: run.vectors, judged: run.judged, total: run.total,
+      ...(host.auditor?.provider === "openai" ? { by: host.audit.by() } : {}),
       checked: run.judged + seen, remaining: Math.max(0, run.total - seen), auto: run.auto === 1,
       undone: run.undo === "done", batches };
   });

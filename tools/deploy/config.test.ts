@@ -205,3 +205,17 @@ test("新版本提醒（#54）：repo 的 wrangler.jsonc 預設開啟；設定�
   assert.equal(deployPlan(off, REPO_WRANGLER).vars.GLEANER_UPDATE_CHECK, "0");
   assert.equal(resolveConfig({ notionDataSource: ID }, { updateCheck: "0" }).updateCheck, false);
 });
+
+test("OpenAI 相容服務（#21）：位址與價格寫進 vars；沒設定時不出現；不合格的值說明怎麼改", () => {
+  const base = { notionDataSource: ID };
+  assert.equal("OPENAI_BASE_URL" in deployPlan(resolveConfig(base, {}), REPO_WRANGLER).vars, false);
+  const plan = deployPlan(resolveConfig({ ...base, openaiBaseUrl: "https://llm.example/v1/", openaiPrices: { "model-a": [0.5, 1.5], free: [0, 0] } }, {}),
+    REPO_WRANGLER);
+  assert.equal(plan.vars.OPENAI_BASE_URL, "https://llm.example/v1");
+  assert.equal(plan.vars.OPENAI_PRICES, '{"model-a":[0.5,1.5],"free":[0,0]}');
+  assert.ok(plan.lines.some((l) => l.includes("OpenAI 相容服務：https://llm.example/v1") && l.includes("model-a、free")));
+  assert.throws(() => resolveConfig({ ...base, openaiBaseUrl: "http://localhost:11434/v1" }, {}), /openaiBaseUrl 要是 https 網址/u);
+  assert.throws(() => resolveConfig({ ...base, openaiPrices: { a: [1] } }, {}), /openaiPrices 每個模型/u);
+  assert.throws(() => resolveConfig({ ...base, openaiPrices: "x" }, {}), /openaiPrices 要是 JSON 物件/u);
+  assert.deepEqual(resolveConfig(base, { openaiPrices: '{"a":[1,2]}' }).openaiPrices, { a: [1, 2] });
+});

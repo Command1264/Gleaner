@@ -4,7 +4,10 @@
 // 不改 embedText：/audit 與「可能同主題」仍用原本的向量與文字雜湊。這裡只放純函式：提示詞、解析與向量文字。
 import type { ClassifyPrompt } from "../llm.ts";
 
-/** 聯想詞的版本：改了提示詞或模型就加一，VaultDO 會替全部卡片重寫。 */
+/**
+ * 聯想詞的版本：改了提示詞或預設模型就加一，VaultDO 會替全部卡片重寫。
+ * 使用者在管理畫面換模型時不加（#21）：只影響之後改過的卡片，不會突然花錢重寫全部。
+ */
 export const FIND_TERMS_VERSION = "1";
 /** 一張卡片最多幾個聯想詞。 */
 export const FIND_TERMS_MAX = 15;

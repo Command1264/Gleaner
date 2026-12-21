@@ -311,7 +311,7 @@ Turn on R2 in your Cloudflare account first.
 
 1. Copy [.env.example](../../.env.example) to `Gleaner/secrets/gleaner.env` and fill in each value.
    Leave `NOTION_INBOX_DATA_SOURCE_ID` empty (the deploy uses the value in the config file, and so does the cards database). The optional keys are not in the
-   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=`, `GEMINI_API_KEY=` (see step 1).
+   file; add a line for each one you use: `ANTHROPIC_API_KEY=`, `YOUTUBE_API_KEY=`, `EXA_API_KEY=`, `GEMINI_API_KEY=` (see step 1), and `OPENAI_API_KEY=` for [another AI service](#use-another-ai-service-optional).
 2. Generate the webhook secret. The script writes a random string into the credentials file and does not show it:
 
    ```sh
@@ -344,7 +344,9 @@ Copy [gleaner.config.example.json](../../gleaner.config.example.json) to `gleane
 | `vaultBase` | Vault folder on R2 (Remotely Save's Remote Base Directory) | `Gleaner` |
 | `r2Bucket` | R2 bucket name (create it first) | `gleaner-vault` |
 | `budgetResetDay` | Day of the month when the Claude budget resets (1–28, 00:00 UTC); set it to the day your API credit renews | `1` |
-| `monthlyBudgetUsd` | Monthly Claude spending limit in US dollars. At the limit, classification uses only free models and automatic organizing pauses | `100` |
+| `monthlyBudgetUsd` | Monthly spending limit in US dollars for Claude and the OpenAI-compatible service together. At the limit, classification uses only free models and automatic organizing pauses | `100` |
+| `openaiBaseUrl` | Address of an OpenAI-compatible service, for example `https://api.example.com/v1`; see [Use another AI service](#use-another-ai-service-optional) | Empty |
+| `openaiPrices` | Price of each model of that service, in US dollars per million tokens: `{"model-a": [input, output, cached input]}`; the third number is optional | `{}` |
 | `timezone` | Time zone for displayed times (IANA name) | `Asia/Taipei` |
 | `lanes` | How many shares to process at the same time (0–3) | `3` |
 | `updateCheck` | Once a day, check GitHub for a newer release and tell you in Telegram | `true` |
@@ -357,6 +359,31 @@ the protection that stashes shares encrypted in R2 when the Cloudflare quota run
 Only the deploy script (`npm run deploy`) reads `secretsFile`. The other scripts (`new-webhook-secret.ts`,
 `telegram-webhook.ts`, `vault-key.ts`, `npm run dev`) use `secrets/gleaner.env` one folder above the repository. Keep the folder layout
 from step 2 and do not change `secretsFile`.
+
+### Use another AI service (optional)
+
+Gleaner can use any service that follows the OpenAI Chat Completions API in place of Claude or Workers AI. You choose the model
+separately for classification, organizing, audits, image reading and search terms. Without these settings, nothing changes.
+
+1. Add `OPENAI_API_KEY=` with the key of that service to the credentials file.
+2. Set `openaiBaseUrl` in the config file to the address in the service's documentation, without `/chat/completions`. Only `https` works.
+3. Add the models you want to `openaiPrices`, for example `{"model-a": [0.5, 1.5, 0.05], "free-model": [0, 0]}`. You cannot select a
+   model without a price, because the monthly limit could not count its cost. Use `0` for a free model.
+4. Deploy (step 6). Then open the management page in Telegram, go to the settings tab, choose `openai:<model>` for each use, press
+   **測試** (test) and then **儲存** (save).
+
+Know before you switch:
+
+- **Your content goes to that service**: the shared text, links and notes, and also the images and video frames if you select it for image
+  reading. Read its privacy terms first.
+- Gleaner's prompts are tuned for Claude and Gemma 4. Quality with other models is not guaranteed.
+- If the service does not support a fixed output format (JSON Schema), Gleaner switches to JSON mode and checks the answer itself. An
+  answer in the wrong format counts as a failure and is not written to Notion.
+- The cost counts toward `monthlyBudgetUsd`, together with Claude. It is an estimate from your price table; the service's bill is the exact number.
+- If the service fails, classification uses the next model in the list, and image reading and search terms use Gemma 4. Organizing and
+  audits do not switch models: organizing tries again later, and that batch of the audit shows only the candidates.
+- A Worker deployed with the Deploy to Cloudflare button does not ask for these settings; use `npm run deploy` instead.
+- Models on your own computer (for example Ollama) are not supported yet.
 
 ## 6. Sign in to Cloudflare and deploy
 

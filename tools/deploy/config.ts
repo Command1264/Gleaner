@@ -1,6 +1,8 @@
 // 部署設定檔（gleaner.config.json）：合併設定檔與命令列參數、檢查，並產生這次部署用的 wrangler 設定。
 // scripts/deploy.ts 使用這裡的 resolveConfig 與 deployPlan（#2）。
 
+import { openAiBaseUrl, openAiPrices } from "../../src/core/openai-config.ts";
+
 export type DeployConfig = {
   /** Worker 寫入的 Notion 收件匣 data source ID（必填）。 */
   notionDataSource: string;
@@ -28,6 +30,10 @@ export type DeployConfig = {
   budgetResetDay: number;
   /** 每月 Claude 花費上限（美元）。 */
   monthlyBudgetUsd: number;
+  /** OpenAI 相容服務的位址（#21，ADR 0012），例如 https://api.example.com/v1；空白就不用。金鑰是憑證檔的 OPENAI_API_KEY。 */
+  openaiBaseUrl: string;
+  /** 那個服務每個模型的價格：每百萬 token 的美元單價 [輸入, 輸出, 快取命中（可省略）]。沒填價格的模型不能選，免費的填 0。 */
+  openaiPrices: Record<string, number[]>;
   /** 使用者看得到的時間用的時區（IANA 名稱）。 */
   timezone: string;
   /** 同時分類與整理幾則（0～3）。 */
@@ -42,7 +48,7 @@ export type DeployConfig = {
 
 const DEFAULTS: DeployConfig = {
   notionDataSource: "", classify: false, autoOrganize: false, autoAudit: false, autoAuditDays: 7, cardsDataSource: "", obsidianSync: false, vaultBase: "",
-  r2Bucket: "gleaner-vault", budgetResetDay: 1, monthlyBudgetUsd: 100, timezone: "Asia/Taipei", lanes: 3, updateCheck: true,
+  r2Bucket: "gleaner-vault", budgetResetDay: 1, monthlyBudgetUsd: 100, openaiBaseUrl: "", openaiPrices: {}, timezone: "Asia/Taipei", lanes: 3, updateCheck: true,
   workerUrl: "", secretsFile: "",
 };
 
@@ -83,6 +89,9 @@ function fromText(key: keyof DeployConfig, text: string): unknown {
     if (text === "false" || text === "0") return false;
     return fail(`${key} 要是 true 或 false。`);
   }
+  if (kind === "object") {
+    try { return JSON.parse(text); } catch { return fail(`${key} 要是 JSON 物件。`); }
+  }
   if (kind === "number") return text.trim() === "" ? NaN : Number(text);
   return text;
 }
@@ -95,7 +104,8 @@ export function resolveConfig(file: unknown, overrides: Record<string, string>):
     if (key === "$schema" || key.startsWith("//")) continue;
     if (!(key in DEFAULTS)) fail(`設定檔有不認得的項目：${key}（可用的項目見 gleaner.config.example.json）。`);
     if (typeof value !== typeof DEFAULTS[key as keyof DeployConfig]) {
-      fail(`設定檔的 ${key} 要是 ${typeof DEFAULTS[key as keyof DeployConfig] === "string" ? "字串" : typeof DEFAULTS[key as keyof DeployConfig] === "number" ? "數字" : "true 或 false"}。`);
+      const names: Record<string, string> = { string: "字串", number: "數字", object: "JSON 物件" };
+      fail(`設定檔的 ${key} 要是 ${names[typeof DEFAULTS[key as keyof DeployConfig]] ?? "true 或 false"}。`);
     }
     config[key] = value;
   }
@@ -123,6 +133,13 @@ export function resolveConfig(file: unknown, overrides: Record<string, string>):
   if (!Number.isInteger(c.lanes) || c.lanes < 0 || c.lanes > 3) fail("lanes 要是 0～3 的整數。");
   if (!Number.isInteger(c.budgetResetDay) || c.budgetResetDay < 1 || c.budgetResetDay > 28) fail("budgetResetDay 要是 1～28 的整數。");
   if (!Number.isFinite(c.monthlyBudgetUsd) || c.monthlyBudgetUsd < 0) fail("monthlyBudgetUsd 要是 0 以上的數字（美元）。");
+  if (c.openaiBaseUrl) {
+    c.openaiBaseUrl = openAiBaseUrl(c.openaiBaseUrl)
+      ?? fail("openaiBaseUrl 要是 https 網址，不含帳號密碼、查詢參數與 #，例如 https://api.example.com/v1。");
+  }
+  if (!openAiPrices(c.openaiPrices)) {
+    fail('openaiPrices 每個模型要是 2 或 3 個 0 以上的數字（每百萬 token 的美元單價：輸入、輸出、快取命中），例如 {"model-a": [0.5, 1.5]}；免費的填 [0, 0]。');
+  }
   try {
     new Intl.DateTimeFormat("en", { timeZone: c.timezone });
   } catch {
@@ -140,7 +157,7 @@ export function resolveConfig(file: unknown, overrides: Record<string, string>):
 /** 這次部署用的 wrangler 設定與給使用者看的摘要。vars 是 wrangler 設定裡的 vars（同一個物件）。 */
 /**
  * 本機 wrangler dev 用的設定：有 secrets.required 時 Wrangler 只載入列出的名稱，所以把憑證檔裡有填的選用 secret
- * （ANTHROPIC_API_KEY、YOUTUBE_API_KEY、EXA_API_KEY、GEMINI_API_KEY，#54）加進清單。repo 的 wrangler.jsonc 不列它們，部署按鈕才不會當成必填。
+ * （OPTIONAL_SECRETS，#54）加進清單。repo 的 wrangler.jsonc 不列它們，部署按鈕才不會當成必填。
  */
 export function devWrangler(wranglerText: string, present: string[]): Record<string, unknown> {
   const wrangler = parseJsonc(wranglerText) as Record<string, unknown>;
@@ -171,6 +188,10 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
   vars.GLEANER_LANES = String(config.lanes);
   vars.GLEANER_BUDGET_RESET_DAY = String(config.budgetResetDay);
   vars.GLEANER_MONTHLY_BUDGET_USD = String(config.monthlyBudgetUsd);
+  if (config.openaiBaseUrl) {
+    vars.OPENAI_BASE_URL = config.openaiBaseUrl;
+    vars.OPENAI_PRICES = JSON.stringify(config.openaiPrices);
+  }
   vars.GLEANER_TIMEZONE = config.timezone;
   vars.GLEANER_VAULT_BASE = config.obsidianSync ? config.vaultBase : "";
   // 首頁自動設定 webhook 只給部署按鈕用；npm run deploy 的 webhook 由 scripts/telegram-webhook.ts 管理（#54）。
@@ -199,6 +220,8 @@ export function deployPlan(config: DeployConfig, wranglerText: string):
     `自動稽核：${config.autoAudit ? `開啟（每 ${config.autoAuditDays} 天，直接套用 Claude 的建議，花 API 額度）` : "關閉"}`,
     `同時處理：${config.lanes} 則${config.lanes === 0 ? "（關閉通道，一則一則做）" : ""}`,
     `Claude 預算：每月 US$${config.monthlyBudgetUsd}，每月 ${config.budgetResetDay} 日（UTC 00:00）換月`,
+    ...(config.openaiBaseUrl
+      ? [`OpenAI 相容服務：${config.openaiBaseUrl}（填了價格的模型：${Object.keys(config.openaiPrices).join("、") || "沒有，管理畫面選不到"}）`] : []),
     `時區：${config.timezone}`,
     `新版本提醒：${config.updateCheck ? "開啟（每天查一次 GitHub）" : "關閉"}`,
     config.obsidianSync

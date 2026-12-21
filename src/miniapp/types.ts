@@ -39,6 +39,8 @@ export interface DashboardAuditRun {
   judged: number;
   total: number;
   /** 到目前為止檢查過的張數（之前看過的加上已顯示的批次）與還沒檢查的候選數，同聊天室 /audit 訊息的統計。 */
+  /** 用 OpenAI 相容服務判斷時的名稱（#21）；沒有時是 Claude。 */
+  by?: string;
   checked: number; remaining: number;
   /** 自動稽核（ADR 0007 補充）：不發聊天訊息、判斷好直接套用，這裡只看結果。 */
   auto: boolean;
@@ -146,6 +148,9 @@ export const SETTING_DEFS = [
   { key: "GLEANER_CLASSIFY", label: "自動分類", kind: "bool" },
   { key: "GLEANER_CLASSIFY_MODELS", label: "分類模型（依序備援）", kind: "models" },
   { key: "GLEANER_ORGANIZE_MODEL", label: "整理模型", kind: "model" },
+  { key: "GLEANER_AUDIT_MODEL", label: "稽核模型", kind: "model" },
+  { key: "GLEANER_VISION_MODEL", label: "看圖模型", kind: "model" },
+  { key: "GLEANER_TERMS_MODEL", label: "聯想詞模型", kind: "model" },
   { key: "GLEANER_AUTO_ORGANIZE", label: "自動整理成卡片", kind: "bool" },
   { key: "GLEANER_AUTO_AUDIT", label: "自動稽核", kind: "bool" },
   { key: "GLEANER_AUTO_AUDIT_DAYS", label: "自動稽核間隔（天）", kind: "int", min: 1, max: 90 },

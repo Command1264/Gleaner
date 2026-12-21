@@ -1,6 +1,7 @@
 // 用量、熔斷與分類預算（架構第 3 節「用量與熔斷」、「自動分類」；issue #53 從 InboxDO 拆出）。
-import type { CacheKindStats, CacheStats, ClaudeKind, UsageHistoryRow } from "../core/usage.ts";
-import { CLAUDE_KINDS, HISTORY_KEYS, breakState, mergeHistory, periodId, resetAt } from "../core/usage.ts";
+import type { Provider } from "../core/openai-config.ts";
+import type { AiKind, CacheKindStats, CacheStats, ClaudeKind, UsageHistoryRow } from "../core/usage.ts";
+import { AI_KINDS, CLAUDE_KINDS, HISTORY_KEYS, isClaudeKind, breakState, mergeHistory, periodId, resetAt } from "../core/usage.ts";
 import { log } from "../log.ts";
 import { addTotals } from "../usage-meter.ts";
 import type { InboxHost } from "./host.ts";
@@ -15,6 +16,16 @@ const VAULT_USAGE_SECONDS = 600;
 
 /** Claude API 額度用完時，隔多久再試一次付費模型（#151）。 */
 export const CREDIT_RETRY_SECONDS = 6 * 3600;
+
+/** 每個供應者的金鑰狀態與暫停到什麼時候（meta 的名稱）；各自分開，一家的額度用完不影響另一家（#21）。 */
+const PROVIDER_META: Readonly<Record<Provider, { auth: string; retry: string }>> = {
+  anthropic: { auth: "claude_auth", retry: "claude_credit_retry_at" },
+  openai: { auth: "openai_auth", retry: "openai_credit_retry_at" },
+};
+const PROVIDERS = Object.keys(PROVIDER_META) as Provider[];
+
+/** 判斷能不能呼叫時要看的模型資料；沒寫供應者的當成 Claude，沒寫 paid 的當成會花錢。 */
+export interface ModelInfo { provider?: Provider; paid?: boolean }
 
 /** 每月花費上限（美元）：GLEANER_MONTHLY_BUDGET_USD 是正數時用它，否則用預設值。 */
 export function budgetFromEnv(env: { GLEANER_MONTHLY_BUDGET_USD?: unknown } | null | undefined): number {
@@ -122,37 +133,64 @@ export class Governor {
 
   /** 記下付費模型的金鑰狀態（meta.claude_auth：0 正常、401／403 被拒、402 額度用完），給失敗通知用。 */
   recordModelAuth(): void {
-    const status = this.host.classifier?.authStatus;
+    this.noteStatus("anthropic", this.host.classifier?.authStatus);
+    const { classifier } = this.host;
+    if (!classifier || !Number.isInteger(classifier.openaiStatus)) return;
+    this.noteStatus("openai", classifier.openaiStatus, classifier.openaiPaid);
+    // 看過就清掉：這一家也用在整理、看圖等地方，不能拿之前分類成功的狀態蓋掉它們剛記下的失效（#21）。
+    classifier.openaiStatus = null;
+  }
+
+  /** 記下一次呼叫看出來的金鑰狀態（llm.ts 的 authStatusOf）；null 是看不出來，不改。paid 是呼叫的模型會不會花錢。 */
+  noteStatus(provider: Provider, status: number | null | undefined, paid = true): void {
     if (!Number.isInteger(status)) return;
-    if (status === 401 || status === 402 || status === 403) this.creditExhausted(Number(status));
-    else this.host.store.setMeta("claude_auth", Number(status));
+    if (status === 401 || status === 402 || status === 403) this.creditExhausted(Number(status), provider);
+    else this.providerOk({ provider, paid });
   }
 
   /**
    * Claude API 額度用完（#151）：暫停付費模型 CREDIT_RETRY_SECONDS，期間分類改用免費模型、自動整理暫停；
    * 失敗通知由 alerts 送一次。暫停中又記到 402 不延長（到期才會再試一次）。
    */
-  creditExhausted(status = 402): void {
+  creditExhausted(status = 402, provider: Provider = "anthropic"): void {
     const { store } = this.host;
-    store.setMeta("claude_auth", status);
+    const { auth, retry } = PROVIDER_META[provider];
+    store.setMeta(auth, status);
     const now = this.host.clock();
-    if (store.meta("claude_credit_retry_at") <= now) store.setMeta("claude_credit_retry_at", now + CREDIT_RETRY_SECONDS);
+    if (store.meta(retry) <= now) store.setMeta(retry, now + CREDIT_RETRY_SECONDS);
   }
 
-  /** 付費模型呼叫成功：額度用完的狀態解除（金鑰問題由 recordModelAuth 處理）。 */
-  claudeOk(): void {
-    if (this.host.store.meta("claude_auth")) this.host.store.setMeta("claude_auth", 0);
+  /** 呼叫成功：解除這一家額度用完或金鑰失效的狀態。免費模型成功只證明金鑰有效，不解除額度用完（#21）。 */
+  providerOk({ provider = "anthropic", paid = true }: ModelInfo = {}): void {
+    const { auth } = PROVIDER_META[provider];
+    if (!paid && this.authOf(provider) === 402) return;
+    if (this.host.store.meta(auth)) this.host.store.setMeta(auth, 0);
   }
 
-  /** 額度用完或 key 失效（401／403，#140），還在暫停中（到 claude_credit_retry_at 再試一次）。 */
-  claudePaused(now = this.host.clock()): boolean {
-    const { store } = this.host;
-    return [401, 402, 403].includes(store.meta("claude_auth")) && store.meta("claude_credit_retry_at") > now;
+  /** 這一家的金鑰狀態：0 正常或還沒呼叫過；401／403 被拒；402 額度用完。 */
+  authOf(provider: Provider = "anthropic"): number {
+    return this.host.store.meta(PROVIDER_META[provider].auth);
   }
 
-  /** 本月還能用付費模型：沒到預算上限，也不在額度用完的暫停中。 */
-  paidAllowed(): boolean {
-    return this.monthSpend() < this.host.budgetUsd && !this.claudePaused();
+  /** 這一家暫停到什麼時候（epoch 秒）。 */
+  retryAt(provider: Provider = "anthropic"): number {
+    return this.host.store.meta(PROVIDER_META[provider].retry);
+  }
+
+  /** 這個模型暫停中：key 失效（401／403，#140）或額度用完，到 retryAt 再試一次。額度用完不影響同一家的免費模型（#21）。 */
+  providerPaused({ provider, paid = true }: ModelInfo = {}, now = this.host.clock()): boolean {
+    return (paid ? [401, 402, 403] : [401, 403]).includes(this.authOf(provider)) && this.retryAt(provider) > now;
+  }
+
+  /** 現在能不能呼叫這個模型：會花錢的沒到預算上限，而且它的供應者不在暫停中。 */
+  paidAllowed({ provider, paid = true }: ModelInfo = {}): boolean {
+    return (!paid || this.monthSpend() < this.host.budgetUsd) && !this.providerPaused({ provider, paid });
+  }
+
+  /** 分類清單可能混用兩家：有 OpenAI 相容服務時逐個模型判斷，一家暫停時另一家照用（#21）。Workers AI 沒有供應者，一律可用。 */
+  classifyOptions(): { allowPaid: boolean; allowed?: (model: ModelInfo) => boolean } {
+    if (!this.host.classifier?.models?.some((m) => m.provider === "openai")) return { allowPaid: this.paidAllowed() };
+    return { allowPaid: this.monthSpend() < this.host.budgetUsd, allowed: (model) => !model.provider || this.paidAllowed(model) };
   }
 
   /** 目前的預算週期，例如 202611（換月日見 budgetResetDayFromEnv，#151）。 */
@@ -177,13 +215,15 @@ export class Governor {
 
   /**
    * 本期的花費與快取次數，從每天的用量紀錄（usage 表，保留 400 天）加總，從本期第一天到今天（#151 後續）。
-   * 換月日改了也能馬上算出新週期用了多少；每日的 Claude 紀錄從 2026-12-02 起才有。
+   * 換月日改了也能馬上算出新週期用了多少；每日的 Claude 紀錄從 2026-12-02 起才有。花費含 OpenAI 相容服務（#21）。
    */
   private periodHistory(): { spend: number; organize: number; audit: number; calls: number; hits: number; readTokens: number } {
     const totals = this.periodTotals();
     const sum = (key: (k: ClaudeKind) => string) => CLAUDE_KINDS.reduce((n, k) => n + (totals[key(k)] ?? 0), 0);
-    return { spend: sum(HISTORY_KEYS.spend), organize: totals[HISTORY_KEYS.spend("organize")] ?? 0,
-      audit: totals[HISTORY_KEYS.spend("audit")] ?? 0,
+    const openai = (k: AiKind) => totals[HISTORY_KEYS.openaiSpend(k)] ?? 0;
+    return { spend: AI_KINDS.reduce((n, k) => n + openai(k), sum(HISTORY_KEYS.spend)),
+      organize: (totals[HISTORY_KEYS.spend("organize")] ?? 0) + openai("organize"),
+      audit: (totals[HISTORY_KEYS.spend("audit")] ?? 0) + openai("audit"),
       calls: sum(HISTORY_KEYS.calls), hits: sum(HISTORY_KEYS.hits), readTokens: sum(HISTORY_KEYS.read) };
   }
 
@@ -229,12 +269,13 @@ export class Governor {
 
   /**
    * 加上這次的花費（含拒答等已計費的失敗）。分類與自動整理共用每月上限（ADR 0005）；
-   * 整理的部分另外記一份，/usage 分開列出。
+   * 整理的部分另外記一份，/usage 分開列出。openaiUsd 是 costUsd 裡屬於 OpenAI 相容服務的部分，歷史分開記（#21）。
    */
-  addSpend(costUsd: number, kind: ClaudeKind = "classify"): void {
+  addSpend(costUsd: number, kind: AiKind = "classify", openaiUsd = 0): void {
     // 先換期（從紀錄重算）再記這一筆，不然這一筆會被重算與加上各算一次。
     this.rolloverMonth();
-    this.host.meter.add(HISTORY_KEYS.spend(kind), costUsd);
+    if (isClaudeKind(kind)) this.host.meter.add(HISTORY_KEYS.spend(kind), Math.max(0, costUsd - openaiUsd));
+    if (openaiUsd) this.host.meter.add(HISTORY_KEYS.openaiSpend(kind), openaiUsd);
     this.host.store.setMeta("spend_usd", this.monthSpend() + costUsd);
     if (kind === "organize") this.host.store.setMeta("organize_spend_usd", this.organizeSpend() + costUsd);
     if (kind === "audit") this.host.store.setMeta("audit_spend_usd", this.auditSpend() + costUsd);
@@ -248,6 +289,12 @@ export class Governor {
   /** 本月 /audit 的花費（#14，包含在 monthSpend 裡）。只讀不寫。 */
   auditSpend(): number {
     return this.monthChanged() ? this.periodHistory().audit : this.host.store.meta("audit_spend_usd");
+  }
+
+  /** 本期 OpenAI 相容服務各用途的花費（包含在 monthSpend 裡，#21）。 */
+  openaiSpend(): Record<AiKind, number> {
+    const totals = this.periodTotals();
+    return Object.fromEntries(AI_KINDS.map((k) => [k, totals[HISTORY_KEYS.openaiSpend(k)] ?? 0])) as Record<AiKind, number>;
   }
 
   /**
@@ -322,7 +369,7 @@ export class Governor {
   wakeAt(now: number): number[] {
     const { breaks } = this;
     // 額度用完的暫停到期時醒來，再試一次付費模型（#151）。
-    const credit = this.claudePaused(now) ? [this.host.store.meta("claude_credit_retry_at")] : [];
+    const credit = PROVIDERS.filter((provider) => this.providerPaused({ provider }, now)).map((p) => this.retryAt(p));
     if (!breaks.size) return credit;
     return [...credit, resetAt(breaks.has("media") && breaks.size === 1 ? "month" : "day", now)];
   }

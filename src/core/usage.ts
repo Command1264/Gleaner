@@ -3,6 +3,8 @@
 
 import { type CommandButton, commandArgs, commandData } from "./command-buttons.ts";
 import { formatLocal, offsetLabel, resetLabel, type TimeContext } from "./time.ts";
+import { PROVIDER_LABEL } from "./openai-config.ts";
+
 export type UsageGroup = "core" | "ai" | "media";
 export type UsagePeriod = "day" | "month";
 export type UsageLevel = "ok" | "warn" | "break";
@@ -59,12 +61,19 @@ export interface ClassifyUsage {
   /** 本月 Gemini 看了幾支沒有字幕的 YouTube 影片（ADR 0009 Q53，只算成功的）；沒有設定 Gemini 時沒有這個欄位。 */
   geminiVideos?: number;
   cacheByKind?: Record<ClaudeKind, CacheKindStats>;
+  /** 本月 OpenAI 相容服務各用途的花費（#21，包含在 spendUsd 裡）；沒有設定也沒花過時沒有這個欄位。 */
+  openai?: Record<AiKind, number>;
 }
 
 /** Claude 呼叫的用途：分類、自動整理、標籤與分類稽核（/audit，#14）。 */
 export type ClaudeKind = "classify" | "organize" | "audit";
 export const CLAUDE_KINDS: readonly ClaudeKind[] = ["classify", "organize", "audit"];
 export const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", organize: "整理", audit: "稽核" };
+/** 所有會花模型費用的用途（#21）：看圖與聯想詞只有 OpenAI 相容服務會花錢，預設的 Gemma 4 用免費額度。 */
+export type AiKind = ClaudeKind | "vision" | "terms";
+export const AI_KINDS: readonly AiKind[] = [...CLAUDE_KINDS, "vision", "terms"];
+export const AI_KIND_LABEL: Record<AiKind, string> = { ...KIND_LABEL, vision: "看圖", terms: "聯想詞" };
+export const isClaudeKind = (k: AiKind): k is ClaudeKind => (CLAUDE_KINDS as readonly string[]).includes(k);
 
 /**
  * 只為用量歷史記錄的項目（2026-12-02 使用者要求）：每天一列，和 USAGE_METRICS 存在同一張 usage 表，不參與熔斷。
@@ -72,6 +81,7 @@ export const KIND_LABEL: Record<ClaudeKind, string> = { classify: "分類", orga
  */
 export const HISTORY_KEYS = {
   spend: (k: ClaudeKind) => `claude_${k}_usd`,
+  openaiSpend: (k: AiKind) => `openai_${k}_usd`,
   calls: (k: ClaudeKind) => `cache_${k}_calls`,
   hits: (k: ClaudeKind) => `cache_${k}_hits`,
   read: (k: ClaudeKind) => `cache_${k}_read_tokens`,
@@ -283,10 +293,30 @@ function vectorLines(vault: { vectors?: VectorStats | null } | null): string[] {
   return [`卡片向量：已算 ${amount(v.done)}／${amount(v.cards)} 張${neurons}`];
 }
 
+/** 各用途的花費與兩家的小計（#21）；沒有用 OpenAI 相容服務時為 null，畫面照只有 Claude 時的樣子。 */
+export function aiSpend(classify: ClassifyUsage): { kinds: Array<{ key: AiKind; label: string; usd: number | undefined }>;
+  claude: number; openai: number } | null {
+  const { openai, spendUsd, organizeUsd, auditUsd = 0 } = classify;
+  if (!openai) return null;
+  // organizeUsd 是 undefined 表示沒開自動整理；分類是總額扣掉其他用途。
+  const usd: Record<AiKind, number | undefined> = { organize: organizeUsd, audit: auditUsd, vision: openai.vision, terms: openai.terms,
+    classify: Math.max(0, spendUsd - (organizeUsd ?? 0) - auditUsd - openai.vision - openai.terms) };
+  const total = AI_KINDS.reduce((n, k) => n + openai[k], 0);
+  return { kinds: AI_KINDS.map((key) => ({ key, label: AI_KIND_LABEL[key], usd: usd[key] })), claude: Math.max(0, spendUsd - total), openai: total };
+}
+
 /** Claude 分類費用：Gleaner 自訂的每月上限（GLEANER_MONTHLY_BUDGET_USD），到上限後改用免費模型或停止分類。 */
 function classifyLines(classify: ClassifyUsage | null): string[] {
   if (!classify) return [];
   const { spendUsd, budgetUsd, hasFree } = classify;
+  const ai = aiSpend(classify);
+  if (ai) {
+    const kinds = ai.kinds.filter((k) => k.usd !== undefined).map((k) => `${k.label} US$${k.usd!.toFixed(2)}`).join("、");
+    return [`AI 費用（Gleaner 自訂上限）：約 US$${spendUsd.toFixed(2)}／US$${budgetUsd}（${percent(spendUsd, budgetUsd)}%），其中${kinds}`,
+      `Claude US$${ai.claude.toFixed(2)}、${PROVIDER_LABEL.openai} US$${ai.openai.toFixed(2)}`,
+      ...cacheLines(classify.cache, classify.cacheByKind),
+      ...(spendUsd < budgetUsd ? [] : [hasFree ? "AI 預算：已到上限，本月改用免費模型分類" : "AI 預算：已到上限，本月停止自動分類"])];
+  }
   const organize = classify.organizeUsd;
   const audit = classify.auditUsd ?? 0;
   const total = `約 US$${spendUsd.toFixed(2)}／US$${budgetUsd}（${percent(spendUsd, budgetUsd)}%）`;
@@ -349,7 +379,7 @@ export function usageBar(pct: number): string {
 /** 「本月 Claude ██░░… 12%（$12.3／$100，12/20 換月）」：摘要與 Claude 明細共用（#148）。money 是金額的寫法。 */
 function claudeBudgetLine(classify: ClassifyUsage, money: (usd: number) => string): string {
   const { spendUsd, budgetUsd, resetLabel } = classify;
-  return `本月 Claude ${usageBar(percent(spendUsd, budgetUsd))}（$${money(spendUsd)}／$${budgetUsd}${resetLabel ? `，${resetLabel} 換月` : ""}）`;
+  return `本月 ${classify.openai ? "AI" : "Claude"} ${usageBar(percent(spendUsd, budgetUsd))}（$${money(spendUsd)}／$${budgetUsd}${resetLabel ? `，${resetLabel} 換月` : ""}）`;
 }
 
 /** 摘要裡的金額：10 美元以下寫到分，以上寫到 0.1，整數不寫小數。 */
@@ -430,7 +460,7 @@ export function usageClaudeText({ classify = null }: UsageInput): string {
   // Gemini（ADR 0009 Q53）：用免費層，不花錢；每天的次數上限依模型而定（查證文件 G14）。
   const gemini = classify.geminiVideos === undefined ? []
     : [`Gemini 看影片（沒有字幕的 YouTube）：本月 ${classify.geminiVideos} 支（免費層）`];
-  return ["Claude 用量明細", claudeBudgetLine(classify, (usd) => usd.toFixed(2)), ...classifyLines(classify), ...exa, ...gemini]
+  return [classify.openai ? "AI 用量明細" : "Claude 用量明細", claudeBudgetLine(classify, (usd) => usd.toFixed(2)), ...classifyLines(classify), ...exa, ...gemini]
     .join("\n");
 }
 
@@ -509,7 +539,8 @@ function claudeOf(totals: Record<string, number>) {
   const spend = Object.fromEntries(CLAUDE_KINDS.map((k) => [k, totals[HISTORY_KEYS.spend(k)] ?? 0])) as Record<ClaudeKind, number>;
   const cache = Object.fromEntries(CLAUDE_KINDS.map((k) => [k, cacheOf(totals, k)])) as Record<ClaudeKind, CacheKindStats>;
   const sum = (f: (k: ClaudeKind) => number) => CLAUDE_KINDS.reduce((n, k) => n + f(k), 0);
-  return { spend, cache, total: sum((k) => spend[k]), calls: sum((k) => cache[k].calls), hits: sum((k) => cache[k].hits),
+  const openaiUsd = AI_KINDS.reduce((n, k) => n + (totals[HISTORY_KEYS.openaiSpend(k)] ?? 0), 0);
+  return { spend, cache, openaiUsd, total: sum((k) => spend[k]), calls: sum((k) => cache[k].calls), hits: sum((k) => cache[k].hits),
     saved: sum((k) => cache[k].savedUsd) };
 }
 
@@ -533,6 +564,7 @@ function claudeParts(s: PeriodSummary, withSaved: boolean): string[] {
   const c = claudeOf(s.totals);
   const parts: string[] = [];
   if (c.total > 0 || c.calls > 0) parts.push(`Claude US$${c.total.toFixed(2)}`);
+  if (c.openaiUsd > 0) parts.push(`${PROVIDER_LABEL.openai} US$${c.openaiUsd.toFixed(2)}`);
   if (c.calls > 0) {
     const saved = withSaved ? savedText(c.saved) : "";
     parts.push(`快取命中 ${c.hits}／${c.calls} 次${saved ? `、${saved}` : ""}`);
@@ -547,6 +579,8 @@ export interface UsagePoint {
   /** 這段期間各項每日上限項目的百分比（月份是最高單日）。 */
   daily: Record<string, number>;
   claudeUsd: Record<ClaudeKind, number>;
+  /** OpenAI 相容服務的花費（#21）；沒花過時沒有這個欄位。 */
+  openaiUsd?: number;
   cacheCalls: number;
   cacheHits: number;
 }
@@ -559,7 +593,7 @@ export function usageSeries(rows: UsageHistoryRow[], nowSeconds: number, days = 
     const c = claudeOf(s.totals);
     return { period, top: top ? { label: top.label, pct: top.pct } : null,
       daily: Object.fromEntries(DAILY_METRICS.filter((m) => s.peaks[m.key]).map((m) => [m.key, percent(s.peaks[m.key].amount, m.limit)])),
-      claudeUsd: c.spend, cacheCalls: c.calls, cacheHits: c.hits };
+      claudeUsd: c.spend, ...(c.openaiUsd > 0 ? { openaiUsd: c.openaiUsd } : {}), cacheCalls: c.calls, cacheHits: c.hits };
   };
   const d = new Date(nowSeconds * 1000);
   return {
@@ -646,6 +680,11 @@ export function usageDetailText({ rows, period, vaultMissing = false }: {
     lines.push("", `Claude 費用：約 US$${c.total.toFixed(2)}（分類 US$${c.spend.classify.toFixed(2)}、整理 US$${c.spend.organize.toFixed(2)}${audit}）`);
     for (const k of CLAUDE_KINDS) if (c.cache[k].calls) lines.push(`提示快取（${KIND_LABEL[k]}）：${cacheKindText(c.cache[k])}`);
   }
+  if (c.openaiUsd > 0) {
+    const kinds = AI_KINDS.map((k) => ({ k, usd: s.totals[HISTORY_KEYS.openaiSpend(k)] ?? 0 })).filter(({ usd }) => usd > 0)
+      .map(({ k, usd }) => `${AI_KIND_LABEL[k]} US$${usd.toFixed(2)}`).join("、");
+    lines.push("", `${PROVIDER_LABEL.openai}費用：約 US$${c.openaiUsd.toFixed(2)}（${kinds}）`);
+  }
   return lines.join("\n");
 }
 
@@ -664,9 +703,9 @@ export const USAGE_BUTTON_MONTHS = 3;
 
 /**
  * /usage 回覆下方的按鈕（#117、#116）：「摘要」「歷史」、「Cloudflare 明細」「Claude 明細」、最近 3 個月各一列，
- * 一列最多 3 個，按鈕太窄時 Telegram 會截掉文字；不列目前這個畫面。messageNumber 是 /usage 那則訊息的編號。
+ * 一列最多 3 個，按鈕太窄時 Telegram 會截掉文字；不列目前這個畫面。messageNumber 是 /usage 那則訊息的編號；ai：有用 OpenAI 相容服務（#21）。
  */
-export function usageButtons(query: UsageQuery, nowSeconds: number, messageNumber: number): CommandButton[] {
+export function usageButtons(query: UsageQuery, nowSeconds: number, messageNumber: number, ai = false): CommandButton[] {
   const current = query.kind === "detail" ? query.period : query.kind;
   const d = new Date(nowSeconds * 1000);
   const months = Array.from({ length: USAGE_BUTTON_MONTHS }, (_, i) =>
@@ -675,7 +714,7 @@ export function usageButtons(query: UsageQuery, nowSeconds: number, messageNumbe
     { text: "摘要", action: "now", row: 0 },
     { text: "歷史", action: "history", row: 0 },
     { text: "Cloudflare 明細", action: "cloudflare", row: 1 },
-    { text: "Claude 明細", action: "claude", row: 1 },
+    { text: ai ? "AI 明細" : "Claude 明細", action: "claude", row: 1 },
     ...months.map((m) => ({ text: m, action: m, row: 2 })),
   ];
   const shown = views.filter((v) => v.action !== current);
