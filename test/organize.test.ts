@@ -164,6 +164,16 @@ describe("notionProperties 與 notionContent", () => {
     expect(md).toContain("- 見 `./docs/a.md`、`src/core/cards.ts`。");
     expect(md).toContain("- 資料夾 tools/organize 沒有副檔名不包");
   });
+  // IG 帳號「@名稱.tld」：以前 @ 開頭的整段跳過，Notion 把 brewbytes.ai 轉成 http://brewbytes.ai（#277 改既有卡片時發現）。
+  it("@ 開頭、像網域的帳號名整段包起來，電子郵件不動", () => {
+    const md = notionContent(card({
+      sources: [{ key: "k", url: "https://www.instagram.com/reel/x/", author: "BrewBytes AI @brewbytes.ai", title: "標題" }],
+      points: ["作者 (@your.engineer.ben) 說", "寄到 someone@example.com 詢問"],
+    }));
+    expect(md).toContain("— BrewBytes AI `@brewbytes.ai`・`instagram.com`");
+    expect(md).toContain("- 作者 (`@your.engineer.ben`) 說");
+    expect(md).toContain("- 寄到 someone@example.com 詢問");
+  });
   it("斜線開頭的根目錄檔案也整段包起來，網址裡的路徑不動", () => {
     const md = notionContent(card({
       summary: "攻擊者讓 Agent 讀 /index.md 的指示。",
