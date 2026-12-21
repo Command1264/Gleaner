@@ -1,9 +1,13 @@
 // 遠端 MCP 給本機 Agent 的工具（#133 第 4 步 Q45）：讀分類樹、列出某分類或標籤的卡片、提出修改、查提案狀態、
 // 重抓卡片原文（reread_card），以及提出清掉來源的「已復原」紀錄（clear_undo，#216）。
+// find_cards、get_card、get_status（2026-12-19，storage-alternatives 第 1 步）：不經過 Notion 找卡片、讀卡片、看狀態，
+// 讀的都是 Worker 匯出時存下的卡片（VaultDO），讓 Agent 少用 Notion MCP 的查詢額度。
 // Agent 的修改一律先給使用者同意（#133 已決定 3）：propose_change 只建立「待同意」的提案，使用者在 Telegram 或
 // 管理畫面按「同意」才套用，套用時再檢查一次。
 import { type CardReread, MAX_REREAD_URLS } from "./card-reread.ts";
+import { FIND_LIMIT, FIND_QUERY_MAX, FIND_WEAK_SCORE } from "./find.ts";
 import { type McpServer, type McpTool, type ToolOutput, ToolError } from "./mcp.ts";
+import type { FoundSection } from "./vectors.ts";
 import { MAX_HINT, MAX_NAME, type TaxonomyEdit, parseTaxonomyEdit } from "./taxonomy.ts";
 
 /** 清掉來源的「已復原」紀錄（#216）：key 是來源 Key，title 是被復原的卡片標題（給使用者看）。 */
@@ -35,6 +39,32 @@ export interface AgentTaxonomy {
 export interface AgentCard { title: string; url: string; category: string; tags: string[] }
 export interface AgentCards { total: number; offset: number; cards: AgentCard[]; countsAt: string | null }
 
+/** find_cards 一次最多幾張。 */
+export const MAX_FIND = 20;
+/** get_card 回傳的內文上限（字元）。 */
+export const MAX_CARD_BODY = 30_000;
+
+/** find_cards 的結果：score 是向量相似度（null：只用關鍵字找到的），keyword 是標題或內文命中查詢的詞；weak 是第一名也不太像
+ * （同 /find 的提示）；keywordOnly 是 Workers AI 不能用、這次只用關鍵字找；sourceUrl 是原文網址，sections 是併入的小節裡符合查詢的（#267）。 */
+export interface AgentFound { cards: Array<AgentCard & { score: number | null; keyword: boolean; sourceUrl: string | null; sections: FoundSection[] }>; weak: boolean; keywordOnly?: boolean }
+/** get_card 的結果：最後一次匯出時的卡片（Markdown 內文，不含逐字稿）。 */
+export interface AgentCardBody extends AgentCard {
+  urls: string[];
+  created: string;
+  updated: string;
+  body: string;
+  truncated: boolean;
+  /** 這份內容是哪次掃描匯出的（ISO 字串）。 */
+  exportedAt: string | null;
+}
+
+/** Notion 頁面 ID（有沒有連字號都可以）→ list_cards 等工具回傳的網址。 */
+export const notionUrl = (id: string): string => `https://www.notion.so/${id.replace(/-/gu, "")}`;
+
+/** /find 同樣的判斷：第一名相似度偏低、也沒有命中關鍵字。 */
+export const weakFind = (cards: Array<{ score: number | null; keyword?: boolean }>): boolean =>
+  !cards.length || ((cards[0].score ?? 0) < FIND_WEAK_SCORE && !cards[0].keyword);
+
 export type ProposalState = "pending" | "approved" | "applied" | "rejected" | "failed";
 export interface ProposalStatus {
   id: number;
@@ -58,6 +88,12 @@ export interface AgentBackend {
   clearUndo(ref: SourceRef, reason: string, client: string): Promise<{ ok: true; proposal: ProposalStatus } | { ok: false; error: string }>;
   /** reread_card：卡片內容與重抓的原文；卡片不存在時 card 是 null，卡片資料庫沒設定時回錯誤說明。 */
   reread(page: string, from: number): Promise<{ card: CardReread | null } | { error: string }>;
+  /** find_cards：和 Telegram /find 相同的排名；匯出沒開或 Workers AI 不能用時回錯誤說明。 */
+  find(query: string, limit: number): Promise<AgentFound | { error: string }>;
+  /** get_card：匯出的卡片；卡片不存在或還沒匯出時 card 是 null，匯出沒開時回錯誤說明。 */
+  card(page: string): Promise<{ card: AgentCardBody | null } | { error: string }>;
+  /** get_status：和 Telegram /status 相同的文字。 */
+  status(): Promise<string>;
 }
 
 /** 提案狀態給人（與模型）看的說明。 */
@@ -104,7 +140,7 @@ export const AGENT_TOOLS: readonly McpTool[] = [
     name: "list_cards",
     title: "列出某分類或標籤的卡片",
     description: "List the cards (title, Notion URL, category, tags) that use one category or one tag. Give exactly one of "
-      + "`category` or `tag`. Counts come from the last export to Obsidian, so they can lag Notion by about 15 minutes.",
+      + "`category` or `tag`. Counts come from Gleaner's own copy of the cards: cards Gleaner writes show up at once, edits made directly in Notion within about 15 minutes.",
     inputSchema: {
       type: "object",
       properties: {
@@ -180,6 +216,54 @@ export const AGENT_TOOLS: readonly McpTool[] = [
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
   {
+    name: "find_cards",
+    title: "用一句話找卡片",
+    description: "Find cards by meaning, the same ranking as the Telegram /find command: a bge-m3 vector of the card's title, "
+      + "summary and key points, mixed with keyword matches in the title and that text. Sections merged "
+      + "into a topic card are searched too, by their title, summary, points and details. It does not search the details of other "
+      + "cards, transcripts or sources. Returns title, Notion URL (url; pass it to get_card), the original link (sourceUrl, null for "
+      + "media shares), category, tags, vector similarity (score), whether a keyword matched, and up to 3 matching sections with "
+      + "their original link (null when it cannot be determined). weak: true means even the first card is not very similar, so there may be no card on this topic. "
+      + "Each call uses one small Workers AI embedding (well under 1 Neuron). Cards are searchable as soon as Gleaner has organized them. "
+      + "keywordOnly: true means Workers AI is unavailable and only keyword matches were searched (score is null).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", maxLength: FIND_QUERY_MAX, description: "What the card is about, in any language." },
+        limit: { type: "integer", minimum: 1, maximum: MAX_FIND, default: FIND_LIMIT },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "get_card",
+    title: "讀取卡片內容",
+    description: "Read one card from Gleaner's own copy (updated as soon as Gleaner writes the card; edits made directly in Notion take about 15 minutes), without Notion: title, category, tags, "
+      + "source URLs, created and updated dates, and the Markdown body (summary, key points, details, sources). Transcripts "
+      + `and screen descriptions are not included; use reread_card for those and for the source text. Bodies over ${MAX_CARD_BODY} `
+      + "characters are cut (truncated: true).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        card: { type: "string", maxLength: 300, description: "The card's Notion URL (as list_cards or find_cards returns it) or page ID." },
+      },
+      required: ["card"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "get_status",
+    title: "查看 Gleaner 狀態",
+    description: "Gleaner's status, the same text as the Telegram /status command: inbox (received, written, waiting), "
+      + "classification and organizing, Notion connection, card export to Obsidian, usage this month, and the Worker version. "
+      + "Checks the Notion connection once.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
     name: "clear_undo",
     title: "清掉來源的「已復原」紀錄",
     description: "Propose clearing Gleaner's 'undone' record for one source. When the user presses Undo on an auto-organized "
@@ -209,9 +293,10 @@ export function cardPageId(value: unknown): string | null {
   return hex ? hex[1].toLowerCase() : null;
 }
 
-export const AGENT_INSTRUCTIONS = "Gleaner files the links the user shares on Telegram into Notion cards. These tools read "
-  + "Gleaner's taxonomy (card categories and tags) and let you propose changes. Every change needs the user's approval: "
-  + "propose_change only creates a proposal. Read get_taxonomy first; propose broad, reusable concepts.";
+export const AGENT_INSTRUCTIONS = "Gleaner files the links the user shares on Telegram into Notion cards. These tools find and "
+  + "read cards (find_cards, get_card, list_cards), show Gleaner's status (get_status), read the taxonomy (card categories "
+  + "and tags) and let you propose changes. Prefer these over the Notion connector for reading cards. Every change needs the "
+  + "user's approval: propose_change only creates a proposal. Read get_taxonomy first; propose broad, reusable concepts.";
 
 const intArg = (v: unknown, min: number, max: number, fallback: number): number => {
   if (v === undefined) return fallback;
@@ -291,6 +376,26 @@ export function agentServer(backend: AgentBackend, client: string, version: stri
           const got = await backend.proposal(id);
           if (!got) throw new ToolError(`No proposal ${id}`);
           return json({ ...got });
+        }
+        case "find_cards": {
+          const query = typeof args.query === "string" ? args.query.replace(/\s+/gu, " ").trim() : "";
+          if (!query) throw new ToolError("query is required: describe the card in a few words");
+          if (query.length > FIND_QUERY_MAX) throw new ToolError(`query is limited to ${FIND_QUERY_MAX} characters`);
+          const got = await backend.find(query, intArg(args.limit, 1, MAX_FIND, FIND_LIMIT));
+          if ("error" in got) throw new ToolError(got.error);
+          return json({ ...got });
+        }
+        case "get_card": {
+          const page = cardPageId(args.card);
+          if (!page) throw new ToolError("card must be a Notion page URL or ID, as list_cards returns it");
+          const got = await backend.card(page);
+          if ("error" in got) throw new ToolError(got.error);
+          if (!got.card) throw new ToolError("No such card: it was deleted, or it was added directly in Notion and has not been copied yet (about 15 minutes).");
+          return json({ ...got.card });
+        }
+        case "get_status": {
+          const text = await backend.status();
+          return { text, data: { text } };
         }
         case "reread_card": {
           const page = cardPageId(args.card);

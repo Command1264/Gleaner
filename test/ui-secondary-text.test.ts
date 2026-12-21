@@ -10,7 +10,7 @@ const SOURCES = import.meta.glob("../src/miniapp/ui/*.tsx", { query: "?raw", imp
 
 const ALLOWED_ALWAYS_VISIBLE = [
   // 卡片張數不是即時資料；沒有這行會以為統計算錯。
-  "taxonomy.tsx: ＊卡片張數用匯出到 Obsidian 的資料算，最多晚 15 分鐘",
+  "taxonomy.tsx: ＊直接在 Notion 改的卡片，張數最多晚 15 分鐘",
   // 以下三則是 2026-12-08（dcfb0c0）把卡片標題縮短時，刻意移到卡片底部的＊註解，說明按下去之後的結果。
   "views.tsx: ＊Exa 也讀不到（或沒設定 Exa）才標「待人工補充」；30 天後自動再試",
   "views.tsx: ＊被拒絕幾次都不會列入讀不到的網站",

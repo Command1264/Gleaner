@@ -36,6 +36,7 @@ import type { Video } from "./video.ts";
 import type { Governor } from "./governor.ts";
 import type { Intake } from "./ingest.ts";
 import type { Organize } from "./organize.ts";
+import type { CardSync } from "./card-sync.ts";
 import type { CardsSetup } from "./cards-setup.ts";
 import type { NotionCheck } from "../core/notion-check.ts";
 import type { Reading } from "./reading.ts";
@@ -222,13 +223,20 @@ export interface VaultClient {
   auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null>;
   /** /audit 給使用者看過的卡片（#30）：分類與標籤是看的時候的值；applied 是套用後的新值。 */
   markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void>;
-  /** 找相似卡片（自動整理 #26、/find）；keywords：/find 混入關鍵字比對。Workers AI 沒開或用量到 95% 時為 null。 */
-  similarCards(text: string, limit: number, options?: { keywords?: boolean }): Promise<{ cards: SimilarCard[] } | null>;
+  /** 找相似卡片（自動整理 #26、/find）；Workers AI 沒開或用量到 95% 時為 null。
+   * keywords：/find 混入關鍵字比對；Workers AI 不能用時只用關鍵字找（keywordOnly）。 */
+  similarCards(text: string, limit: number, options?: { keywords?: boolean }):
+    Promise<{ cards: SimilarCard[]; keywordOnly?: boolean } | null>;
+  /** 卡片剛寫進 Notion 或改過（#266）：立刻更新副本與 R2；有 seq 的做完回報。測試用的假 client 可以沒有。 */
+  syncCards?(items: Array<{ id: string; seq?: number; gone?: boolean }>): Promise<{ ready: boolean; paused: boolean }>;
   /** 每個分類與標籤用了幾張卡片（#133 第 3 步）。測試用的假 client 可以沒有。 */
   labelCounts?(): Promise<LabelCounts>;
   /** 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP）。測試用的假 client 可以沒有。 */
   labelCards?(field: "category" | "tag", name: string, limit: number, offset: number):
     Promise<{ total: number; cards: Array<{ id: string; title: string; category: string; tags: string[] }>; at: number | null }>;
+  /** 已匯出卡片的欄位與內文（遠端 MCP 的 get_card）。測試用的假 client 可以沒有。 */
+  cardBody?(id: string): Promise<{ id: string; title: string; category: string; tags: string[]; urls: string[]; created: string;
+    updated: string; body: string; at: number | null } | null>;
   /** 管理畫面改了 VaultDO 也讀的設定（自動分類，#52）：同步紀錄過去。測試用的假 client 可以沒有。 */
   applySettings?(rows: Record<string, { value: string; env: string }>): Promise<void>;
 }
@@ -320,6 +328,12 @@ export interface InboxHost {
   auditCards: AuditCardsClient | null;
   /** 自動稽核（ADR 0007 補充）：每幾天跑一次；關閉時為 null（GLEANER_AUTO_AUDIT，config.ts 的 autoAuditDays）。 */
   autoAudit: number | null;
+  /** /find 一次找幾張（#260，設定「/find 最多找幾張」，core/find.ts 的 findKeep）。 */
+  findKeep: number;
+  /** /find 要不要列 Notion 網址（#267，設定「/find 顯示 Notion 網址」）。 */
+  findNotionUrl: boolean;
+  /** 自動整理時要不要併入同主題的舊卡片（#267，設定「併入舊卡片」）。 */
+  mergeTopics: boolean;
   /** 同時分類與整理的通道（#86 第二段）；null 時沿用 alarm 裡一則一則做。 */
   laneClients: LaneClient[] | null;
   /** 看影片專用的通道（ADR 0009 Q53）；沒有通道或沒有設定 GEMINI_API_KEY 時為 null，改在 alarm 裡看。 */
@@ -338,6 +352,7 @@ export interface InboxHost {
   readonly organize: Organize;
   /** 卡片資料庫的設定狀態（#224）。 */
   readonly cardsSetup: CardsSetup;
+  readonly cardSync: CardSync;
   readonly backfill: Backfill;
   readonly replies: Replies;
   readonly governor: Governor;
