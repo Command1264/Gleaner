@@ -165,6 +165,11 @@ describe("錯誤", () => {
     expect(await status({ status: 429, body: { error: { type: "insufficient_quota" } } })).toEqual(["credit_exhausted", 402]);
     expect(await status({ status: 429, body: { error: { code: "credit_balance_exhausted" } } })).toEqual(["credit_exhausted", 402]);
     expect(await status({ status: 403, body: { error: { message: "Key limit exceeded" } } })).toEqual(["credit_exhausted", 402]);
+    // Anthropic 的相容端點沿用 Claude API 的訊息，狀態碼是 400；其他 400 不算額度用完。
+    const low = "Your credit balance is too low to access the Anthropic API.";
+    expect(await status({ status: 400, body: { error: { type: "invalid_request_error", message: low } } })).toEqual(["credit_exhausted", 402]);
+    const long: Reply = { status: 400, body: { error: { type: "invalid_request_error", message: "prompt is too long" } } };
+    expect((await fake([long, long, long]).fail()).status).toBe(400);
   });
 
   it("限流與服務忙碌是 503：不能讓呼叫端當成 Notion 限流", async () => {
