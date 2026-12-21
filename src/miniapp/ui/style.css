@@ -50,7 +50,9 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .level-warn { background: var(--warn); }
 .level-break { background: var(--break); }
 .chart-wrap { position: relative; --tip-height: 52px; --tip-gap: 8px; }
-.chart { width: 100%; height: auto; display: block; touch-action: pan-y; }
+/* 左右拖移由長條圖處理（#122），上下滑動照常捲動頁面；長按時不選取文字、不跳出選單。 */
+.chart { width: 100%; height: auto; display: block; touch-action: pan-y; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; }
 .chart-hit { fill: transparent; cursor: pointer; }
 .chart-band { fill: var(--track); }
 .chart-bar { fill: var(--accent); }
