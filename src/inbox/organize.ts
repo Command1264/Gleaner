@@ -557,7 +557,7 @@ export class Organize {
     const taxonomy = host.taxonomy.current();
     const prompt = buildOrganizePrompt({ input, ...(list ?? {}), taxonomy, pending: host.taxonomySuggest.pending("tag") });
     const out = await writer.write({ system: prompt.system, page: prompt.page, schema: prompt.schema });
-    host.governor.providerOk(writer.provider);
+    host.governor.providerOk(writer);
     this.spend(out);
     const parsed = parseDraft(out.raw, taxonomy);
     if (!parsed.ok) throw new ApiError("draft_invalid", 502);
@@ -655,7 +655,7 @@ export class Organize {
       const first = old.sources === 1;
       const prompt = buildTopicPrompt({ title: old.title, summary: old.summary, source: p.draft, first });
       const out = await writer.write(prompt);
-      host.governor.providerOk(writer.provider);
+      host.governor.providerOk(writer);
       this.spend(out);
       const rewrite = parseTopic(out.raw);
       if (!rewrite) throw new ApiError("topic_invalid", 502);
@@ -919,7 +919,8 @@ export class Organize {
     if (!host.cardWriter) return this.offStatus(batchId);
     const now = host.clock();
     // 用 OpenAI 相容服務整理時（#21），暫停的說明寫那一家，不寫 Claude。
-    const { provider, paid } = host.cardWriter;
+    const writer = host.cardWriter;
+    const { provider, paid } = writer;
     const service = provider === "openai" ? { service: PROVIDER_LABEL.openai } : {};
     const sources = host.sql.exec<{ key: string; seq: number; organize_state: string | null; organize_reason: string | null;
       classify_state: string | null; classify_reason: string | null; classify_next_at: number;
@@ -965,7 +966,7 @@ export class Organize {
       }
       // 本月 Claude 花費到了上限（#138）：說明換月後再整理，或用 Claude Code 整理；不寫「正在整理」。
       // Claude API 額度用完（#151）：說明暫停到什麼時候再試；儲值或額度入帳後就會繼續。
-      if (s.organize_state === "pending" && host.governor.providerPaused(provider, now)) {
+      if (s.organize_state === "pending" && host.governor.providerPaused(writer, now)) {
         return { kind: "credit_wait", auth: host.governor.authOf(provider) !== 402, ...service,
           resume: formatLocal(host.governor.retryAt(provider), host.timeZone).slice(5).replace("-", "/") };
       }

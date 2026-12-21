@@ -503,8 +503,11 @@ export class Replies {
 
   /** OpenAI 相容服務的花費（#21）：設定好了，或這個月已經花過才列。 */
   private openAiUsage(): { openai?: Record<AiKind, number> } {
-    const openai = this.host.governor.openaiSpend();
-    return this.host.openai || Object.values(openai).some((usd) => usd > 0) ? { openai } : {};
+    const { governor, openai: ready } = this.host;
+    // 沒設定、這期也沒花過時不必查歷史。
+    if (!ready && governor.monthSpend() <= 0) return {};
+    const openai = governor.openaiSpend();
+    return ready || Object.values(openai).some((usd) => usd > 0) ? { openai } : {};
   }
 
   /** /usage 的回覆：沒有參數是摘要；cloudflare／claude 看本期明細；history 看歷史；年月或日期看那段期間的明細。 */

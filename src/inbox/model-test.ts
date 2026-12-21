@@ -28,7 +28,7 @@ export interface ModelTestHost {
   paidAllowed(model?: TestModel): boolean;
   addSpend(costUsd: number, kind: AiKind, openaiUsd?: number): void;
   /** OpenAI 相容服務的金鑰狀態（#21）：測試成功就解除暫停。 */
-  noteOpenAi?(status: number | null): void;
+  noteOpenAi?(status: number | null, paid?: boolean): void;
 }
 
 const usd = (n: number): string => `US$${n.toFixed(4)}`;
@@ -55,13 +55,13 @@ async function attempt(entry: string, model: TestModel, kind: AiKind, host: Mode
   try {
     const out = await run();
     if (out.costUsd) host.addSpend(out.costUsd, kind, out.openaiUsd);
-    if (openai) host.noteOpenAi?.(0);
+    if (openai) host.noteOpenAi?.(0, model.paid);
     if (out.problem) return `${entry}：失敗（${out.problem}）`;
     return `${entry}：可以用${model.paid ? `（花費約 ${usd(out.costUsd)}）` : openai ? "（價格設定為 0）" : "（Workers AI 免費額度）"}`;
   } catch (error) {
     const { costUsd, openaiUsd } = chargedCost(error);
     if (costUsd) host.addSpend(costUsd, kind, openaiUsd);
-    if (openai && error instanceof ApiError) host.noteOpenAi?.(authStatusOf(error));
+    if (openai && error instanceof ApiError) host.noteOpenAi?.(authStatusOf(error), model.paid);
     return `${entry}：失敗（${reason(error, openai)}）`;
   }
 }

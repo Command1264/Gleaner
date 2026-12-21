@@ -510,8 +510,8 @@ export class Audit {
   /** 稽核模型現在不能用的原因（沒有設定、暫停、預算用完）；可以用時為 null。 */
   private modelUnavailable(): string | null {
     const { host } = this;
-    if (!host.auditor || !host.classifier) return host.missingKeys?.unusable?.length ? "稽核模型沒有設定好" : "沒有設定 Claude";
-    return host.governor.providerPaused(host.auditor.provider) ? `${this.by()} 暫停中（額度用完或金鑰失效）`
+    if (!host.auditor || !host.classifier) return host.missingKeys?.unusable?.some((line) => line.startsWith("稽核模型")) ? "稽核模型沒有設定好" : "沒有設定 Claude";
+    return host.governor.providerPaused(host.auditor) ? `${this.by()} 暫停中（額度用完或金鑰失效）`
       : !host.governor.paidAllowed(host.auditor) ? `本期 ${host.auditor.provider === "openai" ? "AI" : "Claude"} 預算已用完` : null;
   }
 
@@ -545,7 +545,7 @@ export class Audit {
       try {
         const taxonomy = host.taxonomy.current();
         const out = await host.auditor!.write(auditPrompt(todo, taxonomy));
-        host.governor.providerOk(host.auditor!.provider);
+        host.governor.providerOk(host.auditor!);
         host.governor.addSpend(out.costUsd, "audit", out.openaiUsd);
         host.governor.addCache(out.cache, "audit");
         judged = parseAudit(out.raw, todo, Infinity, taxonomy);
@@ -555,7 +555,7 @@ export class Audit {
         if (host.auditor!.provider === "openai" && error instanceof ApiError) {
           const { costUsd, openaiUsd } = chargedCost(error);
           if (costUsd) host.governor.addSpend(costUsd, "audit", openaiUsd);
-          host.governor.noteStatus("openai", authStatusOf(error));
+          host.governor.noteStatus("openai", authStatusOf(error), host.auditor!.paid);
         }
         return this.finishJudge(b, { candidates: page, note: `${this.by()} 這次判斷失敗` });
       }

@@ -43,7 +43,7 @@ const VISION_NEURONS = { input: 9_091 / 1e6, output: 27_273 / 1e6, fallback: 30 
 /** 看圖用 OpenAI 相容服務時（#21）：呼叫前問能不能用（每月上限、暫停中），呼叫後記花費與金鑰狀態。Governor 提供。 */
 export interface VisionGate {
   allowed(model: { provider: "openai"; paid: boolean }): boolean;
-  used(costUsd: number, status: number | null): void;
+  used(costUsd: number, status: number | null, paid: boolean): void;
 }
 /** 推理模型會先思考再回答，要多留一些 tokens；描述本身只有 150 字。 */
 const OPENAI_VISION_TOKENS = 2000;
@@ -165,12 +165,12 @@ export class MediaReader {
       const { chat, gate } = this.vision;
       try {
         const { text, costUsd } = await describeWithOpenAi(chat, prompt, images, mime, this.timeouts.vision);
-        gate.used(costUsd, 0);
+        gate.used(costUsd, 0, chat.paid);
         this.visionUsed = chat.name;
         return text;
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
-        gate.used(chargedCost(error).costUsd, authStatusOf(error));
+        gate.used(chargedCost(error).costUsd, authStatusOf(error), chat.paid);
         log("WARN", "vision_fallback", { status: error.status, state: error.code });
       }
     }

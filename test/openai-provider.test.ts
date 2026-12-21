@@ -8,6 +8,7 @@ import { claudeCard } from "../src/core/claude-card.ts";
 import { keyLines } from "../src/core/status-text.ts";
 import { type ClassifyUsage, usageClaudeText, usageHistoryText, usageSeries } from "../src/core/usage.ts";
 import { ALERT_INTERVAL_SECONDS } from "../src/inbox/alerts.ts";
+import type { SettingRows } from "../src/inbox/settings.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { parseSetting, settingOptions } from "../src/inbox/settings.ts";
 import { GEMMA_ENTRY, type ClassifyPrompt, auditorFromEnv, cardWriterFromEnv, classifierFromEnv } from "../src/llm.ts";
@@ -94,11 +95,19 @@ describe("分開暫停、花費合計", () => {
   it("OpenAI 相容服務額度用完：只暫停它；Claude 失效時它照用；到上限時免費模型照用", async () => {
     await inbox({ GLEANER_CLASSIFY: "1", AI: fakeAi(), ...OPENAI, GLEANER_CLASSIFY_MODELS: "openai:model-a,openai:free" }, (i) => {
       const { governor } = i;
-      expect(governor.classifyOptions()).toEqual({ allowPaid: true, paused: [] });
+      const usable = () => i.classifier!.models!.filter((m) => governor.classifyOptions().allowed!(m)).map((m) => m.name);
+      expect(usable()).toEqual(["openai:model-a", "openai:free"]);
       governor.creditExhausted(402, "openai");
       expect([governor.paidAllowed({ provider: "openai" }), governor.paidAllowed({ provider: "anthropic" }), governor.paidAllowed()]).toEqual([false, true, true]);
-      expect(governor.classifyOptions()).toEqual({ allowPaid: true, paused: ["openai"] });
-      governor.providerOk("openai");
+      // 額度用完不影響免費模型；免費模型成功也不代表額度回來了。
+      expect(usable()).toEqual(["openai:free"]);
+      governor.noteStatus("openai", 0, false);
+      expect(governor.authOf("openai")).toBe(402);
+      governor.providerOk({ provider: "openai" });
+      governor.noteStatus("openai", 401, false); // 金鑰失效：整家都停
+      expect(usable()).toEqual([]);
+      governor.noteStatus("openai", 0, false);
+      expect(governor.authOf("openai")).toBe(0);
       governor.creditExhausted(401, "anthropic");
       expect([governor.paidAllowed({ provider: "openai" }), governor.paidAllowed()]).toEqual([true, false]);
       governor.addSpend(1000);
@@ -112,11 +121,11 @@ describe("分開暫停、花費合計", () => {
     const router = classifierFromEnv({ GLEANER_CLASSIFY: "1", ...OPENAI, GLEANER_CLASSIFY_MODELS: "openai:model-a,openai:free" } as never)!;
     const first = await router.classify({ ...PROMPT, schema: { type: "object", properties: {} } } as never, { allowPaid: true });
     expect(first).toMatchObject({ name: "openai:model-a", costUsd: 0.003, openaiUsd: 0.003 });
-    status = 401;
+    status = 402;
     const second = await router.classify({ ...PROMPT, schema: { type: "object", properties: {} } } as never, { allowPaid: true });
-    expect([second.name, second.costUsd, router.openaiStatus === 401 || router.openaiStatus === 0]).toEqual(["openai:free", 0, true]);
-    // 暫停中整家都不呼叫。
-    await expect(router.classify(PROMPT, { allowPaid: true, paused: ["openai"] })).rejects.toThrow();
+    expect([second.name, second.costUsd, router.openaiStatus, router.openaiPaid]).toEqual(["openai:free", 0, 402, true]);
+    // 不准呼叫的跳過，全部不准就失敗。
+    await expect(router.classify(PROMPT, { allowPaid: true, allowed: () => false })).rejects.toThrow("model_unavailable");
   });
 
   it("花費分開記歷史、合計進每月上限；換月日改了重算後一樣；看圖與聯想詞也算", async () => {
@@ -206,6 +215,38 @@ describe("聯想詞的帳（InboxDO 這一側）", () => {
     await inbox({ GLEANER_CLASSIFY: "0", ...OPENAI }, async (i) => {
       expect(await i.termsBudget({ costUsd: 0, status: null, paid: false })).toBe(false);
     });
+  });
+});
+
+describe("聯想詞的帳（兩個真的 Durable Object）", () => {
+  it("設定從 InboxDO 同步到 VaultDO 後建立模型；花費經 RPC 記進 InboxDO，記過就不再回報", async () => {
+    const inboxId = env.INBOX.newUniqueId();
+    const setEnv = (instance: unknown, vars: Record<string, unknown>) => {
+      const self = instance as { baseEnv: Record<string, unknown> };
+      self.baseEnv = { ...self.baseEnv, ...vars };
+    };
+    const rows = await runInDurableObject(env.INBOX.get(inboxId), async (i: InboxDO) => {
+      setEnv(i, { GLEANER_CLASSIFY: "1", AI: fakeAi(), ...OPENAI });
+      i.applySettings();
+      // 按管理畫面的「儲存」，攔下 InboxDO 真正送給 VaultDO 的紀錄。
+      let sent: SettingRows = {};
+      Object.assign(i, { vault: { applySettings: async (next: SettingRows) => { sent = next; } } });
+      expect((await i.settingAction("GLEANER_TERMS_MODEL", "openai:model-a")).done).toBe(true);
+      Object.assign(i, { vault: null });
+      return sent;
+    });
+    await runInDurableObject(env.VAULT.get(env.VAULT.newUniqueId()), async (vault) => {
+      setEnv(vault, { GLEANER_CLASSIFY: "1", AI: fakeAi(), ...OPENAI });
+      Object.assign(vault, { inbox: env.INBOX.get(inboxId) });
+      await vault.applySettings(rows);
+      expect(vault.terms?.name).toBe("openai:model-a");
+      const allowed = () => (vault as unknown as { termsAllowed(): Promise<boolean> }).termsAllowed();
+      vault.setMeta("terms_usd_pending", 0.25);
+      expect([await allowed(), await allowed()]).toEqual([true, true]);
+      await vault.applySettings({});
+      expect(vault.terms).toBeNull();
+    });
+    await runInDurableObject(env.INBOX.get(inboxId), (i: InboxDO) => { expect(i.governor.openaiSpend().terms).toBe(0.25); });
   });
 });
 

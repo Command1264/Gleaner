@@ -408,8 +408,8 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     | 看圖片與影片畫面 | `GLEANER_VISION_MODEL` | Gemma 4 | Gemma 4 |
     | 聯想詞 | `GLEANER_TERMS_MODEL` | Gemma 4 | Gemma 4 |
 
-    Claude 與 OpenAI 相容服務的失效狀態分開（`meta` 的 `claude_auth`、`openai_auth` 與各自的重試時間）：401／402／403 時只暫停那一家
-    6 小時並通知一次。花費共用 `GLEANER_MONTHLY_BUDGET_USD`，用量歷史分開記（`claude_<用途>_usd`、`openai_<用途>_usd`）；
+    Claude 與 OpenAI 相容服務的失效狀態分開（`meta` 的 `claude_auth`、`openai_auth` 與各自的重試時間）：401／403 時暫停那一家
+    6 小時並通知一次；402（額度用完）只暫停那一家的付費模型，免費的照用。花費共用 `GLEANER_MONTHLY_BUDGET_USD`，用量歷史分開記（`claude_<用途>_usd`、`openai_<用途>_usd`）；
     價格是 0 的模型不受每月上限管。聯想詞在 VaultDO 寫，但帳只在 InboxDO：每批先呼叫 `termsBudget` 問能不能用，寫完回報花費；
     還沒回報的花費先存 `vault_meta`，問不到 InboxDO 時改用 Gemma 4。換聯想詞模型不重寫舊卡片。
   - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。

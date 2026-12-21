@@ -136,16 +136,16 @@ export class Governor {
     this.noteStatus("anthropic", this.host.classifier?.authStatus);
     const { classifier } = this.host;
     if (!classifier || !Number.isInteger(classifier.openaiStatus)) return;
-    this.noteStatus("openai", classifier.openaiStatus);
+    this.noteStatus("openai", classifier.openaiStatus, classifier.openaiPaid);
     // 看過就清掉：這一家也用在整理、看圖等地方，不能拿之前分類成功的狀態蓋掉它們剛記下的失效（#21）。
     classifier.openaiStatus = null;
   }
 
-  /** 記下一次呼叫看出來的金鑰狀態（llm.ts 的 authStatusOf）；null 是看不出來，不改。 */
-  noteStatus(provider: Provider, status: number | null | undefined): void {
+  /** 記下一次呼叫看出來的金鑰狀態（llm.ts 的 authStatusOf）；null 是看不出來，不改。paid 是呼叫的模型會不會花錢。 */
+  noteStatus(provider: Provider, status: number | null | undefined, paid = true): void {
     if (!Number.isInteger(status)) return;
     if (status === 401 || status === 402 || status === 403) this.creditExhausted(Number(status), provider);
-    else this.providerOk(provider);
+    else this.providerOk({ provider, paid });
   }
 
   /**
@@ -160,9 +160,10 @@ export class Governor {
     if (store.meta(retry) <= now) store.setMeta(retry, now + CREDIT_RETRY_SECONDS);
   }
 
-  /** 付費模型呼叫成功：解除這一家額度用完或金鑰失效的狀態。 */
-  providerOk(provider: Provider = "anthropic"): void {
+  /** 呼叫成功：解除這一家額度用完或金鑰失效的狀態。免費模型成功只證明金鑰有效，不解除額度用完（#21）。 */
+  providerOk({ provider = "anthropic", paid = true }: ModelInfo = {}): void {
     const { auth } = PROVIDER_META[provider];
+    if (!paid && this.authOf(provider) === 402) return;
     if (this.host.store.meta(auth)) this.host.store.setMeta(auth, 0);
   }
 
@@ -176,20 +177,20 @@ export class Governor {
     return this.host.store.meta(PROVIDER_META[provider].retry);
   }
 
-  /** 額度用完或 key 失效（401／403，#140），還在暫停中（到 retryAt 再試一次）。 */
-  providerPaused(provider: Provider = "anthropic", now = this.host.clock()): boolean {
-    return [401, 402, 403].includes(this.authOf(provider)) && this.retryAt(provider) > now;
+  /** 這個模型暫停中：key 失效（401／403，#140）或額度用完，到 retryAt 再試一次。額度用完不影響同一家的免費模型（#21）。 */
+  providerPaused({ provider, paid = true }: ModelInfo = {}, now = this.host.clock()): boolean {
+    return (paid ? [401, 402, 403] : [401, 403]).includes(this.authOf(provider)) && this.retryAt(provider) > now;
   }
 
   /** 現在能不能呼叫這個模型：會花錢的沒到預算上限，而且它的供應者不在暫停中。 */
   paidAllowed({ provider, paid = true }: ModelInfo = {}): boolean {
-    return (!paid || this.monthSpend() < this.host.budgetUsd) && !this.providerPaused(provider);
+    return (!paid || this.monthSpend() < this.host.budgetUsd) && !this.providerPaused({ provider, paid });
   }
 
-  /** 分類清單可能混用兩家：有 OpenAI 相容服務時，預算與暫停分開傳，一家暫停時另一家照用（#21）。 */
-  classifyOptions(): { allowPaid: boolean; paused?: Provider[] } {
+  /** 分類清單可能混用兩家：有 OpenAI 相容服務時逐個模型判斷，一家暫停時另一家照用（#21）。Workers AI 沒有供應者，一律可用。 */
+  classifyOptions(): { allowPaid: boolean; allowed?: (model: ModelInfo) => boolean } {
     if (!this.host.classifier?.models?.some((m) => m.provider === "openai")) return { allowPaid: this.paidAllowed() };
-    return { allowPaid: this.monthSpend() < this.host.budgetUsd, paused: PROVIDERS.filter((p) => this.providerPaused(p)) };
+    return { allowPaid: this.monthSpend() < this.host.budgetUsd, allowed: (model) => !model.provider || this.paidAllowed(model) };
   }
 
   /** 目前的預算週期，例如 202611（換月日見 budgetResetDayFromEnv，#151）。 */
@@ -368,7 +369,7 @@ export class Governor {
   wakeAt(now: number): number[] {
     const { breaks } = this;
     // 額度用完的暫停到期時醒來，再試一次付費模型（#151）。
-    const credit = PROVIDERS.filter((p) => this.providerPaused(p, now)).map((p) => this.retryAt(p));
+    const credit = PROVIDERS.filter((provider) => this.providerPaused({ provider }, now)).map((p) => this.retryAt(p));
     if (!breaks.size) return credit;
     return [...credit, resetAt(breaks.has("media") && breaks.size === 1 ? "month" : "day", now)];
   }

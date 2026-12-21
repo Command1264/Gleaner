@@ -237,9 +237,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.classifier = classifierFromEnv(env);
     // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
     this.reader = readerFromEnv(env, { allowed: (model) => this.governor.paidAllowed(model),
-      used: (costUsd, status) => {
+      used: (costUsd, status, paid) => {
         if (costUsd) this.governor.addSpend(costUsd, "vision", costUsd);
-        this.governor.noteStatus("openai", status);
+        this.governor.noteStatus("openai", status, paid);
       } });
     this.openai = openAiConfig(env) !== null;
     // /audit（#14）：有 Claude 金鑰、自動分類開著才請模型判斷；有卡片資料庫才能套用。
@@ -548,7 +548,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       paidAllowed: (model = {}) => (model.provider === "openai" && model.paid !== false ? this.governor.monthSpend() < this.budgetUsd
         : model.provider === "openai" || this.governor.paidAllowed(model)),
       addSpend: (cost, kind, openaiUsd) => this.governor.addSpend(cost, kind, openaiUsd),
-      noteOpenAi: (status) => this.governor.noteStatus("openai", status),
+      noteOpenAi: (status, paid) => this.governor.noteStatus("openai", status, paid),
     });
     log("INFO", "setting_tested", { key: def.key, models: lines.length });
     const ok = lines.every((l) => l.includes("：可以用"));
@@ -882,7 +882,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
    */
   async termsBudget({ costUsd, status, paid }: TermsReport): Promise<boolean> {
     if (Number.isFinite(costUsd) && costUsd > 0) this.governor.addSpend(costUsd, "terms", costUsd);
-    this.governor.noteStatus("openai", status);
+    this.governor.noteStatus("openai", status, paid);
     // 失效時由 alarm 發通知。
     if (status) await this.schedule.scheduleAt(this.clock());
     this.meter.flush(this.clock());

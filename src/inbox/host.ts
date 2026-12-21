@@ -160,7 +160,9 @@ export interface Classifier {
   authStatus?: number | null;
   /** 同上，OpenAI 相容服務的（#21）。 */
   openaiStatus?: number | null;
-  classify(prompt: ClassifyPrompt, options: { allowPaid: boolean; paused?: Provider[] }): Promise<{ raw: unknown; costUsd: number;
+  /** 上面那個狀態是付費模型還是免費模型看出來的。 */
+  openaiPaid?: boolean;
+  classify(prompt: ClassifyPrompt, options: { allowPaid: boolean; allowed?: (model: { provider?: Provider; paid?: boolean }) => boolean }): Promise<{ raw: unknown; costUsd: number;
     openaiUsd?: number; name?: string; cache?: CacheUsage; failedCaches?: CacheUsage[] }>;
 }
 

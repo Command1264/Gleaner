@@ -409,7 +409,7 @@ export function auditorFromEnv(env: Partial<Env> | null | undefined, model: stri
 }
 
 /**
- * 依序呼叫多個模型。allowPaid = false（本月花費到上限）時跳過付費模型；paused 是額度用完或金鑰失效、暫時不呼叫的供應者。
+ * 依序呼叫多個模型。allowPaid = false（本月花費到上限）時跳過付費模型；allowed 逐個模型回答現在能不能呼叫（供應者暫停中，#21）。
  * 全部失敗時丟出狀態 503 的 ApiError（不沿用 429：那會被當成 Notion 限流而暫停整個佇列），附上已花的費用。
  */
 export class ModelRouter {
@@ -417,6 +417,8 @@ export class ModelRouter {
   authStatus: number | null;
   /** 同 authStatus，OpenAI 相容服務的。 */
   openaiStatus: number | null = null;
+  /** openaiStatus 是付費模型還是免費模型看出來的。 */
+  openaiPaid = true;
 
   constructor(models: ClassifierModel[]) {
     this.models = models;
@@ -435,18 +437,22 @@ export class ModelRouter {
 
   private noteStatus(model: ClassifierModel, status: number | null): void {
     if (status === null) return;
-    if (model.provider === "openai") this.openaiStatus = status;
-    else if (model.paid) this.authStatus = status;
+    if (model.provider === "openai") {
+      // 付費模型剛回報額度用完、同一家的免費模型接著成功：額度還是用完的，不能蓋掉。
+      if (status === 0 && !model.paid && this.openaiStatus === 402) return;
+      Object.assign(this, { openaiStatus: status, openaiPaid: model.paid });
+    } else if (model.paid) this.authStatus = status;
   }
 
-  async classify(prompt: ClassifyPrompt, { allowPaid = true, paused = [] }: { allowPaid?: boolean; paused?: readonly Provider[] } = {}):
+  async classify(prompt: ClassifyPrompt, { allowPaid = true, allowed = () => true }:
+    { allowPaid?: boolean; allowed?: (model: ClassifierModel) => boolean } = {}):
     Promise<ClassifyOutput> {
     let costUsd = 0;
     let openaiUsd = 0;
     const failedCaches: CacheUsage[] = [];
     let last: ApiError | null = null;
     for (const model of this.models) {
-      if ((model.paid && !allowPaid) || (model.provider && paused.includes(model.provider))) continue;
+      if ((model.paid && !allowPaid) || !allowed(model)) continue;
       try {
         const result = await model.classify(prompt);
         this.noteStatus(model, 0);

@@ -33,6 +33,7 @@ const CLAUDE_AUTH_TEXT: Record<number, string> = {
 /** OpenAI 相容服務失效（#21）：每種用途怎麼處理都寫清楚。 */
 const openAiText = (status: number): string =>
   `Gleaner 的 OpenAI 相容服務${status === 402 ? "額度用完了（402）" : `拒絕了 API key（${status}）`}：`
+  + (status === 402 ? "要付費的模型先停用，免費的照用。" : "")
   + "用它的分類改用下一個模型，看圖與聯想詞改用 Gemma 4，整理與稽核先暫停；每 6 小時自動再試一次。"
   + (status === 402 ? "請到那個服務的後台確認額度。" : "請更新 secrets\\gleaner.env 的 OPENAI_API_KEY 後重新部署。");
 const RESUME_NOTE = "分享都已保存，修好後會自動繼續（每 10 分鐘重試一次，或傳 /status 立即檢查）。";
