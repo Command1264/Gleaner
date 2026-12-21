@@ -984,6 +984,32 @@ Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語�
 - 設計含意：Worker 每天查一次、只送固定網址與 `Gleaner (+https://github.com/Command1264/Gleaner)` User-Agent。
   Workers 對外的 IP 可能和其他服務共用，限額可能被別人用完：查不到時一小時後再試，不通知擁有者（未實測頻率）。
 
+## I. OpenAI 相容 API 各家的差異（#21，ADR 0012，2026-12-22 查官方文件，沒有實際呼叫）
+
+共同點：`POST <位址>/chat/completions`、`Authorization: Bearer <key>`、回應的 `choices[0].message.content` 與 `usage`。差異：
+
+| 服務 | 位址 | 固定輸出格式（`json_schema`） | 輸出上限的欄位 | 額度用完 |
+|---|---|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | 支援；`strict` 要每個欄位都列在 `required`、物件都設 `additionalProperties: false` | `max_completion_tokens`（`max_tokens` 已淘汰，部分推理模型拒絕） | 429，`error.code` 是 `insufficient_quota` 等 |
+| OpenRouter | `https://openrouter.ai/api/v1` | 依模型；不支援時請求失敗（狀態碼未載明） | 未確認 | 402 |
+| Groq | `https://api.groq.com/openai/v1` | 只有部分模型；多餘的欄位回 400 | `max_completion_tokens` | 未載明 |
+| DeepSeek | `https://api.deepseek.com`（沒有 `/v1`） | 不支援，只有 `json_object`，提示裡要出現「json」 | `max_tokens` | 402 |
+| Mistral | `https://api.mistral.ai/v1` | 支援 | 文件只列 `max_tokens` | 未載明 |
+| Gemini 相容層 | `https://generativelanguage.googleapis.com/v1beta/openai/` | 細節未確認 | 細節未確認 | 未載明 |
+
+- OpenAI：部分模型的 `temperature` 只接受預設值，所以 Gleaner 不送。拒答在 `message.refusal`，被截斷是 `finish_reason: "length"`，
+  內容審查是 `content_filter`。圖片可以用 data URL。提示快取自動套用，命中的 tokens 在 `usage.prompt_tokens_details.cached_tokens`。
+- OpenRouter 可能回 HTTP 200 但內容只有 `error`，或 `finish_reason: "error"`；403 可能是 key 的花費上限或內容審查。
+- DeepSeek 的 `prompt_tokens` 是快取命中加未命中的合計。
+- 本機的 Ollama 是 `http://localhost:11434/v1/`：Worker 連不到使用者電腦的 localhost，而且不是 https，這一版不支援。
+- 設計含意：先送 `json_schema` 加 `max_completion_tokens`，被 400／422 拒絕時依序改 `max_tokens`、`json_object`，並暫時記住哪個模型不接受（`src/openai.ts`）。
+
+來源：https://developers.openai.com/api/reference/resources/chat 、https://developers.openai.com/api/docs/guides/error-codes 、
+https://developers.openai.com/api/docs/guides/structured-outputs 、https://openrouter.ai/docs/api-reference/errors 、
+https://openrouter.ai/docs/features/structured-outputs 、https://console.groq.com/docs/openai 、https://console.groq.com/docs/structured-outputs 、
+https://api-docs.deepseek.com/api/create-chat-completion 、https://docs.mistral.ai/api/endpoint/chat 、
+https://ai.google.dev/gemini-api/docs/openai 、https://docs.ollama.com/api/openai-compatibility
+
 ## 決策重點摘要
 1. Workers Free 可用 Durable Objects，但僅限 SQLite 後端；Queues 也可用（Free 保留 24 小時，每日 10,000 operations）。DO alarms 可用。
 2. Telegram 對非 2xx 會重試但次數文件未明；getUpdates 的未確認 update 最多留 24 小時；update_id 閒置一週後會跳號。getFile 上限 20 MB。

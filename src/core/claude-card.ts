@@ -1,6 +1,7 @@
 // 管理畫面「用量」分頁的「Claude 本月花費」與「其他服務」卡片：把用量整理成要顯示的列（#123）。
 // 數字和 /usage 的「Claude 明細」同一份（ClassifyUsage），這裡只決定怎麼排；總額由畫面的進度條顯示，不重複寫。
-import { amount, CLAUDE_KINDS, type ClassifyUsage, EXA_FREE_USD, EXA_PAGE_USD, KIND_LABEL, percent } from "./usage.ts";
+import { PROVIDER_LABEL } from "./openai-config.ts";
+import { aiSpend, amount, CLAUDE_KINDS, type ClassifyUsage, EXA_FREE_USD, EXA_PAGE_USD, KIND_LABEL, percent } from "./usage.ts";
 
 /** 一種用途的花費：share 是占本月總花費的百分比（橫條長度，0～100）。 */
 export interface ClaudeSpendRow { label: string; value: string; share: number }
@@ -8,6 +9,9 @@ export interface ClaudeSpendRow { label: string; value: string; share: number }
 export interface ClaudeCacheRow { label: string; calls: string; hit: string; read: string; write: string; saved: string }
 
 export interface ClaudeCard {
+  /** 平常是「Claude」；有用 OpenAI 相容服務時是「AI」（#21），多列看圖、聯想詞與兩家的小計。 */
+  name: string;
+  providers: Array<{ label: string; value: string }>;
   /** 分類、整理、稽核三列固定都有，版面不因有沒有開功能而變。 */
   spend: ClaudeSpendRow[];
   /** 收合時看到的快取摘要，例如「命中 80%・省下 US$2.60」。 */
@@ -28,6 +32,7 @@ export function claudeCard(classify: ClassifyUsage | null, loaded = true): Claud
   const kinds = CLAUDE_KINDS.map((k) => ({ key: k, label: KIND_LABEL[k] }));
   if (!classify) {
     return {
+      name: "Claude", providers: [],
       spend: kinds.map(({ label }) => ({ label, value: NONE, share: 0 })),
       cacheSummary: NONE,
       cacheRows: [...kinds.map(({ label }) => label), "合計"].map((label) => ({ label, calls: NONE, hit: NONE, read: NONE, write: NONE, saved: NONE })),
@@ -37,12 +42,15 @@ export function claudeCard(classify: ClassifyUsage | null, loaded = true): Claud
   }
   const { spendUsd, budgetUsd, hasFree, organizeUsd, auditUsd = 0, cache, cacheByKind, exaPages, geminiVideos } = classify;
   const amounts = { classify: Math.max(0, spendUsd - (organizeUsd ?? 0) - auditUsd), organize: organizeUsd, audit: auditUsd };
+  const ai = aiSpend(classify);
+  const rows = ai?.kinds ?? kinds.map(({ key, label }) => ({ label, usd: amounts[key] }));
   const byKind = kinds.map(({ key, label }) => ({ label, c: cacheByKind?.[key] }));
   const saved = cacheByKind ? byKind.reduce((sum, { c }) => sum + (c?.savedUsd ?? 0), 0) : null;
   const savedPart = saved === null || Math.abs(saved) < 0.005 ? "" : `・${saved > 0 ? "省下" : "多花"} ${usd(Math.abs(saved))}`;
   return {
-    spend: kinds.map(({ key, label }) => {
-      const value = amounts[key];
+    name: ai ? "AI" : "Claude",
+    providers: ai ? [{ label: PROVIDER_LABEL.anthropic, value: usd(ai.claude) }, { label: PROVIDER_LABEL.openai, value: usd(ai.openai) }] : [],
+    spend: rows.map(({ label, usd: value }) => {
       return value === undefined ? { label, value: "未開啟", share: 0 }
         : { label, value: usd(value), share: spendUsd > 0 ? Math.min(100, (value / spendUsd) * 100) : 0 };
     }),

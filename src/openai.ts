@@ -2,7 +2,7 @@
 // - 輸出格式：先用固定輸出格式（json_schema），服務不接受才改用 JSON 模式，再由這裡檢查欄位（2026-12-22 使用者決定）。
 // - 錯誤：額度用完一律是 credit_exhausted 402（OpenAI 用 429 表示），限流是 503，呼叫端才不會誤以為是 Notion 限流。
 // - 費用：照部署設定的價格表算，不用服務回報的金額。
-// 錯誤內容可能含有提示詞：只讀代碼與比對關鍵字，不保留、不記 log。各家差異的來源見平台查證 H 節。
+// 錯誤內容可能含有提示詞：只讀代碼與比對關鍵字，不保留、不記 log。各家差異的來源見平台查證 I 節。
 import { OPENAI_PREFIX, type OpenAiConfig, type OpenAiPrice, openAiConfig, openAiModel } from "./core/openai-config.ts";
 import { ApiError } from "./http.ts";
 

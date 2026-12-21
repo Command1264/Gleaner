@@ -15,7 +15,7 @@ import { AUDIT_LEGACY_ACTIONS, type CommandButton, type CommandPress, auditApply
   autoAuditUndoButton } from "../core/command-buttons.ts";
 import { PROVIDER_LABEL } from "../core/openai-config.ts";
 import { type AuditCandidate, labelsKey } from "../core/vectors.ts";
-import { authStatusOf, chargedCaches, chargedCost } from "../llm.ts";
+import { authStatusOf, chargedCost } from "../llm.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
 import type { InboxHost } from "./host.ts";
@@ -551,11 +551,12 @@ export class Audit {
         judged = parseAudit(out.raw, todo, Infinity, taxonomy);
       } catch (error) {
         log("WARN", "audit_model_failed", { status: statusOf(error) });
-        // 失敗也可能已經計費；金鑰失效或額度用完時暫停這一家，不讓每一批都再試一次。
-        const { costUsd, openaiUsd } = chargedCost(error);
-        if (costUsd) host.governor.addSpend(costUsd, "audit", openaiUsd);
-        for (const cache of chargedCaches(error)) host.governor.addCache(cache, "audit");
-        if (error instanceof ApiError) host.governor.noteStatus(host.auditor!.provider ?? "anthropic", authStatusOf(error));
+        // OpenAI 相容服務（#21）：失敗也可能已經計費；金鑰失效或額度用完時暫停這一家，不讓每一批都再試一次。
+        if (host.auditor!.provider === "openai" && error instanceof ApiError) {
+          const { costUsd, openaiUsd } = chargedCost(error);
+          if (costUsd) host.governor.addSpend(costUsd, "audit", openaiUsd);
+          host.governor.noteStatus("openai", authStatusOf(error));
+        }
         return this.finishJudge(b, { candidates: page, note: `${this.by()} 這次判斷失敗` });
       }
       const now = host.clock();

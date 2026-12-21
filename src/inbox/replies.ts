@@ -315,7 +315,7 @@ export class Replies {
     // 白名單的「移出白名單」與「確定封鎖」（#143）也在這裡。
     if (kind === "block") return host.domains.replyButtons(text);
     const number = Number(messageId.split(":")[1]);
-    if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number);
+    if (kind === "usage") return usageButtons(usageQuery(raw ?? ""), host.clock(), number, Boolean(this.openAiUsage().openai));
     if (kind === "export") return text.includes(EXPORT_CONFIRM_HINT) ? [exportConfirmButton(number)] : [];
     if (kind === "backfill") return text === BACKFILL_CONFIRM_TEXT ? [backfillConfirmButton(number)] : [];
     // /audit 一批稽核建議的按鈕（#14、#30）：依那一批目前的狀態（套用中、還能套用、有沒有下一批）。

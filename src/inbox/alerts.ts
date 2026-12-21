@@ -114,7 +114,7 @@ export class Alerts {
       lines.push(NOTION_PROBLEM_TEXT[notionProblem] ?? NOTION_PROBLEM_TEXT[404]);
     }
     if (claudeAuth && claudeAuth !== notedClaude) {
-      const fallback = host.classifier?.models?.find((m) => !m.paid)?.name;
+      const fallback = host.classifier?.models?.find((m) => !m.paid || m.provider === "openai")?.name;
       lines.push(`${CLAUDE_AUTH_TEXT[claudeAuth] ?? CLAUDE_AUTH_TEXT[401]}，` +
         `${fallback ? `自動分類暫時改用 ${fallback}` : "自動分類會一直失敗"}。${claudeAuth === 402 ? CLAUDE_CREDIT_STEPS : CLAUDE_KEY_STEPS}`);
     }

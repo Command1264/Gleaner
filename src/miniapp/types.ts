@@ -39,6 +39,8 @@ export interface DashboardAuditRun {
   judged: number;
   total: number;
   /** 到目前為止檢查過的張數（之前看過的加上已顯示的批次）與還沒檢查的候選數，同聊天室 /audit 訊息的統計。 */
+  /** 用 OpenAI 相容服務判斷時的名稱（#21）；沒有時是 Claude。 */
+  by?: string;
   checked: number; remaining: number;
   /** 自動稽核（ADR 0007 補充）：不發聊天訊息、判斷好直接套用，這裡只看結果。 */
   auto: boolean;
