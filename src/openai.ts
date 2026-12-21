@@ -32,6 +32,8 @@ const TEXT_FORMATS: readonly Format[] = [
 
 /** 額度用完或到了服務自己的花費上限；各家放在 error.type、error.code 或訊息裡。 */
 const NO_CREDIT = /insufficient_quota|insufficient[ _](?:balance|credits?|funds)|credit_balance|billing_|spend_limit|(?:key|credit|spend(?:ing)?|budget) limit exceeded/iu;
+/** Anthropic 的相容端點：餘額不足是 400 加這句訊息（和 llm.ts 的 callClaude 同一條規則），不能當成請求格式不對。 */
+const CLAUDE_NO_CREDIT = /credit balance is too low/iu;
 /** 內容被審查擋下（例如 OpenRouter 的 403）：是這一則的問題，不是金鑰失效。 */
 const MODERATED = /moderation|flagged|content_policy|content_filter/iu;
 
@@ -88,7 +90,7 @@ function jsonAnswer(text: string, schema: Record<string, unknown>): string | nul
 /** 把服務的錯誤換成 Gleaner 的錯誤代碼。status 是 HTTP 狀態，或 200 回應裡 error.code 的數字。 */
 function chatError(status: number, error: unknown): ApiError {
   const text = JSON.stringify(error ?? "") ?? "";
-  if (status === 402 || ((status === 429 || status === 403) && NO_CREDIT.test(text))) return new ApiError("credit_exhausted", 402);
+  if (status === 402 || ((status === 429 || status === 403) && NO_CREDIT.test(text)) || (status === 400 && CLAUDE_NO_CREDIT.test(text))) return new ApiError("credit_exhausted", 402);
   if (status === 403 && MODERATED.test(text)) return new ApiError("model_refusal", 502);
   // 429 與 5xx 都是暫時的。429 不能照原樣丟出去：分類與整理會當成 Notion 限流，暫停整個佇列。
   if (status === 429 || status >= 500 || status < 400) return new ApiError("model_error", 503);
