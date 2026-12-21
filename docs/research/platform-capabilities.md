@@ -995,7 +995,7 @@ Mia 卡片缺的細節（用什麼模型、花多少 token）只在影片的語�
 | Groq | `https://api.groq.com/openai/v1` | 只有部分模型；多餘的欄位回 400 | `max_completion_tokens` | 未載明 |
 | DeepSeek | `https://api.deepseek.com`（沒有 `/v1`） | 不支援，只有 `json_object`，提示裡要出現「json」 | `max_tokens` | 402 |
 | Mistral | `https://api.mistral.ai/v1` | 支援 | 文件只列 `max_tokens` | 未載明 |
-| Anthropic 相容層 | `https://api.anthropic.com/v1` | 只收 `json_schema` 加 `strict: true`；`json_object` 回 400 | 兩個都收 | 未載明 |
+| Anthropic 相容層 | `https://api.anthropic.com/v1` | 只收 `json_schema` 加 `strict: true`；`json_object` 回 400 | 兩個都收 | 未載明；照 Claude API 的訊息「credit balance is too low」判斷（還沒實際遇到） |
 | Gemini 相容層 | `https://generativelanguage.googleapis.com/v1beta/openai/` | 細節未確認 | 細節未確認 | 未載明 |
 
 - OpenAI：部分模型的 `temperature` 只接受預設值，所以 Gleaner 不送。拒答在 `message.refusal`，被截斷是 `finish_reason: "length"`，
