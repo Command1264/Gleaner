@@ -330,8 +330,11 @@ const notionText = (s: unknown): string => String(s ?? "").replace(/</gu, "\\<")
 const KEEP = /(`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/u;
 const BARE_URL = /https?:\/\/[^\s<>"'`)\]　-〿＀-￯\p{Script=Han}]+/gu;
 // 「名稱.副檔名」或網域，可以帶路徑（github.com/owner/repo）；路徑到空白、全形標點或中文為止。
-const DOTTED = /(?<![\w./@:%-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:\/[^\s`<>"'　-〿＀-￯\p{Script=Han}]*)?(?![\w/-])/gu;
+// 前面的 @ 若接在字母數字後是電子郵件（不動）；單獨的 @ 是帳號名（@brewbytes.ai），連 @ 一起包。
+const DOTTED = /(?<![\w./@:%-])(?:(?<!\w)@)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:\/[^\s`<>"'　-〿＀-￯\p{Script=Han}]*)?(?![\w/-])/gu;
 const isDomainLike = (token: string): boolean => {
+  // 帳號名（@jiangwenyi.com.c）中間就可能有網域，Notion 會轉成連結，有點就包。
+  if (token.startsWith("@")) return true;
   const host = token.split("/")[0]!;
   const last = host.slice(host.lastIndexOf(".") + 1);
   // 數字開頭的是數量（92.6K、1.9k），不是檔名或網域。
