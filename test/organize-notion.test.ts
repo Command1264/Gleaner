@@ -150,7 +150,7 @@ describe("第 2 段：併入與內容太少", () => {
     expect(await client.blocksAfter("card-1", "h", 2)).toEqual([{ id: "s1", type: "bulleted_list_item", text: "" },
       { id: "p", type: "paragraph", text: "摘要" }]);
     expect(await client.blocksAfter("card-1", "missing", 1)).toEqual([]);
-    await client.setParagraph("p", "新摘要");
+    await client.setParagraph("p", "新摘要", "card-1");
     expect(calls.at(-1)).toMatchObject({ path: "blocks/p", method: "PATCH",
       body: { paragraph: { rich_text: [{ text: { content: "新摘要" } }] } } });
     await client.setTopicProps("card-1", { title: "新標題", keys: ["k1", "k3"], urls: ["https://a.example", "https://b.example"],

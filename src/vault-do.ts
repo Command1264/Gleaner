@@ -16,7 +16,7 @@ import { cardFromProperties, cardMarkdown, fillImages } from "./core/vault-card.
 import type { ExportCard } from "./core/vault-card.ts";
 import type { CardSummary } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
-import { CARD_STORE_SCHEMA, CardStore } from "./card-store.ts";
+import { CARD_STORE_SCHEMA, type CardWrite, CardStore } from "./card-store.ts";
 import { settingOn } from "./miniapp/types.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
@@ -436,6 +436,8 @@ export class VaultDO extends DurableObject<Env> {
     this.setMeta("app_settings", JSON.stringify(rows));
     const stored = this.store.on;
     this.useSettings();
+    // 馬上清掉，不等下一步：關掉後很快又打開時，中間沒記到的修改不能接在舊內容後面。
+    this.store.prepare();
     // 剛打開完整副本：馬上開始補存，不等下一次定時掃描。
     if (this.store.on && !stored && this.ready()) await this.schedule(Math.max(this.clock(), this.usageBreakUntil()));
   }
@@ -514,6 +516,15 @@ export class VaultDO extends DurableObject<Env> {
     await this.schedule(Math.max(now, this.usageBreakUntil()));
     this.meter.flush(now);
     return { ready: true, paused };
+  }
+
+  /** Gleaner 直接寫入的卡片修改（RPC，#308）：依序套用在 card_direct。ready 是 false：沒有開，不用再送。 */
+  async writeCards(writes: CardWrite[]): Promise<{ ready: boolean }> {
+    this.meter.request(0);
+    if (!this.ready() || !this.store.on) return { ready: false };
+    this.ctx.storage.transactionSync(() => this.store.write(writes));
+    this.meter.flush(this.clock());
+    return { ready: true };
   }
 
   /** 用量熔斷到什麼時候（秒）；0 = 沒有熔斷。 */

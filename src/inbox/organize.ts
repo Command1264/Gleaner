@@ -669,7 +669,11 @@ export class Organize {
       at(`topic_${step}`);
       if (p.tried?.[step]) {
         const found = await cards.blocksAfter(cardId, afterId, blocks.length);
-        if (isInserted(found, blocks)) return found.map((b) => b.id);
+        if (isInserted(found, blocks)) {
+          const ids = found.map((b) => b.id);
+          cards.foundInserted?.(cardId, afterId, blocks, ids);
+          return ids;
+        }
       }
       p.tried = { ...p.tried, [step]: true };
       save();
@@ -684,7 +688,7 @@ export class Organize {
       save();
     }
     at("topic_summary");
-    await cards.setParagraph(old.summaryId, p.rewrite.summary);
+    await cards.setParagraph(old.summaryId, p.rewrite.summary, cardId);
     at("topic_props");
     const urls = p.draft.sources.map((s) => s.url).filter((u): u is string => Boolean(u));
     await cards.setTopicProps(cardId, { ...(p.rewrite.renamed ? { title: p.rewrite.title } : {}),
@@ -1245,7 +1249,7 @@ export class Organize {
     const all = [row, ...later];
     const cards = this.cards();
     if (row.action === "merge") {
-      for (const block of JSON.parse(row.added_blocks) as string[]) await cards.deleteBlock(block);
+      for (const block of JSON.parse(row.added_blocks) as string[]) await cards.deleteBlock(block, row.card_page_id);
       if (info.topic) await this.undoTopic(row, info);
     } else {
       await cards.trashPage(row.card_page_id);
@@ -1283,7 +1287,7 @@ export class Organize {
     if (!props) return;
     const later = host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE card_page_id = ? AND id > ? AND undone_at IS NULL`,
       row.card_page_id, row.id).toArray().some((r) => Boolean((JSON.parse(r.card) as OrganizedCard).topic));
-    if (!later) await cards.setParagraph(topic.summaryId, topic.summary);
+    if (!later) await cards.setParagraph(topic.summaryId, topic.summary, row.card_page_id);
     const added = new Set(info.urls ?? []);
     await cards.setTopicProps(row.card_page_id, { ...(!later && topic.renamed ? { title: topic.title } : {}),
       keys: props.keys.filter((k) => k !== row.source_key),

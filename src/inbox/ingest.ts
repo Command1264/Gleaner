@@ -181,6 +181,7 @@ export class Intake {
     // /find 保留的翻頁結果（#260）：過了保留期，按鈕改成請使用者重新搜尋。
     host.sql.exec("DELETE FROM find_results WHERE at < ?", keep);
     host.cardSync.prune(keep);
+    host.cardWrites.prune(keep);
     host.sql.exec(`UPDATE events SET transcript = NULL, visual = NULL, understand_state = 'pruned'
       WHERE reading_written = 1 AND understand_state = 'done' AND (transcript IS NOT NULL OR visual IS NOT NULL)
         AND message_id IN (SELECT id FROM messages WHERE received_at < ?)`, new Date(keep * 1000).toISOString());

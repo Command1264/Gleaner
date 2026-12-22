@@ -21,6 +21,7 @@ import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
 import type { CardSyncReport } from "./core/card-sync-gap.ts";
 import { CardSync } from "./inbox/card-sync.ts";
+import { CardWrites } from "./inbox/card-writes.ts";
 import { CardsSetup } from "./inbox/cards-setup.ts";
 import type { SetupCheck } from "./home.ts";
 import type { NotionCheck } from "./core/notion-check.ts";
@@ -166,6 +167,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly organize = new Organize(this);
   readonly cardsSetup = new CardsSetup(this);
   readonly cardSync = new CardSync(this);
+  readonly cardWrites = new CardWrites(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
   readonly governor = new Governor(this);
@@ -261,6 +263,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.auditCards = env.NOTION_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
+    // 直接寫入（#308）：跟著「卡片完整副本」的開關。
+    this.cardWrites.use(Boolean(this.vault) && settingOn("GLEANER_CARD_STORE", values.GLEANER_CARD_STORE));
+    if (this.auditCards) (this.auditCards as NotionCards).onWrite = (card, op) => this.cardWrites.record(card, op);
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
       ? Array.from({ length: laneCount }, (_, i) => env.LANE.get(env.LANE.idFromName(`lane-${i}`))) : null;

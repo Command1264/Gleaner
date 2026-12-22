@@ -15,7 +15,7 @@ export interface CopyBlock {
   children?: CopyBlock[];
 }
 export interface CardCopy {
-  /** Notion 的最後編輯與建立時間。 */
+  /** Notion 的最後編輯與建立時間；Gleaner 自己建立、還沒從 Notion 讀過的卡片，edited 是空字串。 */
   edited: string;
   created: string;
   props: Record<string, CopyProp>;
@@ -32,7 +32,9 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 function copyText(parts: unknown): CopyText[] {
   return (Array.isArray(parts) ? parts as RichTextPart[] : []).map((p) => {
     const style = Object.fromEntries(Object.entries((p.annotations ?? {}) as Record<string, unknown>).filter(([, v]) => v && v !== "default"));
-    return { text: String(p.plain_text ?? p.text?.content ?? ""), ...(p.href ? { href: p.href } : {}),
+    // 讀回來的用 href，送出去的放在 text.link。
+    const href = p.href ?? p.text?.link?.url;
+    return { text: String(p.plain_text ?? p.text?.content ?? ""), ...(href ? { href } : {}),
       ...(Object.keys(style).length ? { style } : {}) };
   });
 }
@@ -80,7 +82,7 @@ export function addChildren(work: CopyWork, blocks: RawBlock[], next: string | n
   for (const b of blocks) if (b.has_children && !SEPARATE.has(b.type)) work.todo.push({ parent: b.id, cursor: null });
 }
 
-function findBlock(blocks: CopyBlock[], id: string): CopyBlock | null {
+export function findBlock(blocks: CopyBlock[], id: string): CopyBlock | null {
   for (const b of blocks) {
     const found = b.id === id ? b : findBlock(b.children ?? [], id);
     if (found) return found;

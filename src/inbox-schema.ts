@@ -360,6 +360,8 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE find_results ADD COLUMN keyword_only INTEGER NOT NULL DEFAULT 0;`,
   // hide_notion：那次 /find 的設定「/find 顯示 Notion 網址」關著（#267）；跟著結果存，之後改設定，翻頁的寫法才一致。
   "ALTER TABLE find_results ADD COLUMN hide_notion INTEGER NOT NULL DEFAULT 0;",
+  // 直接寫入（#308）：已經寫進 Notion、還沒交給 VaultDO 的卡片修改（op 是 core/card-write.ts 的 CardOp）。
+  "CREATE TABLE card_writes (seq INTEGER PRIMARY KEY, card_page_id TEXT NOT NULL, op TEXT NOT NULL);",
 ];
 
 /**

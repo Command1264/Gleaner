@@ -38,6 +38,8 @@ import type { Governor } from "./governor.ts";
 import type { Intake } from "./ingest.ts";
 import type { Organize } from "./organize.ts";
 import type { CardSync } from "./card-sync.ts";
+import type { CardWrites } from "./card-writes.ts";
+import type { CardWrite } from "../card-store.ts";
 import type { CardsSetup } from "./cards-setup.ts";
 import type { NotionCheck } from "../core/notion-check.ts";
 import type { Reading } from "./reading.ts";
@@ -97,13 +99,15 @@ export interface CardsClient {
   touchCard(cardId: string, date: string): Promise<void>;
   trashPage(page: string): Promise<void>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;
-  deleteBlock(id: string): Promise<void>;
+  deleteBlock(id: string, cardId: string): Promise<void>;
   /** 主題卡併入與復原（ADR 0009）。 */
   topicLayout(cardId: string): Promise<TopicLayout | null>;
   topicProps(cardId: string): Promise<{ title: string; keys: string[]; urls: string[] } | null>;
   insertAfter(cardId: string, afterId: string, blocks: NotionBlock[]): Promise<string[]>;
   blocksAfter(cardId: string, afterId: string, n: number): Promise<PlacedBlock[]>;
-  setParagraph(blockId: string, text: string): Promise<void>;
+  setParagraph(blockId: string, text: string, cardId: string): Promise<void>;
+  /** 查證後發現已經插入的區塊：補記給直接寫入（#308）。測試用的假 client 可以沒有。 */
+  foundInserted?(cardId: string, afterId: string, blocks: NotionBlock[], ids: string[]): void;
   setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }): Promise<void>;
   /** 設定檢查（#224）：讀欄位，不寫入。 */
   check?(): Promise<NotionCheck>;
@@ -238,6 +242,8 @@ export interface VaultClient {
     Promise<{ cards: SimilarCard[]; keywordOnly?: boolean } | null>;
   /** 卡片剛寫進 Notion 或改過（#266）：立刻更新副本與 R2；有 seq 的做完回報。測試用的假 client 可以沒有。 */
   syncCards?(items: Array<{ id: string; seq?: number; gone?: boolean }>): Promise<{ ready: boolean; paused: boolean }>;
+  /** 直接寫入（#308）：依序套用卡片的修改；ready 是 false 表示沒有開，不用再送。測試用的假 client 可以沒有。 */
+  writeCards?(writes: CardWrite[]): Promise<{ ready: boolean }>;
   /** 每個分類與標籤用了幾張卡片（#133 第 3 步）。測試用的假 client 可以沒有。 */
   labelCounts?(): Promise<LabelCounts>;
   /** 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP）。測試用的假 client 可以沒有。 */
@@ -364,6 +370,7 @@ export interface InboxHost {
   /** 卡片資料庫的設定狀態（#224）。 */
   readonly cardsSetup: CardsSetup;
   readonly cardSync: CardSync;
+  readonly cardWrites: CardWrites;
   readonly backfill: Backfill;
   readonly replies: Replies;
   readonly governor: Governor;

@@ -14,6 +14,7 @@ import type { CardPageProperties } from "./core/vault-card.ts";
 import { type MarkdownBlock, blocksToMarkdown } from "./core/notion-markdown.ts";
 import type { CardContent } from "./core/card-reread.ts";
 import type { RawBlock } from "./core/card-copy.ts";
+import { type CardOp, writtenBlock, writtenProps } from "./core/card-write.ts";
 import { CARD_FIELDS, fieldProblems } from "./core/notion-schema.ts";
 import { checkFromStatus, type NotionCheck } from "./core/notion-check.ts";
 
@@ -56,6 +57,9 @@ export const CONFIDENCE = "分類信心";
 const MAX_CHILDREN = 100;
 
 export class NotionCards extends Notion {
+  /** 每次確認寫進 Notion 之後呼叫（直接寫入，#308）；改卡片的方法都要呼叫它。沒有人要記時是 null。 */
+  onWrite: ((card: string, op: CardOp) => void) | null = null;
+
   override get service(): "notion_cards" {
     return "notion_cards";
   }
@@ -160,15 +164,18 @@ export class NotionCards extends Notion {
    */
   async createCard(card: Card, images?: CardImages): Promise<string> {
     const blocks = cardBlocks(card, images);
-    const data = await this.call<{ id?: unknown }>("pages", "POST", {
+    const properties = cardApiProperties(card);
+    const data = await this.call<{ id?: unknown; created_time?: unknown }>("pages", "POST", {
       parent: { type: "data_source_id", data_source_id: this.source },
-      properties: cardApiProperties(card),
+      properties,
       children: blocks.slice(0, MAX_CHILDREN),
     });
     if (typeof data?.id !== "string") throw new ApiError("invalid_response");
     for (let i = MAX_CHILDREN; i < blocks.length; i += MAX_CHILDREN) {
       await this.appendBlocks(data.id, blocks.slice(i, i + MAX_CHILDREN));
     }
+    this.onWrite?.(data.id, { kind: "create", created: String(data.created_time ?? ""), props: writtenProps(properties),
+      blocks: blocks.map((b) => writtenBlock(b)) });
     return data.id;
   }
 
@@ -206,9 +213,10 @@ export class NotionCards extends Notion {
     if (read?.title !== card.title) bad.push("title");
     if (read?.category !== card.category) bad.push("category");
     if ((read?.keys ?? []).join("\n") !== card.sources.map((s) => s.key).join("\n")) bad.push("keys");
-    const data = await this.call<ListData<{ type?: string; heading_2?: { rich_text?: Array<{ plain_text?: string }> } }>>(
+    const data = await this.call<ListData<{ id: string; type: string; heading_2?: { rich_text?: Array<{ plain_text?: string }> } }>>(
       `blocks/${id}/children?page_size=100`);
     if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
+    this.onWrite?.(id, { kind: "ids", blocks: data.results.map((b) => ({ id: b.id, type: b.type })) });
     const headings = data.results.filter((b) => b.type === "heading_2")
       .map((b) => (b.heading_2?.rich_text ?? []).map((r) => r.plain_text ?? "").join(""));
     if (!headings.includes("重點") || !headings.includes("來源")) bad.push("content");
@@ -240,10 +248,11 @@ export class NotionCards extends Notion {
       return plainText(b.bulleted_list_item).endsWith("Telegram 分享的媒體");
     });
     if (matches.length !== 1 || typeof matches[0].id !== "string") throw new ApiError("card_source_not_found", 409);
-    const added = await this.call<{ results?: Array<{ id?: unknown }> }>(`blocks/${matches[0].id}/children`, "PATCH",
-      { children: [{ object: "block", type: "bulleted_list_item", bulleted_list_item: { rich_text: inlineRich(line) } }] });
+    const block: NotionBlock = { object: "block", type: "bulleted_list_item", bulleted_list_item: { rich_text: inlineRich(line) } };
+    const added = await this.call<{ results?: Array<{ id?: unknown }> }>(`blocks/${matches[0].id}/children`, "PATCH", { children: [block] });
     const id = added?.results?.[0]?.id;
     if (typeof id !== "string") throw new ApiError("invalid_response");
+    this.inserted(cardId, { parent: matches[0].id }, [block], [id]);
     return id;
   }
 
@@ -254,23 +263,39 @@ export class NotionCards extends Notion {
    * heading：預設「人工補充」；重讀到的全文用「全文」（#169）。
    */
   async appendSupplement(cardId: string, text: string, heading = "人工補充"): Promise<string[]> {
-    const blocks = [{ object: "block", type: "heading_2", heading_2: { rich_text: inlineRich(heading) } },
+    const blocks: NotionBlock[] = [{ object: "block", type: "heading_2", heading_2: { rich_text: inlineRich(heading) } },
       ...paragraphs(text.trim())];
     if (blocks.length > MAX_CHILDREN) throw new ApiError("supplement_too_long");
     const added = await this.call<{ results?: Array<{ id?: unknown }> }>(`blocks/${cardId}/children`, "PATCH", { children: blocks });
     const ids = (added?.results ?? []).map((r) => r?.id).filter((id): id is string => typeof id === "string");
     if (ids.length !== blocks.length) throw new ApiError("invalid_response");
+    this.inserted(cardId, {}, blocks, ids);
     return ids;
   }
 
-  /** 刪除一個區塊（復原併入時拿掉加上的分享紀錄）。已經不在（404）也算完成。 */
-  async deleteBlock(id: string): Promise<void> {
+  /** 刪除 cardId 這張卡片的一個區塊（復原併入時拿掉加上的分享紀錄）。已經不在（404）也算完成。 */
+  async deleteBlock(id: string, cardId: string): Promise<void> {
     try {
       await this.call(`blocks/${id}`, "DELETE");
     } catch (error) {
-      if (error instanceof ApiError && error.status === 404) return;
-      throw error;
+      if (!(error instanceof ApiError && error.status === 404)) throw error;
     }
+    this.onWrite?.(cardId, { kind: "remove", block: id });
+  }
+
+  /** 卡片移到垃圾桶。 */
+  override async trashPage(page: string): Promise<void> {
+    await super.trashPage(page);
+    this.onWrite?.(page, { kind: "trash" });
+  }
+
+  private inserted(cardId: string, at: { parent?: string; after?: string }, blocks: NotionBlock[], ids: string[]): void {
+    this.onWrite?.(cardId, { kind: "insert", parent: at.parent ?? null, after: at.after ?? null, blocks: blocks.map((b, i) => writtenBlock(b, ids[i])) });
+  }
+
+  /** insertAfter 的結果不明、之後用 blocksAfter 查到其實已經插入：補記那一次修改。 */
+  foundInserted(cardId: string, afterId: string, blocks: NotionBlock[], ids: string[]): void {
+    this.inserted(cardId, { after: afterId }, blocks, ids);
   }
 
   /**
@@ -298,7 +323,9 @@ export class NotionCards extends Notion {
     if (results.length !== blocks.length || results.some((r, i) => typeof r?.id !== "string" || r.type !== blocks[i]!.type)) {
       throw new ApiError("invalid_response");
     }
-    return results.map((r) => r.id as string);
+    const ids = results.map((r) => r.id as string);
+    this.inserted(cardId, { after: afterId }, blocks, ids);
+    return ids;
   }
 
   /** 卡片第一層某個區塊後面的 n 個區塊（插入結果不明時查證用）；找不到那個區塊時回空陣列。 */
@@ -311,9 +338,17 @@ export class NotionCards extends Notion {
       .map((b) => ({ id: b.id as string, type: String(b.type), text: blockText(b) }));
   }
 
-  /** 改寫一個段落區塊的文字（主題摘要）。 */
-  async setParagraph(blockId: string, text: string): Promise<void> {
-    await this.call(`blocks/${blockId}`, "PATCH", paragraphBody(text));
+  /** 改寫 cardId 這張卡片的一個段落區塊（主題摘要）。 */
+  async setParagraph(blockId: string, text: string, cardId: string): Promise<void> {
+    const body = paragraphBody(text);
+    await this.call(`blocks/${blockId}`, "PATCH", body);
+    this.onWrite?.(cardId, { kind: "text", block: blockId, text: writtenBlock({ object: "block", type: "paragraph", ...body }).text ?? [] });
+  }
+
+  /** 改卡片頁的欄位；所有改欄位的方法都經過這裡。 */
+  private async setProps(cardId: string, properties: Record<string, unknown>): Promise<void> {
+    await this.call(`pages/${cardId}`, "PATCH", { properties });
+    this.onWrite?.(cardId, { kind: "props", props: writtenProps(properties) });
   }
 
   /** 卡片的標題、來源 Key 與來源網址（主題卡併入與復原用）；卡片不存在或在垃圾桶時為 null。 */
@@ -332,17 +367,17 @@ export class NotionCards extends Notion {
     // 和建立卡片時一樣寫純文字（cardApiProperties），不轉連結。
     const parts = (value: string) => chunk(value).map((content) => ({ type: "text", text: { content } }));
     const rich = (value: string) => ({ rich_text: parts(value) });
-    await this.call(`pages/${cardId}`, "PATCH", { properties: {
+    await this.setProps(cardId, {
       ...(props.title ? { Name: { title: parts(props.title) } } : {}),
       來源Key: rich(props.keys.join("\n")),
       來源網址: rich(props.urls.join("\n")),
       ...(props.updated ? { 更新日期: { date: { start: props.updated } } } : {}),
-    } });
+    });
   }
 
   /** 更新卡片的「更新日期」（YYYY-MM-DD）。 */
   async touchCard(cardId: string, date: string): Promise<void> {
-    await this.call(`pages/${cardId}`, "PATCH", { properties: { 更新日期: { date: { start: date } } } });
+    await this.setProps(cardId, { 更新日期: { date: { start: date } } });
   }
 
   /**
@@ -385,8 +420,13 @@ export class NotionCards extends Notion {
 
   /** /audit 套用（#14）：只改分類與標籤（呼叫端再用 labels 讀回確認）。 */
   async setLabels(id: string, labels: Labels): Promise<void> {
-    await this.call(`pages/${id}`, "PATCH", { properties: { 分類: { select: { name: labels.category } },
-      標籤: { multi_select: labels.tags.map((name) => ({ name })) } } });
+    await this.setPageLabels(id, labels, { withTags: true });
+  }
+
+  /** 改分類與標籤（分類樹的改名、合併、刪除與復原也用這個）。 */
+  override async setPageLabels(page: string, labels: { category: string; tags: string[] }, { withTags }: { withTags: boolean }): Promise<void> {
+    await this.setProps(page, { 分類: { select: labels.category ? { name: labels.category } : null },
+      ...(withTags ? { 標籤: { multi_select: labels.tags.map((name) => ({ name })) } } : {}) });
   }
 
   /** 單一圖片區塊目前的下載網址（Notion 的檔案網址約 1 小時過期，每次匯出前重新讀）。區塊已刪除時回 null。 */

@@ -36,6 +36,8 @@ export class CardSync {
 
   /** 把記下的卡片交給 VaultDO，馬上回來、不等更新完。不丟錯。 */
   async flush(): Promise<void> {
+    // 直接寫入的修改先送（#308），VaultDO 才會在重新匯出之前就有。
+    await this.host.cardWrites.flush();
     try {
       await this.send();
     } catch (error) {
@@ -77,6 +79,7 @@ export class CardSync {
 
   /** 不是整理改的卡片（稽核、分類與標籤改名）：請 VaultDO 重新匯出，不等、不追蹤；失敗時由定時掃描補上。 */
   async touch(cards: readonly string[]): Promise<void> {
+    await this.host.cardWrites.flush();
     if (!cards.length) return;
     try {
       await this.host.vault?.syncCards?.(cards.map((id) => ({ id })));

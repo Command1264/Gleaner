@@ -1,9 +1,11 @@
 // 卡片的完整副本（ADR 0011 第 2 步之 1，#308）：存在 VaultDO 的 SQLite，內容來自 Notion。
 // 和匯出用的 vault_cards 分開：匯出的副本不含逐字稿、太長會截斷，Notion 刪掉卡片時也跟著刪。
+// Gleaner 自己的修改另外直接寫進 card_direct（第 2 步之 2），不經過 Notion，也不會動到從 Notion 讀來的 card_copies。
 // 匯出都做完才輪到這裡，一步存幾張短的卡片，或讀一張長卡片的一段；這裡失敗只影響完整副本，不影響匯出與搜尋。
 import { ApiError, backoff } from "./http.ts";
 import { log } from "./log.ts";
-import { type CopyWork, addChildren, copyProps } from "./core/card-copy.ts";
+import { type CardCopy, type CopyWork, addChildren, copyProps } from "./core/card-copy.ts";
+import { type CardOp, applyOp } from "./core/card-write.ts";
 import type { NotionCards } from "./notion-cards.ts";
 
 /** 一步最多呼叫 Notion 幾次（每次間隔 0.4 秒）：剛存好的卡片在等更新時，最多等這一步做完。 */
@@ -23,10 +25,17 @@ const MAX_COPY_BYTES = 1_900_000;
  * card_copies：完整副本（data 是 CardCopy 的 JSON，放最後一欄：SQLite 讀前面的欄位才不用走過整份內容）；
  * edited 是存的時候 Notion 的最後編輯時間；deleted_at 是 Notion 刪掉的時間，還在時是 NULL。
  * card_copy_queue：等著存的卡片；next_at 是 NULL 表示失敗太多次停下來了，work 是讀到一半的內容（CopyWork 的 JSON）。
+ * card_direct：Gleaner 直接寫入的內容（CardCopy 的 JSON），只有 Gleaner 改過的卡片才有；seq 是套用到第幾筆修改，
+ * stale 是 1 表示有修改套不上去，內容停在那之前，等更新的完整副本存好、下次再改時從那一份重新開始。
  */
 export const CARD_STORE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS card_copies (page_id TEXT PRIMARY KEY, edited TEXT NOT NULL, stored_at REAL NOT NULL, deleted_at REAL, data TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS card_copy_queue (page_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL DEFAULT 0, work TEXT);`;
+  CREATE TABLE IF NOT EXISTS card_copy_queue (page_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL DEFAULT 0, work TEXT);
+  CREATE TABLE IF NOT EXISTS card_direct (page_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stale INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL, deleted_at REAL, data TEXT NOT NULL);`;
+
+/** InboxDO 送來的一次修改；seq 只增加，同一筆可能送來不只一次。 */
+export interface CardWrite { seq: number; card: string; op: CardOp }
 
 /** /status 的完整副本張數；waiting 不含失敗後停下來的。 */
 export interface CopyStats { cards: number; waiting: number; failed: number }
@@ -74,10 +83,12 @@ export class CardStore {
   }
 
   /** 開關變了：清掉還沒存的，並馬上核對一次（剛打開時會把已經匯出的卡片都排入）。 */
-  private prepare(): void {
+  prepare(): void {
     const { host } = this;
     if ((host.meta("copies_on") === "1") === this.on) return;
     host.sql.exec("DELETE FROM card_copy_queue");
+    // 關著的期間沒有記修改，直接寫入的內容接不起來：清掉，之後從完整副本重新開始。
+    host.sql.exec("DELETE FROM card_direct");
     host.setMeta("copies_checked_at", 0);
     host.setMeta("copies_on", this.on ? 1 : 0);
   }
@@ -94,9 +105,56 @@ export class CardStore {
     if (!host.sql.exec("SELECT 1 FROM vault_cards LIMIT 1").toArray().length) return;
     host.sql.exec("UPDATE card_copies SET deleted_at = ? WHERE deleted_at IS NULL AND page_id NOT IN (SELECT page_id FROM vault_cards)", now);
     host.sql.exec("DELETE FROM card_copies WHERE deleted_at <= ? AND page_id NOT IN (SELECT page_id FROM vault_cards)", now - COPY_KEEP_SECONDS);
+    host.sql.exec("DELETE FROM card_direct WHERE updated_at <= ? AND page_id NOT IN (SELECT page_id FROM card_copies)", now - COPY_KEEP_SECONDS);
     if (!this.on) return;
     host.sql.exec(`INSERT OR IGNORE INTO card_copy_queue (page_id) SELECT v.page_id FROM vault_cards v LEFT JOIN card_copies c ON c.page_id = v.page_id
       WHERE v.state != 'delete' AND (c.page_id IS NULL OR c.deleted_at IS NOT NULL OR v.edited != c.edited)`);
+  }
+
+  /** 依序套用 Gleaner 直接寫入的修改（呼叫端包成一個 transaction）。套不上去的不丟錯：完整副本照樣從 Notion 讀回來。 */
+  write(writes: readonly CardWrite[]): void {
+    this.prepare();
+    for (const write of writes) {
+      try {
+        this.writeOne(write);
+      } catch (error) {
+        // 一筆壞的修改不能擋住後面的：當成套不上去。
+        this.skipped(write, String((error as Error)?.message).slice(0, 60));
+      }
+    }
+  }
+
+  private writeOne({ seq, card, op }: CardWrite): void {
+    const { sql } = this.host;
+    const now = this.host.clock();
+    const row = sql.exec<{ seq: number; stale: number; updated_at: number; data: string }>(
+      "SELECT seq, stale, updated_at, data FROM card_direct WHERE page_id = ?", card).toArray()[0];
+    if (row && row.seq >= seq) return;
+    if (op.kind === "trash") {
+      sql.exec("UPDATE card_direct SET seq = ?, updated_at = ?, deleted_at = ? WHERE page_id = ?", seq, now, now, card);
+      return;
+    }
+    const next = applyOp(row && !row.stale ? JSON.parse(row.data) as CardCopy : this.base(card, row?.updated_at ?? 0), op);
+    const data = next && JSON.stringify(next);
+    if (data && new TextEncoder().encode(data).byteLength <= MAX_COPY_BYTES) {
+      sql.exec(`INSERT INTO card_direct (page_id, seq, updated_at, data) VALUES (?, ?, ?, ?)
+        ON CONFLICT(page_id) DO UPDATE SET seq = excluded.seq, stale = 0, updated_at = excluded.updated_at, deleted_at = NULL, data = excluded.data`,
+      card, seq, now, data);
+      return;
+    }
+    this.skipped({ seq, card, op }, data ? "too_large" : row ? "mismatch" : "no_base");
+  }
+
+  private skipped({ seq, card, op }: CardWrite, reason: string): void {
+    log("WARN", "card_write_skipped", { state: op.kind, reason });
+    this.host.sql.exec("UPDATE card_direct SET seq = ?, stale = 1, updated_at = ? WHERE page_id = ?", seq, this.host.clock(), card);
+  }
+
+  /** 直接寫入的起點：after 之後存的完整副本；還在等著重存的不是最新內容，不用。 */
+  private base(card: string, after: number): CardCopy | null {
+    const row = this.host.sql.exec<{ data: string }>(`SELECT data FROM card_copies WHERE page_id = ? AND deleted_at IS NULL AND stored_at > ?
+      AND NOT EXISTS (SELECT 1 FROM card_copy_queue q WHERE q.page_id = card_copies.page_id)`, card, after).toArray()[0];
+    return row ? JSON.parse(row.data) as CardCopy : null;
   }
 
   /** 做一小步；還有事要接著做時回傳 true。不丟錯。 */
