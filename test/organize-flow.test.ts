@@ -951,6 +951,18 @@ describe("同一個來源的不同網址：短網址展開後、YouTube 的幾�
     }
   });
 
+  it("停在登入頁的卡片刪掉後再分享：不會併進另一張也停在登入頁的卡片", async () => {
+    const to = "https://example.com/login";
+    const t = await linked({ "https://s.example/1": to, "https://s.example/2": to });
+    await t.go("https://s.example/1");
+    await t.go("https://s.example/2");
+    const [first, second] = t.live();
+    first.trashed = true;
+    const before = JSON.stringify(second.children);
+    await t.go("https://s.example/1");
+    expect(JSON.stringify(second.children)).toBe(before);
+  });
+
   it("建立卡片失敗後重試：不會把找到的既有卡片當成自己建到一半的卡片刪掉", async () => {
     const t = await linked({ "https://www.threads.com/share/two": POST });
     await t.go(POST);

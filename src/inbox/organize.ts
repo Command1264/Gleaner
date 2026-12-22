@@ -791,7 +791,8 @@ export class Organize {
    */
   private async sameSourceCards(row: SourceRow, seed: OrganizeSeed | null, trashed: string | null): Promise<{ cards: string[]; url: string | null }> {
     const landed = seed?.url ? landedUrl(row.canonical, seed.url, seed.unread === true) : null;
-    const urls = [landed, ...this.previous(row.key).flatMap((c) => c.urls ?? []).reverse(), row.canonical]
+    const earlier = this.previous(row.key).flatMap((c) => c.urls ?? []).reverse().map((u) => landedUrl(row.canonical, u, false));
+    const urls = [landed, ...earlier, row.canonical]
       .filter((u): u is string => Boolean(u && canonicalize(u)));
     const tried: string[] = [];
     for (const url of urls) {
