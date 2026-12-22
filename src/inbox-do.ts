@@ -311,7 +311,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       case "bool": return `「${def.label}」只能是開或關。`;
       case "model": return def.key === "GLEANER_VISION_MODEL" || def.key === "GLEANER_TERMS_MODEL"
         ? `「${def.label}」要是 ${GEMMA_ENTRY} 或 openai:<模型>。`
-        : `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-5），或 openai:<模型>。`;
+        : `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-6），或 openai:<模型>。`;
       case "models": return `「${def.label}」要用逗號分隔 1～5 個模型，每個是 anthropic:<Claude 模型>、openai:<模型> 或 workers-ai:@cf/<模型>，不能重複。`;
       default: return `「${def.label}」要是 ${def.min}～${def.max} 的${def.kind === "int" ? "整數" : "數字（最多兩位小數）"}。`;
     }

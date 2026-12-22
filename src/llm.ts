@@ -273,8 +273,8 @@ async function callClaude(client: Anthropic, params: Anthropic.MessageCreatePara
   }
 }
 
-// 自動整理（階段 (e) 第 4 步，ADR 0005）：卡片用 Opus 5.5 寫；只用 Claude，失敗時不退回 Workers AI，留給 Claude Code 備援。
-export const DEFAULT_ORGANIZE_MODEL = "claude-opus-5-5";
+// 自動整理（階段 (e) 第 4 步，ADR 0005）：卡片用 Opus 5.6 寫（2026-12-22 使用者由 5.5 改）；只用 Claude，失敗時不退回 Workers AI，留給 Claude Code 備援。
+export const DEFAULT_ORGANIZE_MODEL = "claude-opus-5-6";
 // 卡片比分類長（標題、摘要、3～5 點重點），加上思考的空間。
 const ORGANIZE_MAX_TOKENS = 8000;
 const ORGANIZE_TIMEOUT_MS = 120_000;
@@ -397,7 +397,7 @@ export function shortenPrompt(title: string, max: number): string {
 
 /**
  * 依設定建立寫卡片的模型。開關 GLEANER_AUTO_ORGANIZE 是 "1"、有模型的金鑰與卡片資料庫時才建立；
- * 模型可用 GLEANER_ORGANIZE_MODEL 改（writerModel），否則用 Opus 5.5。
+ * 模型可用 GLEANER_ORGANIZE_MODEL 改（writerModel），否則用 Opus 5.6。
  */
 export function cardWriterFromEnv(env: Partial<Env> | null | undefined,
   schema: Record<string, unknown>, options: { fetch?: typeof globalThis.fetch } = {}): CardWriter | OpenAiCardWriter | null {

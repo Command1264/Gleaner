@@ -385,7 +385,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   | Qwen3.8 27B（思考 low） | 19／20（1 次 2 分鐘逾時） | 16／19 | 21.7 秒／120 秒 | 約 5,918 |
 
   - `anthropic:`：`claude-opus-5-6`、`claude-opus-5-5`、`claude-sonnet-5-6`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
-    5.6 系列 2026-12-22 加入選單，預設仍是 5.5（同日比較後使用者決定先不換：看了 4、5 題差不多，見平台查證 E2）；輸出不符合格式時的停止原因 `schema_enforcement_failed` 當失敗處理。
+    5.6 系列 2026-12-22 加入選單，同日比較後兩版差不多（平台查證 E2），使用者決定整理預設改用 Opus 5.6，分類與稽核留在 Sonnet 5.5；輸出不符合格式時的停止原因 `schema_enforcement_failed` 當失敗處理。
     Opus 5.6 要求 Anthropic 保留資料 30 天，設成零資料保留的帳號不能用（平台查證 E2）。
     用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 與 5.6 系列的思考不能關），
     不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
@@ -405,7 +405,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     | 用途 | 設定 | 預設 | OpenAI 相容服務失敗或暫停時 |
     |---|---|---|---|
     | 分類、整理分類樹的建議 | `GLEANER_CLASSIFY_MODELS` | Sonnet 5.5 → Gemma 4 → Qwen3.8 | 清單裡的下一個 |
-    | 自動整理 | `GLEANER_ORGANIZE_MODEL` | Opus 5.5 | 不換模型，稍後再試 |
+    | 自動整理 | `GLEANER_ORGANIZE_MODEL` | Opus 5.6 | 不換模型，稍後再試 |
     | 稽核（`/audit`、自動稽核） | `GLEANER_AUDIT_MODEL` | Sonnet 5.5 | 不換模型，那一批只列候選 |
     | 看圖片與影片畫面 | `GLEANER_VISION_MODEL` | Gemma 4 | Gemma 4 |
     | 聯想詞 | `GLEANER_TERMS_MODEL` | Gemma 4 | Gemma 4 |
@@ -1012,7 +1012,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
        的來源排回整理，每則間隔 60 秒（不在短時間內連續問 fxtwitter），整理時走上面的重讀；自動整理關閉時不做、也不記。
     自動整理關閉時：不建卡片，分類寫回時同一次 PATCH 把 `Status` 標「待人工補充」，`sources` 同樣記 `skipped／incomplete`；
     X 貼文還在分類時回覆先不收尾，分類後只讀到開頭就加一行提醒貼上原文。
-  - 新卡片：Opus 5.5 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。
+  - 新卡片：Opus 5.6 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。
     讀回不符時卡片移到垃圾桶；建立或讀回中途失敗時，下一次先把那張卡片移到垃圾桶再重寫，不當成既有卡片併入。
     建立前先在 `sources.organize_reason` 記下 `create:pending@<時間>`（#138）：建好卡片、還沒記錄就被中斷（重新部署、DO 被換掉）時，
     下一次照樣認得那張卡片是這裡建的；結果不明又查不到卡片時，先等 `CREATE_INDEX_WAIT_SECONDS`（2 分鐘，Notion 查詢可能晚幾秒才看得到）

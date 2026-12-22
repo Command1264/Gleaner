@@ -449,7 +449,7 @@ Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleane
 - 2026-12-22 比較 5.5 與 5.6（Claude Code 訂閱額度、effort `low`、Gleaner 的提示與 schema，共 52 次呼叫；不是正式 API，沒測到
   `schema_enforcement_failed`）：整理 12 筆（Opus）、分類 12 筆（Sonnet），格式、標籤與網址檢查兩版都通過，輸出 tokens 相差 5% 以內；
   稽核 2 批共 40 張（Sonnet），兩版都沒有漏回、故意標錯的 12 張都抓到，5.6 的輸出 tokens 是 1.9 倍，換算費用約多三成。
-  使用者盲選看了 4、5 題，覺得差不多，決定預設留在 5.5。
+  使用者盲選看了 4、5 題，覺得差不多；決定整理預設改用 Opus 5.6，分類與稽核留在 Sonnet 5.5。
 - 4.7 以後的模型使用新 tokenizer，同樣文字約多 30% tokens。
 - 圖片輸入：定價頁提及圖片 token 計費（連到 vision 頁），未逐模型列支援表（Haiku 5.5 是否支援圖片，未確認）。影片輸入：未確認。
 - 免費層：新使用者有試用額度，無常駐免費 tier。
