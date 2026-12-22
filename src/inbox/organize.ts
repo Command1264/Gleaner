@@ -11,6 +11,7 @@ import { TITLE_MAX } from "../core/card-rules.ts";
 import { OTHER_TAG, cardSourceUrl, shareLine, validateCard } from "../core/cards.ts";
 import type { Card, CardShare, CardTranscript } from "../core/cards.ts";
 import { noteText } from "../core/classify.ts";
+import { canonicalize, landedUrl, sameSource } from "../core/urls.ts";
 import { failureKind } from "../core/failure.ts";
 import { MAX_RELATED, RECENT_CARDS, RECENT_CARD_SECONDS, SIMILAR_CARDS, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, sameTopicId,
   similarText } from "../core/organize.ts";
@@ -105,7 +106,9 @@ export type OrganizeStatus =
 export const REDO_GONE_REASON = "redo_gone";
 
 /** 分類當下存下的整理素材（organize_input）；分享日期與多次分享在整理時從事件算。 */
-export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today">;
+export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today"> & {
+  /** 網址沒讀成功：url 可能停在登入頁之類的地方，不一定代表這個來源（landedUrl）。 */
+  unread?: boolean };
 
 /** organized.card 的內容：卡片摘要、寫卡片時用的網址，以及已經記進卡片的最後一個事件。 */
 interface OrganizedCard { title?: string; category?: string; tags?: string[]; keys?: string[]; urls?: string[]; lastSeq?: number;
@@ -330,17 +333,27 @@ export class Organize {
         return true;
       }
       // 上一次在建立或讀回時失敗（或建立途中被中斷）：那張卡片是這裡建的、還沒記錄，先移到垃圾桶再重寫，不把它當成既有卡片併入。
+      let trashed: string | null = null;
       if (found.length === 1 && /^(create|verify):/u.test(row.organize_reason ?? "")) {
         step = "cleanup";
-        await cards.trashPage(found[0]);
+        trashed = found[0];
+        await cards.trashPage(trashed);
         found = [];
       }
       // 主題卡併入做到一半（ADR 0009）：接著做完，不重新起草（來源 Key 可能已經寫進那張卡片，不能當成同一個來源再分享）。
       const topic = this.topicProgress(row.key);
+      // 同一個來源的另一種網址（短網址、YouTube 的其他寫法）已經有卡片：和同一個網址再分享一樣併入。
+      const same = topic || found.length ? null : await this.sameSourceCards(row, seed, trashed);
+      if (same && same.cards.length > 1) {
+        finish("blocked", "duplicate_cards");
+        return true;
+      }
       if (topic && await this.topicMerge(row, topic.draft, topic.card, events, (s) => { step = s; })) {
         // 併入完成，接著刪收件匣頁面。
       } else if (found.length === 1) {
         await this.merge(row, found[0], events, (s) => { step = s; });
+      } else if (same?.cards.length) {
+        await this.merge(row, same.cards[0], events, (s) => { step = s; }, same.url);
       } else {
         if (!seed) {
           finish("skipped", "no_input");
@@ -766,17 +779,44 @@ export class Organize {
     return { similar, recent };
   }
 
-  /** 同一個來源再分享：在原卡片來源底下加分享紀錄、更新日期，記錄加了哪些區塊（復原用）。 */
-  private async merge(row: SourceRow, cardId: string, events: EventRow[], at: (step: string) => void): Promise<void> {
+  /** 這個來源還沒復原的整理紀錄，由舊到新。 */
+  private previous(key: string): OrganizedCard[] {
+    return this.host.sql.exec<{ card: string }>("SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL ORDER BY id", key)
+      .toArray().map((r) => JSON.parse(r.card) as OrganizedCard);
+  }
+
+  /**
+   * 來源 Key 找不到卡片時，用網址找同一個來源的既有卡片：分類時展開的網址，以及以前併入時記下的網址
+   * （單純再分享不會重新讀網頁，沒有素材）。回傳卡片與對到的網址；trashed 是這次剛清掉的卡片，不算。
+   */
+  private async sameSourceCards(row: SourceRow, seed: OrganizeSeed | null, trashed: string | null): Promise<{ cards: string[]; url: string | null }> {
+    const landed = seed?.url ? landedUrl(row.canonical, seed.url, seed.unread === true) : null;
+    const earlier = this.previous(row.key).flatMap((c) => c.urls ?? []).reverse().map((u) => landedUrl(row.canonical, u, false));
+    const urls = [landed, ...earlier, row.canonical]
+      .filter((u): u is string => Boolean(u && canonicalize(u)));
+    const tried: string[] = [];
+    for (const url of urls) {
+      if (tried.some((t) => sameSource(t, url))) continue;
+      tried.push(url);
+      const cards = (await this.cards().findCardsByUrl(url)).filter((id) => id !== trashed);
+      if (cards.length) return { cards, url };
+    }
+    return { cards: [], url: null };
+  }
+
+  /**
+   * 同一個來源再分享：在原卡片來源底下加分享紀錄、更新日期，記錄加了哪些區塊（復原用）。
+   * sameUrl：這個來源是用另一種網址找到卡片的；記下來，下次再分享時不用重讀網頁也找得到。
+   */
+  private async merge(row: SourceRow, cardId: string, events: EventRow[], at: (step: string) => void, sameUrl: string | null = null): Promise<void> {
     const { host } = this;
     const cards = this.cards();
-    const previous = host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL
-      ORDER BY id`, row.key).toArray().map((r) => JSON.parse(r.card) as OrganizedCard);
+    const previous = this.previous(row.key);
     const lastSeq = Math.max(-1, ...previous.map((c) => c.lastSeq ?? -1));
-    // 卡片由 Claude Code 寫的（沒有紀錄）時，只記最近這一次分享。
-    const fresh = lastSeq >= 0 ? events.filter((e) => e.seq > lastSeq) : events.slice(-1);
+    // 卡片由 Claude Code 寫的（沒有紀錄）時，只記最近這一次分享；用另一種網址第一次併入時，每一次分享都還沒記過。
+    const fresh = lastSeq >= 0 ? events.filter((e) => e.seq > lastSeq) : sameUrl ? events : events.slice(-1);
     // 卡片上的來源網址：#225 之後是清理後的網址，之前是分享的原始網址；兩種都拿去找卡片上的那一行來源。
-    const urls = [...new Set([...previous.flatMap((c) => c.urls ?? []), ...events.map((e) => e.original_url), row.canonical]
+    const urls = [...new Set([...previous.flatMap((c) => c.urls ?? []), ...events.map((e) => e.original_url), row.canonical, sameUrl ?? ""]
       .filter((u) => /^https?:\/\//u.test(u)).flatMap((u) => [u, cardSourceUrl(u)]))];
     const media = !urls.length;
     const added: string[] = [];
@@ -795,7 +835,7 @@ export class Organize {
     }
     at("touch");
     await cards.touchCard(cardId, this.today());
-    this.record(row, cardId, "merge", null, events, added, null);
+    this.record(row, cardId, "merge", null, events, added, sameUrl);
     host.store.setMeta(progressKey, "");
   }
 
@@ -804,7 +844,7 @@ export class Organize {
     const summary: OrganizedCard = card
       ? { title: card.title, category: card.category, tags: card.tags ?? [], keys: card.sources.map((s) => s.key),
         urls: url ? [url] : [], lastSeq: events.at(-1)!.seq, ...(uncertain ? { uncertain } : {}), ...(incomplete ? { incomplete } : {}) }
-      : { lastSeq: events.at(-1)!.seq };
+      : { lastSeq: events.at(-1)!.seq, ...(url ? { urls: [url] } : {}) };
     // 標了「其他」：通知使用者（2026-12-02 使用者要求，另發一則新訊息，回覆原本的分享）。
     const notice = card?.tags?.length === 1 && card.tags[0] === OTHER_TAG ? "pending" : null;
     this.insertRecord(row.key, cardId, row.notion_page_id, action, summary, added, notice);

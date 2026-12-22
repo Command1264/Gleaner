@@ -1,6 +1,7 @@
 // 卡片資料庫的 client。匯出（ADR 0004：Worker 從 Notion 匯出卡片到 R2）只讀；
 // 自動整理（ADR 0005，階段 (e) 第 4 步）建立卡片頁、讀回確認、依來源 Key 找卡片。
 import { ApiError } from "./http.ts";
+import { sameSource, sourceNeedle } from "./core/urls.ts";
 import { Notion } from "./notion.ts";
 import { cardApiProperties, cardBlocks, inlineRich, paragraphBody } from "./core/card-blocks.ts";
 import { type LayoutBlock, type PlacedBlock, type TopicLayout, blockText, topicLayout } from "./core/topic.ts";
@@ -189,18 +190,29 @@ export class NotionCards extends Notion {
 
   /** 來源 Key 含這個 Key 的卡片 ID（整行相同才算；不含垃圾桶）。 */
   async findCardsByKey(key: string): Promise<string[]> {
+    return this.findByLine("來源Key", key, (line) => line === key);
+  }
+
+  /** 「來源網址」有同一個來源的卡片 ID（sameSource：YouTube 影片只看 ID，其他看正規化後的網址；不含垃圾桶）。 */
+  async findCardsByUrl(url: string): Promise<string[]> {
+    const needle = sourceNeedle(url);
+    return needle ? this.findByLine("來源網址", needle, (line) => sameSource(line, url)) : [];
+  }
+
+  /** 文字欄位含 needle，而且有一行符合 match 的卡片 ID（不含垃圾桶）。 */
+  private async findByLine(property: "來源Key" | "來源網址", needle: string, match: (line: string) => boolean): Promise<string[]> {
     const ids: string[] = [];
     let cursor: string | null | undefined;
     do {
       const data = await this.call<ListData<{ id?: unknown; in_trash?: boolean; properties?: CardPageProperties } | null>>(
         `data_sources/${this.source}/query`, "POST",
-        { filter: { property: "來源Key", rich_text: { contains: key } }, page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) });
+        { filter: { property, rich_text: { contains: needle } }, page_size: 100, ...(cursor ? { start_cursor: cursor } : {}) });
       if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
       for (const page of data.results) {
         if (typeof page?.id !== "string" || page.in_trash) continue;
-        const keys = (page.properties?.來源Key?.rich_text ?? []).map((r) => r.plain_text ?? r.text?.content ?? "").join("")
+        const lines = (page.properties?.[property]?.rich_text ?? []).map((r) => r.plain_text ?? r.text?.content ?? "").join("")
           .split("\n").map((k) => k.trim());
-        if (keys.includes(key)) ids.push(page.id);
+        if (lines.some(match)) ids.push(page.id);
       }
       cursor = data.has_more ? data.next_cursor : null;
       if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
@@ -235,7 +247,8 @@ export class NotionCards extends Notion {
   /**
    * 同一個來源再分享（併入）：在卡片「來源」段落裡這個來源的項目底下加一行分享紀錄，回傳新區塊的 ID（復原用）。
    * urls 是這個來源可能的網址（原始網址、實際網址）；媒體分享（null）只在「來源」裡剛好一個媒體項目時才加。
-   * 找不到、或對到不只一個項目時丟出 card_source_not_found，不猜。
+   * 先找網址相同的項目，沒有時找同一個來源的其他寫法（sameSource）。以前可能把同一個來源列成幾個項目，記在第一個。
+   * 找不到、或媒體分享對到不只一個項目時丟出 card_source_not_found，不猜。
    */
   async appendShare(cardId: string, urls: string[] | null, line: string): Promise<string> {
     const data = await this.call<ListData<SourceBlock>>(`blocks/${cardId}/children?page_size=100`);
@@ -247,15 +260,18 @@ export class NotionCards extends Notion {
       items.push(block);
     }
     const norm = (u: string): string => u.replace(/\(/gu, "%28").replace(/\)/gu, "%29").replace(/ /gu, "%20");
-    const matches = items.filter((b) => {
-      const parts = b.bulleted_list_item?.rich_text ?? [];
-      if (urls?.length) {
-        const wanted = new Set(urls.map(norm));
-        return parts.some((p) => { const href = p.href ?? p.text?.link?.url; return Boolean(href) && wanted.has(norm(String(href))); });
-      }
-      return plainText(b.bulleted_list_item).endsWith("Telegram 分享的媒體");
-    });
-    if (matches.length !== 1 || typeof matches[0].id !== "string") throw new ApiError("card_source_not_found", 409);
+    const linked = (match: (href: string) => boolean): SourceBlock[] => items.filter((b) => (b.bulleted_list_item?.rich_text ?? [])
+      .some((p) => { const href = p.href ?? p.text?.link?.url; return Boolean(href) && match(String(href)); }));
+    let matches: SourceBlock[];
+    if (urls?.length) {
+      const wanted = new Set(urls.map(norm));
+      matches = linked((href) => wanted.has(norm(href)));
+      if (!matches.length) matches = linked((href) => urls.some((u) => sameSource(u, href)));
+    } else {
+      matches = items.filter((b) => plainText(b.bulleted_list_item).endsWith("Telegram 分享的媒體"));
+      if (matches.length > 1) matches = [];
+    }
+    if (typeof matches[0]?.id !== "string") throw new ApiError("card_source_not_found", 409);
     const block: NotionBlock = { object: "block", type: "bulleted_list_item", bulleted_list_item: { rich_text: inlineRich(line) } };
     const added = await this.call<{ results?: Array<{ id?: unknown }> }>(`blocks/${matches[0].id}/children`, "PATCH", { children: [block] });
     const id = added?.results?.[0]?.id;
