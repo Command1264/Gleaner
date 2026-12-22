@@ -20,6 +20,7 @@
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
 import { ownerId } from "../config.ts";
+import { openAiBaseUrl } from "../core/openai-config.ts";
 import { changelogSections } from "../core/release-notes.ts";
 import { versionLabel } from "../core/status-text.ts";
 import { timeZoneFromEnv } from "../core/time.ts";
@@ -118,6 +119,8 @@ export function settingGroups(env: MiniAppEnv, origin = ""): SettingGroup[] {
     { title: "Notion 與金鑰", items: [
       { label: "卡片資料庫", value: present(env.NOTION_CARDS_DATA_SOURCE_ID) },
       { label: "Anthropic API key", value: present(env.ANTHROPIC_API_KEY) },
+      { label: "OpenAI 相容服務 API key", value: present(env.OPENAI_API_KEY) },
+      { label: "OpenAI 相容服務位址", value: openAiBaseUrl(env.OPENAI_BASE_URL) ?? "--" },
       { label: "YouTube API key", value: present(env.YOUTUBE_API_KEY) },
       { label: "Exa API key", value: present(env.EXA_API_KEY) },
       { label: "Gemini API key", value: present(env.GEMINI_API_KEY) },

@@ -781,6 +781,26 @@ describe("Claude API 額度用完（#151）", () => {
     expect(await t.run((i) => i.store.meta("claude_auth"))).toBe(0);
   });
 
+  it("用 OpenAI 相容服務整理時額度用完（#21）：只暫停那一家，文字不寫 Claude，之後恢復就照常整理", async () => {
+    const t = await setup();
+    Object.assign(t.writer, { name: "openai:model-a", provider: "openai", paid: true });
+    t.writer.drafts.push(new ApiError("credit_exhausted", 402));
+    await t.share("https://example.com/tool");
+    await t.drain();
+    expect(await t.run((i) => [i.governor.authOf("openai"), i.governor.authOf("anthropic")])).toEqual([402, 0]);
+    expect((await organizeState(t))[0]).toMatchObject({ state: "pending", attempts: 0 });
+    const last = [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)].at(-1) ?? "";
+    expect(last).toContain("OpenAI 相容服務 額度用完了");
+    expect(last).not.toContain("Claude API");
+    expect(t.telegram.notified.join(" ")).toContain("OpenAI 相容服務額度用完了");
+    // Claude 的分類不受影響。
+    expect(await t.run((i) => i.governor.classifyOptions())).toEqual({ allowPaid: true });
+    t.advance(6 * 3600 + 60);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(await t.run((i) => i.governor.authOf("openai"))).toBe(0);
+  });
+
   it("額度用完的暫停期間，分類不用付費模型（改用免費模型）", async () => {
     const t = await setup();
     const options: unknown[] = [];

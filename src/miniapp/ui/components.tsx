@@ -1,6 +1,7 @@
 // 管理畫面（#52）可以重複使用的元件：卡片、進度條、長條圖、鍵值清單、分頁列。
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { barIndexAt } from "./chart.ts";
 import { hostSegments } from "./wrap.ts";
 
 export function Card({ title, children }: { title: string; children: ComponentChildren }) {
@@ -42,11 +43,21 @@ export interface ChartTick { value: number; label: string }
  * 指到（滑鼠移入）或點到（手機）哪一欄，那一欄立刻加上底色，旁邊浮出「期間／數字」的小卡片
  * （使用者 2026-12-08 要求：不要等瀏覽器的延遲提示，樣式參考 Claude Console 的每日費用圖）。
  * 每一欄整欄都能指，不必剛好指在長條上；值很小的長條也指得到。
+ * 手指按住左右拖移時，底色與小卡片跟著手指所在的那一欄（#122）；上下滑動照常捲動頁面（style.css 的 touch-action）。
  */
 export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLabel }: {
   bars: ChartBar[]; max: number; limit?: number; ticks?: ChartTick[]; labelEvery?: number; ariaLabel: string;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  const chart = useRef<SVGSVGElement>(null);
+  // 觸控放開後小卡片會留著給人看；按到這張圖以外的地方（包括另一張圖）就收掉，畫面上只會有一張小卡片（#122）。
+  const open = active !== null;
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => { if (!chart.current?.contains(e.target as Node)) setActive(null); };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [open]);
   const width = 320;
   const height = 132;
   const gutter = ticks.length ? 34 : 0;
@@ -66,9 +77,15 @@ export function BarChart({ bars, max, limit, ticks = [], labelEvery = 1, ariaLab
     // 卡片頂端對齊長條頂端，但底緣不低於 0% 的水平線（減掉 --tip-gap），不遮住橫軸日期（使用者 2026-12-08）。
     top: `min(${(y(shown.value) / height) * 100}%, calc(${((top + span) / height) * 100}% - var(--tip-height) - var(--tip-gap)))`,
   } : {};
+  // 觸控的 pointer 事件會一直送給按下的那一欄，pointerenter 不會換欄，所以依手指的位置自己算（滑鼠照舊用 pointerenter）。
+  const drag = (e: PointerEvent) => {
+    if (e.pointerType === "mouse") return;
+    const box = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+    setActive(barIndexAt(e.clientX, box.left, box.width, width, gutter, bars.length));
+  };
   return (
     <div class="chart-wrap">
-      <svg class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}
+      <svg ref={chart} class="chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel} onPointerMove={drag}
         onPointerLeave={(e) => { if (e.pointerType === "mouse") setActive(null); }}>
         {ticks.map((t) => (
           <g key={t.value}>

@@ -7,7 +7,7 @@ import { resetAt } from "../core/usage.ts";
 import { MEDIA_PAUSED, MEDIA_WAIT_REASON } from "../reader.ts";
 import { MAX_READ_ITEMS, promptLines, readingParts, unreadNote } from "../core/understand.ts";
 import { ApiError } from "../http.ts";
-import { chargedCaches } from "../llm.ts";
+import { chargedCaches, chargedCost } from "../llm.ts";
 import { log } from "../log.ts";
 import { mayHaveLinkVideo } from "../metadata.ts";
 import { exaExtraTarget, withExaText } from "../platforms/exa.ts";
@@ -60,12 +60,6 @@ export interface FailureContext {
   step: string;
   now: number;
   event: "classify" | "backfill";
-}
-
-/** 錯誤上已計費的花費（ModelRouter 全部模型失敗時附上，例如拒答）；沒有時為 0。 */
-function chargedCost(error: unknown): number {
-  const cost = error !== null && typeof error === "object" && "costUsd" in error ? error.costUsd : 0;
-  return typeof cost === "number" ? cost : 0;
 }
 
 export class Classify {
@@ -338,13 +332,13 @@ export class Classify {
     const now = host.clock();
     const { cached } = splitTags(schema.tags, this.tagSnapshot(now));
     const taxonomy = host.taxonomy.current();
-    const { raw, costUsd, name, cache, failedCaches } = await classifier.classify(
+    const { raw, costUsd, openaiUsd, name, cache, failedCaches } = await classifier.classify(
       buildPrompt({ url, notes, meta, tags: schema.tags, cachedTags: cached, media: promptLines(items), taxonomy,
         pending: host.taxonomySuggest.pending("category") }),
-      { allowPaid: host.governor.paidAllowed() });
+      host.governor.classifyOptions());
     // Claude 有收到請求（有快取用量）才算寫入或刷新了快取；只有 Workers AI 回答時不更新快照的時間。
     if (cache || failedCaches?.length) host.store.setMeta(TAG_SNAPSHOT_KEY, JSON.stringify({ at: now, tags: cached }));
-    host.governor.addSpend(costUsd);
+    host.governor.addSpend(costUsd, "classify", openaiUsd);
     for (const failed of failedCaches ?? []) host.governor.addCache(failed);
     host.governor.addCache(cache);
     host.governor.recordModelAuth();
@@ -379,8 +373,8 @@ export class Classify {
     const status = error instanceof ApiError ? error.status : 0;
     const kind = failureKind(error);
     if (kind === "internal") log("ERROR", `${event}_internal_error`, { attempt, state: step });
-    const cost = chargedCost(error);
-    if (cost) host.governor.addSpend(cost);
+    const { costUsd, openaiUsd } = chargedCost(error);
+    if (costUsd) host.governor.addSpend(costUsd, "classify", openaiUsd);
     for (const cache of chargedCaches(error)) host.governor.addCache(cache);
     host.governor.recordModelAuth();
     if (status === 429 || status === 529) {

@@ -141,11 +141,12 @@ export type OrganizeLine =
   /** 沒有字幕的 YouTube 影片排隊等 Gemini 看（ADR 0009 Q53）；看完才整理成卡片。 */
   | { kind: "video_wait" }
   /** 本月 Claude 花費到了上限（#138）；resume 是換月日「MM/DD」。 */
-  | { kind: "budget_wait"; resume: string }
+  | { kind: "budget_wait"; resume: string; service?: string }
   /** 卡片資料庫沒連上、沒有權限或欄位不對（#224）：自動整理暫停，修好後自動繼續。 */
   | { kind: "setup_wait" }
   /** Claude API 額度用完（#151）；resume 是下一次再試的時間「MM/DD HH:mm」。 */
-  | { kind: "credit_wait"; resume: string; auth?: boolean }
+  /** service：不是用 Claude 整理時的服務名稱（#21）。 */
+  | { kind: "credit_wait"; resume: string; auth?: boolean; service?: string }
   /** incomplete：X 長文或文章只讀到開頭，卡片建好了、收件匣頁面留著等原文（2026-12-06）。 */
   /** confirming：使用者按了「復原」，回覆換成「確定復原」「取消」（#213）。 */
   | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
@@ -201,14 +202,14 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     }
     else if (line.kind === "credit_wait") {
       out.push(`${many ? "・" : ""}${line.auth
-        ? `Claude API key 無法使用，自動整理暫停；換好 key 重新部署後會繼續（${line.resume} 再試一次）。`
-        : `Claude API 額度用完了，自動整理暫停；儲值或額度入帳後會繼續（${line.resume} 再試一次）。`}`);
+        ? `${line.service ?? "Claude API"} key 無法使用，自動整理暫停；換好 key 重新部署後會繼續（${line.resume} 再試一次）。`
+        : `${line.service ?? "Claude API"} 額度用完了，自動整理暫停；儲值或額度入帳後會繼續（${line.resume} 再試一次）。`}`);
     }
     else if (line.kind === "setup_wait") {
       out.push(`${many ? "・" : ""}卡片資料庫無法使用，自動整理暫停；修好後會自動繼續（傳 /status 可以看原因）。`);
     }
     else if (line.kind === "budget_wait") {
-      out.push(`${many ? "・" : ""}本月 Claude 花費到了上限，${line.resume} 換月後再整理成卡片；急的話可以用 Claude Code 的 /gleaner-organize 整理。`);
+      out.push(`${many ? "・" : ""}本月 ${line.service ? "AI" : "Claude"} 花費到了上限，${line.resume} 換月後再整理成卡片；急的話可以用 Claude Code 的 /gleaner-organize 整理。`);
     }
     else if (line.kind === "site_wait") out.push(`${many ? "・" : ""}${line.text}`);
     else if (line.kind === "needs_info") {

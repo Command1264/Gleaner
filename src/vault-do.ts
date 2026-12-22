@@ -18,7 +18,7 @@ import type { CardSummary } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
-import { backoff, withTimeout } from "./http.ts";
+import { ApiError, backoff, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
 import type { VaultKeyResult, VaultKeyState } from "./miniapp/types.ts";
 import { type LabelCounts, countLabels } from "./core/taxonomy.ts";
@@ -34,7 +34,8 @@ import { FIND_SECTIONS, SEARCH_FORM_VERSION, hybridRank, searchForm } from "./co
 import { SECTIONS_VERSION, cardSections, sectionText } from "./core/sections.ts";
 import type { CardSyncGap, CardSyncReport } from "./core/card-sync-gap.ts";
 import { FIND_TERMS_VERSION, findShortText, findTermsPrompt, parseFindTerms } from "./core/find-terms.ts";
-import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel } from "./llm.ts";
+import { DEFAULT_WORKERS_AI_MODEL, WorkersAiModel, authStatusOf, chargedCost, gemmaOrOpenAi } from "./llm.ts";
+import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 import type { AiBinding } from "./llm.ts";
 
 export const SCAN_INTERVAL_SECONDS = 15 * 60;
@@ -96,7 +97,16 @@ export interface InboxStub {
   reportVaultPause(tag: string): Promise<void>;
   reportExportProgress(): Promise<void>;
   reportCardSync(report: CardSyncReport): Promise<void>;
+  /** 聯想詞用 OpenAI 相容服務時（#21）：回報還沒記的花費與金鑰狀態，回傳現在還能不能用。 */
+  termsBudget(report: TermsReport): Promise<boolean>;
 }
+/** status 是 llm.ts 的 authStatusOf；paid 是這個模型會不會花錢（免費的不受每月上限管）。 */
+export interface TermsReport { costUsd: number; status: number | null; paid: boolean }
+/** 還沒回報給 InboxDO 的聯想詞花費與金鑰狀態（vault_meta）。 */
+const TERMS_USD_KEY = "terms_usd_pending";
+const TERMS_STATUS_KEY = "terms_status_pending";
+/** 推理模型會先思考再回答，要多留一些 tokens。 */
+const TERMS_MAX_TOKENS = 2000;
 
 /** /export 之後回報進度給 InboxDO 的期間（和 InboxDO 追蹤進度回覆的 30 分鐘相同）與最短間隔（#86）。 */
 const NOTIFY_SECONDS = 30 * 60;
@@ -301,6 +311,8 @@ export class VaultDO extends DurableObject<Env> {
   // 算卡片向量的 Workers AI（#14）；自動分類沒開（GLEANER_CLASSIFY 不是 1）或沒有 binding 時為 null，不算向量。
   // 自動分類可以在管理畫面改（#52）：InboxDO 改了就呼叫 applySettings 同步過來。
   ai!: AiBinding | null;
+  // 寫聯想詞的 OpenAI 相容服務（GLEANER_TERMS_MODEL 選了才有，#21）；不能用或失敗時退回 Gemma 4。
+  terms!: OpenAiChat | null;
   private readonly baseEnv: Env;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
@@ -409,6 +421,7 @@ export class VaultDO extends DurableObject<Env> {
     }
     const env = { ...this.baseEnv, ...activeOverrides(rows, this.baseEnv) } as Env;
     this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
+    this.terms = this.ai ? openAiChatFromEnv(gemmaOrOpenAi(env.GLEANER_TERMS_MODEL), env) : null;
   }
 
   /** InboxDO 改了自動分類（#52）：存下紀錄並立刻套用；下一次匯出或算向量時跟著新的開關。 */
@@ -1125,7 +1138,7 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
-   * 聯想詞（#256）：向量都算好之後，替文字改過（或還沒寫過）的卡片請 Gemma 寫聯想詞，一步最多 FIND_TERMS_BATCH 張；
+   * 聯想詞（#256）：向量都算好之後，替文字改過（或還沒寫過）的卡片請 Gemma（或 GLEANER_TERMS_MODEL 選的模型）寫聯想詞，一步最多 FIND_TERMS_BATCH 張；
    * 有聯想詞的卡片再算一組「標題＋聯想詞」的短向量，只給 /find 用。當天 Workers AI 用到 FIND_TERMS_SHARE 就先不寫。
    * 模型失敗時隔 VECTOR_RETRY_SECONDS 再試，已寫好的照存。還有要寫的回傳 true。
    */
@@ -1140,12 +1153,62 @@ export class VaultDO extends DurableObject<Env> {
     return await this.writeTerms(todo.slice(0, FIND_TERMS_BATCH), now) && todo.length > FIND_TERMS_BATCH;
   }
 
+  /**
+   * 能不能用 OpenAI 相容服務寫聯想詞（#21）。每月上限與暫停都由 InboxDO 管，花費也只記在那裡：這裡先存下還沒回報的部分，
+   * 回報成功才扣掉。問不到（InboxDO 沒回應）時當成不能用，改用免費的 Gemma 4。
+   */
+  private async termsAllowed(): Promise<boolean> {
+    const costUsd = Number(this.meta(TERMS_USD_KEY) || 0);
+    const pending = this.meta(TERMS_STATUS_KEY) || "";
+    if (!this.inbox || (!this.terms && !costUsd && !pending)) return false;
+    try {
+      const allowed = await this.inbox.termsBudget({ costUsd, status: pending ? Number(pending) : null, paid: this.terms?.paid ?? true });
+      if (costUsd) this.setMeta(TERMS_USD_KEY, Math.max(0, Number(this.meta(TERMS_USD_KEY)) - costUsd));
+      if (pending) this.setMeta(TERMS_STATUS_KEY, "");
+      return allowed && Boolean(this.terms);
+    } catch (error) {
+      log("WARN", "vault_terms_budget_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+      return false;
+    }
+  }
+
+  /** 請 OpenAI 相容服務寫一張卡片的聯想詞；失敗時回 null（改用 Gemma 4）。 */
+  private async openAiTerms(chat: OpenAiChat, text: string): Promise<string[] | null> {
+    const { system, user, schema } = findTermsPrompt(text);
+    const note = (costUsd: number, status: number | null): void => {
+      if (costUsd) this.setMeta(TERMS_USD_KEY, Number(this.meta(TERMS_USD_KEY) || 0) + costUsd);
+      if (status !== null) this.setMeta(TERMS_STATUS_KEY, status);
+    };
+    try {
+      const { raw, costUsd } = await chat.chat({ messages: [{ role: "system", content: system }, { role: "user", content: user }],
+        schema, maxTokens: TERMS_MAX_TOKENS, timeoutMs: FIND_TERMS_TIMEOUT_MS });
+      note(costUsd, 0);
+      return parseFindTerms(raw);
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+      note(chargedCost(error).costUsd, authStatusOf(error));
+      log("WARN", "vault_terms_fallback", { status: error.status, state: error.code });
+      return null;
+    }
+  }
+
   /** 替這幾張卡片寫聯想詞與短向量；模型失敗時記下重試時間、回 false（已寫好的照存）。 */
   private async writeTerms(batch: VectorRow[], now: number): Promise<boolean> {
     const model = new WorkersAiModel(this.ai!, DEFAULT_WORKERS_AI_MODEL, { timeoutMs: FIND_TERMS_TIMEOUT_MS });
     const written: Array<(typeof batch)[number] & { terms: string[] }> = [];
     let failed = false;
+    // 失敗一次後，這一批剩下的都用 Gemma 4。
+    let chat = await this.termsAllowed() ? this.terms : null;
+    const asked = Boolean(chat);
     for (const r of batch) {
+      if (chat) {
+        const terms = await this.openAiTerms(chat, r.text);
+        if (terms) {
+          written.push({ ...r, terms });
+          continue;
+        }
+        chat = null;
+      }
       try {
         written.push({ ...r, terms: parseFindTerms((await model.classify(findTermsPrompt(r.text))).raw) });
       } catch {
@@ -1158,6 +1221,7 @@ export class VaultDO extends DurableObject<Env> {
         this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
       }
     }
+    if (asked) await this.termsAllowed();
     const withTerms = written.filter((r) => r.terms.length);
     const texts = withTerms.map((r) => findShortText(r.card.title, r.terms));
     let vectors: number[][] = [];
