@@ -440,6 +440,12 @@ Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleane
 - 對照：Haiku 4.5 $1／$5；Sonnet 5.5 $2／$10。
 - 2026-11-29 再查同頁（每百萬 tokens，input／output）：Opus 5.5 $4／$20、Sonnet 5.5 $2／$10、Haiku 5.5 $0.10／$0.50
   （提示 100,000 tokens 以內）。`src/llm.ts` 的單價表照此填寫。官方 TypeScript SDK 1.x 以 `Authorization: Bearer` 送 API key（套件原始碼）。
+- 2026-12-22 查 Opus 5.6 與 Sonnet 5.6（2026-12-21 推出）：單價和 5.5 相同（Opus $4／$20、快取命中 $0.20；Sonnet $2／$10、快取命中 $0.10）。
+  模型 ID 是固定版本，官方沒有會自動換新版的 latest 名稱。5.5 系列最早 2027-09 停用。Opus 5.6 要求保留資料 30 天，
+  零資料保留的帳號會收到 400；Sonnet 5.6 沒有這個要求。輸出一直不符合 JSON schema 時回 200，`stop_reason` 是 `schema_enforcement_failed`。
+  來源：https://platform.claude.com/docs/en/models/opus-5-6/overview 、https://platform.claude.com/docs/en/models/sonnet-5-6/overview 、
+  https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions 、https://platform.claude.com/docs/en/about-claude/model-deprecations 、
+  https://platform.claude.com/docs/en/models/opus-5-6/migration-guide 。還沒用 Gleaner 實測。
 - 4.7 以後的模型使用新 tokenizer，同樣文字約多 30% tokens。
 - 圖片輸入：定價頁提及圖片 token 計費（連到 vision 頁），未逐模型列支援表（Haiku 5.5 是否支援圖片，未確認）。影片輸入：未確認。
 - 免費層：新使用者有試用額度，無常駐免費 tier。

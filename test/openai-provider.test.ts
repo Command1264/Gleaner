@@ -62,8 +62,23 @@ describe("選模型", () => {
     expect(parseSetting("GLEANER_CLASSIFY_MODELS", "openai:model-a,workers-ai:@cf/x/y")?.value).toBe("openai:model-a,workers-ai:@cf/x/y");
     expect(parseSetting("GLEANER_VISION_MODEL", "claude-opus-5-5")).toBeNull();
     expect(parseSetting("GLEANER_AUDIT_MODEL", GEMMA_ENTRY)).toBeNull();
-    expect(settingOptions("GLEANER_VISION_MODEL", OPENAI as never)).toEqual([GEMMA_ENTRY, "openai:model-a", "openai:free"]);
+    expect(settingOptions("GLEANER_VISION_MODEL", OPENAI as never)).toEqual(["openai:free", "openai:model-a", GEMMA_ENTRY]);
     expect(settingOptions("GLEANER_VISION_MODEL")).toEqual([GEMMA_ENTRY]);
+  });
+
+  it("選單照名稱排序：先比「:」前面的供應者，再比後面的模型；數字照大小比", () => {
+    const prices = { "m-5-10": [0, 0], "m-5-9": [0, 0] };
+    const env = { ...OPENAI, OPENAI_PRICES: JSON.stringify(prices) } as never;
+    expect(settingOptions("GLEANER_CLASSIFY_MODELS", env)).toEqual([
+      "anthropic:claude-haiku-5-5", "anthropic:claude-opus-5-5", "anthropic:claude-opus-5-6",
+      "anthropic:claude-sonnet-5-5", "anthropic:claude-sonnet-5-6",
+      "openai:m-5-9", "openai:m-5-10",
+      "workers-ai:@cf/google/gemma-4-26b-a4b-it", "workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast", "workers-ai:@cf/qwen/qwen3.8-27b",
+    ]);
+    for (const key of ["GLEANER_ORGANIZE_MODEL", "GLEANER_AUDIT_MODEL"] as const) {
+      expect(settingOptions(key, env)).toEqual(["claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6",
+        "claude-sonnet-5-5", "claude-sonnet-5-6", "openai:m-5-9", "openai:m-5-10"]);
+    }
   });
 
   it("沒填價格或還沒設定服務：不改，說明原因；設定好就立刻換", async () => {
