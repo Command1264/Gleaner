@@ -197,4 +197,3 @@ export class CardStore {
       failed: count("SELECT count(*) AS n FROM card_copy_queue WHERE next_at IS NULL") };
   }
 }
-
