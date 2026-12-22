@@ -913,8 +913,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 確認後 `card_direct` 改用 Notion 的內容，同一個差異只算一次；直接寫入出錯或原因不明時，當時的內容留在 `card_checks.data` 供查原因。
   - 通知：VaultDO 用 RPC `reportCardDifferences` 交給 InboxDO，一則列出卡片與不一樣的部分。`/status` 列出比過幾張、各類張數與上次比對時間。
   - 關掉「卡片完整副本」時清掉 `card_checks`，張數從頭算。
-  - 已知限制：5 分鐘內使用者與 Gleaner 都改了同一張，只看得到最後改的人，所以可能分錯類；
+  - 已知限制：使用者改了 Notion、Gleaner 還沒重存那張卡片（定時掃描 15 分鐘一次，加上排隊時間）就又改同一張時，
+    最後改的人是 Gleaner，會誤報成直接寫入出錯；
     使用者在 Notion 改分類或標籤的選項名稱時，頁面的編輯時間不會變，之後 Gleaner 改到這些卡片時可能誤報（通知裡會提醒）。
+  - 收到通知後怎麼查：[比對卡片的差異](runbooks/card-compare.md)。
 - **卡片向量與 /audit**（#14，2026-12-04 使用者同意，ADR 0007）：
   - VaultDO 匯出完卡片後用 Workers AI `@cf/baai/bge-m3` 算向量（標題＋摘要＋重點），存在 `vault_vectors`；
     文字沒變不重算，卡片刪除時一起刪；Neurons 先記進用量，Workers AI 熔斷時暫停，失敗 10 分鐘後再試。

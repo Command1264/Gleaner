@@ -5,6 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Card } from "../src/core/cards.ts";
 import type { CardCopy } from "../src/core/card-copy.ts";
+import { cardDifferences } from "../src/core/card-compare.ts";
 import { type CardOp, applyOp } from "../src/core/card-write.ts";
 import { topicSectionBlocks, topicSourceBlocks } from "../src/core/card-blocks.ts";
 import { ApiError } from "../src/http.ts";
@@ -35,7 +36,11 @@ function direct() {
     if (sent.kind === "trash") gone.add(id);
     else copies.set(id, applyOp(copies.get(id) ?? null, sent));
   };
-  const same = async (id: string) => expect(plain(copies.get(id)!)).toEqual(plain(await readBack(client, id)));
+  const same = async (id: string) => {
+    const back = await readBack(client, id);
+    expect(plain(copies.get(id)!)).toEqual(plain(back));
+    expect(cardDifferences(copies.get(id)!, back)).toEqual([]);
+  };
   return { server, client, ops, copies, gone, same };
 }
 
@@ -190,7 +195,11 @@ async function both({ on = true } = {}) {
     }),
     /** 從 Notion 存一次全部卡片的完整副本。 */
     copyNow: () => vault(async (v) => { for (const id of server.pages.keys()) v.store.enqueue(id); while (await v.store.step(clock.now)); }),
-    same: async (id: string) => expect(plain((await row(id))!.copy)).toEqual(plain(await readBack(reader, id))) };
+    same: async (id: string) => {
+      const [{ copy }, back] = [(await row(id))!, await readBack(reader, id)];
+      expect(plain(copy)).toEqual(plain(back));
+      expect(cardDifferences(copy, back)).toEqual([]);
+    } };
 }
 
 describe("InboxDO 把修改交給 VaultDO", () => {
@@ -510,6 +519,17 @@ describe("比對直接寫入的內容和 Notion（#308）", () => {
       await i.alerts.cardNotice();
       await i.alerts.cardNotice();
       expect(sent).toHaveLength(3);
+    });
+    // alarm 前面出錯時照樣送出，不會每次都馬上再醒來。
+    error = null;
+    await t.inbox(async (_c, i) => {
+      i.store.setMeta("alert_at", t.clock.now);
+      i.alerts.alert = async () => { throw new Error("boom"); };
+      await i.reportCardDifferences([{ id, title: "二", parts: ["內文"] }]);
+      await i.alarm();
+      expect(sent.at(-1)).toContain("・二：內文");
+      const next = await i.storage.getAlarm();
+      expect(next === null || next > t.clock.now * 1000).toBe(true);
     });
     expect(sent[1]).toContain("・一：標籤\nhttps://www.notion.so/");
     expect(sent[1]).toContain("改過分類或標籤的名稱");

@@ -714,7 +714,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
       // 遠端 MCP 的授權保險：每次只讀寫幾個 KV 鍵，不受寫事件影響。
       await this.agentAccess.checkGrants();
       await this.alerts.alert();
-      await this.alerts.cardNotice();
     } catch (error) {
       // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。
       log("ERROR", "alarm_failed", { state: errorState(error) });
@@ -725,6 +724,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       try {
         this.meter.flush(this.clock());
         await this.alerts.usageNotices();
+        await this.alerts.cardNotice();
         // 已解決的問題計數降到目前的值；alarm 中途出錯、沒跑到 alert() 時也要做（拆分前由 scheduleNext 順便寫入）。
         this.alerts.forgetResolvedAlerts();
       } catch (error) {
