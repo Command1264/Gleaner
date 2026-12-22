@@ -381,29 +381,67 @@ describe("VaultDO 存完整的卡片（#308）", () => {
     });
   });
 
+  it("R2 用量到上限、匯出暫停時，已經匯出的卡片照樣補存", async () => {
+    await setup(async ({ vault, notion, alarms }) => {
+      notion.add("p1", "一");
+      await vault.scan();
+      await alarms();
+      vault.usagePuts = () => 100_000;
+      await vault.applySettings({ GLEANER_CARD_STORE: { value: "1", env: "" } });
+      await alarms();
+      expect(vault.stats().usage.paused).not.toBeNull();
+      expect(vault.stats().copies).toEqual({ cards: 1, waiting: 0, failed: 0 });
+    }, false);
+  });
+
+  it("補存期間不重複回報 /export 的進度", async () => {
+    await setup(async ({ vault, notion, alarms }) => {
+      let reports = 0;
+      vault.inbox = { reportExportProgress: async () => { reports++; } } as unknown as VaultDO["inbox"];
+      for (let i = 0; i < 30; i++) notion.add(`p${i}`, `${i}`);
+      await vault.scan();
+      await alarms();
+      await vault.exportNow();
+      await alarms();
+      const before = reports;
+      expect(before).toBeGreaterThan(0);
+      await vault.applySettings({ GLEANER_CARD_STORE: { value: "1", env: "" } });
+      await alarms();
+      expect(vault.stats().copies!.cards).toBe(30);
+      expect(reports).toBe(before);
+    }, false);
+  });
+
   it("補存舊卡片的資料庫用量：每張寫入固定幾列；750 張時一天的讀取遠低於免費額度", async () => {
-    const cost = async (n: number): Promise<{ read: number; written: number; calls: number }> => {
-      let out = { read: 0, written: 0, calls: 0 };
+    // 照 card-blocks.ts 的一般卡片：來源（有子項目）、摘要、重點、「細節」（有子項目）、收合的逐字稿。
+    const nested = (id: string, type: string): Block => ({ id, type, has_children: true, [type]: { rich_text: [t(id)] } });
+    const cost = async (n: number): Promise<{ read: number; written: number; calls: number; wakes: number }> => {
+      let out = { read: 0, written: 0, calls: 0, wakes: 0 };
       await setup(async ({ vault, notion, alarms }) => {
-        for (let i = 0; i < n; i++) notion.add(`p${i}`, `${i}`);
+        for (let i = 0; i < n; i++) {
+          const parents = [nested(`s${i}`, "bulleted_list_item"), nested(`d${i}`, "bulleted_list_item"), nested(`t${i}`, "toggle")];
+          notion.add(`p${i}`, `${i}`, [parents[0], para(`a${i}`, "摘要"), parents[1], parents[2]]);
+          for (const p of parents) notion.children.set(p.id, [para(`${p.id}-1`, "內容"), para(`${p.id}-2`, "內容")]);
+        }
         await vault.scan();
         await alarms(2000);
         const before = vault.meter.totals(vault.clock());
         const calls = notion.calls.length;
         await vault.applySettings({ GLEANER_CARD_STORE: { value: "1", env: "" } });
-        await alarms(2000);
+        const wakes = await alarms(2000);
+        expect(vault.stats().copies!.cards).toBe(n);
         const after = vault.meter.totals(vault.clock());
         const diff = (key: string) => ((after[key] ?? 0) - (before[key] ?? 0)) / n;
-        out = { read: diff("do_rows_read"), written: diff("do_rows_written"), calls: (notion.calls.length - calls) / n };
+        out = { read: diff("do_rows_read"), written: diff("do_rows_written"), calls: (notion.calls.length - calls) / n, wakes: wakes / n };
       }, false);
       return out;
     };
     const small = await cost(20);
     const large = await cost(80);
-    expect(large.calls).toBe(2);
+    expect(large.calls).toBe(5);
     expect(large.written).toBeLessThan(20);
     // 每次喚醒檢查匯出工作的讀取列數隨卡片總數增加，每張的讀取是線性的：用兩個大小推估 750 張的總量（免費方案每天 500 萬列）。
     const slope = (large.read - small.read) / 60;
-    expect((small.read + slope * 730) * 750).toBeLessThan(1_000_000);
+    expect((small.read + slope * 730) * 750).toBeLessThan(2_500_000);
   });
 });

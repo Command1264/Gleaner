@@ -8,7 +8,7 @@ import type { NotionCards } from "./notion-cards.ts";
 
 /** 一步最多呼叫 Notion 幾次（每次間隔 0.4 秒）：剛存好的卡片在等更新時，最多等這一步做完。 */
 export const COPY_CALLS = 8;
-/** 剩不到這麼多次呼叫就不開始下一張（頁面、內文、逐字稿各一次），免得每張都要存讀到一半的內容。 */
+/** 剩不到這麼多次呼叫就不開始下一張，免得常常存讀到一半的內容（一般卡片要 4～6 次：頁面、內文，來源、細節、逐字稿的子區塊各一次）。 */
 const COPY_CARD_CALLS = 3;
 /** 同一張卡片失敗幾次就停下來，等卡片下次更新再試。 */
 export const COPY_MAX_ATTEMPTS = 5;
@@ -20,11 +20,12 @@ const MAX_BACKOFF_SECONDS = 3600;
 const MAX_COPY_BYTES = 1_900_000;
 
 /**
- * card_copies：完整副本（data 是 CardCopy 的 JSON）；deleted_at 是 Notion 刪掉的時間，還在時是 NULL。
+ * card_copies：完整副本（data 是 CardCopy 的 JSON，放最後一欄：SQLite 讀前面的欄位才不用走過整份內容）；
+ * edited 是存的時候 Notion 的最後編輯時間；deleted_at 是 Notion 刪掉的時間，還在時是 NULL。
  * card_copy_queue：等著存的卡片；next_at 是 NULL 表示失敗太多次停下來了，work 是讀到一半的內容（CopyWork 的 JSON）。
  */
 export const CARD_STORE_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS card_copies (page_id TEXT PRIMARY KEY, data TEXT NOT NULL, stored_at REAL NOT NULL, deleted_at REAL);
+  CREATE TABLE IF NOT EXISTS card_copies (page_id TEXT PRIMARY KEY, edited TEXT NOT NULL, stored_at REAL NOT NULL, deleted_at REAL, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS card_copy_queue (page_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL DEFAULT 0, work TEXT);`;
 
 /** /status 的完整副本張數；waiting 不含失敗後停下來的。 */
@@ -95,7 +96,7 @@ export class CardStore {
     host.sql.exec("DELETE FROM card_copies WHERE deleted_at <= ? AND page_id NOT IN (SELECT page_id FROM vault_cards)", now - COPY_KEEP_SECONDS);
     if (!this.on) return;
     host.sql.exec(`INSERT OR IGNORE INTO card_copy_queue (page_id) SELECT v.page_id FROM vault_cards v LEFT JOIN card_copies c ON c.page_id = v.page_id
-      WHERE v.state != 'delete' AND (c.page_id IS NULL OR c.deleted_at IS NOT NULL OR v.exported_at > c.stored_at OR v.state = 'incomplete')`);
+      WHERE v.state != 'delete' AND (c.page_id IS NULL OR c.deleted_at IS NOT NULL OR v.edited != c.edited)`);
   }
 
   /** 做一小步；還有事要接著做時回傳 true。不丟錯。 */
@@ -132,8 +133,9 @@ export class CardStore {
       if (new TextEncoder().encode(data).byteLength > MAX_COPY_BYTES) throw new ApiError("card_too_large");
       if (todo.length) host.sql.exec("UPDATE card_copy_queue SET work = ?, attempts = ?, next_at = 0 WHERE page_id = ?", data, row.attempts, row.page_id);
       else {
-        host.sql.exec(`INSERT INTO card_copies (page_id, data, stored_at) VALUES (?, ?, ?)
-          ON CONFLICT(page_id) DO UPDATE SET data = excluded.data, stored_at = excluded.stored_at, deleted_at = NULL`, row.page_id, data, now);
+        host.sql.exec(`INSERT INTO card_copies (page_id, edited, stored_at, data) VALUES (?, ?, ?, ?)
+          ON CONFLICT(page_id) DO UPDATE SET edited = excluded.edited, stored_at = excluded.stored_at, deleted_at = NULL, data = excluded.data`,
+        row.page_id, work.edited, now, data);
         host.sql.exec("DELETE FROM card_copy_queue WHERE page_id = ?", row.page_id);
       }
       if (Number(host.meta("copies_fails") ?? 0)) host.setMeta("copies_fails", 0);
