@@ -2,7 +2,9 @@
 // Gemma 4 看圖。實測紀錄見查證文件 G7。錯誤一律轉成暫時性的 ApiError，不保留內容（可能含分享的檔案資訊）。
 import { ApiError, withTimeout } from "./http.ts";
 import { FRAME_COUNT, frameTimes } from "./core/understand.ts";
-import type { AiBinding } from "./llm.ts";
+import { type AiBinding, authStatusOf, chargedCost, gemmaOrOpenAi } from "./llm.ts";
+import { log } from "./log.ts";
+import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 
 /** Whisper 的回應（只列會讀的欄位）。 */
 interface WhisperResult { text?: unknown; transcription_info?: { duration?: unknown } }
@@ -38,6 +40,22 @@ const shortName = (model: string): string => model.replace(/^@cf\/[^/]+\//u, "")
 const WHISPER_NEURONS_PER_MINUTE = 46.63;
 const VISION_NEURONS = { input: 9_091 / 1e6, output: 27_273 / 1e6, fallback: 30 };
 
+/** 看圖用 OpenAI 相容服務時（#21）：呼叫前問能不能用（每月上限、暫停中），呼叫後記花費與金鑰狀態。Governor 提供。 */
+export interface VisionGate {
+  allowed(model: { provider: "openai"; paid: boolean }): boolean;
+  used(costUsd: number, status: number | null, paid: boolean): void;
+}
+/** 推理模型會先思考再回答，要多留一些 tokens；描述本身只有 150 字。 */
+const OPENAI_VISION_TOKENS = 2000;
+
+/** 請 OpenAI 相容服務看圖；圖片用 data URL 送出（各家都支援，不用另外放一個公開網址）。 */
+export async function describeWithOpenAi(chat: OpenAiChat, prompt: string, images: Uint8Array[], mime: string, timeoutMs: number):
+  Promise<{ text: string; costUsd: number }> {
+  const { raw, costUsd } = await chat.chat({ maxTokens: OPENAI_VISION_TOKENS, timeoutMs, messages: [{ role: "user", content: [
+    { type: "text", text: prompt }, ...images.map((b) => ({ type: "image_url" as const, image_url: { url: `data:${mime};base64,${base64(b)}` } }))] }] });
+  return { text: raw.replace(/\s+/gu, " ").trim(), costUsd };
+}
+
 /** 位元組包成 Media Transformations 要的串流（Response 一律有 body）。 */
 const streamOf = (bytes: Uint8Array): ReadableStream<Uint8Array> => new Response(bytes).body as ReadableStream<Uint8Array>;
 
@@ -49,10 +67,17 @@ export class MediaReader {
   neurons: number;
   mediaOps: number;
   framesPaused: boolean;
+  /** 選了 OpenAI 相容服務看圖時才有（#21）；不能用或失敗時退回 Gemma 4。 */
+  private readonly vision: { chat: OpenAiChat; gate: VisionGate } | null;
+  /** 最近一次看圖實際用的模型。 */
+  private visionUsed: string;
 
   /** @param ai env.AI @param media env.MEDIA；沒有時影片不抽畫面 */
-  constructor(ai: AiBinding, media: MediaBinding | null = null, { timeoutMs }: { timeoutMs?: number } = {}) {
+  constructor(ai: AiBinding, media: MediaBinding | null = null, { timeoutMs, vision = null }:
+    { timeoutMs?: number; vision?: { chat: OpenAiChat; gate: VisionGate } | null } = {}) {
     Object.assign(this, { ai, media });
+    this.vision = vision;
+    this.visionUsed = vision?.chat.name ?? shortName(VISION_MODEL);
     // 逾時（毫秒）：轉逐字稿 2 分鐘、看圖與抽畫面 1 分鐘；測試可以縮短（#42）。
     this.timeouts = { transcribe: timeoutMs ?? 120_000, vision: timeoutMs ?? 60_000, media: timeoutMs ?? 60_000 };
     // 用量估算：累積到 takeUsage() 取走。
@@ -71,7 +96,7 @@ export class MediaReader {
   }
 
   get transcribeName(): string { return shortName(TRANSCRIBE_MODEL); }
-  get visionName(): string { return shortName(VISION_MODEL); }
+  get visionName(): string { return this.visionUsed; }
   get canExtractFrames(): boolean { return Boolean(this.media) && !this.framesPaused; }
   /** 有 Media binding 但用量熔斷暫停抽畫面：要用到抽畫面的內容等額度重置後再讀（#58）。 */
   get mediaPaused(): boolean { return Boolean(this.media) && this.framesPaused; }
@@ -135,7 +160,22 @@ export class MediaReader {
   }
 
   async describe(images: Uint8Array[], mime = "image/jpeg", fromVideo = false): Promise<string> {
-    const content = [{ type: "text", text: fromVideo ? FRAMES_PROMPT : IMAGE_PROMPT },
+    const prompt = fromVideo ? FRAMES_PROMPT : IMAGE_PROMPT;
+    if (this.vision?.gate.allowed(this.vision.chat)) {
+      const { chat, gate } = this.vision;
+      try {
+        const { text, costUsd } = await describeWithOpenAi(chat, prompt, images, mime, this.timeouts.vision);
+        gate.used(costUsd, 0, chat.paid);
+        this.visionUsed = chat.name;
+        return text;
+      } catch (error) {
+        if (!(error instanceof ApiError)) throw error;
+        gate.used(chargedCost(error).costUsd, authStatusOf(error), chat.paid);
+        log("WARN", "vision_fallback", { status: error.status, state: error.code });
+      }
+    }
+    this.visionUsed = shortName(VISION_MODEL);
+    const content = [{ type: "text", text: prompt },
       ...images.map((b) => ({ type: "image_url", image_url: { url: `data:${mime};base64,${base64(b)}` } }))];
     let result: VisionResult | null | undefined;
     try {
@@ -156,7 +196,8 @@ export class MediaReader {
 }
 
 /** 分類開啟且有 AI binding 時才讀附件；沒有 Media binding 時影片只轉逐字稿。 */
-export function readerFromEnv(env: Partial<Env> | null | undefined): MediaReader | null {
+export function readerFromEnv(env: Partial<Env> | null | undefined, gate: VisionGate | null = null): MediaReader | null {
   if (env?.GLEANER_CLASSIFY !== "1" || !env.AI?.run) return null;
-  return new MediaReader(env.AI, env.MEDIA?.input ? env.MEDIA : null);
+  const chat = gate && openAiChatFromEnv(gemmaOrOpenAi(env.GLEANER_VISION_MODEL), env);
+  return new MediaReader(env.AI, env.MEDIA?.input ? env.MEDIA : null, { vision: chat && gate ? { chat, gate } : null });
 }

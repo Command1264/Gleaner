@@ -25,7 +25,8 @@ import { MAX_NOTION_FILE_BYTES } from "../core/message.ts";
 import { readKind } from "../core/understand.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import { ApiError } from "../http.ts";
-import { type CacheUsage, chargedCaches } from "../llm.ts";
+import { PROVIDER_LABEL } from "../core/openai-config.ts";
+import { type DraftOutput, chargedCaches, chargedCost } from "../llm.ts";
 import { log } from "../log.ts";
 import { released } from "../rpc.ts";
 import { STATUS_OPT_OUT } from "../notion.ts";
@@ -163,7 +164,7 @@ export class Organize {
   /** 開關打開（有寫卡片的模型與卡片資料庫）、Notion 設定完整，而且本月還沒到預算上限。 */
   ready(): boolean {
     const { host } = this;
-    return Boolean(host.cardWriter && host.cards) && host.writer.notionReady() && host.governor.paidAllowed();
+    return Boolean(host.cardWriter && host.cards) && host.writer.notionReady() && host.governor.paidAllowed(host.cardWriter ?? {});
   }
 
   /** 分類完成時排入（只在開關打開時）：記下整理素材。 */
@@ -381,8 +382,10 @@ export class Organize {
       const paidDown = error instanceof ApiError && !error.service
         && ((error.status === 402 && error.code === "credit_exhausted") || error.status === 401 || error.status === 403);
       if (paidDown) {
-        host.governor.creditExhausted(error.status);
-        finish("pending", "model:credit", host.store.meta("claude_credit_retry_at"));
+        const provider = host.cardWriter?.provider;
+        this.charge(error);
+        host.governor.creditExhausted(error.status, provider);
+        finish("pending", "model:credit", host.governor.retryAt(provider));
         host.sql.exec("UPDATE sources SET organize_attempts = ? WHERE key = ?", attempt - 1, row.key);
         log("WARN", "organize_credit_exhausted", {});
         return true;
@@ -554,8 +557,8 @@ export class Organize {
     const taxonomy = host.taxonomy.current();
     const prompt = buildOrganizePrompt({ input, ...(list ?? {}), taxonomy, pending: host.taxonomySuggest.pending("tag") });
     const out = await writer.write({ system: prompt.system, page: prompt.page, schema: prompt.schema });
-    host.governor.claudeOk();
-    this.spend(out.costUsd, out.cache);
+    host.governor.providerOk(writer);
+    this.spend(out);
     const parsed = parseDraft(out.raw, taxonomy);
     if (!parsed.ok) throw new ApiError("draft_invalid", 502);
     const card = draftToCard(parsed.draft, input);
@@ -567,7 +570,7 @@ export class Organize {
       // 標題太長：請模型縮短一次（ADR 0005）；還是太長就失敗，留給重試或 Claude Code。
       at("shorten");
       const short = await writer.shorten(card.title, TITLE_MAX);
-      this.spend(short.costUsd, short.cache);
+      this.spend(short);
       const title = (() => { try { return String((JSON.parse(short.raw) as { title?: unknown }).title ?? "").trim(); } catch { return ""; } })();
       card.title = title;
       bad = validateCard(card, taxonomy);
@@ -652,8 +655,8 @@ export class Organize {
       const first = old.sources === 1;
       const prompt = buildTopicPrompt({ title: old.title, summary: old.summary, source: p.draft, first });
       const out = await writer.write(prompt);
-      host.governor.claudeOk();
-      this.spend(out.costUsd, out.cache);
+      host.governor.providerOk(writer);
+      this.spend(out);
       const rewrite = parseTopic(out.raw);
       if (!rewrite) throw new ApiError("topic_invalid", 502);
       // 第一次併入才改標題（Q71）；太長或空白時保留原標題，不多花一次縮短。
@@ -876,9 +879,17 @@ export class Organize {
     return [Math.max(now, this.host.store.pausedUntil("telegram_pause"))];
   }
 
-  private spend(costUsd: number, cache: CacheUsage | undefined): void {
-    this.host.governor.addSpend(costUsd, "organize");
+  private spend({ costUsd, cache, openaiUsd }: DraftOutput): void {
+    this.host.governor.addSpend(costUsd, "organize", openaiUsd);
     this.host.governor.addCache(cache, "organize");
+  }
+
+  /** 失敗的呼叫也可能已經計費（拒答、換格式前的那一次）：花費與快取用量照記。 */
+  private charge(error: unknown): void {
+    const { governor } = this.host;
+    const { costUsd, openaiUsd } = chargedCost(error);
+    if (costUsd) governor.addSpend(costUsd, "organize", openaiUsd);
+    for (const cache of chargedCaches(error)) governor.addCache(cache, "organize");
   }
 
   /** 失敗：記下已計費的花費，限流時暫停 Notion；退避重試，用完轉 blocked（收件匣頁面留給 Claude Code）。 */
@@ -886,9 +897,7 @@ export class Organize {
     const { host } = this;
     const kind = failureKind(error);
     if (kind === "internal") log("ERROR", "organize_internal_error", { attempt, state: step });
-    const cost = error !== null && typeof error === "object" && "costUsd" in error && typeof error.costUsd === "number" ? error.costUsd : 0;
-    if (cost) host.governor.addSpend(cost, "organize");
-    for (const cache of chargedCaches(error)) host.governor.addCache(cache, "organize");
+    this.charge(error);
     const status = error instanceof ApiError ? error.status : 0;
     if (status === 429 || status === 529) {
       const retryAfter = error instanceof ApiError ? error.retryAfter : null;
@@ -909,6 +918,10 @@ export class Organize {
     const { host } = this;
     if (!host.cardWriter) return this.offStatus(batchId);
     const now = host.clock();
+    // 用 OpenAI 相容服務整理時（#21），暫停的說明寫那一家，不寫 Claude。
+    const writer = host.cardWriter;
+    const { provider, paid } = writer;
+    const service = provider === "openai" ? { service: PROVIDER_LABEL.openai } : {};
     const sources = host.sql.exec<{ key: string; seq: number; organize_state: string | null; organize_reason: string | null;
       classify_state: string | null; classify_reason: string | null; classify_next_at: number;
       fetch_problem: string | null; fetch_retries: number; video_state: string | null }>(`SELECT e.source_key AS key,
@@ -953,12 +966,12 @@ export class Organize {
       }
       // 本月 Claude 花費到了上限（#138）：說明換月後再整理，或用 Claude Code 整理；不寫「正在整理」。
       // Claude API 額度用完（#151）：說明暫停到什麼時候再試；儲值或額度入帳後就會繼續。
-      if (s.organize_state === "pending" && host.governor.claudePaused(now)) {
-        return { kind: "credit_wait", auth: host.store.meta("claude_auth") !== 402,
-          resume: formatLocal(host.store.meta("claude_credit_retry_at"), host.timeZone).slice(5).replace("-", "/") };
+      if (s.organize_state === "pending" && host.governor.providerPaused(writer, now)) {
+        return { kind: "credit_wait", auth: host.governor.authOf(provider) !== 402, ...service,
+          resume: formatLocal(host.governor.retryAt(provider), host.timeZone).slice(5).replace("-", "/") };
       }
-      if (s.organize_state === "pending" && host.governor.monthSpend() >= host.budgetUsd) {
-        return { kind: "budget_wait", resume: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/") };
+      if (s.organize_state === "pending" && paid !== false && host.governor.monthSpend() >= host.budgetUsd) {
+        return { kind: "budget_wait", ...service, resume: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/") };
       }
       // 卡片資料庫沒連上、沒有權限或欄位不對（#224）：說明暫停，不寫「正在整理」。
       // 還在等分類、分類完會整理的也一樣：分類照常做，但先說明整理暫停（第一則回覆就不寫「排隊中」）。

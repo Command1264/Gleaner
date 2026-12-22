@@ -327,13 +327,17 @@ export async function runWizard(io: WizardIO, deps: WizardDeps): Promise<number>
   // 4. 其他 API key
   io.say(L("\n== API key ==\nAnthropic：https://platform.claude.com 的 API Keys 頁面。",
     "\n== API keys ==\nAnthropic: the API Keys page at https://platform.claude.com."));
+  // 設定檔填了 OpenAI 相容服務時（#21）也是選用的，精靈不問那個服務的設定，見安裝文件。
   // 新手模式（#54）：沒開自動整理時 Anthropic key 是選用的，沒有就只用免費的 Workers AI 分類。
   for (;;) {
-    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", autoOrganize || autoAudit,
+    env.ANTHROPIC_API_KEY = await secret("Anthropic API key", env.ANTHROPIC_API_KEY ?? "", (autoOrganize || autoAudit) && !str("openaiBaseUrl"),
       L("（開了自動整理或自動稽核，所以必填：要用 Claude）", " (required because card organizing or automatic audits are on: they use Claude)"));
     if (!env.ANTHROPIC_API_KEY) {
-      io.say(L("沒有 Anthropic key：自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。",
-        "No Anthropic key: classification uses only the free Workers AI model; automatic organizing and /audit are off."));
+      io.say(str("openaiBaseUrl")
+        ? L("沒有 Anthropic key：分類、整理與稽核要在管理畫面選 OpenAI 相容服務的模型。",
+          "No Anthropic key: choose models of your OpenAI-compatible service for classification, organizing and audits in the management page.")
+        : L("沒有 Anthropic key：自動分類只用免費的 Workers AI，自動整理與 /audit 不能用。",
+          "No Anthropic key: classification uses only the free Workers AI model; automatic organizing and /audit are off."));
       break;
     }
     const result = await checkAnthropic(env.ANTHROPIC_API_KEY, deps.fetch);

@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AgentConnection, AppSetting, AuditAction, CardProgress, CommandAction, DashboardAuditItem, DashboardData, DashboardProgress, DomainAction,
   ProgressItem, SettingGroup, VaultKeyState } from "../types.ts";
+import { claudeCard } from "../../core/claude-card.ts";
 import { MAX_VAULT_PASSWORD, settingDef, settingTestable } from "../types.ts";
 import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
@@ -103,18 +104,44 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   const daily = usage?.rows.filter((r) => r.period === "day") ?? [];
   const monthly = usage?.rows.filter((r) => r.period === "month") ?? [];
   const claude = usage?.claude ?? null;
+  const card = claudeCard(claude, Boolean(usage));
   const days = usage?.days ?? [];
   const months = usage?.months ?? [];
-  const spend = (p: { claudeUsd: Record<string, number> }) => Object.values(p.claudeUsd).reduce((a, b) => a + b, 0);
+  const spend = (p: { claudeUsd: Record<string, number>; openaiUsd?: number }) =>
+    Object.values(p.claudeUsd).reduce((a, b) => a + b, p.openaiUsd ?? 0);
   const monthMax = niceCeil(Math.max(1, ...months.map(spend)));
   return (
     <>
-      <Card title="Claude 本月花費">
+      <Card title={`${card.name} 本月花費`}>
         <Meter label={claude ? `${usd(claude.spendUsd)} / ${usd(claude.budgetUsd)}` : "--"}
           detail={claude?.resetLabel ? `${claude.resetLabel} 重新計算` : ""}
           pct={claude ? Math.floor((claude.spendUsd / Math.max(claude.budgetUsd, 0.01)) * 100) : null}
           level={claude && claude.spendUsd >= claude.budgetUsd ? "break" : claude && claude.spendUsd >= claude.budgetUsd * 0.8 ? "warn" : "ok"} />
-        <ul class="lines">{(usage?.claudeLines ?? []).slice(1).map((line, i) => <li key={i}>{line}</li>)}</ul>
+        {card.note ? <p class="note">{card.note}</p> : null}
+        <div class="shares">
+          {card.spend.map((r) => (
+            <div class="share" key={r.label}>
+              <span>{r.label}</span>
+              <div class="share-track" aria-hidden="true"><div class="share-fill" style={{ width: `${r.share}%` }} /></div>
+              <span class="share-value">{r.value}</span>
+            </div>
+          ))}
+        </div>
+        {card.providers.length ? <KeyValues items={card.providers} /> : null}
+        <details class="fold">
+          <summary><span>提示快取</span><span>{card.cacheSummary}</span></summary>
+          <table class="mini">
+            <thead><tr><td />{["呼叫", "命中", "讀 tokens", "寫 tokens", "省下"].map((h) => <th scope="col" key={h}>{h}</th>)}</tr></thead>
+            <tbody>
+              {card.cacheRows.map((r) => (
+                <tr key={r.label}><th scope="row">{r.label}</th><td>{r.calls}</td><td>{r.hit}</td><td>{r.read}</td><td>{r.write}</td><td>{r.saved}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      </Card>
+      <Card title="其他服務">
+        <KeyValues items={card.services} />
       </Card>
       <Card title="Cloudflare 每日額度">
         {daily.length ? daily.map((r) => (
@@ -143,8 +170,8 @@ export function UsageView({ data }: { data: Dashboard | null }) {
           bars={days.map((p) => ({ label: p.period.slice(5).replace("-", "/"), value: p.top?.pct ?? 0,
             tipTitle: p.period, tipValue: p.top ? `${p.top.label} ${p.top.pct}%` : "沒有紀錄" }))} />
       </Card>
-      <Card title="最近 12 個月的 Claude 花費">
-        <BarChart ariaLabel="最近 12 個月每月的 Claude 花費" max={monthMax} labelEvery={3}
+      <Card title={`最近 12 個月的 ${card.name} 花費`}>
+        <BarChart ariaLabel={`最近 12 個月每月的 ${card.name} 花費`} max={monthMax} labelEvery={3}
           ticks={[0, monthMax / 2, monthMax].map((v) => ({ value: v, label: `$${number(v)}` }))}
           bars={months.map((p) => ({ label: p.period.slice(2).replace("-", "/"), value: spend(p),
             tipTitle: p.period, tipValue: usd(spend(p)) }))} />
@@ -157,7 +184,7 @@ export function UsageView({ data }: { data: Dashboard | null }) {
 export type ChangeSetting = (key: AppSetting["key"], value: string | null, test?: boolean) => Promise<void>;
 
 /** 測試前的提醒（使用者要求：測試會花一點額度）。 */
-const TEST_CONFIRM = "測試會照輸入的內容實際呼叫每個模型一次：Claude 模型會花一點 Anthropic API 額度（通常每個不到 US$0.01，記進本月預算），"
+const TEST_CONFIRM = "測試會照輸入的內容實際呼叫每個模型一次：Claude 與 OpenAI 相容服務的模型會花一點 API 額度（通常每個不到 US$0.01，記進本月預算），"
   + "Workers AI 用免費額度。只測試，不會改設定。要測試嗎？";
 
 /** 給使用者看的值：開關是「開」「關」，數字照原樣。 */
@@ -578,7 +605,7 @@ export function ListsView({ data, act, acting, pending, auditAct, auditing, prog
               <summary>{run.at}{run.auto ? "・自動" : ""}・建議 {count} 筆{pending ? "・待處理" : ""}{run.undone ? "・已全部復原" : ""}</summary>
               <p class="audit-summary">
                 檢查了 {run.vectors} 張卡片的向量{run.cards > run.vectors ? `（還有 ${run.cards - run.vectors} 張還沒算好，這次沒檢查）` : ""}。
-                {"\n"}已檢查 {run.checked} 張（向量挑出、Claude 看過），
+                {"\n"}已檢查 {run.checked} 張（向量挑出、{run.by ?? "Claude"} 看過），
                 {run.remaining > 0 ? `還有 ${run.remaining} 張還沒檢查。` : "全部檢查完了（卡片內容、標籤或分類改了才會再檢查）。"}
               </p>
               {run.batches.length ? run.batches.map((b) => (

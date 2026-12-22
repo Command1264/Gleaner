@@ -30,6 +30,12 @@ const CLAUDE_AUTH_TEXT: Record<number, string> = {
   401: "Gleaner 的 Claude API key 失效或已過期（401）",
   403: "Gleaner 的 Claude API key 沒有權限使用分類模型（403）",
 };
+/** OpenAI 相容服務失效（#21）：每種用途怎麼處理都寫清楚。 */
+const openAiText = (status: number): string =>
+  `Gleaner 的 OpenAI 相容服務${status === 402 ? "額度用完了（402）" : `拒絕了 API key（${status}）`}：`
+  + (status === 402 ? "要付費的模型先停用，免費的照用。" : "")
+  + "用它的分類改用下一個模型，看圖與聯想詞改用 Gemma 4，整理與稽核先暫停；每 6 小時自動再試一次。"
+  + (status === 402 ? "請到那個服務的後台確認額度。" : "請更新 secrets\\gleaner.env 的 OPENAI_API_KEY 後重新部署。");
 const RESUME_NOTE = "分享都已保存，修好後會自動繼續（每 10 分鐘重試一次，或傳 /status 立即檢查）。";
 const NOTION_PROBLEM_TEXT: Record<number, string> = {
   1: "Gleaner 無法寫入 Notion：設定缺漏。分享都已保存，補上設定後會自動繼續。",
@@ -42,7 +48,7 @@ const cardsProblemText = (code: number, fields: readonly string[]): string =>
   `Gleaner 的自動整理暫停了（卡片資料庫）：${problemText("cards", code, fields)}`
   + "分享都留在收件匣，修好後會自動繼續（每 10 分鐘檢查一次，或傳 /status 立即檢查）。";
 // 失敗通知記下的計數（meta alert_*）；發送前先記下，被拒絕時還原。
-const ALERT_KEYS = ["alert_events", "alert_replies", "alert_notion", "alert_budget", "alert_claude", "alert_cards"];
+const ALERT_KEYS = ["alert_events", "alert_replies", "alert_notion", "alert_budget", "alert_claude", "alert_openai", "alert_cards"];
 
 /** 這次要記下的問題狀態（送出失敗通知時寫進 meta alert_*）。 */
 export interface AlertState {
@@ -54,6 +60,8 @@ export interface AlertState {
   budget: number;
   /** 付費模型的金鑰狀態：0 正常；401／403 被拒。 */
   claudeAuth: number;
+  /** 同 claudeAuth，OpenAI 相容服務的（#21）。 */
+  openaiAuth: number;
   /** 外部服務的失敗狀態（#140）：0 正常；其他是 HTTP 狀態碼。 */
   services: Record<ServiceName, number>;
   /** 卡片資料庫的設定問題（#224）：0 正常；其他見 core/notion-check.ts 的 problemCode。 */
@@ -88,7 +96,8 @@ export class Alerts {
     const waiting = host.sql.exec("SELECT 1 FROM events WHERE state IN ('pending', 'uncertain') LIMIT 1").toArray().length > 0;
     // Notion 整體的問題：1 = 設定缺漏；401／403／404 = 佇列因 Notion 不能用而暫停。只在有分享在等時才算。
     const notionProblem = !waiting ? 0 : !host.writer.notionReady() ? 1 : store.meta("notion_down");
-    const claudeAuth = host.classifier ? store.meta("claude_auth") : 0;
+    const claudeAuth = host.classifier ? host.governor.authOf("anthropic") : 0;
+    const openaiAuth = host.classifier ? host.governor.authOf("openai") : 0;
     // 已解決的問題視為忘掉：計數降到目前的值，Notion 與金鑰的問題消失時視為 0（實際寫入在 forgetResolved）。
     const notedEvents = Math.min(store.meta("alert_events"), events);
     const notedReplies = Math.min(store.meta("alert_replies"), replies);
@@ -106,10 +115,11 @@ export class Alerts {
       lines.push(NOTION_PROBLEM_TEXT[notionProblem] ?? NOTION_PROBLEM_TEXT[404]);
     }
     if (claudeAuth && claudeAuth !== notedClaude) {
-      const fallback = host.classifier?.models?.find((m) => !m.paid)?.name;
+      const fallback = host.classifier?.models?.find((m) => !m.paid || m.provider === "openai")?.name;
       lines.push(`${CLAUDE_AUTH_TEXT[claudeAuth] ?? CLAUDE_AUTH_TEXT[401]}，` +
         `${fallback ? `自動分類暫時改用 ${fallback}` : "自動分類會一直失敗"}。${claudeAuth === 402 ? CLAUDE_CREDIT_STEPS : CLAUDE_KEY_STEPS}`);
     }
+    if (openaiAuth && openaiAuth !== store.meta("alert_openai")) lines.push(openAiText(openaiAuth));
     // 卡片資料庫的設定問題（#224）：每個狀態通知一次；修好後忘掉。
     if (cards && cards !== store.meta("alert_cards")) lines.push(cardsProblemText(cards, host.cardsSetup.fields()));
     // 外部服務失效（#140）：每個狀態通知一次；恢復後忘掉，之後再失效還會通知。
@@ -132,7 +142,7 @@ export class Alerts {
           : `Gleaner 本月自動分類費用已用到上限的 80%（約 US$${spend.toFixed(2)}）。`);
       }
     }
-    return { lines, state: { events, replies, notionProblem, budget, claudeAuth, services, cards } };
+    return { lines, state: { events, replies, notionProblem, budget, claudeAuth, openaiAuth, services, cards } };
   }
 
   /** 忘掉已解決的問題：記下的計數降到目前的值，Notion 與金鑰的問題消失時歸零（之後再發生還會通知）。 */
@@ -149,6 +159,7 @@ export class Alerts {
     if (state.replies < store.meta("alert_replies")) store.setMeta("alert_replies", state.replies);
     if (!state.notionProblem && store.meta("alert_notion")) store.setMeta("alert_notion", 0);
     if (!state.claudeAuth && store.meta("alert_claude")) store.setMeta("alert_claude", 0);
+    if (!state.openaiAuth && store.meta("alert_openai")) store.setMeta("alert_openai", 0);
     if (!state.cards && store.meta("alert_cards")) store.setMeta("alert_cards", 0);
     for (const name of SERVICE_NAMES) {
       if (!state.services[name] && store.meta(`alert_service:${name}`)) store.setMeta(`alert_service:${name}`, 0);
@@ -174,6 +185,7 @@ export class Alerts {
     store.setMeta("alert_replies", state.replies);
     store.setMeta("alert_notion", state.notionProblem);
     store.setMeta("alert_claude", state.claudeAuth);
+    store.setMeta("alert_openai", state.openaiAuth);
     store.setMeta("alert_cards", state.cards);
     for (const name of SERVICE_NAMES) store.setMeta(`alert_service:${name}`, state.services[name]);
     store.setMeta("alert_at", now);
