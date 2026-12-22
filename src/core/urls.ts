@@ -65,10 +65,33 @@ export function youtubePostId(url: string | URL): string | null {
   return id && /^[A-Za-z0-9_-]{10,}$/u.test(id) ? id : null;
 }
 
+export const YOUTUBE_HOST = /(^|\.)(youtube\.com|youtu\.be)$/u;
+
+/** YouTube 影片 ID（watch?v=、youtu.be/、/shorts/、/live/、/embed/）；不是影片網址時回 null。 */
+export function youtubeVideoId(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!YOUTUBE_HOST.test(host)) return null;
+  const id = /(^|\.)youtu\.be$/u.test(host) ? parsed.pathname.split('/')[1]
+    : parsed.pathname === '/watch' ? parsed.searchParams.get('v')
+      : parsed.pathname.match(/^\/(?:shorts|live|embed|v)\/([^/]+)/u)?.[1];
+  return id && /^[A-Za-z0-9_-]{11}$/u.test(id) ? id : null;
+}
+
 /** YouTube 貼文統一成 https://www.youtube.com/post/<ID>（#226）：同一則貼文的幾種寫法與 si 等參數不分開記。 */
 function youtubePostIdentity(parsed: URL): string | null {
   const id = youtubePostId(parsed);
   return id ? `https://www.youtube.com/post/${id}` : null;
+}
+
+/** 平台貼文統一後的網址；不是這些平台的貼文時回傳 null。 */
+function postIdentity(parsed: URL): string | null {
+  return instagramIdentity(parsed) ?? threadsIdentity(parsed) ?? xIdentity(parsed) ?? youtubePostIdentity(parsed);
 }
 
 /** Identity intentionally preserves query order/encoding, fragments, path and scheme (except Instagram, Threads, X and YouTube posts). */
@@ -77,7 +100,7 @@ export function canonicalize(raw: unknown): string | null {
     if (typeof raw !== 'string' || raw.length > 16000 || /[\s\u0000-\u001f]/u.test(raw)) return null;
     const parsed = new URL(raw);
     if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) return null;
-    const identity = instagramIdentity(parsed) ?? threadsIdentity(parsed) ?? xIdentity(parsed) ?? youtubePostIdentity(parsed);
+    const identity = postIdentity(parsed);
     if (identity) return identity;
     const hostTracking = HOST_TRACKING.find(([host]) => host.test(parsed.hostname))?.[1];
     // Only remove well-known ad parameters. Signed URLs must remain byte-for-byte intact.
@@ -93,6 +116,48 @@ export function canonicalize(raw: unknown): string | null {
     }
     return parsed.href;
   } catch { return null; }
+}
+
+// ── 同一個來源的不同網址（2026-12-22 使用者同意）：短網址展開後、YouTube 的幾種寫法。只用來在整理時找既有卡片；
+// 來源 Key 仍照分享的網址算（收件時還不知道短網址指向哪裡，改 Key 也會對不上以前的頁面與卡片）。
+
+/** 兩個網址是不是同一個來源：YouTube 影片只看 ID，其他看正規化後的網址。 */
+export function sameSource(a: string, b: string): boolean {
+  const video = youtubeVideoId(a);
+  if (video) return video === youtubeVideoId(b);
+  const url = canonicalize(a);
+  return url !== null && url === canonicalize(b);
+}
+
+/** Notion 篩選字串的上限是 2000 字元，留一點餘裕；更長的網址不查。 */
+const MAX_NEEDLE = 1800;
+
+/**
+ * 在卡片「來源網址」欄位裡找這個來源用的字串：影片 ID、貼文代碼，或去掉追蹤參數的網址。#225 之前的卡片還帶著追蹤參數，
+ * 所以只查會出現在兩種寫法裡的部分，查到之後再用 sameSource 逐行確認。不是網址或太長時回傳 null。
+ */
+export function sourceNeedle(url: string): string | null {
+  const video = youtubeVideoId(url);
+  if (video) return video;
+  const canonical = canonicalize(url);
+  if (!canonical || canonical.length > MAX_NEEDLE) return null;
+  return postIdentity(new URL(canonical)) ? canonical.split('/').filter(Boolean).at(-1)! : canonical;
+}
+
+/** 首頁（含 /en、/zh-tw 這種語言首頁）、登入頁與找不到的頁面：不同的連結都可能停在這裡，不能代表來源。 */
+const GENERIC_PATH = /^\/(?:[a-z]{2}(?:[-_][a-z]{2,4})?\/?)?$|\/(?:log-?in|sign-?in|404|not-?found|error)(?:\.\w+)?(?:\/|$)/iu;
+
+/**
+ * 讀取時停在的網址能不能代表分享的來源：沒有跳轉時可以；跳轉到首頁、登入頁或找不到的頁面時不行。
+ * 沒讀成功（unread）時，只有看得出是哪一支影片或哪一篇貼文的網址可以。不行時回傳 null。
+ */
+export function landedUrl(shared: string, landed: string, unread: boolean): string | null {
+  if (sameSource(shared, landed)) return landed;
+  const canonical = canonicalize(landed);
+  if (!canonical) return null;
+  const parsed = new URL(canonical);
+  if (youtubeVideoId(canonical) || postIdentity(parsed)) return landed;
+  return unread || GENERIC_PATH.test(parsed.pathname) ? null : landed;
 }
 
 function trimProse(value: string): string {

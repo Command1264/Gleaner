@@ -78,8 +78,8 @@ export class NotionServer {
       return { results: [...this.pages.values()].filter((p) => !p.trashed).map((p) => ({ id: p.id, last_edited_time: `edit-${p.edited}` })), has_more: false };
     }
     if (kind === "data_sources") {
-      const key = (body.filter as { rich_text: { contains: string } }).rich_text.contains;
-      return { results: [...this.pages.values()].filter((p) => !p.trashed && JSON.stringify(p.props.來源Key).includes(key))
+      const { property, rich_text: { contains } } = body.filter as { property: string; rich_text: { contains: string } };
+      return { results: [...this.pages.values()].filter((p) => !p.trashed && JSON.stringify(p.props[property] ?? null).includes(contains))
         .map((p) => ({ id: p.id, properties: p.props })), has_more: false };
     }
     if (kind === "pages" && method === "POST") {

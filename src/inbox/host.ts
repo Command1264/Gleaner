@@ -93,6 +93,8 @@ export interface NotionClient extends TaxonomyDb {
 export interface CardsClient {
   createCard(card: Card, images?: CardImages): Promise<string>;
   findCardsByKey(key: string): Promise<string[]>;
+  /** 「來源網址」有同一個來源的卡片（短網址展開後、YouTube 的幾種寫法）。 */
+  findCardsByUrl(url: string): Promise<string[]>;
   verifyCard(id: string, card: Card, options?: { images?: number }): Promise<string[]>;
   appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
   appendSupplement(cardId: string, text: string, heading?: string): Promise<string[]>;
