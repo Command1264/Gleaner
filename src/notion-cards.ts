@@ -13,6 +13,7 @@ import { cardFromProperties } from "./core/vault-card.ts";
 import type { CardPageProperties } from "./core/vault-card.ts";
 import { type MarkdownBlock, blocksToMarkdown } from "./core/notion-markdown.ts";
 import type { CardContent } from "./core/card-reread.ts";
+import type { RawBlock } from "./core/card-copy.ts";
 import { CARD_FIELDS, fieldProblems } from "./core/notion-schema.ts";
 import { checkFromStatus, type NotionCheck } from "./core/notion-check.ts";
 
@@ -125,18 +126,24 @@ export class NotionCards extends Notion {
     return { blocks, truncated: state.truncated };
   }
 
+  /** 一頁子區塊（最多 100 個，id 可以是頁面或區塊）；next 是下一頁的 cursor，沒有下一頁時是 null。 */
+  async childrenPage(id: string, cursor: string | null): Promise<{ blocks: RawBlock[]; next: string | null }> {
+    const query = cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : "";
+    const data = await this.call<ListData<RawBlock>>(`blocks/${id}/children?page_size=100${query}`);
+    if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
+    if (data.has_more && !data.next_cursor) throw new ApiError("invalid_pagination");
+    return { blocks: data.results, next: data.has_more ? data.next_cursor! : null };
+  }
+
   async readBlocks(id: string, depth: number, state: { calls: number; budget: number; truncated: boolean }): Promise<MarkdownBlock[]> {
     const out: ReadBlock[] = [];
-    let cursor: string | null | undefined;
+    let cursor: string | null = null;
     do {
       if (state.calls >= state.budget) { state.truncated = true; break; }
       state.calls++;
-      const query = cursor ? `&start_cursor=${encodeURIComponent(cursor)}` : "";
-      const data = await this.call<ListData<ReadBlock>>(`blocks/${id}/children?page_size=100${query}`);
-      if (!Array.isArray(data?.results)) throw new ApiError("invalid_response");
-      out.push(...data.results);
-      cursor = data.has_more ? data.next_cursor : null;
-      if (data.has_more && !cursor) throw new ApiError("invalid_pagination");
+      const { blocks, next } = await this.childrenPage(id, cursor);
+      out.push(...blocks);
+      cursor = next;
     } while (cursor);
     for (const block of out) {
       // 最上層的收合區塊（逐字稿）不讀，省 API 次數；清單項目底下的（來源的「文中提到的資源」，#200）要匯出，照讀。

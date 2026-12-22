@@ -301,6 +301,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     if (key === "GLEANER_AUTO_AUDIT" && value === "1" && (!this.vault || !this.auditor || !this.classifier)) {
       return `自動稽核需要 Obsidian 同步（卡片向量）、自動分類與 ${needed(env.GLEANER_AUDIT_MODEL ?? "")}，這些要在部署設定開好；目前缺少，所以沒有開啟。`;
     }
+    if (key === "GLEANER_CARD_STORE" && value === "1" && !this.vault) {
+      return "卡片完整副本需要 Obsidian 同步，要在部署設定開好；目前沒有，所以沒有開啟。";
+    }
     if (key === "GLEANER_LANES" && value !== "0" && !this.baseEnv.LANE) return "這個部署沒有處理通道，同時處理數只能是 0。";
     return null;
   }

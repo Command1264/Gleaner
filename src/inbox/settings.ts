@@ -22,7 +22,7 @@ const raw = (env: Env, key: string): string => {
 };
 
 /** VaultDO 也要知道的設定（InboxDO 改了就同步過去）。 */
-export const VAULT_SETTING_KEYS: readonly SettingKey[] = ["GLEANER_CLASSIFY", "GLEANER_TERMS_MODEL"];
+export const VAULT_SETTING_KEYS: readonly SettingKey[] = ["GLEANER_CLASSIFY", "GLEANER_TERMS_MODEL", "GLEANER_CARD_STORE"];
 
 /** 一筆管理畫面改的紀錄：值，以及改的時候部署設定的值。 */
 export type SettingRows = Record<string, { value: string; env: string }>;

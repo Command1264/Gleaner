@@ -80,6 +80,8 @@ export interface VaultStatus {
   failed?: number;
   lastScanAt?: number | null;
   deleteBlocked?: number;
+  /** 卡片完整副本（#308）；沒打開時是 null。 */
+  copies?: { cards: number; waiting: number; failed: number } | null;
   usage?: { paused?: string | null } | null;
 }
 
@@ -187,6 +189,7 @@ function vaultSection(v: VaultStatus, now: number | null): string[] {
   const lines = ["匯出到 Obsidian",
     `已匯出 ${v.cards} 張・處理中 ${v.pending}・只在 Notion 的圖片 ${v.degraded}・失敗 ${v.failed}`,
     v.lastScanAt && now ? `上次掃描：${formatElapsed(now - v.lastScanAt)}前` : "上次掃描：還沒掃描過"];
+  if (v.copies) lines.push(`完整副本：已存 ${v.copies.cards} 張・等待中 ${v.copies.waiting}・失敗 ${v.copies.failed}`);
   if (v.deleteBlocked) lines.push(blockedText(v.deleteBlocked));
   // R2 用量的數字搬到 /usage（2026-11-30）；暫停匯出時這裡仍寫原因。
   if (v.usage?.paused) lines.push(r2PausedLine(v.usage.paused));

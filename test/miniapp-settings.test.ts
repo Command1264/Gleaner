@@ -74,6 +74,8 @@ describe("設定值的檢查", () => {
       expect([normalSetting(key, ""), normalSetting(key, "0")]).toEqual(["1", "0"]);
     }
     expect(normalSetting("GLEANER_AUTO_AUDIT", "")).toBe("0");
+    // 卡片完整副本（#308）：沒設定是關。
+    expect([normalSetting("GLEANER_CARD_STORE", ""), normalSetting("GLEANER_CARD_STORE", "1")]).toEqual(["0", "1"]);
     expect(normalSetting("GLEANER_BUDGET_RESET_DAY", "")).toBe("1");
     expect(normalSetting("GLEANER_LANES", "")).toBe("0");
   });

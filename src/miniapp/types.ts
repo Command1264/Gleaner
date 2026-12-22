@@ -166,6 +166,8 @@ export const SETTING_DEFS = [
   { key: "GLEANER_FIND_NOTION_URL", label: "/find 顯示 Notion 網址", kind: "bool" },
   // 關掉後新的分享一律建新卡片，只標「可能同主題」（#267）。
   { key: "GLEANER_MERGE_TOPICS", label: "併入舊卡片", kind: "bool" },
+  // VaultDO 另存含逐字稿的完整卡片（ADR 0011、#308）；要有 Obsidian 同步。
+  { key: "GLEANER_CARD_STORE", label: "卡片完整副本", kind: "bool" },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; kind: SettingKind; min?: number; max?: number }>;
 export type SettingKey = typeof SETTING_DEFS[number]["key"];
 /** 開關、整數、數字（最多兩位小數）、模型清單（逗號分隔、依序備援）、單一模型。 */
