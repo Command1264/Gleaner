@@ -316,6 +316,16 @@ describe("跟上 Notion 畫面裡的改名（第 2d 步）", () => {
     });
   });
 
+  it("選項和上次一樣時不寫資料庫（每 15 分鐘檢查一次，整張表重寫會白白用掉寫入額度）", async () => {
+    await withInbox(syncedInbox(), syncedCards(), async (i) => {
+      const written = () => i.meter.totals(i.clock()).do_rows_written;
+      await i.taxonomySync.check();
+      const before = written();
+      expect(await i.taxonomySync.check()).toMatchObject({ checked: true });
+      expect(written() - before).toBeLessThan(20);
+    });
+  });
+
   it("只在卡片資料庫改了分類名稱：分類樹跟著改（說明不變），收件匣在背景改成新名稱、移除舊選項；只發一則改名通知，沒有復原按鈕", async () => {
     const inbox = syncedInbox({ i1: cat("VTuber"), i2: cat("前端與設計") });
     const cards = syncedCards({ c1: cat("VTuber") });

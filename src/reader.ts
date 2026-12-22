@@ -10,7 +10,7 @@ import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 interface WhisperResult { text?: unknown; transcription_info?: { duration?: unknown } }
 /** 看圖模型的回應（只列會讀的欄位）。 */
 interface VisionResult {
-  usage?: { prompt_tokens?: number; completion_tokens?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; neurons?: number };
   choices?: Array<{ message?: { content?: unknown } }>;
   response?: unknown;
 }
@@ -187,7 +187,8 @@ export class MediaReader {
       throw new ApiError("vision_error", 503);
     }
     const u = result?.usage;
-    this.neurons += u ? (u.prompt_tokens ?? 0) * VISION_NEURONS.input + (u.completion_tokens ?? 0) * VISION_NEURONS.output
+    // 回應有實際的 Neurons 就照用（同 llm.ts），沒有時依 token 單價估。
+    this.neurons += typeof u?.neurons === "number" ? u.neurons : u ? (u.prompt_tokens ?? 0) * VISION_NEURONS.input + (u.completion_tokens ?? 0) * VISION_NEURONS.output
       : VISION_NEURONS.fallback;
     const text = result?.choices?.[0]?.message?.content ?? result?.response;
     if (typeof text !== "string" || !text.trim()) throw new ApiError("vision_empty_response", 502);

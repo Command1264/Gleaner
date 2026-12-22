@@ -84,6 +84,13 @@
 - Alarm 重試：`alarm()` 丟出例外時自動重試，指數退避，從 2 秒開始，最多 6 次；只適用最近一次 `setAlarm()`。
   6 次用盡後，要再呼叫 `setAlarm()` 才會再執行；官方建議在 `alarm()` 內自行 catch 並重新排程。
   `alarmInfo` 提供 `retryCount` 與 `isRetry`。來源：https://developers.cloudflare.com/durable-objects/api/alarms/
+- 官方用量可以從 GraphQL Analytics（`https://api.cloudflare.com/client/v4/graphql`，權杖需要 Account Analytics Read）查（2026-12-23 用後台登入狀態實測）：
+  - `durableObjectsPeriodicGroups` 有每個物件每分鐘的 `rowsRead`、`rowsWritten`、`duration`、`activeTime`，沒有抽樣，延遲不到 15 分鐘；
+    `duration` 等於 `activeTime` × 0.128。
+  - 請求數（`durableObjectsInvocationsAdaptiveGroups`、`workersInvocationsAdaptive`）與 Workers AI（`aiInferenceAdaptiveGroups`）是抽樣資料集，
+    沒辦法保證千分之一的準確度。沒找到 Workers Logs 的資料集。官方說明這些資料集不是計費依據。
+  - 未確認：`setAlarm` 有沒有算進 `rowsWritten`。2026-12-22 的 LaneDO 跑 64 個工作（每個寫入、刪除一筆並 `setAlarm` 一次）只有 128 列，
+    看起來沒有算，和定價頁不同。Gleaner 先照定價頁算 1 列。
 
 ### B3. Queues
 - Free 方案可用（定價頁列出 Free 配額；頁面未用一句話明說「可用」，屬依頁面推論）。
