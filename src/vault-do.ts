@@ -16,6 +16,8 @@ import { cardFromProperties, cardMarkdown, fillImages } from "./core/vault-card.
 import type { ExportCard } from "./core/vault-card.ts";
 import type { CardSummary } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
+import { CARD_STORE_SCHEMA, CardStore } from "./card-store.ts";
+import { settingOn } from "./miniapp/types.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
 import { ApiError, backoff, withTimeout } from "./http.ts";
@@ -313,6 +315,8 @@ export class VaultDO extends DurableObject<Env> {
   ai!: AiBinding | null;
   // 寫聯想詞的 OpenAI 相容服務（GLEANER_TERMS_MODEL 選了才有，#21）；不能用或失敗時退回 Gemma 4。
   terms!: OpenAiChat | null;
+  /** 卡片的完整副本（ADR 0011、#308）。 */
+  readonly store: CardStore;
   private readonly baseEnv: Env;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
@@ -326,6 +330,8 @@ export class VaultDO extends DurableObject<Env> {
     this.meter = new UsageMeter(ctx.storage.sql);
     this.sql = this.meter.sql;
     this.sql.exec(SCHEMA);
+    this.sql.exec(CARD_STORE_SCHEMA);
+    this.store = new CardStore(this);
     this.sql.exec(USAGE_TABLE);
     migrate(this.sql);
     this.clock = () => Date.now() / 1000;
@@ -422,12 +428,16 @@ export class VaultDO extends DurableObject<Env> {
     const env = { ...this.baseEnv, ...activeOverrides(rows, this.baseEnv) } as Env;
     this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
     this.terms = this.ai ? openAiChatFromEnv(gemmaOrOpenAi(env.GLEANER_TERMS_MODEL), env) : null;
+    this.store.on = settingOn("GLEANER_CARD_STORE", (env as { GLEANER_CARD_STORE?: string }).GLEANER_CARD_STORE);
   }
 
   /** InboxDO 改了自動分類（#52）：存下紀錄並立刻套用；下一次匯出或算向量時跟著新的開關。 */
   async applySettings(rows: SettingRows): Promise<void> {
     this.setMeta("app_settings", JSON.stringify(rows));
+    const stored = this.store.on;
     this.useSettings();
+    // 剛打開完整副本：馬上開始補存，不等下一次定時掃描。
+    if (this.store.on && !stored && this.ready()) await this.schedule(Math.max(this.clock(), this.usageBreakUntil()));
   }
 
   ready(): boolean {
@@ -683,6 +693,7 @@ export class VaultDO extends DurableObject<Env> {
       usage: { puts: this.usagePuts(), putLimit: PUT_LIMIT, storedBytes: this.storedBytes(),
         storageLimit: STORAGE_LIMIT_BYTES, paused: this.pausedReason() },
       vectors: this.vectorStats(),
+      copies: this.store.stats(),
     };
   }
 
@@ -744,9 +755,15 @@ export class VaultDO extends DurableObject<Env> {
     // /export 追蹤的這一輪做完：下一次 /export 的回報從這裡算起。
     if (!more && Number(this.meta("notify_until") ?? 0)) this.setMeta("summary_end", this.clock());
     await this.notifyProgress(more);
+    // 匯出都做完才存完整副本（#308）；它自己處理失敗，不影響匯出的退避。
+    const storing = !more && await this.store.step(this.clock());
     // 有卡片等著立刻更新（#266）：步驟之間不停頓，使用者在等回覆。
     const gap = this.sql.exec("SELECT 1 FROM vault_syncs WHERE next_at <= ? LIMIT 1", this.clock()).toArray().length ? 0 : STEP_SECONDS;
-    if (more) await this.setAlarmAt(Math.ceil((this.clock() + gap) * 1000));
+    if (more || storing) await this.setAlarmAt(Math.ceil((this.clock() + gap) * 1000));
+    else {
+      const at = this.store.wakeAt();
+      if (at !== null) await this.schedule(Math.max(at, this.clock() + STEP_SECONDS));
+    }
   }
 
   /**
@@ -805,6 +822,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_audit");
         this.sql.exec("DELETE FROM vault_audit_groups");
         this.sql.exec("DELETE FROM vault_audit_rank");
+        this.store.markAllDeleted();
         this.setMeta("audit_job", "");
         this.stored = null;
         this.setMeta("notes_done", 0);
@@ -1725,6 +1743,7 @@ export class VaultDO extends DurableObject<Env> {
       // 欄位不完整（例如還沒選分類）：先不匯出，等下次編輯後的掃描。
       this.sql.exec("UPDATE vault_cards SET state = 'incomplete', attempts = 0, edited = ? WHERE page_id = ?",
         String(page.last_edited_time ?? ""), pageId);
+      this.store.enqueue(pageId);
       return;
     }
     const { blocks, truncated } = await this.notion.blocks(pageId);
@@ -1760,6 +1779,7 @@ export class VaultDO extends DurableObject<Env> {
           b.id, pageId, next, stem, stem);
       }
     });
+    this.store.enqueue(pageId);
     await this.renderCard(pageId);
   }
 
@@ -1884,6 +1904,7 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM vault_find WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_sections WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_audit WHERE page_id = ?", pageId);
+      this.store.markDeleted(pageId);
     });
     // 刪除不常見：已存大小下次重算，暫停中的匯出才能立刻恢復。
     this.stored = null;

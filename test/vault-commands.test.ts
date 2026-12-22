@@ -305,6 +305,13 @@ describe("/status 的匯出狀態", () => {
       .toContain("匯出到 Obsidian\n已匯出 12 張・處理中 3・只在 Notion 的圖片 1・失敗 0\n上次掃描：5 分鐘前");
   });
 
+  it("打開「卡片完整副本」時列出存了幾張；關著時不列（#308）", () => {
+    const base = { events: {}, repliesNeedingCheck: 0, notion: { state: "ok" }, lastWrittenSeconds: null, oldestWaitingSeconds: null };
+    const vault = { ready: true, cards: 3, pending: 0, degraded: 0, failed: 0 };
+    expect(statusText({ ...base, vault: { ...vault, copies: { cards: 2, waiting: 1, failed: 0 } } })).toContain("完整副本：已存 2 張・等待中 1・失敗 0");
+    expect(statusText({ ...base, vault: { ...vault, copies: null } })).not.toContain("完整副本");
+  });
+
   it("沒設定時說還沒設定；沒有 VaultDO 時不顯示", () => {
     const base = { events: {}, repliesNeedingCheck: 0, notion: { state: "ok" }, lastWrittenSeconds: null, oldestWaitingSeconds: null };
     expect(statusText({ ...base, vault: { ready: false, missing: ["VAULT_BUCKET", "GLEANER_VAULT_KEY"] } }))

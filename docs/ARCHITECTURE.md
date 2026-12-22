@@ -861,6 +861,22 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     寫入到 10 萬次（Class A 免費額度的 10%，其餘留給 Remotely Save）或儲存到 8 GB（免費額度的 80%）就暫停匯出，請 InboxDO 用 Telegram 通知一次，
     `/usage` 顯示用量；刪除照常，下個月寫入次數歸零後自動恢復。電腦與手機的操作 Worker 看不到，只靠預留的額度。
     已知上限：掃描每 100 張卡片要一次 Notion 呼叫，約 4,000 張以上會超過一次執行的 subrequest 上限，到時再改成分段掃描。
+- **卡片的完整副本**（#308，2026-12-22 使用者同意，ADR 0011；`src/card-store.ts`、`src/core/card-copy.ts`）：
+  - 管理畫面「設定」的「卡片完整副本」（`GLEANER_CARD_STORE`，預設關）打開後，VaultDO 另外把每張卡片完整存進 `card_copies`：
+    所有欄位、建立與編輯時間，以及整棵區塊樹（含收合的逐字稿、每一層子區塊與區塊 ID）。匯出用的 `vault_cards` 不含逐字稿、
+    太長會截斷，不能當完整的卡片。要先設定好卡片匯出（R2、vault 資料夾、金鑰）才會運作。
+  - 圖片只留類型、說明與外部網址；Notion 代管檔案的下載網址約一小時就過期，不存。檔案本身仍由上面的圖片匯出存到 R2。
+  - 時機：卡片每次匯出後排入 `card_copy_queue`。匯出都做完才輪到完整副本，失敗也不影響匯出的退避，所以不會拖慢 `/export` 的進度；
+    剛存好的卡片最多等一步（8 次 Notion 呼叫，約 4 秒）。一步讀不完的長卡片把進度存在 `work`，下一步接著讀；途中卡片又改了就從頭讀。
+  - 第一次打開會補存所有已匯出的卡片。之後每天和 `vault_cards` 核對一次：編輯時間和副本不同的重新排入、漏記的刪除補記、過期的清掉，
+    所以關掉一陣子再打開，或回退到沒有這個功能的版本再升級，都會自己補齊。
+  - Notion 刪掉的卡片只記 `deleted_at`，保留 30 天才清除（使用者決定）；期間從垃圾桶還原就恢復。換金鑰、資料夾或卡片資料庫時
+    全部先記成刪除，還在的卡片重新匯出後恢復；`vault_cards` 一張都沒有時不核對、不清除。
+  - 失敗：Notion 整個不能用（連不上、429、5xx、權杖無效）時全部一起等，不算卡片失敗；單張卡片的錯誤試 5 次後停下，
+    等卡片下次更新再試。一張超過 1.9 MB（SQLite 一列上限 2 MB）也算失敗，不截斷。`/status` 顯示已存、等待中與失敗的張數。
+  - 用量（2026-12-22 用假資料在本機量，是估計）：一張卡片要 2 次 Notion 呼叫，每個有子項目的區塊（來源、細節、逐字稿）再加 1 次，
+    一般 4～6 次；寫入約 12 列。補存 711 張約 2,800～4,300 次呼叫、30～60 分鐘，寫入約 8,500 列（免費額度每天 10 萬列）、
+    讀取約 100 萬列（每天 500 萬列；每次喚醒都要先檢查匯出工作，讀取隨卡片總數增加）。正式環境的數字部署後再補。
 - **卡片向量與 /audit**（#14，2026-12-04 使用者同意，ADR 0007）：
   - VaultDO 匯出完卡片後用 Workers AI `@cf/baai/bge-m3` 算向量（標題＋摘要＋重點），存在 `vault_vectors`；
     文字沒變不重算，卡片刪除時一起刪；Neurons 先記進用量，Workers AI 熔斷時暫停，失敗 10 分鐘後再試。
@@ -1120,7 +1136,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   InboxDO `settingAction()` → `src/inbox/settings.ts`）：可改的項目列在 `SETTING_DEFS`（`src/miniapp/types.ts`），2026-12-09 使用者
   決定第一批只放只有 InboxDO 用到的設定：`GLEANER_AUTO_ORGANIZE`、`GLEANER_AUTO_AUDIT`、`GLEANER_AUTO_AUDIT_DAYS`、
   `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`、
-  `GLEANER_FIND_KEEP`、`GLEANER_FIND_NOTION_URL`、`GLEANER_MERGE_TOPICS`（自動分類、時區、模型 VaultDO
+  `GLEANER_FIND_KEEP`、`GLEANER_FIND_NOTION_URL`、`GLEANER_MERGE_TOPICS`；2026-12-22 加上 `GLEANER_CARD_STORE`（卡片完整副本，存在 VaultDO、同步過去，#308）（自動分類、時區、模型 VaultDO
   或 Worker 也會讀，要同步到其他 DO，之後再做）。改的值存在 InboxDO 的 `settings` 表（schema v20），每筆同時記下改的時候部署設定的值；
   InboxDO 以「部署設定 + 還生效的管理畫面設定」重算跟著設定的欄位（`applySettings()`，建構時與每次改設定後），立刻生效。
   最後改的生效（使用者決定）：重新部署後部署設定的值和記下的不同，那筆就不再生效，改用部署設定。檢查新版本的開關也以 InboxDO
