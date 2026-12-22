@@ -16,9 +16,9 @@ import { NotionServer, plain, readBack } from "./notion-server.ts";
 import notionCards from "../src/notion-cards.ts?raw";
 
 const card = (extra: Partial<Card> = {}): Card => ({ title: "測試卡片", category: "自動化與MCP", adoption: "試用", tags: ["MCP", "Prompt"],
-  summary: "看 README.md 與 https://example.com/doc 的摘要。", points: ["重點一", "重點二"], details: ["細節一", "細節二"],
+  summary: "看 README.md、https://example.org 與 https://example.com/doc 的摘要。", points: ["重點一", "重點二"], details: ["細節一", "細節二"],
   sources: [{ url: "https://example.com/a", key: "key-a", author: "Alice", reposter: "", note: "備註", sharedAt: "2027-01-15T16:00:00+08:00" }],
-  created: "2027-01-15T16:00:00+08:00", updated: "2027-01-15T16:00:00+08:00", linkStatus: "正常", ...extra } as Card);
+  created: "2027-01-15T16:00:12+08:00", updated: "2027-01-15T16:00:12+08:00", linkStatus: "正常", ...extra } as Card);
 
 /** 接好假伺服器的卡片用戶端；copies 是直接寫入的結果，gone 是移到垃圾桶的卡片。 */
 function direct() {
@@ -55,7 +55,8 @@ describe("直接寫入的結果和讀回 Notion 相同", () => {
     const id = await t.client.createCard(c);
     await t.client.verifyCard(id, c);
     const back = await readBack(t.client, id);
-    expect(t.copies.get(id)!.blocks.map((b) => b.text)).toEqual(back.blocks.map((b) => b.text));
+    const texts = (c: CardCopy) => plain(c).blocks.map((b) => ({ ...(b as object), id: "" }));
+    expect(texts(t.copies.get(id)!)).toEqual(texts(back));
     expect(t.copies.get(id)!.blocks.slice(0, 100).map((b) => b.id)).toEqual(back.blocks.slice(0, 100).map((b) => b.id));
   });
 
@@ -279,6 +280,27 @@ describe("InboxDO 把修改交給 VaultDO", () => {
     await t.same(id);
   });
 
+  it("一筆會丟錯的修改不擋住後面的；一直送不出去的過了保留期就放棄", async () => {
+    const t = await both();
+    const id = await t.create();
+    await t.flush();
+    const other = await t.inbox((client, i) => {
+      i.cardWrites.record(id, { kind: "insert", parent: null, after: null } as unknown as CardOp);
+      return client.createCard(card());
+    });
+    await t.flush();
+    expect(await t.queued()).toBe(0);
+    expect((await t.row(id))!.stale).toBe(1);
+    expect((await t.row(other))!.stale).toBe(0);
+    await t.inbox(async (client, i) => {
+      await client.touchCard(id, "2027-01-18");
+      i.cardWrites.prune(START - 1);
+    });
+    expect(await t.queued()).toBe(1);
+    await t.inbox((_c, i) => i.cardWrites.prune(START + 1));
+    expect(await t.queued()).toBe(0);
+  });
+
   it("移到垃圾桶：標成刪除，沒有完整副本的滿 30 天清除", async () => {
     const t = await both();
     const id = await t.create();
@@ -301,13 +323,13 @@ describe("InboxDO 把修改交給 VaultDO", () => {
     expect(await t.row(id)).toBeNull();
   });
 
-  it("關掉開關：清掉沒送的與直接寫入的那一份", async () => {
+  it("關掉開關：馬上清掉沒送的與直接寫入的那一份，很快又打開也一樣", async () => {
     const t = await both();
     const id = await t.create();
     await t.flush();
     await t.inbox(async (client, i) => { await client.touchCard(id, "2027-01-18"); i.cardWrites.use(false); });
     expect(await t.queued()).toBe(0);
-    await t.vault(async (v) => { await v.applySettings({ GLEANER_CARD_STORE: { value: "0", env: "" } }); await v.store.step(START); });
+    await t.vault(async (v) => { for (const value of ["0", "1"]) await v.applySettings({ GLEANER_CARD_STORE: { value, env: "" } }); });
     expect(await t.row(id)).toBeNull();
   });
 

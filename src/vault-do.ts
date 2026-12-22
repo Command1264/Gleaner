@@ -436,6 +436,8 @@ export class VaultDO extends DurableObject<Env> {
     this.setMeta("app_settings", JSON.stringify(rows));
     const stored = this.store.on;
     this.useSettings();
+    // 馬上清掉，不等下一步：關掉後很快又打開時，中間沒記到的修改不能接在舊內容後面。
+    this.store.prepare();
     // 剛打開完整副本：馬上開始補存，不等下一次定時掃描。
     if (this.store.on && !stored && this.ready()) await this.schedule(Math.max(this.clock(), this.usageBreakUntil()));
   }

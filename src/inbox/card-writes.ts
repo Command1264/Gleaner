@@ -66,6 +66,11 @@ export class CardWrites {
     }
   }
 
+  /** 一直送不出去、超過保留期的修改（cutoff 之前）：放棄，不無限重試。編號不小於記下時的毫秒數。 */
+  prune(cutoff: number): void {
+    this.host.sql.exec("DELETE FROM card_writes WHERE seq < ?", Math.floor(cutoff * 1000));
+  }
+
   /** 還有沒送的：到可以再試的時間醒來。 */
   wakeAt(now: number): number[] {
     if (!this.on || !this.host.sql.exec("SELECT 1 FROM card_writes LIMIT 1").toArray().length) return [];

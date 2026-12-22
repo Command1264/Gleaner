@@ -83,7 +83,7 @@ export class CardStore {
   }
 
   /** 開關變了：清掉還沒存的，並馬上核對一次（剛打開時會把已經匯出的卡片都排入）。 */
-  private prepare(): void {
+  prepare(): void {
     const { host } = this;
     if ((host.meta("copies_on") === "1") === this.on) return;
     host.sql.exec("DELETE FROM card_copy_queue");
@@ -114,7 +114,14 @@ export class CardStore {
   /** 依序套用 Gleaner 直接寫入的修改（呼叫端包成一個 transaction）。套不上去的不丟錯：完整副本照樣從 Notion 讀回來。 */
   write(writes: readonly CardWrite[]): void {
     this.prepare();
-    for (const write of writes) this.writeOne(write);
+    for (const write of writes) {
+      try {
+        this.writeOne(write);
+      } catch (error) {
+        // 一筆壞的修改不能擋住後面的：當成套不上去。
+        this.skipped(write, String((error as Error)?.message).slice(0, 60));
+      }
+    }
   }
 
   private writeOne({ seq, card, op }: CardWrite): void {
@@ -135,8 +142,12 @@ export class CardStore {
       card, seq, now, data);
       return;
     }
-    log("WARN", "card_write_skipped", { state: op.kind, reason: data ? "too_large" : row ? "mismatch" : "no_base" });
-    sql.exec("UPDATE card_direct SET seq = ?, stale = 1, updated_at = ? WHERE page_id = ?", seq, now, card);
+    this.skipped({ seq, card, op }, data ? "too_large" : row ? "mismatch" : "no_base");
+  }
+
+  private skipped({ seq, card, op }: CardWrite, reason: string): void {
+    log("WARN", "card_write_skipped", { state: op.kind, reason });
+    this.host.sql.exec("UPDATE card_direct SET seq = ?, stale = 1, updated_at = ? WHERE page_id = ?", seq, this.host.clock(), card);
   }
 
   /** 直接寫入的起點：after 之後存的完整副本；還在等著重存的不是最新內容，不用。 */

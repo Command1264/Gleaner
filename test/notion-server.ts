@@ -8,8 +8,12 @@ type Input = { type: string; [field: string]: unknown };
 interface Stored { id: string; type: string; body: Record<string, unknown>; children: Stored[] }
 interface Page { id: string; trashed: boolean; edited: number; props: Record<string, Record<string, unknown>>; children: Stored[] }
 
+// 2026-12-22 用正式環境的完整副本核對過：Notion 會去掉日期的秒數（寫成 :00.000），只有網域的連結補上結尾的斜線。
+const notionDate = (v: string): string => v.replace(/^(.+T\d\d:\d\d):\d\d(?:\.\d+)?/u, "$1:00.000");
+const notionHref = (v: string): string => v.replace(/^(https?:\/\/[^/?#]+)$/u, "$1/");
+
 const rich = (parts: unknown) => ((parts ?? []) as Part[]).map((p) => ({ type: "text", text: p.text, plain_text: p.text.content,
-  href: p.text.link?.url ?? null, annotations: { bold: false, italic: false, code: false, color: "default", ...p.annotations } }));
+  href: p.text.link ? notionHref(p.text.link.url) : null, annotations: { bold: false, italic: false, code: false, color: "default", ...p.annotations } }));
 
 export class NotionServer {
   pages = new Map<string, Page>();
@@ -46,7 +50,7 @@ export class NotionServer {
       const type = Object.keys(v)[0];
       const value = v[type];
       if (type === "title" || type === "rich_text") return [name, { type, [type]: rich(value) }];
-      if (type === "date") return [name, { type, date: value && { end: null, time_zone: null, ...(value as object) } }];
+      if (type === "date") return [name, { type, date: value && { end: null, time_zone: null, start: notionDate((value as { start: string }).start) } }];
       return [name, { type, [type]: value }];
     }));
   }
@@ -117,9 +121,10 @@ export class NotionServer {
   }
 }
 
-/** 同樣樣式的相鄰文字合併、去掉空欄位；建立卡片時不知道 ID 的下層區塊不比 ID。 */
+/** 比對用的樣子：Notion 自己改寫的日期與連結（上面兩條）當成一樣；同樣樣式的相鄰文字合併、去掉空欄位；建立卡片時不知道 ID 的下層區塊不比 ID。 */
 export function plain(copy: CardCopy) {
-  const text = (parts: CopyText[] = []) => parts.reduce<CopyText[]>((out, p) => {
+  const text = (parts: CopyText[] = []) => parts.reduce<CopyText[]>((out, part) => {
+    const p = part.href ? { ...part, href: notionHref(part.href) } : part;
     const last = out.at(-1);
     if (last && last.href === p.href && JSON.stringify(last.style) === JSON.stringify(p.style)) last.text += p.text;
     else out.push({ ...p });
@@ -127,7 +132,8 @@ export function plain(copy: CardCopy) {
   }, []);
   const block = (top: boolean) => (b: CopyBlock): unknown => ({ ...b, id: top ? b.id : undefined, text: b.text && text(b.text), children: (b.children ?? []).map(block(false)) });
   const props = Object.fromEntries(Object.entries(copy.props).map(([k, p]) =>
-    [k, p.type === "title" || p.type === "rich_text" ? text(p.value as CopyText[]) : p.value])
+    [k, p.type === "title" || p.type === "rich_text" ? text(p.value as CopyText[])
+      : p.type === "date" && p.value ? { ...p.value, start: notionDate((p.value as { start: string }).start) } : p.value])
     .filter(([, v]) => v !== null && !(Array.isArray(v) && !v.length)));
   return { created: copy.created, props, blocks: copy.blocks.map(block(true)) };
 }
