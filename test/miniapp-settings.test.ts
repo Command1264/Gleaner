@@ -63,7 +63,7 @@ describe("設定值的檢查", () => {
     expect(parseSetting("GLEANER_CLASSIFY_MODELS", "anthropic:claude-haiku-5-5,anthropic:claude-haiku-5-5")).toBeNull();
     expect(parseSetting("GLEANER_CLASSIFY_MODELS", " , ")).toBeNull();
     expect(parseSetting("GLEANER_CLASSIFY_MODELS", Array.from({ length: 6 }, (_, i) => `workers-ai:@cf/m${i}`).join(","))).toBeNull();
-    expect(normalSetting("GLEANER_ORGANIZE_MODEL", "")).toBe("claude-opus-5-5");
+    expect(normalSetting("GLEANER_ORGANIZE_MODEL", "")).toBe("claude-opus-5-6");
     expect(normalSetting("GLEANER_CLASSIFY_MODELS", "")).toContain("anthropic:claude-sonnet-5-5");
   });
 

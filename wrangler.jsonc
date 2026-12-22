@@ -56,7 +56,7 @@
   // GLEANER_AUDIT_MODEL、GLEANER_VISION_MODEL、GLEANER_TERMS_MODEL：稽核、看圖、聯想詞的模型，沒設定時用預設；在管理畫面改。
   // GLEANER_MONTHLY_BUDGET_USD：每月 Claude 與 OpenAI 相容服務的花費上限（美元，所有用途合計）；到上限後分類只用免費模型、自動整理暫停。
   // GLEANER_AUTO_ORGANIZE：分類後由 Worker 自動整理成卡片（階段 (e) 第 4 步，ADR 0005）。預設關閉，
-  //   驗收後才在正式環境開啟（ROADMAP 階段 (e) 第 7 步）。寫卡片用 Opus 5.5；要換模型可另設
+  //   驗收後才在正式環境開啟（ROADMAP 階段 (e) 第 7 步）。寫卡片用 Opus 5.6；要換模型可另設
   //   GLEANER_ORGANIZE_MODEL（ANTHROPIC_PRICES 裡的模型 ID）。
   // GLEANER_AUTO_AUDIT：自動稽核（ADR 0007 補充）。預設關閉；開啟時每 GLEANER_AUTO_AUDIT_DAYS 天（1～90，預設 7）
   //   檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有改卡片時發靜音通知附「全部復原」。要 Obsidian 同步。
