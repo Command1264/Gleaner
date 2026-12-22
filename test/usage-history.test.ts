@@ -196,6 +196,20 @@ describe("governor：Claude 花費與快取分開記分類與整理", () => {
   });
 });
 
+describe("governor：各用途的快取和花費算同一段期間", () => {
+  it("換月日是 20 日時，20 日以前的呼叫不算進本期", () => {
+    const now = Date.UTC(2026, 11, 21, 12) / 1000;
+    const calls = HISTORY_KEYS.calls("classify");
+    const rows = [row("2026-12-19", calls, 400), row("2026-12-20", calls, 90), row("2026-12-21", calls, 10)];
+    const host = { clock: () => now, classifier: { name: "m" }, budgetResetDay: 20,
+      meter: { history: (from: string, to: string) => rows.filter((r) => r.period >= from && r.period <= to) },
+      store: { meta: () => 0, metaText: () => "" } };
+    const governor = new Governor(host as unknown as InboxHost);
+    expect(governor.cacheByKind().classify.calls).toBe(100);
+    expect(governor.cacheStats().calls).toBe(100);
+  });
+});
+
 describe("/usage 的卡片向量與稽核（#14）", () => {
   it("Claude 明細分開列出稽核的花費；沒有稽核時照舊", () => {
     const text = usageClaudeText({ rows: [], vault: null, at: AT,

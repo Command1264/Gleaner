@@ -1316,6 +1316,59 @@ describe("卡片向量（#14）", () => {
       });
     });
 
+    it("聯想詞用 OpenAI 相容服務（#21）：花費與狀態回報 InboxDO；失敗、不准用或問不到時改用 Gemma 4", async () => {
+      await setup(async ({ vault, notion, run }) => {
+        const ai = fakeAi(() => ["人體"]);
+        const asked: string[] = [];
+        const told: Array<{ costUsd: number; status: number | null; paid: boolean }> = [];
+        let mode: "ok" | "deny" | "down" = "ok";
+        let reply: { raw: string; costUsd: number } | Error = { raw: JSON.stringify({ terms: ["通知"] }), costUsd: 0.002 };
+        Object.assign(vault, { ai, terms: { paid: true, name: "openai:model-a", chat: async () => {
+          asked.push("call");
+          if (reply instanceof Error) throw reply;
+          return { ...reply, openaiUsd: reply.costUsd };
+        } } });
+        const reports = track(vault);
+        Object.assign(vault.inbox!, { termsBudget: async (r: (typeof told)[number]) => {
+          if (mode === "down") throw new Error("InboxDO 沒回應");
+          told.push(r);
+          return mode === "ok";
+        } });
+        const write = async (id: string, title: string, seq: number) => {
+          notion.add(id, title);
+          await vault.syncCards([{ id, seq }]);
+          await run();
+          return vault.sql.exec<{ terms: string }>("SELECT terms FROM vault_find WHERE page_id = ?", id).one().terms;
+        };
+        expect(await write("n1", "建模專案", 1)).toBe('["通知"]');
+        // 先問能不能用（沒有花費），寫完再回報花費。
+        expect(told).toEqual([{ costUsd: 0, status: null, paid: true }, { costUsd: 0.002, status: 0, paid: true }]);
+        expect(ai.chats).toHaveLength(0);
+
+        // 金鑰失效：這張改用 Gemma 4，狀態回報出去。
+        reply = new ApiError("model_error", 401);
+        expect(await write("n2", "剪輯專案", 2)).toBe('["人體"]');
+        expect(told.at(-1)).toMatchObject({ costUsd: 0, status: 401 });
+
+        // 到上限或暫停中：不呼叫。
+        mode = "deny";
+        const before = asked.length;
+        expect(await write("n3", "錄音專案", 3)).toBe('["人體"]');
+        expect(asked).toHaveLength(before);
+
+        // 花費記下後 InboxDO 沒回應：留著，下次一併回報，不會漏記。
+        vault.setMeta("terms_usd_pending", 0.5);
+        mode = "down";
+        expect(await write("n4", "攝影專案", 4)).toBe('["人體"]');
+        expect(asked).toHaveLength(before);
+        mode = "deny";
+        await write("n5", "寫作專案", 5);
+        expect(told.at(-1)).toMatchObject({ costUsd: 0.5 });
+        expect(Number(vault.meta("terms_usd_pending"))).toBe(0);
+        expect(reports.every((r) => r.missing.length === 0)).toBe(true);
+      });
+    });
+
     it("R2 到上限：不寫檔案，搜尋照樣更新並回報 obsidian", async () => {
       await setup(async ({ vault, notion, bucket, run }) => {
         Object.assign(vault, { ai: fakeAi() });

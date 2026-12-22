@@ -5,7 +5,9 @@
 import { autoAuditDays } from "../config.ts";
 import { findKeep } from "../core/find.ts";
 import { suggestThreshold } from "../core/suggest.ts";
-import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL } from "../llm.ts";
+import { AUDIT_MODEL } from "../core/audit.ts";
+import { OPENAI_PREFIX, openAiConfig, openAiModel } from "../core/openai-config.ts";
+import { ANTHROPIC_PRICES, DEFAULT_CLASSIFY_MODELS, DEFAULT_ORGANIZE_MODEL, GEMMA_ENTRY, gemmaOrOpenAi, writerModel } from "../llm.ts";
 import { type AppSetting, SETTING_DEFS, type SettingKey, settingDef, settingOn } from "../miniapp/types.ts";
 import { budgetFromEnv, budgetResetDayFromEnv } from "./governor.ts";
 
@@ -20,7 +22,7 @@ const raw = (env: Env, key: string): string => {
 };
 
 /** VaultDO 也要知道的設定（InboxDO 改了就同步過去）。 */
-export const VAULT_SETTING_KEYS: readonly SettingKey[] = ["GLEANER_CLASSIFY"];
+export const VAULT_SETTING_KEYS: readonly SettingKey[] = ["GLEANER_CLASSIFY", "GLEANER_TERMS_MODEL"];
 
 /** 一筆管理畫面改的紀錄：值，以及改的時候部署設定的值。 */
 export type SettingRows = Record<string, { value: string; env: string }>;
@@ -34,12 +36,13 @@ export function activeOverrides(rows: SettingRows, env: Env): Record<string, str
   return out;
 }
 
-/** 模型清單的一項是不是認得的格式：anthropic:<價目表裡的 Claude 模型> 或 workers-ai:@cf/<模型>。 */
+/** 模型清單的一項是不是認得的格式：anthropic:<價目表裡的 Claude 模型>、openai:<模型> 或 workers-ai:@cf/<模型>。 */
 export function knownModel(entry: string): boolean {
   const at = entry.indexOf(":");
   const provider = entry.slice(0, at);
   const model = entry.slice(at + 1);
   if (at <= 0) return false;
+  if (openAiModel(entry)) return true;
   if (provider === "anthropic") return Object.hasOwn(ANTHROPIC_PRICES, model);
   return provider === "workers-ai" && /^@cf\/[\w./-]+$/u.test(model);
 }
@@ -47,14 +50,19 @@ export function knownModel(entry: string): boolean {
 /** 模型清單拆成一項一項（去掉空白與空項）。 */
 export const modelEntries = (value: string): string[] => value.split(",").map((s) => s.trim()).filter(Boolean);
 
-/** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入）。 */
-export function settingOptions(key: SettingKey): string[] | undefined {
+/** 看圖與聯想詞只有 Workers AI 的 Gemma 4 與 OpenAI 相容服務（#21）；整理與稽核只有 Claude 與 OpenAI 相容服務。 */
+const GEMMA_KEYS: readonly string[] = ["GLEANER_VISION_MODEL", "GLEANER_TERMS_MODEL"];
+
+/** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入）。填了價格的 OpenAI 相容服務模型列在最後。 */
+export function settingOptions(key: SettingKey, env: Env = {}): string[] | undefined {
+  const openai = Object.keys(openAiConfig(env)?.prices ?? {}).map((m) => `${OPENAI_PREFIX}${m}`);
   // 舊的 Llama 3.3 留在選單裡，想換回時不用自己打。
   const workers = "workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-  if (key === "GLEANER_ORGANIZE_MODEL") return Object.keys(ANTHROPIC_PRICES);
+  if (key === "GLEANER_ORGANIZE_MODEL" || key === "GLEANER_AUDIT_MODEL") return [...Object.keys(ANTHROPIC_PRICES), ...openai];
+  if (GEMMA_KEYS.includes(key)) return [GEMMA_ENTRY, ...openai];
   if (key === "GLEANER_CLASSIFY_MODELS") {
     // 畫面一行放一個模型，建議也是一個一個的模型。
-    return [...new Set([...modelEntries(DEFAULT_CLASSIFY_MODELS), ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m}`), workers])];
+    return [...new Set([...modelEntries(DEFAULT_CLASSIFY_MODELS), ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m}`), workers, ...openai])];
   }
   return undefined;
 }
@@ -63,7 +71,10 @@ export function settingOptions(key: SettingKey): string[] | undefined {
 export function normalSetting(key: SettingKey, value: string): string {
   switch (key) {
     case "GLEANER_CLASSIFY_MODELS": return modelEntries(value).join(",") || DEFAULT_CLASSIFY_MODELS;
-    case "GLEANER_ORGANIZE_MODEL": return Object.hasOwn(ANTHROPIC_PRICES, value.trim()) ? value.trim() : DEFAULT_ORGANIZE_MODEL;
+    case "GLEANER_ORGANIZE_MODEL": return writerModel(value, DEFAULT_ORGANIZE_MODEL);
+    case "GLEANER_AUDIT_MODEL": return writerModel(value, AUDIT_MODEL);
+    case "GLEANER_VISION_MODEL":
+    case "GLEANER_TERMS_MODEL": return gemmaOrOpenAi(value);
     case "GLEANER_MONTHLY_BUDGET_USD": return String(budgetFromEnv({ GLEANER_MONTHLY_BUDGET_USD: value }));
     case "GLEANER_BUDGET_RESET_DAY": return String(budgetResetDayFromEnv({ GLEANER_BUDGET_RESET_DAY: value }));
     case "GLEANER_AUTO_AUDIT_DAYS": return String(autoAuditDays({ GLEANER_AUTO_AUDIT: "1", GLEANER_AUTO_AUDIT_DAYS: value }));
@@ -80,7 +91,10 @@ export function parseSetting(key: string, value: unknown): { key: SettingKey; va
   if (!def || typeof value !== "string") return null;
   const text = value.trim();
   if (def.kind === "bool") return text === "1" || text === "0" ? { key: def.key, value: text } : null;
-  if (def.kind === "model") return Object.hasOwn(ANTHROPIC_PRICES, text) ? { key: def.key, value: text } : null;
+  if (def.kind === "model") {
+    const known = openAiModel(text) || (GEMMA_KEYS.includes(def.key) ? text === GEMMA_ENTRY : Object.hasOwn(ANTHROPIC_PRICES, text));
+    return known ? { key: def.key, value: text } : null;
+  }
   if (def.kind === "models") {
     const entries = modelEntries(text);
     if (!entries.length || entries.length > 5 || new Set(entries).size !== entries.length || !entries.every(knownModel)) return null;
@@ -97,8 +111,8 @@ export function parseSetting(key: string, value: unknown): { key: SettingKey; va
 export const settingText = (key: SettingKey, value: string): string =>
   settingDef(key)?.kind === "bool" ? (settingOn(key, value) ? "開" : "關") : value;
 
-const options = (key: SettingKey): { options?: string[] } => {
-  const list = settingOptions(key);
+const options = (key: SettingKey, env: Env): { options?: string[] } => {
+  const list = settingOptions(key, env);
   return list ? { options: list } : {};
 };
 
@@ -128,8 +142,8 @@ export class Settings {
     return SETTING_DEFS.map(({ key }) => {
       const deployValue = normalSetting(key, raw(env, key));
       return Object.hasOwn(active, key)
-        ? { key, value: normalSetting(key, active[key]), deployValue, source: "app" as const, ...options(key) }
-        : { key, value: deployValue, deployValue, source: "deploy" as const, ...options(key) };
+        ? { key, value: normalSetting(key, active[key]), deployValue, source: "app" as const, ...options(key, env) }
+        : { key, value: deployValue, deployValue, source: "deploy" as const, ...options(key, env) };
     });
   }
 
