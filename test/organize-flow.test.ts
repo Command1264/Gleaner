@@ -2403,6 +2403,7 @@ describe("沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53）",
   it("3.8 Flash 一直出錯（不是額度）：重試 3 次，最後一次加上 3.5、3.1 Flash Lite", async () => {
     const t = await setup();
     const g = scripted([fail(503), fail(0), fail(503), fail(503), fail(0), fail(503), fail(503), { ...notes(), model: M.lite31 }]);
+    const spy = vi.spyOn(console, "log");
     await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
     await t.share("https://youtu.be/bp5VQw9FAGw");
     await t.drain();
@@ -2413,6 +2414,12 @@ describe("沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53）",
     await t.drain();
     expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen, M.flash, M.hydrogen, M.lite35, M.lite31]);
     expect(t.cards.cards.size).toBe(1);
+    // 紀錄要看得出兩個模型各回什麼狀態碼（0 是逾時或連不上）、最後用哪個模型；不記影片網址。
+    const lines = spy.mock.calls.map((c) => String(c[0]));
+    spy.mockRestore();
+    expect(lines.filter((l) => /video_(retry|read)/u.test(l)).map((l) => l.replace(/^.*\[INFO\] /u, ""))).toEqual([
+      "video_retry attempt=1 primary=503 backup=0", "video_retry attempt=2 primary=503 backup=503", `video_read model=${M.lite31}`]);
+    expect(lines.join("\n")).not.toContain("bp5VQw9FAGw");
     expect(t.writer.calls[0].page).toContain("影片重點");
   });
 
