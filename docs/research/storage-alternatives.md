@@ -88,13 +88,13 @@ AFFiNE、AppFlowy（沒有穩定的寫入 API，伺服器開源版已封存；20
 Craft（另一個有介面的筆記服務）、SiYuan（只有社群 MCP）、Xata（託管免費方案已取消，第三方資料）、
 PocketBase／PocketHost（免費方案說法矛盾、被 D1 支配）。Logseq 同步與 Omnivore 的後繼者沒有深入查證。
 
-### 2026-12-22 再查 Cloudflare 的儲存服務（只看官方頁面，沒有實測）
+### 2026-12-22 再查 Cloudflare 的儲存服務（表格只看官方頁面）
 
 使用者要求確認 Cloudflare 上有沒有比 VaultDO 更適合存卡片的服務。結論：沒有找到，放在 VaultDO。
 
 | 服務 | 免費方案與限制 | 判定 | 來源 |
 |---|---|---|---|
-| Durable Object 的 SQLite（VaultDO，現有） | 帳號共 5 GB；每日讀 500 萬列、寫 10 萬列。單一物件上限：常見問題寫免費方案 1 GB，限制表只寫 10 GB。可還原到 30 天內任一時間點；`cf durable-objects export` 匯出 `.sqlite`；Data Studio 可看與改資料。後三項能不能在免費方案用，**官方沒寫** | **採用** | <https://developers.cloudflare.com/durable-objects/platform/limits/>、<https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/>、<https://developers.cloudflare.com/durable-objects/observability/data-studio/> |
+| Durable Object 的 SQLite（VaultDO，現有） | 帳號共 5 GB；每日讀 500 萬列、寫 10 萬列。單一物件上限：常見問題寫免費方案 1 GB，限制表只寫 10 GB。可還原到 30 天內任一時間點；`cf durable-objects export` 匯出 `.sqlite`；Data Studio 可看與改資料。後三項能不能在免費方案用，**官方沒寫**；前兩項實測可用（見下面「免費方案實測」） | **採用** | <https://developers.cloudflare.com/durable-objects/platform/limits/>、<https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/>、<https://developers.cloudflare.com/durable-objects/observability/data-studio/> |
 | D1 | 每日額度和 DO 相同；單一資料庫 500 MB；還原 7 天；`wrangler d1 export` 匯出（有 FTS5 虛擬表時要先刪掉） | 可行，沒有比較好 | <https://developers.cloudflare.com/d1/platform/limits/>、<https://developers.cloudflare.com/d1/reference/time-travel/>、<https://developers.cloudflare.com/d1/best-practices/import-export-data/> |
 | AI Search（原 AutoRAG） | 每月語意與全文查詢各 1,000 次、儲存 10 GB-月；2026-12-01 起計費；內建儲存與混合搜尋，支援 bge-m3（輸入上限 512 token）。匯出方式**官方沒寫** | 不當主要儲存；之後想改進 `/find` 時可以用同一組查詢比較 | <https://developers.cloudflare.com/ai-search/platform/limits-pricing/>、<https://developers.cloudflare.com/ai-search/configuration/models/supported-models/> |
 | Artifacts | 每日 1,000 次操作、帳號共 100 MB；binding、REST 與 2026-12-17 的 SDK 都沒有寫入檔案的方法 | 不適合 | <https://developers.cloudflare.com/artifacts/api/workers-binding/>、<https://developers.cloudflare.com/artifacts/platform/limits/> |
@@ -104,6 +104,20 @@ PocketBase／PocketHost（免費方案說法矛盾、被 D1 支配）。Logseq �
 | Hyperdrive | 連到別家的 Postgres 或 MySQL，本身不存資料 | 不適合 | <https://developers.cloudflare.com/hyperdrive/> |
 
 限制：更新紀錄頁只讀得到 2026-12-17 以後的項目，9 月到 12 月中的新服務另外只看了部落格的 storage 標籤，可能有遺漏。
+
+### 2026-12-22 免費方案實測（VaultDO 的 SQLite）
+
+使用者同意後，在免費方案的測試帳戶部署一次性 Worker，用正式的 `VaultDO` 程式（develop `5996fe2`），測完即刪除。
+
+| 項目 | 結果 |
+|---|---|
+| 時間點還原 | 可用。清空副本後，用書籤（`getCurrentBookmark`）還原，張數與大小都和清空前相同；`onNextSessionRestoreBookmark` 回傳的書籤可以再反悔。用時間找書籤（`getBookmarkForTime`）只試一次，回到指定時間約 1 分鐘前的狀態，所以改資料前要先記下書籤 |
+| 匯出 | 可用（`cf` 1.2.0）。下載的 `.sqlite` 通過 `integrity_check`，張數與線上相同；也能指定書籤或時間 |
+| 匯出的延遲 | 匯出的是冷儲存裡的狀態。補存剛做完時匯出，檔案裡還沒有副本的資料表，過一會兒再匯出才有；剛產生的書籤回 409「Retry in a minute」。備份前要等一下，並核對張數 |
+| 補存（假資料 40 張） | 39 張約 25 秒存完，61 次 alarm 全部成功；CPU 中位數 2 ms、最大 27 ms，沒有被中止。另一張刻意做成約 1.9 MB，照設計算失敗，不影響其他張 |
+| 補存（Notion 測試卡片 4 張） | 4 張都存完。抽一張和 Notion 原頁比對，24 個區塊、12 個欄位都在，包含收合區塊底下的內容 |
+
+沒有測到：真的有逐字稿的卡片（測試卡片都沒有，只用假資料測過）、圖片、700 張的規模、Data Studio。
 
 ## 建議的驗證順序（每一步都可以退回 Notion）
 

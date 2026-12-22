@@ -38,7 +38,8 @@ status: accepted
 2. **先不把卡片另存到 GitHub 私有 repo**。要關掉 Notion、少了一份資料時再考慮。
 3. **Notion 先留著**。雙寫並比對一個月後，再決定關掉或留著當看板。
 
-還沒確認：官方頁面沒寫 Workers 免費方案能不能用時間點還原、匯出指令與 Data Studio，開始雙寫前先在測試 Worker 實測。
+2026-12-22 在免費方案的測試 Worker 實測：時間點還原與 `cf durable-objects export` 都能用，細節與限制見
+[Notion 替代品候選](../research/storage-alternatives.md) 的「免費方案實測」。Data Studio 沒有測。
 
 ## 雙寫的做法（使用者 2026-12-22 同意，#308）
 
