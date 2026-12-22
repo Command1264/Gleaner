@@ -988,6 +988,17 @@ describe("同一個來源的不同網址：短網址展開後、YouTube 的幾�
     expect(t.live()).toHaveLength(1);
     expect(t.lines()).toBe(1);
   });
+
+  it("復原原卡片：用短網址併進來的那一次也一起復原，兩個收件匣頁面都還原並標「不自動整理」", async () => {
+    const t = await linked({ "https://www.threads.com/share/two": POST });
+    await t.go(POST);
+    await t.go("https://www.threads.com/share/two");
+    await t.run((i) => i.pressButton("cb", "undo:ok:1"));
+    await t.drain();
+    expect(t.live()).toHaveLength(0);
+    expect([...t.notion.pages.values()].map((p) => [p.trashed, p.status])).toEqual([[false, "不自動整理"], [false, "不自動整理"]]);
+    expect(await t.sql("SELECT count(*) AS n FROM organized WHERE undone_at IS NULL")).toEqual([{ n: 0 }]);
+  });
 });
 
 describe("自動整理：整理途中再分享（#134）", () => {
