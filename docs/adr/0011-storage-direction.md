@@ -39,7 +39,7 @@ status: accepted
 3. **Notion 先留著**。雙寫並比對一個月後，再決定關掉或留著當看板。
 
 2026-12-22 在免費方案的測試 Worker 實測：時間點還原與 `cf durable-objects export` 都能用，細節與限制見
-[Notion 替代品候選](../research/storage-alternatives.md) 的「免費方案實測」。Data Studio 沒有測。
+[Notion 替代品候選](../research/storage-alternatives.md) 的「免費方案實測」。Data Studio 同日在正式帳戶（免費方案）可用，只試過查詢。
 
 ## 雙寫的做法（使用者 2026-12-22 同意，#308）
 
