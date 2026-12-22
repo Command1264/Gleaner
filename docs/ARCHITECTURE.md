@@ -385,7 +385,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   | Qwen3.8 27B（思考 low） | 19／20（1 次 2 分鐘逾時） | 16／19 | 21.7 秒／120 秒 | 約 5,918 |
 
   - `anthropic:`：`claude-opus-5-6`、`claude-opus-5-5`、`claude-sonnet-5-6`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
-    5.6 系列 2026-12-22 加入選單，預設仍是 5.5，實測比較後由使用者決定；輸出不符合格式時的停止原因 `schema_enforcement_failed` 當失敗處理。
+    5.6 系列 2026-12-22 加入選單，預設仍是 5.5（同日比較後使用者決定先不換：看了 4、5 題差不多，見平台查證 E2）；輸出不符合格式時的停止原因 `schema_enforcement_failed` 當失敗處理。
     Opus 5.6 要求 Anthropic 保留資料 30 天，設成零資料保留的帳號不能用（平台查證 E2）。
     用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 與 5.6 系列的思考不能關），
     不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
