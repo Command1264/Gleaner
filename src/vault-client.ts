@@ -23,6 +23,7 @@ export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): Required<
     markAudited: (marks) => limit(stub.markAudited(marks)),
     similarCards: (text, n, options) => limit(stub.similarCards(text, n, options)),
     syncCards: (items) => limit(stub.syncCards!(items)),
+    writeCards: (writes) => limit(stub.writeCards!(writes)),
     applySettings: (rows) => limit(stub.applySettings!(rows)),
     labelCounts: () => limit(stub.labelCounts!()),
     labelCards: (field, name, max, offset) => limit(stub.labelCards!(field, name, max, offset)),

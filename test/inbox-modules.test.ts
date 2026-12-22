@@ -234,6 +234,7 @@ describe("schedule：合併各模組的醒來時間", () => {
       classify: { classifyReady: () => true, wakeAt: () => classify }, video: { wakeAt: () => [] }, backfill: { wakeAt: () => [] },
       organize: { ready: () => false, wakeAt: () => [], noticeWakeAt: () => [] },
       cardSync: { wakeAt: () => [], flush: async () => {} },
+      cardWrites: { wakeAt: () => [] },
       lanes: { enabled: () => false, wakeAt: () => [] },
       audit: { wakeAt: () => [] }, taxonomyJobs: { wakeAt: () => [] }, taxonomySuggest: { wakeAt: () => [] }, agentAccess: { wakeAt: () => [] },
     };

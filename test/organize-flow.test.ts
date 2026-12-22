@@ -6,11 +6,16 @@ import { parseUpdate } from "../src/core/message.ts";
 import type { Card } from "../src/core/cards.ts";
 import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
+import type { CardWrite } from "../src/card-store.ts";
+import type { CardCopy } from "../src/core/card-copy.ts";
+import { applyOp } from "../src/core/card-write.ts";
 import { ApiError } from "../src/http.ts";
+import { NotionCards } from "../src/notion-cards.ts";
 import type { NotionCheck } from "../src/core/notion-check.ts";
 import { usageRows } from "../src/core/usage.ts";
 import { ORGANIZE_MAX_ATTEMPTS } from "../src/inbox/organize.ts";
 import { deriveVaultKey, vaultCipher } from "../src/vault-crypt.ts";
+import { NotionServer, plain, readBack } from "./notion-server.ts";
 
 const OWNER = 42;
 const START = 1800000000; // 2027-01-15 08:00 UTC
@@ -1373,6 +1378,65 @@ describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
     expect(t2.cards.cards.size).toBe(1);
     expect(t2.cards.props.get("card-1")!.keys).toHaveLength(2);
     expect(t2.notion.pages.get("page-2")!.trashed).toBe(true);
+  });
+
+  it("直接寫入（#308）：建立、再分享、併入（含插入結果不明的重試）與復原，每一步的結果都和 Notion 上的一樣", async () => {
+    const t = await setup();
+    const server = new NotionServer();
+    const copies = new Map<string, CardCopy | null>();
+    const kinds: string[] = [];
+    await t.run((i) => {
+      const client = server.attach(new NotionCards("t", "ds", { wait: async () => {} }));
+      client.onWrite = (id, op) => i.cardWrites.record(id, op);
+      client.check = async () => ({ state: "ok" });
+      Object.assign(i, { cards: client });
+      Object.assign(i.vault!, { writeCards: async (writes: CardWrite[]) => {
+        for (const { card, op } of writes) { kinds.push(op.kind); copies.set(card, op.kind === "trash" ? null : applyOp(copies.get(card) ?? null, op)); }
+        return { ready: true };
+      } });
+      i.cardWrites.use(true);
+    });
+    const reader = server.attach(new NotionCards("t", "ds"));
+    const same = async (id: string) => {
+      expect(await t.sql("SELECT * FROM card_writes")).toEqual([]);
+      expect(plain(copies.get(id)!)).toEqual(plain(await readBack(reader, id)));
+    };
+    await t.share("https://example.com/tool");
+    await t.drain();
+    const [id] = [...server.pages.keys()];
+    await same(id);
+    const first = plain(copies.get(id)!);
+    t.advance(60);
+    await t.share("再看一次 https://example.com/tool");
+    await t.drain();
+    expect(plain(copies.get(id)!)).not.toEqual(first);
+    await same(id);
+    t.advance(60);
+    t.similar.cards = [{ id, title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t.writer.drafts.push(draft({ title: "進階用法", summary: "進階用法。", same_topic: "C1" }), { title: "Notion MCP server", summary: "主題摘要。" });
+    // 第一次插入其實寫進去了，但回應遺失。
+    let lost = false;
+    server.fail = (method, path) => {
+      if (lost || method !== "PATCH" || path !== `blocks/${id}/children`) return null;
+      lost = true;
+      return { error: new ApiError("remote_error", 500), after: true };
+    };
+    await t.share("https://example.com/advanced");
+    for (let n = 0; n < 5; n++) { await t.drain(); t.advance(3600); }
+    expect(lost).toBe(true);
+    expect(await t.sql("SELECT action FROM organized")).toHaveLength(3);
+    expect(JSON.stringify(copies.get(id))).toContain("https://example.com/advanced");
+    await same(id);
+    for (const undo of [3, 2]) {
+      await t.run((i) => i.pressButton("cb", `undo:ok:${undo}`));
+      await t.drain();
+      await same(id);
+    }
+    expect(plain(copies.get(id)!).blocks).toEqual(first.blocks);
+    await t.run((i) => i.pressButton("cb", "undo:ok:1"));
+    await t.drain();
+    expect(kinds.at(-1)).toBe("trash");
+    expect(server.pages.get(id)!.trashed).toBe(true);
   });
 
   it("插入其實成功、卻回報失敗：重試時讀卡片查證，沿用已插入的來源，不再插一次", async () => {

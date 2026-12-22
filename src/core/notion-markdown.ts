@@ -7,7 +7,7 @@ const ESCAPE = /([\\`*_[\]<>#|])/gu;
 /** Notion rich text 的一段（只列出會讀的欄位）。 */
 export interface RichTextPart {
   plain_text?: string;
-  text?: { content?: string };
+  text?: { content?: string; link?: { url: string } | null };
   href?: string | null;
   annotations?: { code?: boolean; bold?: boolean; italic?: boolean; strikethrough?: boolean };
 }
