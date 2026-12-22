@@ -53,8 +53,31 @@ export const modelEntries = (value: string): string[] => value.split(",").map((s
 /** 看圖與聯想詞只有 Workers AI 的 Gemma 4 與 OpenAI 相容服務（#21）；整理與稽核只有 Claude 與 OpenAI 相容服務。 */
 const GEMMA_KEYS: readonly string[] = ["GLEANER_VISION_MODEL", "GLEANER_TERMS_MODEL"];
 
-// 數字照大小比（5-9 在 5-10 前面）。
-const byName = new Intl.Collator("en", { numeric: true });
+// 版本號（5、5-10、3.3）當一段，其他文字當一段。
+const NAME_PARTS = /\d+(?:[-.]\d+)*|\D+/gu;
+
+/** 版本號由大到小；少一節的算比較舊（5 在 5-9 下面）。 */
+function compareVersionsDesc(a: string, b: string): number {
+  const [x, y] = [a.split(/[-.]/u).map(Number), b.split(/[-.]/u).map(Number)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const order = (y[i] ?? -1) - (x[i] ?? -1);
+    if (order) return order;
+  }
+  return 0;
+}
+
+/** 文字照 A 到 Z、版本號由大到小，同系列的新版就在舊版上面（5-10、5-9、5-9-mini、5；2026-12-22 使用者決定）。 */
+function compareNames(a: string, b: string): number {
+  const partsA = a.match(NAME_PARTS) ?? [];
+  const partsB = b.match(NAME_PARTS) ?? [];
+  for (let i = 0; i < Math.min(partsA.length, partsB.length); i++) {
+    const [x, y] = [partsA[i]!, partsB[i]!];
+    const order = /^\d/u.test(x) && /^\d/u.test(y) ? compareVersionsDesc(x, y) : x.localeCompare(y, "en");
+    if (order) return order;
+  }
+  return partsA.length - partsB.length;
+}
+
 /** 模型照名稱排序：先比「:」前面的供應者，再比後面的模型；沒有「:」的（整理與稽核的 Claude）整個當供應者比。 */
 function sortModels(entries: string[]): string[] {
   const parts = (entry: string): [string, string] => {
@@ -64,7 +87,7 @@ function sortModels(entries: string[]): string[] {
   return [...new Set(entries)].sort((a, b) => {
     const [providerA, modelA] = parts(a);
     const [providerB, modelB] = parts(b);
-    return byName.compare(providerA, providerB) || byName.compare(modelA, modelB);
+    return compareNames(providerA, providerB) || compareNames(modelA, modelB);
   });
 }
 
