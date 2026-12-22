@@ -66,18 +66,18 @@ describe("選模型", () => {
     expect(settingOptions("GLEANER_VISION_MODEL")).toEqual([GEMMA_ENTRY]);
   });
 
-  it("選單照名稱排序：先比「:」前面的供應者，再比後面的模型；數字照大小比", () => {
-    const prices = { "m-5-10": [0, 0], "m-5-9": [0, 0] };
+  it("選單照名稱排序：先比「:」前面的供應者，再比後面的模型；同系列新版在上（數字由大到小）", () => {
+    const prices = { "m-5": [0, 0], "m-5-9-mini": [0, 0], "m-5-9": [0, 0], "m-5-10": [0, 0] };
     const env = { ...OPENAI, OPENAI_PRICES: JSON.stringify(prices) } as never;
     expect(settingOptions("GLEANER_CLASSIFY_MODELS", env)).toEqual([
-      "anthropic:claude-haiku-5-5", "anthropic:claude-opus-5-5", "anthropic:claude-opus-5-6",
-      "anthropic:claude-sonnet-5-5", "anthropic:claude-sonnet-5-6",
-      "openai:m-5-9", "openai:m-5-10",
+      "anthropic:claude-haiku-5-5", "anthropic:claude-opus-5-6", "anthropic:claude-opus-5-5",
+      "anthropic:claude-sonnet-5-6", "anthropic:claude-sonnet-5-5",
+      "openai:m-5-10", "openai:m-5-9", "openai:m-5-9-mini", "openai:m-5",
       "workers-ai:@cf/google/gemma-4-26b-a4b-it", "workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast", "workers-ai:@cf/qwen/qwen3.8-27b",
     ]);
     for (const key of ["GLEANER_ORGANIZE_MODEL", "GLEANER_AUDIT_MODEL"] as const) {
-      expect(settingOptions(key, env)).toEqual(["claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6",
-        "claude-sonnet-5-5", "claude-sonnet-5-6", "openai:m-5-9", "openai:m-5-10"]);
+      expect(settingOptions(key, env)).toEqual(["claude-haiku-5-5", "claude-opus-5-6", "claude-opus-5-5",
+        "claude-sonnet-5-6", "claude-sonnet-5-5", "openai:m-5-10", "openai:m-5-9", "openai:m-5-9-mini", "openai:m-5"]);
     }
   });
 
