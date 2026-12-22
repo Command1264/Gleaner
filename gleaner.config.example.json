@@ -11,6 +11,8 @@
   "r2Bucket": "gleaner-vault",
   "budgetResetDay": 1,
   "monthlyBudgetUsd": 100,
+  "openaiBaseUrl": "",
+  "openaiPrices": {},
   "timezone": "Asia/Taipei",
   "lanes": 3,
   "updateCheck": true,

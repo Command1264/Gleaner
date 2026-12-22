@@ -275,7 +275,7 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 ## 4. 填寫憑證檔
 
 1. 把 [.env.example](../../.env.example) 複製成 `Gleaner/secrets/gleaner.env`，填入各項的值。
-   `NOTION_INBOX_DATA_SOURCE_ID` 不用填（部署時用設定檔的值，卡片資料庫也是）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步）。
+   `NOTION_INBOX_DATA_SOURCE_ID` 不用填（部署時用設定檔的值，卡片資料庫也是）。選用的 key 不在檔案裡，要用哪一個就自己加一行：`ANTHROPIC_API_KEY=`、`YOUTUBE_API_KEY=`、`EXA_API_KEY=`、`GEMINI_API_KEY=`（見第 1 步），以及[其他 AI 服務](#改用其他-ai-服務選用)的 `OPENAI_API_KEY=`。
 2. 產生 webhook secret（自己產生的隨機字串，直接寫進憑證檔，畫面上不顯示）：
 
    ```sh
@@ -306,7 +306,9 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 | `vaultBase` | R2 上的 vault 資料夾（Remotely Save 的 Remote Base Directory） | `Gleaner` |
 | `r2Bucket` | R2 bucket 名稱（要先建立） | `gleaner-vault` |
 | `budgetResetDay` | 每月 Claude 預算的換月日（1～28，UTC 00:00）；設成 API 額度的入帳日 | `1` |
-| `monthlyBudgetUsd` | 每月 Claude 花費上限（美元）；到上限後分類只用免費模型、自動整理暫停 | `100` |
+| `monthlyBudgetUsd` | 每月花費上限（美元），Claude 與 OpenAI 相容服務合計；到上限後分類只用免費模型、自動整理暫停 | `100` |
+| `openaiBaseUrl` | OpenAI 相容服務的位址，例如 `https://api.example.com/v1`；見[改用其他 AI 服務](#改用其他-ai-服務選用) | 空白 |
+| `openaiPrices` | 那個服務每個模型的價格，每百萬 token 幾美元：`{"model-a": [輸入, 輸出, 快取命中]}`，第三個數字可以省略 | `{}` |
 | `timezone` | 顯示時間用的時區（IANA 名稱） | `Asia/Taipei` |
 | `lanes` | 同時處理幾則分享（0～3） | `3` |
 | `updateCheck` | 每天查一次 GitHub 上有沒有更新的正式版本，有就在 Telegram 提醒 | `true` |
@@ -317,6 +319,27 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 
 `secretsFile` 只有部署腳本（`npm run deploy`）會讀；其他腳本（`new-webhook-secret.ts`、`telegram-webhook.ts`、`vault-key.ts`、`npm run dev`）
 預設使用 repo 上一層的 `secrets/gleaner.env`，所以建議照第 2 步的資料夾結構，不要改 `secretsFile`。
+
+### 改用其他 AI 服務（選用）
+
+凡是照 OpenAI Chat Completions API 規格的服務，都能拿來取代 Claude 或 Workers AI。分類、整理、稽核、看圖、聯想詞可以各選各的模型；
+沒有設定時一切照舊。
+
+1. 在憑證檔加一行 `OPENAI_API_KEY=`，填那個服務的 key。
+2. 設定檔的 `openaiBaseUrl` 填服務文件寫的位址，不含 `/chat/completions`；只收 `https`。
+3. 把要用的模型寫進 `openaiPrices`，例如 `{"model-a": [0.5, 1.5, 0.05], "free-model": [0, 0]}`。沒填價格的模型不能選，
+   因為每月上限算不到它的花費；免費的模型填 `0`。
+4. 重新部署（第 6 步）。再到 Telegram 打開管理畫面的設定分頁，把要改的用途選成 `openai:<模型>`，按「測試」，可以用再按「儲存」。
+
+換之前要知道：
+
+- **分享的內容會送到那個服務**：文字、連結與備註；看圖也選它時，圖片與影片畫面也會送過去。請先看它的隱私條款。
+- Gleaner 的提示詞是照 Claude 與 Gemma 4 調的，其他模型的品質不保證。
+- 服務不支援固定輸出格式（JSON Schema）時，自動改用 JSON 模式，由 Gleaner 自己檢查；格式不對當成失敗，不寫進 Notion。
+- 花費和 Claude 合計，一起受 `monthlyBudgetUsd` 限制。金額是照價格表估的，實際以那個服務的帳單為準。
+- 服務失敗時，分類改用清單裡的下一個模型，看圖與聯想詞改用 Gemma 4；整理與稽核不換模型：整理稍後再試，稽核那一批只列候選。
+- 用 Deploy to Cloudflare 按鈕部署的頁面不會問這些設定，請改用 `npm run deploy`。
+- 自己電腦上的模型（例如 Ollama）目前不支援。
 
 ## 6. 登入 Cloudflare 並部署
 

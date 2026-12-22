@@ -1,3 +1,4 @@
+import { OPENAI_PREFIX, openAiProblem } from "./core/openai-config.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 
 // Worker 需要的設定名稱。名稱與 .env.example 一致；值只來自 Cloudflare secret 或本機啟動腳本。
@@ -56,10 +57,31 @@ export function autoAuditDays(env: { GLEANER_AUTO_AUDIT?: string; GLEANER_AUTO_A
  * 新手模式（#54）：Anthropic 與 YouTube 的 key 是選用的。回傳哪些沒有設定，給 /status 說明少了什麼功能。
  * autoOrganize 是自動整理的開關：開著卻沒有 Claude key 時另外提醒。
  */
-export function missingKeysFromEnv(env: { ANTHROPIC_API_KEY?: string; YOUTUBE_API_KEY?: string; GLEANER_AUTO_ORGANIZE?: string }):
+export function missingKeysFromEnv(env: { ANTHROPIC_API_KEY?: string; YOUTUBE_API_KEY?: string; GLEANER_AUTO_ORGANIZE?: string } & ModelVars):
   MissingKeys {
-  return { anthropic: !env.ANTHROPIC_API_KEY, youtube: !env.YOUTUBE_API_KEY, autoOrganize: autoOrganizeEnabled(env) };
+  const keys = { anthropic: !env.ANTHROPIC_API_KEY, youtube: !env.YOUTUBE_API_KEY, autoOrganize: autoOrganizeEnabled(env) };
+  const used = MODEL_VARS.map(([name, label, claude]) => ({ label, claude,
+    entries: String(env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean) }));
+  const openai = used.flatMap(({ label, entries }) => entries.filter((e) => e.startsWith(OPENAI_PREFIX)).map((entry) => ({ label, entry })));
+  if (!openai.length) return keys;
+  return { ...keys,
+    // 沒填時是預設的 Claude 模型；看圖與聯想詞預設是 Workers AI。
+    claudeFor: used.filter(({ claude, entries }) => claude && (!entries.length || entries.some((e) => /^(?:anthropic:)?claude-/u.test(e)))).map((u) => u.label),
+    unusable: openai.flatMap(({ label, entry }) => {
+      const problem = openAiProblem(entry, env);
+      return problem ? [`${label}「${entry}」不能用：${problem}。`] : [];
+    }) };
 }
+
+/** 選模型的設定、給使用者看的名稱，以及預設是不是 Claude。 */
+const MODEL_VARS = [
+  ["GLEANER_CLASSIFY_MODELS", "分類模型", true],
+  ["GLEANER_ORGANIZE_MODEL", "整理模型", true],
+  ["GLEANER_AUDIT_MODEL", "稽核模型", true],
+  ["GLEANER_VISION_MODEL", "看圖模型", false],
+  ["GLEANER_TERMS_MODEL", "聯想詞模型", false],
+] as const;
+type ModelVars = Partial<Record<(typeof MODEL_VARS)[number][0], string>>;
 
 /** 允許的 Telegram 使用者 ID；私人聊天的 chat ID 與它相同。格式不對時回 null。 */
 export function ownerId(env: Partial<Env> | null | undefined): number | null {

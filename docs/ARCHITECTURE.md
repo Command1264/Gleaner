@@ -394,6 +394,24 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。Gemma 4 關掉思考（`chat_template_kwargs.enable_thinking: false`），
     Qwen3.8 思考不能關，用 `reasoning_effort: low`、留 4,000 tokens（`workersAiOptions`）；兩者回 OpenAI 相容格式（`choices`），
     用量照回應的 `usage.neurons` 記。
+  - `openai:`：OpenAI 相容服務（#21，[ADR 0012](adr/0012-openai-compatible-providers.md)，`src/openai.ts`、`src/core/openai-config.ts`）。
+    位址 `OPENAI_BASE_URL` 與價格 `OPENAI_PRICES`（每百萬 token 的美元單價）是部署設定，金鑰是 secret `OPENAI_API_KEY`；三樣都有、
+    模型填了價格才能用。先要求固定輸出格式（`json_schema`），服務拒絕（400／422）時依序改用 `max_tokens`、JSON 模式，
+    由程式檢查欄位，不合格當失敗；成功的格式暫時記住。不跟隨轉址，錯誤內容不記 log。
+    五種用途各自選模型，預設都不變：
+
+    | 用途 | 設定 | 預設 | OpenAI 相容服務失敗或暫停時 |
+    |---|---|---|---|
+    | 分類、整理分類樹的建議 | `GLEANER_CLASSIFY_MODELS` | Sonnet 5.5 → Gemma 4 → Qwen3.8 | 清單裡的下一個 |
+    | 自動整理 | `GLEANER_ORGANIZE_MODEL` | Opus 5.5 | 不換模型，稍後再試 |
+    | 稽核（`/audit`、自動稽核） | `GLEANER_AUDIT_MODEL` | Sonnet 5.5 | 不換模型，那一批只列候選 |
+    | 看圖片與影片畫面 | `GLEANER_VISION_MODEL` | Gemma 4 | Gemma 4 |
+    | 聯想詞 | `GLEANER_TERMS_MODEL` | Gemma 4 | Gemma 4 |
+
+    Claude 與 OpenAI 相容服務的失效狀態分開（`meta` 的 `claude_auth`、`openai_auth` 與各自的重試時間）：401／403 時暫停那一家
+    6 小時並通知一次；402（額度用完）只暫停那一家的付費模型，免費的照用。花費共用 `GLEANER_MONTHLY_BUDGET_USD`，用量歷史分開記（`claude_<用途>_usd`、`openai_<用途>_usd`）；
+    價格是 0 的模型不受每月上限管。聯想詞在 VaultDO 寫，但帳只在 InboxDO：每批先呼叫 `termsBudget` 問能不能用，寫完回報花費；
+    還沒回報的花費先存 `vault_meta`，問不到 InboxDO 時改用 Gemma 4。換聯想詞模型不重寫舊卡片。
   - 不認得的項目略過並記 log。全部失敗時照下面的「失敗」重試；「分類模型」欄寫實際回答的模型。
   - 本機測試（`node scripts/dev.ts --classify`）預設只用 Workers AI，不花 Claude API 額度；必要時加 `--use-claude`（2026-11-29 使用者決定）。
   - Claude API key 被拒（401 失效或過期、403 沒有權限）時，Bot 另發一則失敗通知，說明改用哪個模型與換 key 的步驟；
@@ -419,7 +437,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **費用**：每月上限預設 US$100（2026-11-29 使用者決定，配合每月的 Claude API 額度；之前是新台幣 500 元），
   可用 `GLEANER_MONTHLY_BUDGET_USD` 改。DO 依 API 回報的 token 數與官方單價累計當期花費，拒答等失敗的呼叫也計入。
   預算週期每月 `GLEANER_BUDGET_RESET_DAY` 日（1～28，預設 1，UTC 00:00）換，設成 API 額度的入帳日就和實際能用的額度對齊（#151）。
-  本期花費（與快取次數）在換期或換月日改了的時候，從每天的用量紀錄（`usage` 表，保留 400 天）重新加總，從本期第一天到今天；
+  本期花費（與快取次數；各用途的快取也算同一段期間）在換期或換月日改了的時候，從每天的用量紀錄（`usage` 表，保留 400 天）重新加總，從本期第一天到今天；
   平常沿用 meta 的累計值，不每次讀紀錄。週期標記 `spend_month` 是「週期@換月日」。每日的 Claude 紀錄從 2026-12-02 起才有，
   更早的花費算不回來（2026-12-03 使用者決定）。
   用到 80% 提醒一次；到上限後跳過付費模型，只用免費模型分類（順序裡沒有免費模型時停止分類），換期後自動恢復；收件照常。
@@ -1115,6 +1133,9 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   也可以從建議選單挑的輸入框（自製下拉選單，按箭頭列出全部建議；不用 `<datalist>`，它在 Telegram 裡是彈出視窗，又只列出和輸入框相符的項目）；分類模型清單一行一個模型（使用者要求），可以上下移動、拿掉、加一行，存的時候用逗號接起來，另有「測試」：`{key, value, test: true}` 照輸入的值實際呼叫每個模型一次
   （`src/inbox/model-test.ts`，分類用很短的提示，整理請它縮短一個標題），只回報結果、不改設定；Claude 的花費記進本月預算，
   預算用完時不測付費模型。測試前畫面先提醒會花一點額度（使用者要求）。畫面不寫來源小標，也不在卡片上方放訊息（使用者驗收回饋）：管理畫面改過的設定在標題列右邊有「↺」改回部署設定，改成功時畫面上的值就是結果，沒改成與測試結果用對話框顯示。
+- 第三批（#21，2026-12-22 使用者決定）：加上 `GLEANER_AUDIT_MODEL`、`GLEANER_VISION_MODEL`、`GLEANER_TERMS_MODEL`（VaultDO 也讀，同樣同步過去）。
+  模型都可以選 `openai:<模型>`，選單列出有填價格的；沒設定好或沒填價格時不改，說明缺什麼。「測試」依用途呼叫：看圖送一張純紅色的小圖，
+  要答得出顏色；聯想詞用一張假的卡片。有設定或用過 OpenAI 相容服務時，「Claude 本月花費」改成「AI 本月花費」，多列看圖、聯想詞與兩家小計。
 - 分類樹（#133 第 2b 步，2026-12-10）：`GET /app/api/taxonomy` 回目前的分類樹、版本與 Notion 選項用量（分類欄多算一個
   「待補資料」，上限是 Notion 每欄 100 個）；`POST /app/api/taxonomy` 收 JSON `{kind, name, hint|guide, group?, before?}`，
   `kind` 是 `addCategory`、`addTag`、`editCategory`、`editTag`（InboxDO `taxonomyAction()` → `src/inbox/taxonomy.ts` 的 `editTaxonomy`）。
@@ -1277,7 +1298,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
 - `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 4 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
-  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
+  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
   `TELEGRAM_WEBHOOK_SECRET`（沒設定時由 Bot token 以 HMAC-SHA256 推導，`src/config.ts` 的 `webhookSecret`）不列。
   依 Wrangler 原始碼，有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
   `wrangler.dev.json`，把憑證檔裡有填的 `TELEGRAM_WEBHOOK_SECRET` 與選用 secret 加進清單，並把 `GLEANER_AUTO_WEBHOOK`

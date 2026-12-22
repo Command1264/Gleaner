@@ -11,7 +11,9 @@ import type { AgentCardBody, AgentCards, AgentFound, AgentTaxonomy, ProposalStat
 import { suggestThreshold } from "./core/suggest.ts";
 import { type SyncResult, TaxonomySync } from "./inbox/taxonomy-sync.ts";
 import { RELABEL_KINDS, type TaxonomyEdit, type TaxonomyView, taxonomyView } from "./core/taxonomy.ts";
-import { testClassifyModels, testOrganizeModel } from "./inbox/model-test.ts";
+import { testModels } from "./inbox/model-test.ts";
+import { openAiConfig, openAiModel, openAiProblem } from "./core/openai-config.ts";
+import type { TermsReport } from "./vault-do.ts";
 import { type AppSetting, type SettingActionResult, type SettingDef, type SettingKey, settingDef, settingOn, settingTestable } from "./miniapp/types.ts";
 import type { MissingKeys } from "./core/status-text.ts";
 import { DurableObject } from "cloudflare:workers";
@@ -47,7 +49,7 @@ import { Schedule } from "./inbox/schedule.ts";
 import { MetaStore, statusOf } from "./inbox/store.ts";
 import { EVENTS_PER_RUN, Writer } from "./inbox/writer.ts";
 import { migrate } from "./inbox-schema.ts";
-import { auditorFromEnv, cardWriterFromEnv, classifierFromEnv, modelsFromSpec } from "./llm.ts";
+import { GEMMA_ENTRY, auditorFromEnv, cardWriterFromEnv, classifierFromEnv, modelsFromSpec } from "./llm.ts";
 import { Audit } from "./inbox/audit.ts";
 import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
@@ -103,6 +105,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   owner: number | null;
   classifier!: Classifier | null;
   budgetUsd!: number;
+  openai!: boolean;
   budgetResetDay!: number;
   /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
   immediateWrite = true;
@@ -233,7 +236,12 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 自動分類（階段 (b)）：GLEANER_CLASSIFY=1 且 GLEANER_CLASSIFY_MODELS 裡有可用的模型才開啟；沒開時完全不排分類。
     this.classifier = classifierFromEnv(env);
     // 讀附件內容（階段 (c)）：跟著分類開啟；沒有 Media binding 時影片只轉逐字稿、不抽畫面。
-    this.reader = readerFromEnv(env);
+    this.reader = readerFromEnv(env, { allowed: (model) => this.governor.paidAllowed(model),
+      used: (costUsd, status, paid) => {
+        if (costUsd) this.governor.addSpend(costUsd, "vision", costUsd);
+        this.governor.noteStatus("openai", status, paid);
+      } });
+    this.openai = openAiConfig(env) !== null;
     // /audit（#14）：有 Claude 金鑰、自動分類開著才請模型判斷；有卡片資料庫才能套用。
     this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.budgetUsd = budgetFromEnv(env);
@@ -277,14 +285,21 @@ export class InboxDO extends DurableObject<InboxEnv> {
       return "自動分類需要至少一個能用的分類模型（Anthropic API key 或 Workers AI binding）；目前沒有，所以沒有開啟。";
     }
     if (key === "GLEANER_CLASSIFY_MODELS") {
-      const unusable = modelEntries(value).filter((entry) => !modelsFromSpec(entry, env).length);
+      const unusable = modelEntries(value).filter((entry) => !openAiModel(entry) && !modelsFromSpec(entry, env).length);
       if (unusable.length) return `這些模型缺少 API key 或 Workers AI binding，沒有改：${unusable.join("、")}。`;
     }
+    if (settingTestable(settingDef(key)!.kind)) {
+      for (const entry of modelEntries(value)) {
+        const problem = openAiModel(entry) && openAiProblem(entry, env);
+        if (problem) return `「${entry}」${problem}，所以沒有改。`;
+      }
+    }
+    const needed = (model: string) => (openAiModel(model) ? "OpenAI 相容服務的設定" : "Anthropic API key");
     if (key === "GLEANER_AUTO_ORGANIZE" && value === "1" && !cardWriterFromEnv(env, ORGANIZE_SCHEMA)) {
-      return "自動整理需要自動分類、Anthropic API key 與卡片資料庫，這些要在部署設定開好；目前缺少，所以沒有開啟。";
+      return `自動整理需要自動分類、${needed(env.GLEANER_ORGANIZE_MODEL ?? "")}與卡片資料庫，這些要在部署設定開好；目前缺少，所以沒有開啟。`;
     }
     if (key === "GLEANER_AUTO_AUDIT" && value === "1" && (!this.vault || !this.auditor || !this.classifier)) {
-      return "自動稽核需要 Obsidian 同步（卡片向量）、自動分類與 Anthropic API key，這些要在部署設定開好；目前缺少，所以沒有開啟。";
+      return `自動稽核需要 Obsidian 同步（卡片向量）、自動分類與 ${needed(env.GLEANER_AUDIT_MODEL ?? "")}，這些要在部署設定開好；目前缺少，所以沒有開啟。`;
     }
     if (key === "GLEANER_LANES" && value !== "0" && !this.baseEnv.LANE) return "這個部署沒有處理通道，同時處理數只能是 0。";
     return null;
@@ -294,8 +309,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
   private static badValue(def: SettingDef): string {
     switch (def.kind) {
       case "bool": return `「${def.label}」只能是開或關。`;
-      case "model": return `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-5）。`;
-      case "models": return `「${def.label}」要用逗號分隔 1～5 個模型，每個是 anthropic:<Claude 模型> 或 workers-ai:@cf/<模型>，不能重複。`;
+      case "model": return def.key === "GLEANER_VISION_MODEL" || def.key === "GLEANER_TERMS_MODEL"
+        ? `「${def.label}」要是 ${GEMMA_ENTRY} 或 openai:<模型>。`
+        : `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-5），或 openai:<模型>。`;
+      case "models": return `「${def.label}」要用逗號分隔 1～5 個模型，每個是 anthropic:<Claude 模型>、openai:<模型> 或 workers-ai:@cf/<模型>，不能重複。`;
       default: return `「${def.label}」要是 ${def.min}～${def.max} 的${def.kind === "int" ? "整數" : "數字（最多兩位小數）"}。`;
     }
   }
@@ -526,9 +543,13 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const parsed = parseSetting(def.key, value ?? current);
     if (!parsed) return { done: false, message: InboxDO.badValue(def), editable: this.editableSettings() };
     const env = this.effectiveEnv({ [parsed.key]: parsed.value });
-    const host = { paidAllowed: () => this.governor.paidAllowed(),
-      addSpend: (cost: number, kind: "classify" | "organize") => this.governor.addSpend(cost, kind) };
-    const lines = def.kind === "models" ? await testClassifyModels(parsed.value, env, host) : await testOrganizeModel(parsed.value, env, host);
+    const lines = await testModels(parsed.key, parsed.value, env, {
+      // 暫停中的 OpenAI 相容服務也能測：換好 key 或儲值後按「測試」成功就恢復，不必等 6 小時。
+      paidAllowed: (model = {}) => (model.provider === "openai" && model.paid !== false ? this.governor.monthSpend() < this.budgetUsd
+        : model.provider === "openai" || this.governor.paidAllowed(model)),
+      addSpend: (cost, kind, openaiUsd) => this.governor.addSpend(cost, kind, openaiUsd),
+      noteOpenAi: (status, paid) => this.governor.noteStatus("openai", status, paid),
+    });
     log("INFO", "setting_tested", { key: def.key, models: lines.length });
     const ok = lines.every((l) => l.includes("：可以用"));
     return { done: ok, message: `測試「${def.label}」（沒有改設定）：\n${lines.map((l) => `・${l}`).join("\n")}`,
@@ -853,6 +874,19 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // 沒送完的（例如 Telegram 限流）留給 alarm。
     await this.schedule.scheduleAt(this.clock());
     this.meter.flush(this.clock());
+  }
+
+  /**
+   * VaultDO 用 OpenAI 相容服務寫聯想詞（#21）：先記下回報的花費與金鑰狀態，再回答現在能不能用。
+   * 花費只記在這裡，每月上限才只有一本帳。
+   */
+  async termsBudget({ costUsd, status, paid }: TermsReport): Promise<boolean> {
+    if (Number.isFinite(costUsd) && costUsd > 0) this.governor.addSpend(costUsd, "terms", costUsd);
+    this.governor.noteStatus("openai", status, paid);
+    // 失效時由 alarm 發通知。
+    if (status) await this.schedule.scheduleAt(this.clock());
+    this.meter.flush(this.clock());
+    return Boolean(this.classifier) && this.governor.paidAllowed({ provider: "openai", paid });
   }
 
   // 以下是測試與本機檢查直接呼叫的委派。
