@@ -384,13 +384,15 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   | Gemma 4 26B A4B（關掉思考） | 20／20 | 15 | 3.8 秒／17.7 秒 | 約 467 |
   | Qwen3.8 27B（思考 low） | 19／20（1 次 2 分鐘逾時） | 16／19 | 21.7 秒／120 秒 | 約 5,918 |
 
-  - `anthropic:`：`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
-    用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 系列的思考不能關），
+  - `anthropic:`：`claude-opus-5-6`、`claude-opus-5-5`、`claude-sonnet-5-6`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
+    5.6 系列 2026-12-22 加入選單，預設仍是 5.5，實測比較後由使用者決定；輸出不符合格式時的停止原因 `schema_enforcement_failed` 當失敗處理。
+    Opus 5.6 要求 Anthropic 保留資料 30 天，設成零資料保留的帳號不能用（平台查證 E2）。
+    用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 與 5.6 系列的思考不能關），
     不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
     開 prompt caching（ADR 0005，2026-12-01 起；2026-12-02 改成 1 小時）：系統提示與「既有標籤」各標一個快取點放在前面，這筆素材的內容放最後。
     既有標籤用快照（2026-12-06）：上次 Claude 分類呼叫在 55 分鐘內、而且快照裡的標籤都還在 Notion 上時，沿用上次標成快取的清單，
     之後新增的標籤以「既有標籤（續）」接在快取點之後（不快取）；模型看到的標籤與順序和 Notion 一樣。快照存在 DO 的 `meta` 表（`classify_tag_snapshot`）；
-    費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 是 0.05 倍，定價頁 2026-12-01 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
+    費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 與 5.6 是 0.05 倍，定價頁 2026-12-01、2026-12-22 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
   - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。Gemma 4 關掉思考（`chat_template_kwargs.enable_thinking: false`），
     Qwen3.8 思考不能關，用 `reasoning_effort: low`、留 4,000 tokens（`workersAiOptions`）；兩者回 OpenAI 相容格式（`choices`），
     用量照回應的 `usage.neurons` 記。

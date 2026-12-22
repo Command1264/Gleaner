@@ -65,8 +65,10 @@ export const organizeSchema = (taxonomy: Taxonomy = DEFAULT_TAXONOMY) => ({
   properties: {
     title: { type: "string" },
     source_title: { type: "string" },
-    resources: { type: "array", items: { type: "object", properties: { url: { type: "string" }, name: { type: "string" }, note: { type: "string" } },
-      required: ["url", "name", "note"], additionalProperties: false } },
+    // 短欄位放最後：Claude 5.6 遇到以長文字結尾的項目，可能只回清單的第一項
+    // （https://platform.claude.com/docs/en/build-with-claude/structured-outputs/later-models，2026-12-22 查證）。
+    resources: { type: "array", items: { type: "object", properties: { url: { type: "string" }, note: { type: "string" }, name: { type: "string" } },
+      required: ["url", "note", "name"], additionalProperties: false } },
     tags: { type: "array", items: { type: "string", enum: [...cardTagNames(taxonomy)] } },
     summary: { type: "string" },
     points: { type: "array", items: { type: "string" } },

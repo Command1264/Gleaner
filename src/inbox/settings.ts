@@ -53,16 +53,31 @@ export const modelEntries = (value: string): string[] => value.split(",").map((s
 /** 看圖與聯想詞只有 Workers AI 的 Gemma 4 與 OpenAI 相容服務（#21）；整理與稽核只有 Claude 與 OpenAI 相容服務。 */
 const GEMMA_KEYS: readonly string[] = ["GLEANER_VISION_MODEL", "GLEANER_TERMS_MODEL"];
 
-/** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入）。填了價格的 OpenAI 相容服務模型列在最後。 */
+// 數字照大小比（5-9 在 5-10 前面）。
+const byName = new Intl.Collator("en", { numeric: true });
+/** 模型照名稱排序：先比「:」前面的供應者，再比後面的模型；沒有「:」的（整理與稽核的 Claude）整個當供應者比。 */
+function sortModels(entries: string[]): string[] {
+  const parts = (entry: string): [string, string] => {
+    const at = entry.indexOf(":");
+    return at < 0 ? [entry, ""] : [entry.slice(0, at), entry.slice(at + 1)];
+  };
+  return [...new Set(entries)].sort((a, b) => {
+    const [providerA, modelA] = parts(a);
+    const [providerB, modelB] = parts(b);
+    return byName.compare(providerA, providerB) || byName.compare(modelA, modelB);
+  });
+}
+
+/** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入），照名稱排序；包含填了價格的 OpenAI 相容服務模型。 */
 export function settingOptions(key: SettingKey, env: Env = {}): string[] | undefined {
   const openai = Object.keys(openAiConfig(env)?.prices ?? {}).map((m) => `${OPENAI_PREFIX}${m}`);
   // 舊的 Llama 3.3 留在選單裡，想換回時不用自己打。
   const workers = "workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-  if (key === "GLEANER_ORGANIZE_MODEL" || key === "GLEANER_AUDIT_MODEL") return [...Object.keys(ANTHROPIC_PRICES), ...openai];
-  if (GEMMA_KEYS.includes(key)) return [GEMMA_ENTRY, ...openai];
+  if (key === "GLEANER_ORGANIZE_MODEL" || key === "GLEANER_AUDIT_MODEL") return sortModels([...Object.keys(ANTHROPIC_PRICES), ...openai]);
+  if (GEMMA_KEYS.includes(key)) return sortModels([GEMMA_ENTRY, ...openai]);
   if (key === "GLEANER_CLASSIFY_MODELS") {
     // 畫面一行放一個模型，建議也是一個一個的模型。
-    return [...new Set([...modelEntries(DEFAULT_CLASSIFY_MODELS), ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m}`), workers, ...openai])];
+    return sortModels([...modelEntries(DEFAULT_CLASSIFY_MODELS), ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m}`), workers, ...openai]);
   }
   return undefined;
 }

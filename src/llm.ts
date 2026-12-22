@@ -16,10 +16,13 @@ export const BACKUP_WORKERS_AI_MODEL = "@cf/qwen/qwen3.8-27b";
 export const DEFAULT_CLASSIFY_MODELS =
   `anthropic:claude-sonnet-5-5,workers-ai:${DEFAULT_WORKERS_AI_MODEL},workers-ai:${BACKUP_WORKERS_AI_MODEL}`;
 // 每百萬 token 的美元單價 [輸入, 輸出, 快取命中]，用來累計每月花費。來源：https://platform.claude.com/docs/en/about-claude/pricing
-// （2026-11-29 查證；快取 2026-12-01 查證：5 分鐘快取寫入是輸入的 1.25 倍，命中 Opus／Sonnet 5.5 是 0.05 倍）。
+// （2026-11-29 查證；快取 2026-12-01 查證：5 分鐘快取寫入是輸入的 1.25 倍，命中 Opus／Sonnet 5.5 是 0.05 倍；
+// 5.6 系列 2026-12-22 查證，單價和 5.5 相同）。
 // Haiku 5.5 是提示 100,000 tokens 以內的價格；分類的提示遠小於此。
 export const ANTHROPIC_PRICES: Readonly<Record<string, readonly [input: number, output: number, cacheRead: number]>> = Object.freeze({
+  "claude-opus-5-6": [4, 20, 0.2],
   "claude-opus-5-5": [4, 20, 0.2],
+  "claude-sonnet-5-6": [2, 10, 0.1],
   "claude-sonnet-5-5": [2, 10, 0.1],
   "claude-haiku-5-5": [0.1, 0.5, 0.01],
 });
@@ -47,7 +50,7 @@ export function workersAiOptions(model: string): Record<string, unknown> {
   if (/qwen3\.8/u.test(model)) return { max_completion_tokens: 4000, reasoning_effort: "low" };
   return { max_tokens: MAX_TOKENS };
 }
-// Claude 5.5 系列的思考不能關，只能調低 effort；max_tokens 要留空間給思考與 JSON。
+// Claude 5.5 與 5.6 系列的思考不能關，只能調低 effort；max_tokens 要留空間給思考與 JSON。
 const CLAUDE_MAX_TOKENS = 4000;
 const CLAUDE_TIMEOUT_MS = 60_000;
 // 結構化輸出要求每個物件都寫 additionalProperties: false。
@@ -218,7 +221,7 @@ export class OpenAiModel implements ClassifierModel {
 
 /**
  * Claude 回應的文字、花費與快取用量。input_tokens 只算沒有快取的部分；快取寫入與命中分開計價。
- * 拒答、輸出被截斷或沒有文字時丟出 ApiError（附上已計費的花費）。
+ * 拒答、輸出被截斷、不符合指定格式或沒有文字時丟出 ApiError（附上已計費的花費）。
  */
 function claudeResult(response: Anthropic.Message, model: string): { raw: string; costUsd: number; cache: CacheUsage } {
   const [inputPrice, outputPrice, cacheReadPrice] = ANTHROPIC_PRICES[model];
@@ -230,9 +233,13 @@ function claudeResult(response: Anthropic.Message, model: string): { raw: string
   // 不用快取時這些 tokens 都照輸入單價算：命中省下「輸入 − 命中」，寫入多付「輸入 ×（倍率 − 1）」。
   const savedUsd = (read * (inputPrice - cacheReadPrice) - write * inputPrice * (CACHE_WRITE_RATE - 1)) / 1e6;
   const cache = { read, write, savedUsd };
-  // 拒答或輸出被截斷：已經計費，但沒有可用的 JSON；快取用量一起帶出去，用量歷史照樣記下。
+  // 拒答、輸出被截斷或不符合格式：已經計費，但沒有可用的 JSON；快取用量一起帶出去，用量歷史照樣記下。
   if (response.stop_reason === "refusal") throw Object.assign(new ApiError("model_refusal", 502), { costUsd, cache });
   if (response.stop_reason === "max_tokens") throw Object.assign(new ApiError("model_truncated", 502), { costUsd, cache });
+  // 5.6 系列的輸出一直不符合 JSON schema 時的停止原因（官方遷移指南，2026-12-22 查證）；SDK 1.22.0 的型別還沒有這個值。
+  if ((response.stop_reason as string) === "schema_enforcement_failed") {
+    throw Object.assign(new ApiError("model_schema_failed", 502), { costUsd, cache });
+  }
   const raw = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("");
   if (!raw) throw Object.assign(new ApiError("model_empty_response", 502), { costUsd, cache });
   return { raw, costUsd, cache };
