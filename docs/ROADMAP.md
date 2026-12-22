@@ -325,9 +325,10 @@ Claude Code 的 `/gleaner-organize` 做備援。前置條件：階段 (d) 第 7 
         升級後仍綁同一個 R2 bucket（F3）不另外實測：`tools/upgrade/apply.test.ts` 涵蓋保留改過的 bucket 名稱與換版本再換回，
         1.1.0 也在真實複本實測過升級保留設定（使用者 2026-12-18 決定）。#194 關閉。
 4. 🔄 Notion 替代品（2026-12-06 使用者提出，2026-12-19 開始評估）：逐步找雲端託管、有 MCP 與 API 的替代品，候選與驗證順序見
-   [Notion 替代品候選](research/storage-alternatives.md)，方向見 [ADR 0011](adr/0011-storage-direction.md)（提議中）。
+   [Notion 替代品候選](research/storage-alternatives.md)，方向見 [ADR 0011](adr/0011-storage-direction.md)。
    - ✅ 第 1 步：遠端 MCP 加 `find_cards`、`get_card`、`get_status`，不經過 Notion 讀卡片（PR #257，2026-12-18 合併；2026-12-21 驗收時在正式環境使用）。
-   - ⏳ 第 2 步以後：等使用者決定 ADR 0011 的待決定事項（自建儲存放 VaultDO 還是 D1、要不要另存 GitHub repo、Notion 最後的角色）。
+   - ✅ ADR 0011 的三個決定（2026-12-22 使用者同意）：自建儲存放 VaultDO、先不另存 GitHub repo、Notion 先留著。
+   - ⏳ 第 2 步（同時寫 Notion 與 VaultDO，每天比對，觀察一個月）：實作計畫等使用者同意。
 5. ✅ 分類與標籤可以編輯（#133，2026-12-09 使用者提出，2026-12-13 完成）：使用者與本機 Agent 都能新增、改名、合併分類與標籤。
    各平台的限制見 [編輯分類與標籤的限制](research/taxonomy-editing-limits.md)。
    第 1 步已完成（2026-12-10，#135，開發版 `4953a008`）：從「生活與其他」拆出身心與人際、科技產業動態、職涯與理財、

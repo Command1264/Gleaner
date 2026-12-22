@@ -1,11 +1,11 @@
 ---
-status: proposed
+status: accepted
 ---
 
-# 0011：卡片儲存的方向：以 Cloudflare 自建為主，Notion 變成可以拿掉的一環（提議中）
+# 0011：卡片儲存的方向：以 Cloudflare 自建為主，Notion 變成可以拿掉的一環
 
 2026-12-19 使用者決定開始評估 Notion 替代品。候選與查證結果見 [Notion 替代品候選](../research/storage-alternatives.md)。
-這份記錄方向與可逆的切換路徑；第 2 步以後要等使用者決定下面的待決定事項才開始。
+這份記錄方向與可逆的切換路徑。2026-12-22 使用者決定儲存位置、GitHub 備份與 Notion 的角色；第 2 步的實作計畫另外經使用者同意才開始。
 
 ## 起因
 
@@ -25,24 +25,27 @@ status: proposed
 - 收件匣的處理狀態（InboxDO）、卡片向量與 `/find`（VaultDO）。
 - 每張卡片的欄位與 Markdown 內文：VaultDO 匯出到 R2 時存在自己的 SQLite（`vault_cards.card`、`body`），
   但來源仍是 Notion，Notion 改了才會更新。
+- 這份副本**不能當完整備份**（2026-12-22 讀程式確認）：不含收合區塊（逐字稿、畫面描述），內文太長時會截斷，
+  Notion 刪掉卡片時副本也跟著刪。雙寫要另外存完整的卡片，不能直接把這份副本當成來源。
 
-## 待決定（下一輪問使用者）
+## 決定（使用者 2026-12-22 同意）
 
-1. **自建儲存放哪裡**：
-   - VaultDO 的 SQLite：已經存著卡片，改動最小；和匯出、向量在同一個物件裡，備份與匯出要自己做。
-   - D1：有 Time Travel（免費方案 7 天還原）、能用 Cloudflare 後台直接查；免費方案單一資料庫 500 MB，
-     目前幾百張卡片遠低於上限；要多一個 binding 與 migration。
-2. **要不要把卡片原文另存到 GitHub 私有 repo**：每張卡片一個 Markdown 檔，`git clone` 就是完整備份，
-   Obsidian 可以直接把 repo 當 vault，可能取代 Remotely Save＋R2 的加密同步。代價是多一個 token 要保管，
-   以及寫入要排隊（GitHub 的寫入上限每分鐘 80 次）。
-3. **Notion 最後的角色**：雙寫一段時間後，完全關掉，或留著當選用的看板。
+1. **自建儲存放在 VaultDO 的 SQLite**，不另開 D1。查過 Cloudflare 其他儲存服務，沒有更適合的（比較見
+   [Notion 替代品候選](../research/storage-alternatives.md) 的「2026-12-22 再查 Cloudflare 的儲存服務」）：
+   - 卡片副本、向量與 `/find` 的資料已經在 VaultDO，不用多一個 binding，也不用跨兩個地方保持一致。
+   - 可以還原到過去 30 天內的任一時間點（D1 免費方案是 7 天）；官方有匯出成 `.sqlite` 檔的指令，後台的 Data Studio 可以看與改資料。
+   - 代價：還原是整個物件一起還原，匯出佇列與向量也會回到那個時間點。
+2. **先不把卡片另存到 GitHub 私有 repo**。要關掉 Notion、少了一份資料時再考慮。
+3. **Notion 先留著**。雙寫並比對一個月後，再決定關掉或留著當看板。
+
+還沒確認：官方頁面沒寫 Workers 免費方案能不能用時間點還原、匯出指令與 Data Studio，開始雙寫前先在測試 Worker 實測。
 
 ## 可逆的切換路徑
 
 1. 抽出卡片儲存介面（建立、更新、讀取、列出、刪除），現有 Notion 實作照舊。
 2. 雙寫：Notion 仍是唯一來源，自建儲存跟著寫，每天比對兩邊的差異，觀察一個月。
 3. 切換來源：自建儲存為準、Notion 跟著寫；出問題時把來源改回 Notion。
-4. 視第 3 題的答案，停止寫 Notion 或保留。
+4. 比對一個月後由使用者決定：停止寫 Notion，或保留當看板。
 
 每一步都要改程式或建立雲端資源，開始前先問使用者；schema 只增不改（[回退](../runbooks/rollback.zh-TW.md)）。
 
