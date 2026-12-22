@@ -95,7 +95,7 @@ function errorState(error: unknown): string {
 
 /** 通道做完時最多送幾則回覆（#227）：一個來源通常只有一兩則批次回覆。 */
 const LANE_REPLY_LIMIT = 2;
-/** 通道每個工作自己的資料庫讀寫（官方資料 2026-12-22：64 個工作讀 128、寫 128 列；另加 setAlarm 1 列）。 */
+/** 通道每個工作自己的資料庫讀寫（官方資料 2026-12-22：64 個工作讀 128、寫 128 列）；寫入多的 1 列是 setAlarm，照定價頁算，官方資料看起來沒算，待部署後核對。 */
 const LANE_ROWS_READ = 2;
 const LANE_ROWS_WRITTEN = 3;
 

@@ -67,6 +67,18 @@ describe("計量涵蓋所有對外進入點", () => {
   });
 });
 
+describe("進入點不從 Durable Object 裡面呼叫（會多算一次請求）", () => {
+  const inner = (names: readonly string[], inside: (path: string) => boolean): string[] => Object.entries(sources)
+    .filter(([p]) => inside(p.replace("../src/", ""))).flatMap(([p, text]) =>
+      [...text.matchAll(/\b(?:host|this\.host)\.(\w+)\(/gu), ...(/(?:inbox|vault)-do\.ts$/u.test(p) ? text.matchAll(/\bthis\.(\w+)\(/gu) : [])]
+        .map((m) => m[1]).filter((name) => names.includes(name)).map((name) => `${p}: ${name}`));
+
+  it("InboxDO 與 VaultDO", () => {
+    expect(inner(INBOX_ENTRIES, (p) => p === "inbox-do.ts" || p.startsWith("inbox/"))).toEqual([]);
+    expect(inner(VAULT_ENTRIES, (p) => ["vault-do.ts", "card-store.ts", "card-check.ts"].includes(p))).toEqual([]);
+  });
+});
+
 describe("計量和實際的讀寫列數相差不到千分之一", () => {
   it("VaultDO：只有查詢的 RPC（沒有排程）之後實例被回收，用量也都已經寫下", async () => {
     await runInDurableObject(env.VAULT.get(env.VAULT.idFromName("accuracy")), async (_, state) => {
