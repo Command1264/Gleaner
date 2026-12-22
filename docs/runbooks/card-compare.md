@@ -31,3 +31,6 @@ SELECT page_id, json_extract(data, '$.editor') AS editor, (SELECT value FROM vau
 ```
 
 Gleaner 剛寫的那張，`editor` 要等於正式 integration 的 bot ID；手動改過的那張不能相等。`bot` 要比到不一樣之後才會有值。
+
+2026-12-22 確認通過（版本 `9ed687d1`）：同一張卡片，Gleaner 寫入後 `editor` 等於 `bot`，比對一致；使用者在 Notion 加字後 `editor` 是使用者本人，
+記為 `edited`、沒有通知，直接寫入的內容也換成 Notion 的版本。觀察期從這天算起，到 2027-01-22。
