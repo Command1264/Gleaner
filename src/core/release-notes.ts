@@ -21,8 +21,11 @@ const HIGHLIGHTS = "重點";
 /** 記下最近幾個版本（回退最多只能回到最近 100 個版本，實際只會回到最近幾個）。 */
 export const SEEN_LIMIT = 30;
 
-/** CHANGELOG 的一段：version 是正式版本號（X.Y.Z），null 是「未發布」。 */
-export type ReleaseSection = { version: string | null; notes: ReleaseNotes };
+/**
+ * CHANGELOG 的一段：version 是正式版本號（X.Y.Z），null 是「未發布」。
+ * partial：pendingSections 拿掉了之前通知過的項目，notes 只是這一段的一部分。
+ */
+export type ReleaseSection = { version: string | null; notes: ReleaseNotes; partial?: true };
 
 /** 截斷時附上的完整變更紀錄（GitHub Release）。 */
 export const RELEASES_URL = "https://github.com/Command1264/Gleaner/releases";
@@ -113,6 +116,7 @@ export function compareVersions(a: string, b: string): number {
  * 這次部署要通知的段落（由新到舊）：「未發布」，加上比 lastRelease 新的每個正式版本。
  * lastRelease 是上次通知時最新的正式版本；null（新安裝或從 1.0.0 以前升級）時只列最新的正式版本，不倒出全部歷史。
  * announced 是上次通知時「未發布」的項目：開發中已經通知過的項目，發版後不再重複列；整段都通知過就不列這段。
+ * 拿掉了部分項目的段落標 partial。
  */
 export function pendingSections(sections: ReleaseSection[], lastRelease: string | null, announced: ReleaseNotes): ReleaseSection[] {
   const newestRelease = sections.find((s) => s.version !== null)?.version ?? null;
@@ -126,7 +130,10 @@ export function pendingSections(sections: ReleaseSection[], lastRelease: string 
     const kept: ReleaseNotes = { features: fresh(notes.features), fixes: fresh(notes.fixes) };
     const highlights = fresh(notes.highlights ?? []);
     if (highlights.length) kept.highlights = highlights;
-    if (highlights.length || kept.features.length || kept.fixes.length) pending.push({ version, notes: kept });
+    if (!highlights.length && !kept.features.length && !kept.fixes.length) continue;
+    const total = (notes.highlights?.length ?? 0) + notes.features.length + notes.fixes.length;
+    const partial = highlights.length + kept.features.length + kept.fixes.length < total;
+    pending.push(partial ? { version, notes: kept, partial } : { version, notes: kept });
   }
   return pending;
 }
@@ -193,12 +200,13 @@ export function deployNoticeText(change: Exclude<VersionChange, "same"> | "confi
   const lines = [`Gleaner 已更新到${label}（版本 ${id}，${when} 建立）`];
   const own = developing ? null : release;
   const labelled = sections.length > 1 || sections.some((s) => s.version !== own);
-  for (const { version, notes } of sections) {
+  for (const { version, notes, partial } of sections) {
     if (labelled) lines.push(`〔${version ?? "開發中"}〕${version === own ? "" : EARLIER}`);
     if (notes.highlights?.length) {
-      // 有重點（#80）：只列重點，其他寫數量並附完整內容的連結。
+      // 有重點（#80）：只列重點，其他寫數量並附完整內容的連結。部分項目之前通知過時不寫數量：
+      // 剩下的數量和連結裡的全部對不上，看起來像這一版只有那幾項（1.7.0 的通知寫「完整的 1 項新功能」）。
       const url = version === null ? UNRELEASED_URL : `${RELEASES_URL}/tag/v${version}`;
-      const counts = [notes.features.length ? `${notes.features.length} 項${FEATURES}` : "",
+      const counts = partial ? "" : [notes.features.length ? `${notes.features.length} 項${FEATURES}` : "",
         notes.fixes.length ? `${notes.fixes.length} 項${FIXES}` : ""].filter(Boolean).join("、");
       lines.push(`${HIGHLIGHTS}：`, ...notes.highlights.map((item) => `・${item}`), counts ? `完整的 ${counts}：${url}` : `完整內容：${url}`);
       continue;
