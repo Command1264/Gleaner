@@ -6,7 +6,7 @@ import type { NotionCards } from "../src/notion-cards.ts";
 type Part = { text: { content: string; link?: { url: string } }; annotations?: Record<string, unknown> };
 type Input = { type: string; [field: string]: unknown };
 interface Stored { id: string; type: string; body: Record<string, unknown>; children: Stored[] }
-interface Page { id: string; trashed: boolean; edited: number; props: Record<string, Record<string, unknown>>; children: Stored[] }
+interface Page { editor?: string; id: string; trashed: boolean; edited: number; props: Record<string, Record<string, unknown>>; children: Stored[] }
 
 // 2026-12-22 用正式環境的完整副本核對過：Notion 會去掉日期的秒數（寫成 :00.000），只有網域的連結補上結尾的斜線。
 const notionDate = (v: string): string => v.replace(/^(.+T\d\d:\d\d):\d\d(?:\.\d+)?/u, "$1:00.000");
@@ -18,6 +18,8 @@ const rich = (parts: unknown) => ((parts ?? []) as Part[]).map((p) => ({ type: "
 export class NotionServer {
   pages = new Map<string, Page>();
   calls: string[] = [];
+  /** 下一次寫入算誰改的：Gleaner 自己（預設），或有人在 Notion 改。 */
+  editor = "bot";
   /** 回傳錯誤時，那一次呼叫失敗；after 是 true 時寫入已經生效才失敗（回應遺失）。 */
   fail: ((method: string, path: string) => { error: Error; after?: boolean } | null) | null = null;
   private n = 0;
@@ -69,7 +71,12 @@ export class NotionServer {
 
   private handle(path: string, method: string, body: Record<string, unknown>): unknown {
     const [kind, id, rest] = path.split("?")[0].split("/");
+    if (path === "users/me") return { id: "bot", type: "bot" };
+    if (method !== "GET") { const target = this.pages.get(id) ?? this.locate(id)?.page; if (target) target.editor = this.editor; }
     if (kind === "data_sources" && method === "GET") return { properties: { 可能同主題: { type: "relation" }, 分類信心: { type: "number" } } };
+    if (kind === "data_sources" && !body.filter) {
+      return { results: [...this.pages.values()].filter((p) => !p.trashed).map((p) => ({ id: p.id, last_edited_time: `edit-${p.edited}` })), has_more: false };
+    }
     if (kind === "data_sources") {
       const key = (body.filter as { rich_text: { contains: string } }).rich_text.contains;
       return { results: [...this.pages.values()].filter((p) => !p.trashed && JSON.stringify(p.props.來源Key).includes(key))
@@ -89,7 +96,8 @@ export class NotionServer {
         if (typeof body.in_trash === "boolean") page.trashed = body.in_trash;
         Object.assign(page.props, this.props((body.properties ?? {}) as never));
       }
-      return { id, in_trash: page.trashed, properties: page.props, created_time: "2027-01-15T08:00:00.000Z", last_edited_time: `edit-${page.edited}` };
+      return { id, in_trash: page.trashed, properties: page.props, created_time: "2027-01-15T08:00:00.000Z", last_edited_time: `edit-${page.edited}`,
+        last_edited_by: { object: "user", id: page.editor ?? "bot" } };
     }
     const page = this.pages.get(id);
     const found = page ? null : this.locate(id);

@@ -55,6 +55,7 @@ import { Audit } from "./inbox/audit.ts";
 import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
+import type { CardDifference } from "./card-check.ts";
 import { vaultClient } from "./vault-client.ts";
 import { log } from "./log.ts";
 import { downloadLinkVideo, fetchMeta } from "./metadata.ts";
@@ -713,6 +714,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       // 遠端 MCP 的授權保險：每次只讀寫幾個 KV 鍵，不受寫事件影響。
       await this.agentAccess.checkGrants();
       await this.alerts.alert();
+      await this.alerts.cardNotice();
     } catch (error) {
       // 記下原因；下面照常記用量並排下一次 alarm，不再丟出（避免 Cloudflare 的重試與自己排的那次重複執行）。
       log("ERROR", "alarm_failed", { state: errorState(error) });
@@ -865,6 +867,13 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** VaultDO 暫停匯出（R2 到 Gleaner 自訂上限）時呼叫；tag 是「月份:原因」。下一次 alarm 由 usageNotices 通知（#51）。 */
   async reportVaultPause(tag: string): Promise<void> {
     this.store.setMeta("vault_pause", String(tag));
+    await this.schedule.scheduleAt(this.clock());
+    this.meter.flush(this.clock());
+  }
+
+  /** VaultDO 比對出和 Notion 不一樣的卡片（#308）：下一次 alarm 通知。 */
+  async reportCardDifferences(cards: CardDifference[]): Promise<void> {
+    this.alerts.addCardDifferences(cards);
     await this.schedule.scheduleAt(this.clock());
     this.meter.flush(this.clock());
   }

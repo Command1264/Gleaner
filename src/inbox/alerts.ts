@@ -6,6 +6,8 @@ import type { InboxHost } from "./host.ts";
 import { type CountRow, REPLIES_NEEDING_CHECK_SQL, retryDelay } from "./store.ts";
 import { SERVICE_NAMES, type ServiceName } from "./services.ts";
 import { problemText } from "../core/notion-check.ts";
+import { cardDifferenceText } from "../core/status-text.ts";
+import type { CardDifference } from "../card-check.ts";
 
 // 兩次失敗通知至少相隔這麼久，避免一連串失敗變成一連串通知。
 export const ALERT_INTERVAL_SECONDS = 3600;
@@ -230,6 +232,30 @@ export class Alerts {
     await this.notifyOwner(lines, previous, "usage_notice", "usage_notice_retry_at");
   }
 
+  /** 記下要通知的卡片（#308）；同一張只留最新的一次。 */
+  addCardDifferences(cards: readonly CardDifference[]): void {
+    const { store } = this.host;
+    const waiting = JSON.parse(store.metaText("card_diffs") || "[]") as CardDifference[];
+    store.setMeta("card_diffs", JSON.stringify([...waiting.filter((w) => !cards.some((c) => c.id === w.id)), ...cards]));
+  }
+
+  /** 直接寫入的內容和 Notion 不一樣（#308）：一次列出，送出與失敗規則見 notifyOwner。 */
+  async cardNotice(): Promise<void> {
+    const { host } = this;
+    const { store } = host;
+    const saved = store.metaText("card_diffs");
+    if (!saved || !host.telegram.token || host.owner === null) return;
+    if (Math.max(store.pausedUntil("telegram_pause"), store.meta("card_diffs_retry_at")) > host.clock()) return;
+    const cards = JSON.parse(saved) as CardDifference[];
+    store.setMeta("card_diffs", "");
+    const { rejected } = await this.notifyOwner([cardDifferenceText(cards)], [], "card_diffs", "card_diffs_retry_at");
+    if (!rejected) return;
+    // 沒送出：放回去；送的期間又回報的同一張用新的。
+    const newer = JSON.parse(store.metaText("card_diffs") || "[]") as CardDifference[];
+    store.setMeta("card_diffs", saved);
+    this.addCardDifferences(newer);
+  }
+
   /**
    * 給擁有者的通知（失敗通知與用量通知共用一條路與同一套重送規則，#51）。呼叫前已先記下「已通知」，previous 是記下前的值：
    * - 結果不明（5xx、408、網路）：不補發，避免重複。
@@ -267,6 +293,9 @@ export class Alerts {
     const vaultPause = store.metaText("vault_pause");
     if (host.telegram.token && host.owner !== null && vaultPause && vaultPause !== store.metaText("usage_note:r2")) {
       candidates.push(Math.max(now, noticeRetry, store.pausedUntil("telegram_pause")));
+    }
+    if (host.telegram.token && host.owner !== null && store.metaText("card_diffs")) {
+      candidates.push(Math.max(now, store.meta("card_diffs_retry_at"), store.pausedUntil("telegram_pause")));
     }
     // 有該發卻因為間隔還沒到而延後的通知。
     if (host.telegram.token && host.owner !== null && this.alertLines().length) {

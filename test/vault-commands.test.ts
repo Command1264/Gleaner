@@ -310,6 +310,9 @@ describe("/status 的匯出狀態", () => {
     const vault = { ready: true, cards: 3, pending: 0, degraded: 0, failed: 0 };
     expect(statusText({ ...base, vault: { ...vault, copies: { cards: 2, waiting: 1, failed: 0 } } })).toContain("完整副本：已存 2 張・等待中 1・失敗 0");
     expect(statusText({ ...base, vault: { ...vault, copies: null } })).not.toContain("完整副本");
+    const checks = { cards: 5, different: 1, unsure: 0, edited: 2, last: null };
+    expect(statusText({ ...base, vault: { ...vault, copies: { cards: 2, waiting: 1, failed: 0, checks } } }))
+      .toContain("和 Notion 比對：比過 5 張・不一樣 1・原因不明 0・在 Notion 改過 2\n上次比對：還沒比對過");
   });
 
   it("沒設定時說還沒設定；沒有 VaultDO 時不顯示", () => {

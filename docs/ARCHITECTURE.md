@@ -898,6 +898,23 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     升級後把「卡片完整副本」關掉再打開，就會清掉重來。
   - 已知限制：圖片只留「有一張圖片」，檔案仍由匯出從 Notion 讀到 R2；使用者在 Notion 手動改的內容不會進 `card_direct`；
     分享紀錄、補充、分類與標籤的寫入結果不明時沒有補記，會和 Notion 不同；第一層 100 個以後與新卡片下層的區塊沒有 ID。這些由第 3 步的比對處理。
+- **比對直接寫入與 Notion**（#308 第 3 步，ADR 0011；`src/card-check.ts`、`src/core/card-compare.ts`）：
+  - 時機：有 `card_direct` 的卡片，完整副本每次從 Notion 存好就比一次，所以 Gleaner 或使用者改過卡片後都會比。
+    每天核對時，把還沒和目前版本比過的（例如修改晚到）排入重存再比；兩邊都沒變的不重讀 Notion。結果記在 `card_checks`。
+  - 不算不同：日期的秒數與時差寫法（比到分鐘）、只有網域的連結結尾的斜線、相鄰的同樣式文字怎麼分段、沒填的欄位、選項的順序、
+    只有一邊知道的區塊 ID、Notion 自己算的欄位，以及 Notion 上整欄刪掉的欄位。圖片只比「有一張圖片」。
+  - 第一次不一樣先記成 `suspect`，5 分鐘後再讀一次 Notion；直接寫入的版本沒變、仍不一樣才算，避免讀到一半的內容造成誤報。
+  - 原因看頁面的 `last_edited_by`：
+    - 別人（使用者手動改、`/gleaner-organize`）：`edited`，不算差異。從垃圾桶還原的也算這類。
+    - Gleaner 自己，而且上次比對後有記到修改：`different`，直接寫入出錯，通知使用者。
+    - Gleaner 自己，但沒有記到修改、修改沒套上，或查不到身分：`unsure`，只計數、不通知。
+    官方文件沒有寫明 integration 寫入時 `last_edited_by` 是它自己的 bot；Notion 的版本紀錄是這樣記（2026-12-22 用測試卡片查證），
+    上線後要用實例確認。如果不成立，`/status` 的「在 Notion 改過」會異常地多。
+  - 確認後 `card_direct` 改用 Notion 的內容，同一個差異只算一次；直接寫入出錯或原因不明時，當時的內容留在 `card_checks.data` 供查原因。
+  - 通知：VaultDO 用 RPC `reportCardDifferences` 交給 InboxDO，一則列出卡片與不一樣的部分。`/status` 列出比過幾張、各類張數與上次比對時間。
+  - 關掉「卡片完整副本」時清掉 `card_checks`，張數從頭算。
+  - 已知限制：5 分鐘內使用者與 Gleaner 都改了同一張，只看得到最後改的人，所以可能分錯類；
+    使用者在 Notion 改分類或標籤的選項名稱時，頁面的編輯時間不會變，之後 Gleaner 改到這些卡片時可能誤報（通知裡會提醒）。
 - **卡片向量與 /audit**（#14，2026-12-04 使用者同意，ADR 0007）：
   - VaultDO 匯出完卡片後用 Workers AI `@cf/baai/bge-m3` 算向量（標題＋摘要＋重點），存在 `vault_vectors`；
     文字沒變不重算，卡片刪除時一起刪；Neurons 先記進用量，Workers AI 熔斷時暫停，失敗 10 分鐘後再試。

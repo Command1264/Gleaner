@@ -10,6 +10,7 @@ import { topicSectionBlocks, topicSourceBlocks } from "../src/core/card-blocks.t
 import { ApiError } from "../src/http.ts";
 import type { InboxDO } from "../src/inbox-do.ts";
 import { NotionCards } from "../src/notion-cards.ts";
+import { CONFIRM_SECONDS } from "../src/card-check.ts";
 import type { VaultDO } from "../src/vault-do.ts";
 import { deriveVaultKey, vaultCipher } from "../src/vault-crypt.ts";
 import { NotionServer, plain, readBack } from "./notion-server.ts";
@@ -341,6 +342,178 @@ describe("InboxDO 把修改交給 VaultDO", () => {
     expect(await t.queued()).toBe(0);
     const id = await t.inbox((client, i) => { i.sql.exec("DROP TABLE card_writes"); return client.createCard(card()); });
     expect(id).toMatch(/^card-/u);
+  });
+});
+
+describe("比對直接寫入的內容和 Notion（#308）", () => {
+  type T = Awaited<ReturnType<typeof both>>;
+  const check = (t: T, id: string) => t.vault((v) => v.sql.exec<{ state: string; parts: string; diffs: number; edits: number; unsures: number; report: number; data: string | null }>(
+    "SELECT state, parts, diffs, edits, unsures, report, data FROM card_checks WHERE page_id = ?", id).toArray()[0] ?? null);
+  /** 從 Notion 重存一次並比對；不一樣時等到再確認的時間。 */
+  const settle = async (t: T) => {
+    t.clock.now += 5;
+    await t.copyNow();
+    t.clock.now += CONFIRM_SECONDS;
+    await t.vault(async (v) => { while (await v.store.step(t.clock.now)); });
+  };
+  /** 有人直接在 Notion 改標籤，Gleaner 不知道。 */
+  const outside = (t: T, id: string, name: string, editor: string) => {
+    const page = t.server.pages.get(id)!;
+    page.props.標籤 = { type: "multi_select", multi_select: [{ name }] };
+    page.editor = editor;
+  };
+  const created = async () => { const t = await both(); const id = await t.create(); await t.flush(); return { t, id }; };
+
+  it("每次重存完就比；Gleaner 改過的卡片和 Notion 一樣，沒有直接寫入過的不比", async () => {
+    const { t, id } = await created();
+    const old = await t.server.attach(new NotionCards("t", "ds", { wait: async () => {} })).createCard(card());
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "same", diffs: 0 });
+    expect(await check(t, old)).toBeNull();
+    await t.inbox((client) => client.appendShare(id, ["https://example.com/a"], "（再分享）"));
+    await t.flush();
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "same", diffs: 0, edits: 0, unsures: 0 });
+    expect(await t.vault((v) => v.store.stats())).toMatchObject({ checks: { cards: 1, different: 0, unsure: 0, edited: 0 } });
+  });
+
+  it("直接寫入有錯：再讀一次確認才算，回報一次、留下當時的內容，之後改用 Notion 的版本", async () => {
+    const { t, id } = await created();
+    // Gleaner 以為改了、實際上 Notion 沒有這樣改。
+    await t.inbox((_c, i) => { i.cardWrites.record(id, { kind: "props", props: { 標籤: { type: "multi_select", value: ["錯的"] } } }); });
+    await t.flush();
+    t.clock.now += 5;
+    await t.copyNow();
+    expect(await check(t, id)).toMatchObject({ state: "suspect", diffs: 0, report: 0 });
+    expect((await t.vault((v) => v.store.wakeAt()))!).toBe(t.clock.now + CONFIRM_SECONDS);
+    // 還沒到確認的時間，又重存一次也不算確認。
+    t.clock.now += 5;
+    await t.copyNow();
+    expect((await check(t, id))!.state).toBe("suspect");
+    t.clock.now += CONFIRM_SECONDS;
+    await t.vault(async (v) => { while (await v.store.step(t.clock.now)); });
+    const found = (await check(t, id))!;
+    expect(found).toMatchObject({ state: "different", parts: '["標籤"]', diffs: 1, report: 1 });
+    expect(found.data).toContain("錯的");
+    await t.same(id);
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "same", diffs: 1 });
+  });
+
+  it("第一次不一樣、再讀就一樣了：不算", async () => {
+    const { t, id } = await created();
+    await t.inbox((_c, i) => { i.cardWrites.record(id, { kind: "props", props: { 標籤: { type: "multi_select", value: ["新的"] } } }); });
+    await t.flush();
+    t.clock.now += 5;
+    await t.copyNow();
+    outside(t, id, "新的", "bot");
+    t.clock.now += CONFIRM_SECONDS;
+    await t.vault(async (v) => { while (await v.store.step(t.clock.now)); });
+    expect(await check(t, id)).toMatchObject({ state: "same", diffs: 0, unsures: 0 });
+  });
+
+  it("有人在 Notion 改的不算差異，Gleaner 接著改也對得上；Gleaner 自己改了卻沒記到的算原因不明，不通知", async () => {
+    const { t, id } = await created();
+    await settle(t);
+    outside(t, id, "手動加的", "someone");
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "edited", edits: 1, diffs: 0, report: 0 });
+    await t.inbox((client) => client.touchCard(id, "2027-01-18"));
+    await t.flush();
+    await settle(t);
+    expect((await check(t, id))!.state).toBe("same");
+    outside(t, id, "沒記到的", "bot");
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "unsure", unsures: 1, diffs: 0, report: 0 });
+    await t.same(id);
+  });
+
+  it("查不到 Gleaner 在 Notion 的身分：算原因不明；Notion 還原了刪掉的卡片：不算差異", async () => {
+    const { t, id } = await created();
+    t.server.fail = (_m, path) => (path === "users/me" ? { error: new ApiError("unauthorized", 401) } : null);
+    await t.inbox((_c, i) => { i.cardWrites.record(id, { kind: "props", props: { 標籤: { type: "multi_select", value: ["錯的"] } } }); });
+    await t.flush();
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "unsure", diffs: 0 });
+    t.server.fail = null;
+    await t.inbox((client) => client.trashPage(id));
+    await t.flush();
+    t.server.pages.get(id)!.trashed = false;
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "edited", diffs: 0 });
+    expect((await t.row(id))!.deleted_at).toBeNull();
+  });
+
+  it("修改沒套上時不算出錯，比對後接得回來", async () => {
+    const { t, id } = await created();
+    await t.inbox((_c, i) => { i.cardWrites.record(id, { kind: "text", block: "沒有", text: [] }); });
+    await t.flush();
+    outside(t, id, "別的", "bot");
+    expect((await t.row(id))!.stale).toBe(1);
+    await settle(t);
+    expect(await check(t, id)).toMatchObject({ state: "unsure", diffs: 0 });
+    expect((await t.row(id))!.stale).toBe(0);
+    await t.same(id);
+  });
+
+  it("每天核對：還沒比過的卡片排進去比；關掉開關時比對紀錄一起清掉", async () => {
+    const { t, id } = await created();
+    await t.vault(async (v) => {
+      v.sql.exec("INSERT INTO vault_cards (page_id, path, state) VALUES (?, 'x', 'done')", id);
+      while (await v.store.step(t.clock.now));
+    });
+    expect((await check(t, id))!.state).toBe("same");
+    await t.inbox((client) => client.touchCard(id, "2027-01-18"));
+    await t.flush();
+    // 已經比過、沒有新修改的不再重讀。
+    for (const calls of [true, false]) {
+      t.clock.now += 86400;
+      // 匯出的紀錄跟上 Notion 的編輯時間（平常由定時掃描更新）。
+      await t.vault((v) => { v.sql.exec("UPDATE vault_cards SET edited = ?", `edit-${t.server.pages.get(id)!.edited}`); });
+      t.server.calls = [];
+      await t.vault(async (v) => { while (await v.store.step(t.clock.now)); });
+      expect(t.server.calls.length > 0).toBe(calls);
+    }
+    await t.vault((v) => v.applySettings({ GLEANER_CARD_STORE: { value: "0", env: "" } }));
+    expect(await check(t, id)).toBeNull();
+  });
+
+  it("通知：VaultDO 回報一次，InboxDO 送一則；被拒絕時放回去再送，結果不明時不重送", async () => {
+    const { t, id } = await created();
+    await t.inbox((_c, i) => { i.cardWrites.record(id, { kind: "props", props: { 標籤: { type: "multi_select", value: ["錯的"] } } }); });
+    await t.flush();
+    await settle(t);
+    const reports: unknown[] = [];
+    await t.vault(async (v) => {
+      Object.assign(v, { bucket: { put: async () => {}, delete: async () => {} }, inbox: { reportCardDifferences: async (c: unknown) => { reports.push(c); } } });
+      v.setMeta("notes_done", 1);
+      for (let i = 0; i < 12; i++) { await v.alarm(); t.clock.now += 2; }
+    });
+    expect(reports).toEqual([[{ id, title: card().title, parts: ["標籤"] }]]);
+    const sent: string[] = [];
+    let error: Error | null = new ApiError("rejected", 400);
+    await t.inbox(async (_c, i) => {
+      Object.assign(i, { owner: "1", telegram: { ...i.telegram, token: "t", notify: async (_chat: number, text: string) => { sent.push(text); if (error) throw error; return 1; } } });
+      await i.reportCardDifferences([{ id, title: "一", parts: ["標籤"] }]);
+      await i.alerts.cardNotice();
+      expect(i.store.metaText("card_diffs")).not.toBe("");
+      expect(i.alerts.wakeAt(t.clock.now)).toContain(i.store.meta("card_diffs_retry_at"));
+      await i.alerts.cardNotice();
+      expect(sent).toHaveLength(1);
+      t.clock.now = i.store.meta("card_diffs_retry_at");
+      error = null;
+      await i.alerts.cardNotice();
+      await i.alerts.cardNotice();
+      expect(sent).toHaveLength(2);
+      error = new ApiError("timeout", 503);
+      await i.reportCardDifferences([{ id, title: "一", parts: ["內文"] }]);
+      await i.alerts.cardNotice();
+      await i.alerts.cardNotice();
+      expect(sent).toHaveLength(3);
+    });
+    expect(sent[1]).toContain("・一：標籤\nhttps://www.notion.so/");
+    expect(sent[1]).toContain("改過分類或標籤的名稱");
+    expect(sent[2]).not.toContain("改過分類或標籤的名稱");
   });
 });
 

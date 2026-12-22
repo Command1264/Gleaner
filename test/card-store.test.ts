@@ -125,7 +125,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       expect(saved.blocks[1].children!.map((b) => b.id)).toEqual(["tg1", "d1"]);
       expect(JSON.stringify(saved)).toContain("第 6 層");
       expect(vault.cardBody("p1")!.body).not.toContain("第一句");
-      expect(vault.stats().copies).toEqual({ cards: 1, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 1, waiting: 0, failed: 0 });
     });
   });
 
@@ -164,7 +164,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       await vault.applySettings(on);
       expect(await alarmAt()).not.toBeNull(); // 不等下一次定時掃描
       await alarms();
-      expect(vault.stats().copies).toEqual({ cards: 3, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 3, waiting: 0, failed: 0 });
 
       await vault.applySettings({ GLEANER_CARD_STORE: { value: "0", env: "" } });
       notion.pages.get("p1")!.edited = "2027-01-20T00:00:00.000Z";
@@ -269,7 +269,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       };
       for (let i = 0; i < 3; i++) { await alarms(); tick(3600); }
       expect(copy("p1")!.blocks.length).toBe(n - 1);
-      expect(vault.stats().copies).toEqual({ cards: 1, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 1, waiting: 0, failed: 0 });
     });
   });
 
@@ -281,7 +281,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       await vault.scan();
       for (let i = 0; i < 12; i++) { await alarms(); tick(3600); }
       expect(notion.calls.filter((c) => c === "children:bad").length).toBe(COPY_MAX_ATTEMPTS);
-      expect(vault.stats().copies).toEqual({ cards: 0, waiting: 0, failed: 1 });
+      expect(vault.stats().copies).toMatchObject({ cards: 0, waiting: 0, failed: 1 });
     });
   });
 
@@ -298,7 +298,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       await alarms();
       expect(vault.cardBody("p1")).toBeNull();
       expect(copy("p1")).not.toBeNull();
-      expect(vault.stats().copies).toEqual({ cards: 1, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 1, waiting: 0, failed: 0 });
 
       tick(COPY_KEEP_SECONDS - 7200);
       await alarms();
@@ -344,7 +344,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       await vault.scan();
       await alarms();
       expect(row("p1")!.deleted_at).toBeNull();
-      expect(vault.stats().copies).toEqual({ cards: 1, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 1, waiting: 0, failed: 0 });
     });
   });
 
@@ -360,7 +360,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       notion.fail = null;
       tick(130);
       await alarms();
-      expect(vault.stats().copies).toEqual({ cards: 3, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 3, waiting: 0, failed: 0 });
     });
   });
 
@@ -371,13 +371,13 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       notion.fail = (path) => (path === "children:p1" ? new ApiError("remote_error", 400) : null);
       await vault.scan();
       for (let i = 0; i < 20; i++) { await alarms(); tick(3600); }
-      expect(vault.stats().copies).toEqual({ cards: 1, waiting: 0, failed: 1 });
+      expect(vault.stats().copies).toMatchObject({ cards: 1, waiting: 0, failed: 1 });
       expect(notion.calls.filter((c) => c === "children:p1").length).toBe(COPY_MAX_ATTEMPTS);
       notion.fail = null;
       notion.pages.get("p1")!.edited = "2027-01-20T00:00:00.000Z";
       await vault.scan();
       await alarms();
-      expect(vault.stats().copies).toEqual({ cards: 2, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 2, waiting: 0, failed: 0 });
     });
   });
 
@@ -390,7 +390,7 @@ describe("VaultDO 存完整的卡片（#308）", () => {
       await vault.applySettings({ GLEANER_CARD_STORE: { value: "1", env: "" } });
       await alarms();
       expect(vault.stats().usage.paused).not.toBeNull();
-      expect(vault.stats().copies).toEqual({ cards: 1, waiting: 0, failed: 0 });
+      expect(vault.stats().copies).toMatchObject({ cards: 1, waiting: 0, failed: 0 });
     }, false);
   });
 
