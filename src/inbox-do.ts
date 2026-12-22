@@ -55,6 +55,7 @@ import { Audit } from "./inbox/audit.ts";
 import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
+import type { CardDifference } from "./card-check.ts";
 import { vaultClient } from "./vault-client.ts";
 import { log } from "./log.ts";
 import { downloadLinkVideo, fetchMeta } from "./metadata.ts";
@@ -723,6 +724,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       try {
         this.meter.flush(this.clock());
         await this.alerts.usageNotices();
+        await this.alerts.cardNotice();
         // 已解決的問題計數降到目前的值；alarm 中途出錯、沒跑到 alert() 時也要做（拆分前由 scheduleNext 順便寫入）。
         this.alerts.forgetResolvedAlerts();
       } catch (error) {
@@ -865,6 +867,13 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /** VaultDO 暫停匯出（R2 到 Gleaner 自訂上限）時呼叫；tag 是「月份:原因」。下一次 alarm 由 usageNotices 通知（#51）。 */
   async reportVaultPause(tag: string): Promise<void> {
     this.store.setMeta("vault_pause", String(tag));
+    await this.schedule.scheduleAt(this.clock());
+    this.meter.flush(this.clock());
+  }
+
+  /** VaultDO 比對出和 Notion 不一樣的卡片（#308）：下一次 alarm 通知。 */
+  async reportCardDifferences(cards: CardDifference[]): Promise<void> {
+    this.alerts.addCardDifferences(cards);
     await this.schedule.scheduleAt(this.clock());
     this.meter.flush(this.clock());
   }

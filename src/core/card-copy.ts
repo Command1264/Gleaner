@@ -18,6 +18,8 @@ export interface CardCopy {
   /** Notion 的最後編輯與建立時間；Gleaner 自己建立、還沒從 Notion 讀過的卡片，edited 是空字串。 */
   edited: string;
   created: string;
+  /** 最後在 Notion 編輯的使用者 ID（Gleaner 自己也有一個）；2026-12-22 以前存的沒有。 */
+  editor?: string;
   props: Record<string, CopyProp>;
   blocks: CopyBlock[];
 }

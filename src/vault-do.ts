@@ -17,6 +17,7 @@ import type { ExportCard } from "./core/vault-card.ts";
 import type { CardSummary } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
 import { CARD_STORE_SCHEMA, type CardWrite, CardStore } from "./card-store.ts";
+import type { CardDifference } from "./card-check.ts";
 import { settingOn } from "./miniapp/types.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
@@ -99,6 +100,8 @@ export interface InboxStub {
   reportVaultPause(tag: string): Promise<void>;
   reportExportProgress(): Promise<void>;
   reportCardSync(report: CardSyncReport): Promise<void>;
+  /** 直接寫入的內容和 Notion 不一樣的卡片（#308）：請 InboxDO 通知。 */
+  reportCardDifferences(cards: CardDifference[]): Promise<void>;
   /** 聯想詞用 OpenAI 相容服務時（#21）：回報還沒記的花費與金鑰狀態，回傳現在還能不能用。 */
   termsBudget(report: TermsReport): Promise<boolean>;
 }
@@ -768,6 +771,7 @@ export class VaultDO extends DurableObject<Env> {
     await this.notifyProgress(more);
     // 匯出都做完才存完整副本（#308）；它自己處理失敗，不影響匯出的退避。
     const storing = !more && await this.store.step(this.clock());
+    if (!more && !storing) await this.reportDifferences();
     // 有卡片等著立刻更新（#266）：步驟之間不停頓，使用者在等回覆。
     const gap = this.sql.exec("SELECT 1 FROM vault_syncs WHERE next_at <= ? LIMIT 1", this.clock()).toArray().length ? 0 : STEP_SECONDS;
     if (more || storing) await this.setAlarmAt(Math.ceil((this.clock() + gap) * 1000));
@@ -1714,6 +1718,18 @@ export class VaultDO extends DurableObject<Env> {
       this.setMeta("pause_notified", tag);
     } catch (error) {
       log("WARN", "vault_usage_report_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+    }
+  }
+
+  /** 比對出直接寫入有錯的卡片（#308）：請 InboxDO 通知。回報失敗時下一次醒來再試。 */
+  private async reportDifferences(): Promise<void> {
+    const cards = this.store.checks.pending();
+    if (!cards.length || !this.inbox) return;
+    try {
+      await this.inbox.reportCardDifferences(cards);
+      this.store.checks.reported(cards);
+    } catch (error) {
+      log("WARN", "card_check_report_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
     }
   }
 

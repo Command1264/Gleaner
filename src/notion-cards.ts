@@ -24,6 +24,7 @@ export interface CardPage {
   in_trash?: boolean;
   last_edited_time?: unknown;
   created_time?: unknown;
+  last_edited_by?: { id?: unknown } | null;
 }
 
 /** 讀取內容時的區塊：清單項目的子區塊會一起附上（children）。 */
@@ -117,6 +118,13 @@ export class NotionCards extends Notion {
       if (error instanceof ApiError && error.status === 404) return null;
       throw error;
     }
+  }
+
+  /** Gleaner 自己在 Notion 的使用者 ID：它寫入的頁面，最後編輯者是這個。 */
+  async botId(): Promise<string> {
+    const data = await this.call<{ id?: unknown }>("users/me");
+    if (typeof data?.id !== "string" || !data.id) throw new ApiError("invalid_response");
+    return data.id;
   }
 
   /**

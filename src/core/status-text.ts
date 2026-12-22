@@ -3,6 +3,9 @@ import { r2PausedLine } from "./usage.ts";
 import { EXPORT_CONFIRM_HINT } from "./command-buttons.ts";
 import { checkLine, type NotionCheck, problemText } from "./notion-check.ts";
 import { formatLocal } from "./time.ts";
+import { pageUrl } from "./cards.ts";
+import type { CardDifference } from "../card-check.ts";
+import type { CopyStats } from "../card-store.ts";
 
 /** Worker 的版本（Version metadata binding 的 ID 與建立時間）。 */
 export interface WorkerVersion { id: string; timestamp: string }
@@ -81,7 +84,7 @@ export interface VaultStatus {
   lastScanAt?: number | null;
   deleteBlocked?: number;
   /** 卡片完整副本（#308）；沒打開時是 null。 */
-  copies?: { cards: number; waiting: number; failed: number } | null;
+  copies?: CopyStats | null;
   usage?: { paused?: string | null } | null;
 }
 
@@ -190,6 +193,11 @@ function vaultSection(v: VaultStatus, now: number | null): string[] {
     `已匯出 ${v.cards} 張・處理中 ${v.pending}・只在 Notion 的圖片 ${v.degraded}・失敗 ${v.failed}`,
     v.lastScanAt && now ? `上次掃描：${formatElapsed(now - v.lastScanAt)}前` : "上次掃描：還沒掃描過"];
   if (v.copies) lines.push(`完整副本：已存 ${v.copies.cards} 張・等待中 ${v.copies.waiting}・失敗 ${v.copies.failed}`);
+  const checks = v.copies?.checks;
+  if (checks) {
+    lines.push(`和 Notion 比對：比過 ${checks.cards} 張・不一樣 ${checks.different}・原因不明 ${checks.unsure}・在 Notion 改過 ${checks.edited}`,
+      checks.last && now ? `上次比對：${formatElapsed(now - checks.last)}前` : "上次比對：還沒比對過");
+  }
   if (v.deleteBlocked) lines.push(blockedText(v.deleteBlocked));
   // R2 用量的數字搬到 /usage（2026-11-30）；暫停匯出時這裡仍寫原因。
   if (v.usage?.paused) lines.push(r2PausedLine(v.usage.paused));
@@ -331,4 +339,15 @@ export function exportExtra({ retriedImages = 0, deleteBlocked = 0, deleteConfir
   if (deleteConfirmed) lines.push(`已確認：會從 Obsidian 刪除 ${deleteConfirmed} 張已不在 Notion 的卡片。`);
   else if (deleteBlocked) lines.push(blockedText(deleteBlocked, true));
   return lines.join("\n");
+}
+
+/** 直接寫入的內容和 Notion 不一樣時的通知（#308）。 */
+export function cardDifferenceText(cards: readonly CardDifference[]): string {
+  const shown = cards.slice(0, 10);
+  return [`Gleaner 自己存的卡片有 ${cards.length} 張和 Notion 不一樣：`,
+    ...shown.map((c) => `・${c.title || "（沒有標題）"}：${c.parts.join("、")}\n${pageUrl(c.id)}`),
+    ...(cards.length > shown.length ? [`…還有 ${cards.length - shown.length} 張`] : []),
+    "",
+    "Notion 上的內容不受影響，Gleaner 也已改用 Notion 的版本。請在 Claude Code 說「查卡片比對的差異」找原因。",
+    ...(cards.some((c) => c.parts.some((p) => p === "分類" || p === "標籤")) ? ["如果妳剛在 Notion 改過分類或標籤的名稱，可以忽略。"] : [])].join("\n");
 }

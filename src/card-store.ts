@@ -6,6 +6,7 @@ import { ApiError, backoff } from "./http.ts";
 import { log } from "./log.ts";
 import { type CardCopy, type CopyWork, addChildren, copyProps } from "./core/card-copy.ts";
 import { type CardOp, applyOp } from "./core/card-write.ts";
+import { CARD_CHECK_SCHEMA, CardCheck, type CheckStats } from "./card-check.ts";
 import type { NotionCards } from "./notion-cards.ts";
 
 /** 一步最多呼叫 Notion 幾次（每次間隔 0.4 秒）：剛存好的卡片在等更新時，最多等這一步做完。 */
@@ -32,17 +33,17 @@ export const CARD_STORE_SCHEMA = `
   CREATE TABLE IF NOT EXISTS card_copies (page_id TEXT PRIMARY KEY, edited TEXT NOT NULL, stored_at REAL NOT NULL, deleted_at REAL, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS card_copy_queue (page_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_at REAL DEFAULT 0, work TEXT);
   CREATE TABLE IF NOT EXISTS card_direct (page_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, stale INTEGER NOT NULL DEFAULT 0,
-    updated_at REAL NOT NULL, deleted_at REAL, data TEXT NOT NULL);`;
+    updated_at REAL NOT NULL, deleted_at REAL, data TEXT NOT NULL);${CARD_CHECK_SCHEMA}`;
 
 /** InboxDO 送來的一次修改；seq 只增加，同一筆可能送來不只一次。 */
 export interface CardWrite { seq: number; card: string; op: CardOp }
 
-/** /status 的完整副本張數；waiting 不含失敗後停下來的。 */
-export interface CopyStats { cards: number; waiting: number; failed: number }
+/** /status 的完整副本張數；waiting 不含失敗後停下來的；checks 是和直接寫入的內容比對的結果。 */
+export interface CopyStats { cards: number; waiting: number; failed: number; checks?: CheckStats }
 
 interface Host {
   sql: Pick<SqlStorage, "exec">;
-  notion: Pick<NotionCards, "page" | "childrenPage">;
+  notion: Pick<NotionCards, "page" | "childrenPage" | "botId">;
   clock: () => number;
   meta(key: string): string | null;
   setMeta(key: string, value: unknown): void;
@@ -57,10 +58,13 @@ function cardProblem(error: unknown): boolean {
 export class CardStore {
   /** 管理畫面的「卡片完整副本」（GLEANER_CARD_STORE）。 */
   on = false;
+  /** 直接寫入的內容和 Notion 的比對。 */
+  readonly checks: CardCheck;
   private readonly host: Host;
 
   constructor(host: Host) {
     this.host = host;
+    this.checks = new CardCheck(host);
   }
 
   /** 卡片匯出了（內容可能改過）：排入重存，讀到一半的丟掉重讀。 */
@@ -89,6 +93,7 @@ export class CardStore {
     host.sql.exec("DELETE FROM card_copy_queue");
     // 關著的期間沒有記修改，直接寫入的內容接不起來：清掉，之後從完整副本重新開始。
     host.sql.exec("DELETE FROM card_direct");
+    this.checks.clear();
     host.setMeta("copies_checked_at", 0);
     host.setMeta("copies_on", this.on ? 1 : 0);
   }
@@ -109,6 +114,7 @@ export class CardStore {
     if (!this.on) return;
     host.sql.exec(`INSERT OR IGNORE INTO card_copy_queue (page_id) SELECT v.page_id FROM vault_cards v LEFT JOIN card_copies c ON c.page_id = v.page_id
       WHERE v.state != 'delete' AND (c.page_id IS NULL OR c.deleted_at IS NOT NULL OR v.edited != c.edited)`);
+    this.checks.daily();
   }
 
   /** 依序套用 Gleaner 直接寫入的修改（呼叫端包成一個 transaction）。套不上去的不丟錯：完整副本照樣從 Notion 讀回來。 */
@@ -195,6 +201,8 @@ export class CardStore {
           ON CONFLICT(page_id) DO UPDATE SET edited = excluded.edited, stored_at = excluded.stored_at, deleted_at = NULL, data = excluded.data`,
         row.page_id, work.edited, now, data);
         host.sql.exec("DELETE FROM card_copy_queue WHERE page_id = ?", row.page_id);
+        // 比對要解析兩份內容：這一步就到這裡，不再接著存下一張。
+        if (await this.checks.compare(row.page_id, now)) budget.calls = 0;
       }
       if (Number(host.meta("copies_fails") ?? 0)) host.setMeta("copies_fails", 0);
       return todo.length === 0;
@@ -229,7 +237,7 @@ export class CardStore {
       budget.calls--;
       const page = await notion.page(id);
       if (!page) throw new ApiError("card_gone", 404);
-      work = { edited: String(page.last_edited_time ?? ""), created: String(page.created_time ?? ""),
+      work = { edited: String(page.last_edited_time ?? ""), created: String(page.created_time ?? ""), editor: String(page.last_edited_by?.id ?? ""),
         props: copyProps(page.properties as Record<string, unknown>), blocks: [], todo: [{ parent: null, cursor: null }] };
     }
     while (work.todo.length && budget.calls > 0) {
@@ -254,6 +262,7 @@ export class CardStore {
     const count = (sql: string): number => this.host.sql.exec<{ n: number }>(sql).one().n;
     return { cards: count("SELECT count(*) AS n FROM card_copies WHERE deleted_at IS NULL"),
       waiting: count("SELECT count(*) AS n FROM card_copy_queue WHERE next_at IS NOT NULL"),
-      failed: count("SELECT count(*) AS n FROM card_copy_queue WHERE next_at IS NULL") };
+      failed: count("SELECT count(*) AS n FROM card_copy_queue WHERE next_at IS NULL"),
+      checks: this.checks.stats() };
   }
 }
