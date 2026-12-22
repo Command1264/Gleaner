@@ -40,6 +40,12 @@ export const NEXT_EVENT_SQL = `
     AND NOT EXISTS (SELECT 1 FROM events prev
                     WHERE prev.source_key = e.source_key AND prev.seq < e.seq AND prev.state != 'done')`;
 
+/**
+ * 依批次查已寫入的事件（events 的別名是 e）用這個條件。「+」讓 SQLite 不走 events_ready 索引：幾乎所有事件都是 done，
+ * 走那個索引會把全部事件讀一遍；要從批次的訊息找到事件，每批只讀幾列。
+ */
+export const EVENT_DONE = "+e.state = 'done'";
+
 export const BATCH_EVENTS_SQL = `
   SELECT e.state, e.reason, e.original_url,
          EXISTS (SELECT 1 FROM events prev WHERE prev.source_key = e.source_key AND prev.seq < e.seq

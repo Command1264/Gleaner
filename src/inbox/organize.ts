@@ -35,7 +35,7 @@ import { xStatusId } from "../platforms/x.ts";
 import { MEDIA_WAIT_REASON } from "../reader.ts";
 import { type FetchProblem, SITE_WAIT_REASON, problemText, siteWaitText } from "../core/fetch-problem.ts";
 import type { InboxHost } from "./host.ts";
-import { type AtRow, retryDelay } from "./store.ts";
+import { EVENT_DONE, type AtRow, retryDelay } from "./store.ts";
 
 export const ORGANIZE_MAX_ATTEMPTS = 5;
 /** 整理途中又有同一個來源的分享時，隔多久再整理一次（等它寫進收件匣、併進卡片，#134）。 */
@@ -972,7 +972,7 @@ export class Organize {
       max(e.seq) AS seq, s.organize_state, s.organize_reason, s.classify_state, s.classify_reason, s.classify_next_at,
       s.fetch_problem, s.fetch_retries, s.video_state
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
-      WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
+      WHERE m.batch_id = ? AND ${EVENT_DONE} GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
     return sources.map((s): OrganizeStatus | null => {
       const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; inbox_page_id: string | null;
         at: number; undone_at: number | null; undo_asked_at: number | null }>(
@@ -1050,7 +1050,7 @@ export class Organize {
     return host.sql.exec<{ url: string | null; organize_state: string | null; organize_reason: string | null; classify_state: string | null }>(
       `SELECT min(e.original_url) AS url, s.organize_state, s.organize_reason, s.classify_state
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
-      WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray()
+      WHERE m.batch_id = ? AND ${EVENT_DONE} GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray()
       .map((s): OrganizeStatus | null => {
         if (s.organize_state === "skipped" && s.organize_reason === "incomplete") return { kind: "incomplete" };
         if (s.classify_state === "pending" && s.url && xStatusId(s.url)) return { kind: "reading" };

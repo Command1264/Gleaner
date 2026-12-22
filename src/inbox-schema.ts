@@ -369,7 +369,7 @@ export const MIGRATIONS: readonly string[] = [
  * 資料庫比程式碼新（回退到舊版本，docs/runbooks/rollback.md）時只記警告、照常運作：
  * 所以每個 migration 都必須「只增不改」（新表、索引、可為 NULL 或有預設值的欄位），舊程式碼才讀寫得了。
  */
-export function migrate(storage: DurableObjectStorage): number {
+export function migrate(storage: { sql: Pick<SqlStorage, "exec">; transactionSync: (work: () => void) => void }): number {
   storage.sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   const row = storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'").toArray()[0];
   const current = row ? Number(row.value) : 0;

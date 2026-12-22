@@ -167,6 +167,11 @@ describe("匯出暫停時的圖片（#48）", () => {
   });
 });
 
+/** 模擬部署了另一個 Worker 版本（升級或回退）：比對文字與小節會完整檢查一次。 */
+const deployed = (vault: VaultDO, id: string): void => {
+  Object.assign(vault, { baseEnv: { ...env, CF_VERSION_METADATA: { id, tag: "", timestamp: "" } } });
+};
+
 describe("VaultDO 讀取列數（#37）", () => {
   // 一步匯出實際讀了幾列：結算進 usage 表之後，從表裡讀 do_rows_read 的差。
   const usageRead = (vault: VaultDO): number => {
@@ -953,6 +958,7 @@ describe("卡片向量（#14）", () => {
       expect(vault.sql.exec("SELECT search_terms FROM vault_find WHERE page_id = 'n1'").one().search_terms).toBe('["抓包"]');
       // 寫法換版本（加欄位之前算的）：重算前即時轉，照樣找得到；重算不重寫聯想詞。
       vault.sql.exec("UPDATE vault_find SET form = NULL, title = 'old', text = 'old', search_terms = NULL");
+      deployed(vault, "v2");
       expect((await vault.similarCards("网路封包", 2, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
       expect((await vault.similarCards("抓包", 2, { keywords: true }))!.cards[0]).toMatchObject({ id: "n1", keyword: true });
       expect(vault.findFormStep()).toBe(true);
@@ -1094,9 +1100,11 @@ describe("卡片向量（#14）", () => {
         await run();
         vault.sql.exec("DELETE FROM vault_sections");
         vault.sql.exec("UPDATE vault_cards SET sections_form = NULL");
+        deployed(vault, "v2");
         await run();
         expect(vault.sql.exec("SELECT title FROM vault_sections").toArray()).toEqual([{ title: "量化教學" }]);
         vault.sql.exec("UPDATE vault_cards SET body = replace(body, '量化教學', '蒸餾教學'), exported_at = exported_at + 60");
+        deployed(vault, "v3");
         await run();
         expect(vault.sql.exec("SELECT title FROM vault_sections").toArray()).toEqual([{ title: "蒸餾教學" }]);
         expect(vault.sectionFormStep()).toBe(false);
@@ -1112,6 +1120,7 @@ describe("卡片向量（#14）", () => {
         await vault.scan();
         await run(500);
         vault.sql.exec("UPDATE vault_cards SET sections_form = NULL");
+        deployed(vault, "v2");
         const left = () => vault.sql.exec<{ n: number }>("SELECT count(*) AS n FROM vault_cards WHERE sections_form IS NULL").one().n;
         expect(vault.sectionFormStep()).toBe(true);
         expect(left()).toBeGreaterThanOrEqual(5);

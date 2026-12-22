@@ -59,6 +59,7 @@ export interface Meter {
   add(metric: string, n: number): void;
   request(wallMs: number): void;
   flush(nowSeconds: number): void;
+  track<T>(work: () => T): T;
   totals(nowSeconds: number): Record<string, number>;
   history(from: string, to: string, nowSeconds: number): UsageHistoryRow[];
 }

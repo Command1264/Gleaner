@@ -12,7 +12,7 @@ import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
 import type { InboxHost, VaultStats } from "./host.ts";
 import { UNDO_PREFIX } from "./organize.ts";
-import { type AtRow, BATCH_EVENTS_SQL, BATCH_KINDS, type CountRow, MAX_ATTEMPTS, MISCONFIGURED_RETRY_SECONDS,
+import { EVENT_DONE, type AtRow, BATCH_EVENTS_SQL, BATCH_KINDS, type CountRow, MAX_ATTEMPTS, MISCONFIGURED_RETRY_SECONDS,
   REPLIES_NEEDING_CHECK_SQL, retryDelay, statusOf } from "./store.ts";
 import type { NotionHealth } from "./writer.ts";
 import { released } from "../rpc.ts";
@@ -107,7 +107,7 @@ export class Replies {
     for (const row of host.sql.exec<{ kind: string; state: string | null; n: number }>(`SELECT e.attachment_kind AS kind,
         e.attachment_state AS state, count(*) AS n
         FROM events e JOIN messages m ON m.id = e.message_id
-        WHERE m.batch_id = ? AND e.state = 'done' AND e.attachment_kind IS NOT NULL
+        WHERE m.batch_id = ? AND ${EVENT_DONE} AND e.attachment_kind IS NOT NULL
         GROUP BY e.attachment_kind, e.attachment_state`, batchId).toArray()) {
       if (row.state === "uploaded") attachments.saved[row.kind] = (attachments.saved[row.kind] ?? 0) + row.n;
       else if (row.state === "too_large") attachments.skipped += row.n;
