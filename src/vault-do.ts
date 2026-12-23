@@ -332,6 +332,12 @@ export class VaultDO extends DurableObject<Env> {
   private draining: Promise<DrainResult> | null = null;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
+  // 還沒做完的卡片與做到哪裡：整批重做時不必每一批都重讀全部卡片。只在記憶體，重新啟動後從頭找一次。
+  private vectorTodo: string[] = [];
+  private termsTodo: string[] = [];
+  private readonly formCursor = { find: "", section: "", sectionVector: "" };
+  /** 目前這次稽核排好的卡片順序。 */
+  private auditOrder: { job: string; ids: string[] } | null = null;
   declare selfBreak: { at: number; until: number } | null | undefined;
 
   constructor(ctx: DurableObjectState, rawEnv: Env) {
@@ -1058,15 +1064,35 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
+   * 還要處理的前 limit 張卡片。todo 是上次讀全部卡片時找到的：先從裡面拿、依主鍵重讀確認還要做，拿完才再讀一次全部；
+   * 每一批都讀全部的話，重做 N 張要讀 N 的平方列。做完的由呼叫的人從 todo 前面拿掉。
+   */
+  private async nextRows(todo: string[], needed: (r: VectorRow) => boolean, limit: number): Promise<VectorRow[]> {
+    while (todo.length) {
+      const ids = todo.slice(0, limit);
+      const rows = (await Promise.all(ids.map((id) => this.vectorRows(id)))).flat().filter(needed);
+      // 已經不用做的（途中更新過或刪掉了）拿掉，剩下的排在最前面。
+      todo.splice(0, ids.length, ...rows.map((r) => r.page_id));
+      if (rows.length) return rows;
+    }
+    const all = (await this.vectorRows()).filter(needed);
+    todo.push(...all.map((r) => r.page_id));
+    return all.slice(0, limit);
+  }
+
+  /**
    * 算卡片向量（#14）：匯出的工作都做完之後，一次最多 EMBED_BATCH 張；文字沒變的不重算。
    * 失敗不影響匯出：隔 VECTOR_RETRY_SECONDS 再試。還有要算的回傳 true。
    */
   async vectorStep(now: number): Promise<boolean> {
     if (!this.ai || this.meta("vectors_due") === "0") return false;
     if (Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
-    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored !== r.hash);
-    if (!todo.length) { this.setMeta("vectors_due", 0); return false; }
-    return await this.embedCards(todo.slice(0, EMBED_BATCH), now) && todo.length > EMBED_BATCH;
+    const stale = (r: VectorRow): boolean => Boolean(r.text) && r.stored !== r.hash;
+    const batch = await this.nextRows(this.vectorTodo, stale, EMBED_BATCH);
+    if (!batch.length) { this.setMeta("vectors_due", 0); return false; }
+    if (!await this.embedCards(batch, now)) return false;
+    this.vectorTodo.splice(0, batch.length);
+    return this.vectorTodo.length > 0;
   }
 
   /** 呼叫 bge-m3 把幾段文字轉成向量；失敗或回傳格式不對時丟出錯誤。 */
@@ -1096,14 +1122,20 @@ export class VaultDO extends DurableObject<Env> {
   sectionFormStep(only: string | null = null): boolean {
     if (only === null && !this.formsDue("section_forms_checked")) return false;
     const stale = `card IS NOT NULL AND body IS NOT NULL AND state != 'delete' AND sections_form IS NOT ? || ':' || exported_at
-      ${only === null ? "" : "AND page_id = ?"}`;
-    const args = [SECTIONS_FORM, ...(only === null ? [] : [only])];
-    const rows = this.sql.exec<{ page_id: string; has: number }>(
-      `SELECT page_id, instr(body, char(10) || '### ') > 0 AS has FROM vault_cards WHERE ${stale} LIMIT ?`, ...args, FIND_FORM_BATCH).toArray();
+      AND page_id ${only === null ? ">" : "="} ?`;
+    const read = (after: string) => this.sql.exec<{ page_id: string; has: number }>(
+      `SELECT page_id, instr(body, char(10) || '### ') > 0 AS has FROM vault_cards WHERE ${stale} ORDER BY page_id LIMIT ?`,
+      SECTIONS_FORM, only ?? after, FIND_FORM_BATCH).toArray();
+    let rows = only === null ? this.fromCursor("section", read) : read(only);
+    // 一步只處理一張有小節的卡片：第二張以後留給下一步，才記得住做到哪裡。
+    const first = rows.findIndex((r) => r.has);
+    const second = first < 0 ? -1 : rows.findIndex((r, i) => i > first && r.has);
+    if (second > 0) rows = rows.slice(0, second);
     if (!rows.length) {
       if (only === null) this.setMeta("section_forms_checked", this.formsMark());
       return false;
     }
+    if (only === null) this.formCursor.section = rows.at(-1)!.page_id;
     if (this.meta("section_vectors_checked")) this.setMeta("section_vectors_checked", "");
     const mark = (id: string): void => {
       this.sql.exec("UPDATE vault_cards SET sections_form = ? || ':' || exported_at WHERE page_id = ?", SECTIONS_FORM, id);
@@ -1133,8 +1165,18 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 還沒有向量（或換了模型）的小節，最多 EMBED_BATCH 個。 */
   private sectionRows(only: string | null = null): SectionRow[] {
-    return this.sql.exec<SectionRow>(`SELECT page_id, n, title, text FROM vault_sections WHERE model IS NOT ?
-      ${only === null ? "" : "AND page_id = ?"} LIMIT ?`, EMBED_MODEL, ...(only === null ? [] : [only]), EMBED_BATCH).toArray();
+    // 同一張卡片的小節可能分兩批，所以從上次最後那一張（含）接著找。
+    const read = (from: string): SectionRow[] => this.sql.exec<SectionRow>(`SELECT page_id, n, title, text FROM vault_sections
+      WHERE model IS NOT ? AND page_id ${only === null ? ">=" : "="} ? ORDER BY page_id, n LIMIT ?`, EMBED_MODEL, only ?? from, EMBED_BATCH).toArray();
+    return only === null ? this.fromCursor("sectionVector", read) : read(only);
+  }
+
+  /** 從上次做到的地方接著找；後面沒有了就從頭再找一次（前面的卡片可能又改了），都沒有才是做完。 */
+  private fromCursor<T>(key: "find" | "section" | "sectionVector", read: (after: string) => T[]): T[] {
+    const rows = read(this.formCursor[key]);
+    if (rows.length || !this.formCursor[key]) return rows;
+    this.formCursor[key] = "";
+    return read("");
   }
 
   /** 小節的向量（#267），只給 /find 用；額度與重試的規則同 vectorStep。還有要算的回傳 true。 */
@@ -1143,7 +1185,9 @@ export class VaultDO extends DurableObject<Env> {
     if (Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
     const rows = this.sectionRows();
     if (!rows.length) { this.setMeta("section_vectors_checked", this.formsMark()); return false; }
-    return await this.embedSections(rows, now) && rows.length === EMBED_BATCH;
+    if (!await this.embedSections(rows, now)) return false;
+    this.formCursor.sectionVector = rows.at(-1)!.page_id;
+    return rows.length === EMBED_BATCH;
   }
 
   /** 算這幾個小節的向量並存起來；模型失敗時記下重試時間、回 false。 */
@@ -1192,15 +1236,17 @@ export class VaultDO extends DurableObject<Env> {
    */
   findFormStep(only: string | null = null): boolean {
     if (only === null && !this.formsDue("find_forms_checked")) return false;
-    const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; text_hash: string; terms: string | null }>(
+    const read = (after: string) => this.sql.exec<{ page_id: string; card: string; body: string | null; text_hash: string; terms: string | null }>(
       `SELECT c.page_id, c.card, c.body, c.text_hash, f.terms FROM vault_cards c LEFT JOIN vault_find f ON f.page_id = c.page_id
       WHERE c.card IS NOT NULL AND c.state != 'delete' AND c.text_hash IS NOT NULL
-        AND (f.form IS NULL OR f.form != ? || ':' || c.text_hash)${only === null ? "" : " AND c.page_id = ?"} LIMIT ?`,
-      SEARCH_FORM_VERSION, ...(only === null ? [] : [only]), FIND_FORM_BATCH).toArray();
+        AND (f.form IS NULL OR f.form != ? || ':' || c.text_hash)
+        AND c.page_id ${only === null ? ">" : "="} ? ORDER BY c.page_id LIMIT ?`, SEARCH_FORM_VERSION, only ?? after, FIND_FORM_BATCH).toArray();
+    const rows = only === null ? this.fromCursor("find", read) : read(only);
     if (!rows.length) {
       if (only === null) this.setMeta("find_forms_checked", this.formsMark());
       return false;
     }
+    if (only === null) this.formCursor.find = rows.at(-1)!.page_id;
     const now = this.clock();
     this.ctx.storage.transactionSync(() => {
       for (const r of rows) {
@@ -1228,12 +1274,23 @@ export class VaultDO extends DurableObject<Env> {
   async findTermsStep(now: number): Promise<boolean> {
     if (!this.ai || this.meta("find_terms_due") === "0") return false;
     if (Number(this.meta("find_terms_retry_at") ?? 0) > now || this.findTermsBreak(now)) return false;
-    const done = new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_find").toArray()
-      .map((r) => [r.page_id, r.hash]));
+    // 手上還有要做的卡片時逐張查，沒有時才讀全部。
+    const one = (id: string): string | undefined =>
+      this.sql.exec<{ hash: string }>("SELECT hash FROM vault_find WHERE page_id = ?", id).toArray()[0]?.hash;
+    const every = this.termsTodo.length ? null : this.findHashes();
     // 只處理向量已經是目前文字的卡片（向量還沒算好時 vectorStep 會先做）；聯想詞版本換了也重寫。
-    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored === r.hash && done.get(r.page_id) !== findHash(r.hash));
-    if (!todo.length) { this.setMeta("find_terms_due", 0); return false; }
-    return await this.writeTerms(todo.slice(0, FIND_TERMS_BATCH), now) && todo.length > FIND_TERMS_BATCH;
+    const stale = (r: VectorRow): boolean =>
+      Boolean(r.text) && r.stored === r.hash && (every ? every.get(r.page_id) : one(r.page_id)) !== findHash(r.hash);
+    const batch = await this.nextRows(this.termsTodo, stale, FIND_TERMS_BATCH);
+    if (!batch.length) { this.setMeta("find_terms_due", 0); return false; }
+    if (!await this.writeTerms(batch, now)) return false;
+    this.termsTodo.splice(0, batch.length);
+    return this.termsTodo.length > 0;
+  }
+
+  private findHashes(): Map<string, string> {
+    return new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_find").toArray()
+      .map((r) => [r.page_id, r.hash]));
   }
 
   /**
@@ -1509,10 +1566,16 @@ export class VaultDO extends DurableObject<Env> {
    */
   async auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null> {
     if (job !== this.meta("audit_job") || this.meta("audit_phase") !== "done") return null;
-    const rows = this.sql.exec<{ page_id: string; score: number; tags: string; categories: string; card: string | null;
-      body: string | null; text_hash: string | null }>(`SELECT r.page_id, r.score, r.tags, r.categories, c.card, c.body, c.text_hash
-      FROM vault_audit_rank r LEFT JOIN vault_cards c ON c.page_id = r.page_id
-      ORDER BY r.score DESC, r.page_id LIMIT ? OFFSET ?`, Math.max(0, Math.floor(limit)), Math.max(0, Math.floor(offset))).toArray();
+    // 排好之後順序不會變：整張排名只讀一次、記住順序，每一頁再依主鍵讀那幾張。每頁都排序的話，看完全部要讀平方列。
+    if (this.auditOrder?.job !== job) {
+      this.auditOrder = { job, ids: this.sql.exec<{ page_id: string }>("SELECT page_id FROM vault_audit_rank ORDER BY score DESC, page_id")
+        .toArray().map((r) => r.page_id) };
+    }
+    const from = Math.max(0, Math.floor(offset));
+    const rows = this.auditOrder.ids.slice(from, from + Math.max(0, Math.floor(limit))).flatMap((id) => this.sql.exec<{ page_id: string;
+      score: number; tags: string; categories: string; card: string | null; body: string | null; text_hash: string | null }>(
+      `SELECT r.page_id, r.score, r.tags, r.categories, c.card, c.body, c.text_hash
+      FROM vault_audit_rank r LEFT JOIN vault_cards c ON c.page_id = r.page_id WHERE r.page_id = ?`, id).toArray());
     const out: Array<AuditCandidate & { hash: string }> = [];
     for (const r of rows) {
       if (!r.card || r.body === null || !r.text_hash) continue;

@@ -642,6 +642,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     try {
       await this.lanes.run(key, lane);
     } finally {
+      this.replies.touch(key);
       await this.repliesAfterJob();
       // 通道（LaneDO）沒有自己的用量表：它整段時間都在等這裡，由這裡代記它的兩次請求（start、alarm）與執行時間，
       // 以及存、讀、刪那筆工作與 setAlarm 的讀寫。
@@ -661,6 +662,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.replies.refreshReplies();
       // 通道這一次的 subrequest 大多給了分類或整理：只送這個來源的回覆需要的幾則，其他留給 alarm。
       await this.replies.flushReplies({ limit: LANE_REPLY_LIMIT });
+      // 隊伍長時其他回覆晚一點才重算。同時在跑的 alarm 可能剛把 alarm 刪掉（上面說的情況），這裡自己排，才一定會更新。
+      const refresh = this.replies.refreshAt();
+      if (refresh !== null) await this.schedule.scheduleAt(refresh);
     } catch (error) {
       log("WARN", "lane_reply_failed", { state: errorState(error) });
     }

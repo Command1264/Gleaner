@@ -36,6 +36,7 @@ import { MEDIA_WAIT_REASON } from "../reader.ts";
 import { type FetchProblem, SITE_WAIT_REASON, problemText, siteWaitText } from "../core/fetch-problem.ts";
 import type { InboxHost } from "./host.ts";
 import { EVENT_DONE, type AtRow, retryDelay } from "./store.ts";
+import { QueueOrder } from "./queue-order.ts";
 
 export const ORGANIZE_MAX_ATTEMPTS = 5;
 /** 整理途中又有同一個來源的分享時，隔多久再整理一次（等它寫進收件匣、併進卡片，#134）。 */
@@ -104,6 +105,12 @@ export type OrganizeStatus =
 /** 按「重新整理」時收件匣頁面已經不在（#215）：記在 sources.organize_reason（organize_state 留空，不排整理）；
  * 再分享、分類完成排入整理時（enqueue）清掉。 */
 export const REDO_GONE_REASON = "redo_gone";
+
+/** 第一次用到才算，之後沿用同一個結果。 */
+function once<T>(read: () => T): () => T {
+  let value: { is: T } | null = null;
+  return () => (value ??= { is: read() }).is;
+}
 
 /** 分類當下存下的整理素材（organize_input）；分享日期與多次分享在整理時從事件算。 */
 export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today"> & {
@@ -203,8 +210,7 @@ export class Organize {
     const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
       || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
     if (!undone) return;
-    host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-      JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+    host.replies.reopen(key);
     host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
     host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL
       WHERE key = ? AND organize_reason = 'undone'`, key);
@@ -957,8 +963,9 @@ export class Organize {
   /**
    * 一批分享（batch_id）裡每個來源的整理結果，依來源出現的順序。開關沒打開時回空陣列（回覆照舊）。
    * 每個來源看批次裡它最後一個事件：第一筆涵蓋這個事件（lastSeq ≥ 事件 seq）的整理紀錄就是這次的結果。
+   * queue 是排隊的順序：一次更新很多批時由呼叫的人傳同一個進來，隊伍只讀一次。
    */
-  batchStatus(batchId: string): OrganizeStatus[] {
+  batchStatus(batchId: string, queue = new QueueOrder(this.host)): OrganizeStatus[] {
     const { host } = this;
     if (!host.cardWriter) return this.offStatus(batchId);
     const now = host.clock();
@@ -973,6 +980,10 @@ export class Organize {
       s.fetch_problem, s.fetch_retries, s.video_state
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
       WHERE m.batch_id = ? AND ${EVENT_DONE} GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
+    // 這幾項和來源無關：整批只讀一次。
+    const paused = once(() => host.governor.providerPaused(writer, now));
+    const overBudget = once(() => paid !== false && host.governor.monthSpend() >= host.budgetUsd);
+    const setupProblem = once(() => Boolean(host.cardsSetup.problem()));
     return sources.map((s): OrganizeStatus | null => {
       const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; inbox_page_id: string | null;
         at: number; undone_at: number | null; undo_asked_at: number | null }>(
@@ -1010,23 +1021,23 @@ export class Organize {
       }
       // 本月 Claude 花費到了上限（#138）：說明換月後再整理，或用 Claude Code 整理；不寫「正在整理」。
       // Claude API 額度用完（#151）：說明暫停到什麼時候再試；儲值或額度入帳後就會繼續。
-      if (s.organize_state === "pending" && host.governor.providerPaused(writer, now)) {
+      if (s.organize_state === "pending" && paused()) {
         return { kind: "credit_wait", auth: host.governor.authOf(provider) !== 402, ...service,
           resume: formatLocal(host.governor.retryAt(provider), host.timeZone).slice(5).replace("-", "/") };
       }
-      if (s.organize_state === "pending" && paid !== false && host.governor.monthSpend() >= host.budgetUsd) {
+      if (s.organize_state === "pending" && overBudget()) {
         return { kind: "budget_wait", ...service, resume: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/") };
       }
       // 卡片資料庫沒連上、沒有權限或欄位不對（#224）：說明暫停，不寫「正在整理」。
       // 還在等分類、分類完會整理的也一樣：分類照常做，但先說明整理暫停（第一則回覆就不寫「排隊中」）。
-      if (host.cardsSetup.problem() && (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending" && host.organize.ready()))) {
+      if ((s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending")) && setupProblem()
+        && (s.organize_state === "pending" || host.organize.ready())) {
         return { kind: "setup_wait" };
       }
       if (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending")) {
         // 有通道時（#86 第二段）：正在通道裡跑的寫「正在整理」，其他寫「排隊中，前面還有 N 則」（N 只算還沒開始的）。
-        if (!host.laneClients?.length) return { kind: "waiting", ahead: this.waitingAhead(s.key) };
-        const running = host.lanes.runningKeys();
-        return running.has(s.key) ? { kind: "waiting" } : { kind: "queued", ahead: this.waitingAhead(s.key, running) };
+        if (!host.laneClients?.length) return { kind: "waiting", ahead: queue.ahead(s.key) };
+        return queue.running(s.key) ? { kind: "waiting" } : { kind: "queued", ahead: queue.ahead(s.key) };
       }
       if (s.organize_state === "skipped" && s.organize_reason === "needs_info") {
         // 網頁讀不到（#115）：說明原因，請使用者補充。
@@ -1056,21 +1067,6 @@ export class Organize {
         if (s.classify_state === "pending" && s.url && xStatusId(s.url)) return { kind: "reading" };
         return null;
       }).filter((status): status is OrganizeStatus => status !== null);
-  }
-
-  /**
-   * 排在這個來源前面、還在等整理的來源數（#86）：依第一次分享的順序（整理大致先分享先做）。
-   * 只看有分享事件的來源（補讀的舊頁不算）；兩個 sources 索引讓查詢只讀等待中的列。
-   */
-  waitingAhead(key: string, exclude: Set<string> = new Set()): number {
-    return this.host.sql.exec<{ n: number }>(`WITH waiting AS (
-        SELECT key FROM sources WHERE organize_state = 'pending'
-        UNION SELECT key FROM sources WHERE organize_state IS NULL AND classify_state = 'pending'
-          AND (classify_reason IS NULL OR classify_reason NOT IN ('${MEDIA_WAIT_REASON}', '${SITE_WAIT_REASON}'))),
-      first AS (SELECT w.key, (SELECT min(seq) FROM events WHERE source_key = w.key) AS seq FROM waiting w)
-      SELECT count(*) AS n FROM first
-      WHERE key != ? AND seq < (SELECT min(seq) FROM events WHERE source_key = ?)
-        AND key NOT IN (SELECT value FROM json_each(?))`, key, key, JSON.stringify([...exclude])).one().n;
   }
 
   /** 整理紀錄的卡片標題；併入的紀錄沒有標題時，找同一張卡片最早的紀錄。 */
@@ -1119,8 +1115,8 @@ export class Organize {
 
   /** 重新打開這次整理的來源的批次回覆，讓 refreshReplies 依目前的狀態編輯（文字與按鈕）。 */
   reopenReplies(organizedId: number): void {
-    this.host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-      JOIN messages m ON m.id = e.message_id WHERE e.source_key = (SELECT source_key FROM organized WHERE id = ?))`, organizedId);
+    const source = this.host.sql.exec<{ source_key: string }>("SELECT source_key FROM organized WHERE id = ?", organizedId).toArray()[0];
+    if (source) this.host.replies.reopen(source.source_key);
   }
 
   /**
@@ -1193,8 +1189,7 @@ export class Organize {
       }
       host.storage.transactionSync(() => {
         // 先重新打開回覆（之後刪掉紀錄，回覆改成正在整理，整理好再改成新的結果）。
-        host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-          JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+        host.replies.reopen(key);
         host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
         if (gone) {
           host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = ?, organize_input = NULL,
@@ -1259,8 +1254,7 @@ export class Organize {
       }
     }
     host.storage.transactionSync(() => {
-      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+      host.replies.reopen(key);
       host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
       if (kept) {
         host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
@@ -1304,8 +1298,7 @@ export class Organize {
       host.sql.exec(`UPDATE sources SET organize_state = 'skipped', organize_reason = 'undone'
         WHERE key = ? AND notion_page_id = ?`, r.source_key, r.inbox_page_id);
       // 重新打開這個來源的批次回覆：文字改成「已復原」並拿掉按鈕（refreshReplies 會比對文字，沒變的不編輯）。
-      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, r.source_key);
+      host.replies.reopen(r.source_key);
     }
     // 搜尋、張數與 Claude 連線立刻跟著改（#266）：新卡片馬上搜尋不到；併入的重新匯出，好了才顯示「已復原」。
     host.cardSync.queue(row.id, row.card_page_id, row.action !== "merge");
