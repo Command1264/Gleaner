@@ -590,10 +590,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 在單一交易內記錄 update_id、訊息、事件與回覆；回傳後資料已持久化（架構第 1 節 #1、#2、#6）。
    * share 是 parseUpdate 的結果；null 代表只記 update_id、不保留內容。receivedAt 是 ISO 時間。
    */
-  async ingest(updateId: number, share: ParsedShare | null, receivedAt: string): Promise<IngestResult> {
+  async ingest(updateId: number, share: ParsedShare | null, receivedAt: string, notice: number | null = null): Promise<IngestResult> {
     // 每則 Telegram 更新：一次 Worker 請求（webhook）加一次 Durable Object 請求。
     this.meter.add("worker_requests", 1);
-    const result = this.intake.record(updateId, share, receivedAt);
+    const result = this.intake.record(updateId, share, receivedAt, notice);
     // 以下都在交易提交之後：出錯時標上「已存入」（quota-fallback.ts 的 INGEST_COMMITTED），webhook 就不會叫使用者重傳。
     try {
       // 重送的更新也排一次：上次交易已提交、但排 alarm 失敗時，靠 Telegram 重送補排（重算一次不會重複寫入）。

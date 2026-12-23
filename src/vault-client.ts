@@ -18,6 +18,7 @@ export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): Required<
     exportProgress: (since) => limit(stub.exportProgress(since)),
     exportNow: (options) => limit(stub.exportNow(options)),
     stats: () => limit(stub.stats()),
+    overflowCounts: () => limit(stub.overflowCounts!()),
     auditRank: (job) => limit(stub.auditRank(job)),
     auditPage: (job, offset, n) => limit(stub.auditPage(job, offset, n)),
     markAudited: (marks) => limit(stub.markAudited(marks)),
