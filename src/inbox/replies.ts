@@ -73,7 +73,11 @@ export class Replies {
     const base = this.storeReply(batchId);
     // 收件全部確認寫入之後才看整理結果；還在寫入或需要人工檢查時照舊。
     if (!base.final || base.text === null) return { ...base, buttons: [] };
-    return withOrganize(base, this.host.organize.batchStatus(batchId), UNDO_PREFIX);
+    const lines = this.host.organize.batchStatus(batchId);
+    // 補存的分享一則一個回覆（ownBatch）：前面還有幾則每次都變，每則都跟著改會超過 Telegram 的頻率上限，只寫「排隊中」。
+    const own = this.host.sql.exec<{ own: number }>("SELECT started_at = 0 AND telegram_id IS NOT NULL AS own FROM replies WHERE message_id = ?",
+      batchId).toArray()[0]?.own;
+    return withOrganize(base, own ? lines.map((l) => (l.kind === "queued" || l.kind === "waiting" ? { kind: l.kind } : l)) : lines, UNDO_PREFIX);
   }
 
   /**
@@ -145,16 +149,16 @@ export class Replies {
   refreshReplies(): void {
     const { host } = this;
     this.recoverReplies();
-    const rows = host.sql.exec<Pick<ReplyRow, "message_id" | "text" | "sent_text" | "state" | "telegram_id" | "grace_at">>(
-      `SELECT r.message_id, r.text, r.sent_text, r.state, r.telegram_id, r.grace_at
+    const rows = host.sql.exec<Pick<ReplyRow, "message_id" | "text" | "sent_text" | "state" | "telegram_id" | "grace_at" | "started_at">>(
+      `SELECT r.message_id, r.text, r.sent_text, r.state, r.telegram_id, r.grace_at, r.started_at
       FROM replies r JOIN messages m ON m.id = r.message_id
       WHERE m.kind IN ${BATCH_KINDS} AND r.state IN ('pending', 'sent')`).toArray();
     const now = host.clock();
     for (const row of rows) {
       const { text, final, progress } = this.batchReply(row.message_id);
       if (text === null) continue;
-      // 寬限期內還沒送出、而且只是「正在寫入」：先不發，等結果出來。
-      if (progress && row.telegram_id === null && now < row.grace_at) continue;
+      // 寬限期內還沒送出（或還是「已暫存」）、而且只是「正在寫入」：先不發，等結果出來。
+      if (progress && (row.telegram_id === null || row.started_at === 0) && now < row.grace_at) continue;
       if (row.state === "sent" && row.sent_text === text) {
         if (final) host.sql.exec("UPDATE replies SET state = 'done' WHERE message_id = ?", row.message_id);
         continue;
@@ -484,7 +488,11 @@ export class Replies {
     // 卡片資料庫（#224）：有設定才檢查；收件匣的權杖已經失效時不重複說。
     const cards = host.cards && notion.state !== "unauthorized" ? await host.cardsSetup.check() : null;
     const worker = workerLine(host.store.metaText(ORIGIN_KEY), host.workerVersion?.() ?? null, host.timeZone);
-    return statusText({ ...this.statusCounts(notion), cards, vault, now: host.clock(), worker,
+    const stash = await host.vault?.overflowCounts?.().then(released, (error: unknown) => {
+      log("WARN", "overflow_counts_failed", { status: statusOf(error) });
+      return null;
+    }) ?? null;
+    return statusText({ ...this.statusCounts(notion), stash, cards, vault, now: host.clock(), worker,
       usageLine: usageSummaryLine(usage, at), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
   }
 
