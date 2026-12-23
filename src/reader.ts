@@ -130,12 +130,13 @@ export class MediaReader {
     }
     if (typeof result?.text !== "string") throw new ApiError("transcribe_empty_response", 502);
     const seconds = Number(result.transcription_info?.duration);
-    this.neurons += Math.max(0, ((Number.isFinite(seconds) ? seconds : 60) / 60 - 1)) * WHISPER_NEURONS_PER_MINUTE;
+    // 照實際秒數計費，沒有最低一分鐘（2026-12-23 官方數字：49.09 秒 38.15 Neurons）：扣掉呼叫前先估的那一分鐘。
+    if (Number.isFinite(seconds)) this.neurons += (seconds / 60 - 1) * WHISPER_NEURONS_PER_MINUTE;
     return { text: result.text.replace(/\s+/gu, " ").trim(), seconds: Number.isFinite(seconds) ? seconds : null };
   }
 
   whisper(bytes: Uint8Array): Promise<WhisperResult | null | undefined> {
-    // 失敗或逾時的呼叫也可能已經消耗 Neurons（逾時時還在背景跑）：先估一分鐘的量，成功時再依實際長度補。
+    // 失敗或逾時的呼叫也可能已經消耗 Neurons（逾時時還在背景跑）：先估一分鐘的量，成功時再改成實際長度。
     this.neurons += WHISPER_NEURONS_PER_MINUTE;
     return withTimeout(this.ai.run(TRANSCRIBE_MODEL, { audio: base64(bytes), initial_prompt: TRANSCRIBE_PROMPT, vad_filter: true }),
       this.timeouts.transcribe) as Promise<WhisperResult | null | undefined>;

@@ -23,7 +23,7 @@ import { type DrainResult, type OverflowInbox, type OverflowTelegram, drainOverf
 import { Telegram } from "./telegram.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
-import { ApiError, backoff, withTimeout } from "./http.ts";
+import { ApiError, backoff, withDeadline, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
 import type { VaultKeyResult, VaultKeyState } from "./miniapp/types.ts";
 import { type LabelCounts, countLabels } from "./core/taxonomy.ts";
@@ -33,7 +33,7 @@ import { USAGE_TABLE, UsageMeter, addTotals, meterEntries } from "./usage-meter.
 import { HISTORY_KEYS, USAGE_METRICS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
 import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
-  labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
+  labelsKey, nearestCards, normalize, scoreCard, tokenNeurons } from "./core/vectors.ts";
 import type { AuditCandidate, FoundSection, Groups, SimilarCard } from "./core/vectors.ts";
 import { FIND_SECTIONS, SEARCH_FORM_VERSION, hybridRank, searchForm } from "./core/find.ts";
 import { SECTIONS_VERSION, cardSections, sectionText } from "./core/sections.ts";
@@ -1072,10 +1072,16 @@ export class VaultDO extends DurableObject<Env> {
   /** 呼叫 bge-m3 把幾段文字轉成向量；失敗或回傳格式不對時丟出錯誤。 */
   private async embed(texts: string[]): Promise<number[][]> {
     // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
-    const neurons = embedNeurons(texts);
-    this.meter.add("ai_neurons", neurons);
-    this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
-    const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+    const count = (neurons: number): void => {
+      this.meter.add("ai_neurons", neurons);
+      this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+    };
+    const estimate = embedNeurons(texts);
+    count(estimate);
+    const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown; usage?: { prompt_tokens?: unknown } } | null;
+    // 官方文件沒寫回應有 token 數；有的話就改用實際的量。
+    const tokens = result?.usage?.prompt_tokens;
+    if (typeof tokens === "number" && tokens > 0) count(tokenNeurons(tokens) - estimate);
     const data = result?.data;
     if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
       throw new Error("invalid_embedding");
@@ -1937,12 +1943,16 @@ export class VaultDO extends DurableObject<Env> {
     this.markRender(row.page_id);
   }
 
-  async downloadImage(blockId: string): Promise<DownloadResult> {
+  downloadImage(blockId: string): Promise<DownloadResult> {
+    return withDeadline(30_000, (signal) => this.readImage(blockId, signal));
+  }
+
+  private async readImage(blockId: string, signal: AbortSignal): Promise<DownloadResult> {
     const url = await this.notion.imageUrl(blockId);
     if (!url) return "gone";
     if (new URL(url).protocol !== "https:") throw new Error("not_https");
     const response = await this.fetcher(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; GleanerBot/1.0)" },
-      signal: AbortSignal.timeout(30000) });
+      signal });
     if (response.status === 404 || response.status === 410) return "gone";
     if (!response.ok) throw new Error(`http_${response.status}`);
     const type = String(response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();

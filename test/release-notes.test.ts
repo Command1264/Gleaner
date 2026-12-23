@@ -505,13 +505,14 @@ describe("部署腳本通知 Worker（POST /deployed）", () => {
       if (fails) throw new Error("boom");
       calls.push({ ...(v as object), fromDeploy });
       return result;
-    } }) };
+    }, countWorkerRequests: async (n: number) => { counted.push(n); } }) };
+    const counted: number[] = [];
     const testEnv = { INBOX: inbox, CF_VERSION_METADATA: version, TELEGRAM_WEBHOOK_SECRET: secret } as unknown as Env;
     const post = (key: string | null, method = "POST", expected: string | null = null) =>
       worker.fetch(new Request("https://gleaner.example/deployed", { method, headers: {
         ...(key === null ? {} : { "X-Gleaner-Deploy-Secret": key }), ...(expected ? { "X-Gleaner-Expected-Version": expected } : {}) } }), testEnv,
-        {} as ExecutionContext);
-    return { calls, post };
+        { waitUntil: () => {} } as unknown as ExecutionContext);
+    return { calls, post, counted };
   };
 
   it("secret 正確：立刻比對版本（可以判斷回退），回傳版本 ID 與結果", async () => {
@@ -520,6 +521,8 @@ describe("部署腳本通知 Worker（POST /deployed）", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, version: "v-9", result: "sent" });
     expect(t.calls).toEqual([{ id: "v-9", timestamp: "2026-12-03T00:00:00.000Z", fromDeploy: true }]);
+    // 這次 Worker 請求有記進用量（可能連同之前累計、還沒交的）。
+    expect(t.counted).toHaveLength(1);
   });
 
   it("回應的是別的版本（舊版本還沒換掉）：409 帶自己的版本，不比對（#137）", async () => {

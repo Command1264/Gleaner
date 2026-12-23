@@ -8,6 +8,7 @@
 import { REQUIRED_VARS, configStatus, missingKeysFromEnv, ownerId, webhookSecret } from "./config.ts";
 import { keyLines } from "./core/status-text.ts";
 import { checkLine, type NotionCheck } from "./core/notion-check.ts";
+import { withDeadline } from "./http.ts";
 import { log } from "./log.ts";
 import { WEBHOOK_PATH } from "./webhook.ts";
 
@@ -33,12 +34,14 @@ type HomeEnv = Partial<Record<(typeof REQUIRED_VARS)[number], string>> & {
 /** 呼叫 Telegram 的 getWebhookInfo 與 setWebhook。請求網址含 token，錯誤訊息只帶方法與狀態碼。 */
 export function telegramWebhookApi(token: string,
   fetcher: typeof fetch = (...args: Parameters<typeof fetch>) => fetch(...args)): WebhookApi {
-  async function call(method: string, body: Record<string, unknown>): Promise<unknown> {
+  const call = (method: string, body: Record<string, unknown>): Promise<unknown> =>
+    withDeadline(10_000, (signal) => send(method, body, signal));
+  async function send(method: string, body: Record<string, unknown>, signal: AbortSignal): Promise<unknown> {
     let res: Response;
     try {
       res = await fetcher(`https://api.telegram.org/bot${token}/${method}`, {
         method: "POST", headers: { "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(body),
-        redirect: "manual", signal: AbortSignal.timeout(10_000),
+        redirect: "manual", signal,
       });
     } catch {
       throw new Error(`telegram_${method}_network`);

@@ -1,6 +1,6 @@
 // 卡片向量（#14，2026-12-04 使用者同意：向量存在 VaultDO，用標題＋摘要＋重點，/audit 找標籤或分類可能標錯的卡片）。
 import { describe, expect, it } from "vitest";
-import { auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, nearestCards, normalize } from "../src/core/vectors.ts";
+import { auditCandidates, decodeVector, embedNeurons, embedText, encodeVector, nearestCards, normalize, tokenNeurons } from "../src/core/vectors.ts";
 
 describe("要轉成向量的文字", () => {
   it("標題＋摘要＋重點；不含來源、逐字稿與圖片", () => {
@@ -85,8 +85,12 @@ describe("向量的儲存與估算", () => {
   });
 
   it("Neurons 估算：一個字元算一個 token，bge-m3 每百萬 token 1,075 Neurons", () => {
-    expect(embedNeurons(["a".repeat(1_000_000)])).toBeCloseTo(1075);
-    expect(embedNeurons(["一二三", "四五"])).toBeCloseTo(5 * 1075 / 1e6);
+    expect(tokenNeurons(1_000_000)).toBeCloseTo(1075);
+    expect(embedNeurons(["一二三", "ab"])).toBeCloseTo(tokenNeurons(3 * 0.65 + 2 * 0.3 + 4), 8);
+    // 官方數字（2026-12-23）：卡片文字平均每個字元約 0.6 token。
+    const text = "用 Claude Code 自動整理收件匣，把分享的連結變成卡片，並同步到筆記軟體。".repeat(10);
+    expect(embedNeurons([text]) / tokenNeurons(text.length)).toBeGreaterThan(0.5);
+    expect(embedNeurons([text]) / tokenNeurons(text.length)).toBeLessThan(0.7);
   });
 });
 
