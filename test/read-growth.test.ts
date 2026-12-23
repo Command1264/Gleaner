@@ -33,26 +33,32 @@ function watchReads(sql: SqlStorage): () => Reads {
   };
 }
 
-/** 資料變成 times 倍時，讀取量最多變成 limit 倍；超過時列出成長最多的查詢。 */
-function expectGrowth(small: Reads, large: Reads, limit: number): void {
-  const worst = [...large.byQuery].map(([query, n]) => ({ query, from: small.byQuery.get(query) ?? 0, to: n }))
-    .sort((a, b) => (b.to - b.from) - (a.to - a.from)).slice(0, 5).map((w) => `${w.from} → ${w.to} 列：${w.query}`).join("\n");
+/**
+ * 資料變成 times 倍時，讀取量最多變成 limit 倍；超過時列出成長最多的查詢。另外逐一檢查占總量 2% 以上的查詢：
+ * 係數小的平方成長會被總數蓋掉，資料再多就會浮出來。
+ */
+function expectGrowth(small: Reads, large: Reads, { times, limit }: { times: number; limit: number }): void {
+  const queries = [...large.byQuery].map(([query, n]) => ({ query, from: small.byQuery.get(query) ?? 0, to: n }));
+  const list = (rows: typeof queries): string => rows.sort((a, b) => (b.to - b.from) - (a.to - a.from)).slice(0, 5)
+    .map((w) => `${w.from} → ${w.to} 列：${w.query}`).join("\n");
   const ratio = large.total / small.total;
   expect(small.total).toBeGreaterThan(0);
-  expect(ratio, `讀取量從 ${small.total} 變成 ${large.total} 列（${ratio.toFixed(1)} 倍，上限 ${limit} 倍）。成長最多的查詢：\n${worst}`)
+  expect(ratio, `讀取量從 ${small.total} 變成 ${large.total} 列（${ratio.toFixed(1)} 倍，上限 ${limit} 倍）。成長最多的查詢：\n${list(queries)}`)
     .toBeLessThanOrEqual(limit);
+  const steep = queries.filter((q) => q.to > large.total * 0.02 && q.to > Math.max(q.from, small.total * 0.01) * times ** 1.7);
+  expect(steep, `這些查詢的讀取量接近平方成長：\n${list(steep)}`).toEqual([]);
 }
 
 const OWNER = 42;
 const START = 1_800_000_000;
-// 則數 4 倍時的上限：正比是 4 倍；平方是 16 倍、三次方是 64 倍。
-const BURST_LIMIT = 5;
+// 則數 3 倍時的上限：正比是 3 倍，平方是 9 倍。從 40 則開始量：10 則以內每次都全部重算，剛超過時每則的成本還在上升。
+const BURST = { times: 3, limit: 4.5 };
 
 /** 有 history 則舊分享的收件匣，三個通道、假的 Notion 與模型。budgetUsd 是 0 時分類照做、整理全部停著等。 */
 async function openInbox(history: number, { budgetUsd = 100 } = {}) {
   const stub = env.INBOX.get(env.INBOX.newUniqueId());
   const clock = { now: START };
-  const starts: Array<{ key: string; lane: number }> = [];
+  const starts: Array<{ key: string; lane: number; at: number }> = [];
   const pages = new Map<string, string>();
   let n = 0;
   const run = <T>(fn: (i: InboxDO, s: DurableObjectState) => T | Promise<T>): Promise<T> => runInDurableObject(stub, fn) as Promise<T>;
@@ -89,7 +95,7 @@ async function openInbox(history: number, { budgetUsd = 100 } = {}) {
       classifier: { name: "fake", hasFree: true, classify: async () => ({ costUsd: 0,
         raw: { category: "自動化與MCP", adoption: "試用", summary: "工具。", tags: ["MCP"], confidence: 0.9 } }) },
       cardWriter: { name: "fake", write: async () => ({ raw: JSON.stringify(card), costUsd: 0 }) },
-      laneClients: [0, 1, 2].map(() => ({ start: async (job: { key: string; lane: number }) => { starts.push(job); } })),
+      laneClients: [0, 1, 2].map(() => ({ start: async (job: { key: string; lane: number }) => { starts.push({ ...job, at: clock.now + 20 }); } })),
       fetchMeta: async () => ({ kind: "html", title: "工具", description: "簡介", body: "正文", author: "", skipped: null }),
       vault: { ...i.vault!, similarCards: async () => ({ cards: [] }), syncCards: async () => ({ ready: false, paused: false }),
         exchangeUsage: async () => ({}) } });
@@ -97,10 +103,15 @@ async function openInbox(history: number, { budgetUsd = 100 } = {}) {
   });
   /** 做下一件事（通道的一步，或一次 alarm）；一分鐘內沒有事時回 null。 */
   const step = async (): Promise<"job" | "alarm" | null> => {
-    const job = starts.shift();
-    // 三個通道、每步約 20 秒：平均每 7 秒做完一步。
-    if (job) { clock.now += 7; await run((i) => i.runJob(job.key, job.lane)); return "job"; }
+    // 照時間順序：通道的一步要 20 秒，途中到期的 alarm 先做。
     const at = await run((_i, state) => state.storage.getAlarm());
+    const job = starts[0];
+    if (job && (at === null || at / 1000 >= job.at)) {
+      starts.shift();
+      clock.now = Math.max(clock.now, job.at);
+      await run((i) => i.runJob(job.key, job.lane));
+      return "job";
+    }
     if (at === null || at > (clock.now + 60) * 1000) return null;
     clock.now = Math.max(clock.now, at / 1000);
     await run((i) => i.alarm());
@@ -122,7 +133,7 @@ async function openInbox(history: number, { budgetUsd = 100 } = {}) {
       const { share } = await parseUpdate({ update_id: k, message: { message_id: k, date: clock.now, from: { id: OWNER },
         chat: { id: OWNER, type: "private" }, text: `https://new.example/${k}` } }, OWNER, clock.now);
       await stub.ingest(k, share, new Date(clock.now * 1000).toISOString());
-      if (separate) clock.now += 300;
+      clock.now += separate ? 300 : 1;
     }
   };
   await settle();
@@ -147,21 +158,21 @@ async function inboxReads(history: number, shares: number, { separate = false } 
 }
 
 describe("InboxDO 的讀取量", () => {
-  it("一次傳很多則：則數變 4 倍，讀取量不能變成 4 的平方或三次方倍", async () => {
-    const [small, large] = [await inboxReads(0, 20), await inboxReads(0, 80)];
-    expectGrowth(small.burst, large.burst, BURST_LIMIT);
+  it("一次傳很多則：則數變 3 倍，讀取量約 3 倍，不是平方或三次方", async () => {
+    const [small, large] = [await inboxReads(0, 40), await inboxReads(0, 120)];
+    expectGrowth(small.burst, large.burst, BURST);
   });
 
   it("各自一個回覆、一起排隊的分享也一樣", async () => {
-    const [small, large] = [await inboxReads(0, 20, { separate: true }), await inboxReads(0, 80, { separate: true })];
-    expectGrowth(small.burst, large.burst, BURST_LIMIT);
+    const [small, large] = [await inboxReads(0, 40, { separate: true }), await inboxReads(0, 120, { separate: true })];
+    expectGrowth(small.burst, large.burst, BURST);
   });
 
   it("以前的分享多 4 倍：醒來、例行檢查與傳一則新的，讀取量幾乎不變", async () => {
     const [small, large] = [await inboxReads(200, 1), await inboxReads(800, 1)];
-    expectGrowth(small.wake, large.wake, 1.2);
-    expectGrowth(small.idle, large.idle, 1.2);
-    expectGrowth(small.burst, large.burst, 1.2);
+    expectGrowth(small.wake, large.wake, { times: 4, limit: 1.2 });
+    expectGrowth(small.idle, large.idle, { times: 4, limit: 1.2 });
+    expectGrowth(small.burst, large.burst, { times: 4, limit: 1.2 });
   });
 });
 
@@ -178,6 +189,23 @@ describe("隊伍很長時的回覆", () => {
       if (now.length > before) expect(now.every((r) => r.state === "done" && r.text.includes("工具")), JSON.stringify(now)).toBe(true);
     }
     expect((await done()).length).toBe(5);
+  });
+
+  it("整隊都在等的時候按復原，那一則馬上改成已復原", async () => {
+    const { run, step, settle, send } = await openInbox(0);
+    await send(30, true);
+    const count = () => run((i) => i.sql.exec<{ n: number }>("SELECT count(*) AS n FROM organized").one().n);
+    while (await count() < 2) await step();
+    await run((i) => { i.budgetUsd = 0; });
+    await settle();
+    const id = await run((i) => i.sql.exec<{ id: number }>("SELECT id FROM organized ORDER BY id LIMIT 1").one().id);
+    await run((i) => {
+      i.sql.exec("UPDATE organized SET undone_at = ? WHERE id = ?", i.clock(), id);
+      i.organize.reopenReplies(id);
+    });
+    await run((i) => i.alarm());
+    expect(await run((i) => i.sql.exec<{ text: string }>(`SELECT r.sent_text AS text FROM organized o JOIN events e ON e.source_key = o.source_key
+      JOIN replies r ON r.message_id = e.message_id WHERE o.id = ?`, id).one().text)).toContain("已復原");
   });
 
   it("整隊都在等預算重置：回覆更新完就不再醒來", async () => {
@@ -245,10 +273,10 @@ async function auditReads(total: number): Promise<Reads> {
 
 describe("VaultDO 的讀取量", () => {
   it("全部卡片重做向量與搜尋文字：卡片變 4 倍，讀取量約 4 倍", async () => {
-    expectGrowth(await rebuildReads(100), await rebuildReads(400), 5);
+    expectGrowth(await rebuildReads(100), await rebuildReads(400), { times: 4, limit: 5 });
   });
 
   it("看完全部稽核建議：建議變 4 倍，讀取量約 4 倍", async () => {
-    expectGrowth(await auditReads(100), await auditReads(400), 5);
+    expectGrowth(await auditReads(100), await auditReads(400), { times: 4, limit: 5 });
   });
 });

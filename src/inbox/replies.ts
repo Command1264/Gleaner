@@ -29,13 +29,14 @@ export const PROGRESS_EDIT_SECONDS = 20;
 export const EXPORT_PROGRESS_SECONDS = 30 * 60;
 
 // 隊伍很長時，每做完一則就重算全部回覆，讀取量是隊伍長度的平方。超過 QUEUE_CALM 則時改成輪流：每次 refreshReplies 只重算
-// 剛做完的與還沒有文字的回覆，再加上輪到的 ROUND_MESSAGES 則分享；還沒輪完就每 ROUND_SECONDS 秒醒來接著做。
+// 剛做完的與還沒有文字的回覆；有來源往前一步（寫入、開始、做完）才多輪 ROUND_MESSAGES 則分享，重算的量和進度成正比，
+// 和醒來幾次無關。通道都空著時沒有下一步可等，改成每 ROUND_SECONDS 秒醒來接著輪。
 const QUEUE_CALM = 10;
-const ROUND_MESSAGES = 10;
+const ROUND_MESSAGES = 5;
 const ROUND_SECONDS = 3;
 /** 一輪下來什麼都沒變（例如整隊在等預算重置）就停；之後因為別的工作醒來時，隔這麼久才再檢查一輪。 */
 const ROUND_IDLE_SECONDS = 600;
-/** 還有這麼多則等著送時先不輪：等著送的越積越多的話，每次送出都要掃過它們。 */
+/** 等著送的最多補到這麼多則：越積越多的話，每次送出都要掃過它們。 */
 const ROUND_BACKLOG = 10;
 
 /** BATCH_EVENTS_SQL 的一列：批次裡每個事件的狀態。 */
@@ -99,6 +100,13 @@ export class Replies {
       JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?`, sourceKey).toArray());
   }
 
+  /** 重新打開這個來源的批次回覆：下一次 refreshReplies 依新的狀態編輯（文字與按鈕），隊伍再長也不用等輪到。 */
+  reopen(sourceKey: string): void {
+    this.host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, sourceKey);
+    this.touch(sourceKey);
+  }
+
   /** 這次分享剛寫進 Notion。 */
   touchEvent(eventId: string): void {
     this.touchBatches(this.host.sql.exec<{ id: string | null }>(`SELECT m.batch_id AS id FROM events e
@@ -107,12 +115,22 @@ export class Replies {
 
   private touchBatches(rows: Array<{ id: string | null }>): void {
     for (const { id } of rows) if (id) this.touched.add(id);
-    if (this.round) this.round.changed = true;
+    if (!this.round) return;
+    this.round.changed = true;
+    this.earn();
   }
 
-  /** 隊伍長、這一輪還沒做完時，什麼時候要醒來接著做；不需要時是 null。 */
+  private earn(): void {
+    this.credit = Math.min(this.credit + ROUND_MESSAGES, BATCH_MAX_MESSAGES);
+  }
+
+  /**
+   * 隊伍長、這一輪還沒做完時，什麼時候要醒來接著做；不需要時是 null。通道有工作在跑時不用排：
+   * 每做完一步就會接著輪，通道中斷時租約到期也會醒來。
+   */
   refreshAt(): number | null {
-    return this.round && (this.round.left.length || this.round.changed) ? this.host.clock() + ROUND_SECONDS : null;
+    if (!this.round || !(this.round.left.length || this.round.changed) || this.host.lanes.busy().size) return null;
+    return this.host.clock() + ROUND_SECONDS;
   }
 
   /** 一批分享的回覆：收件結果，加上自動整理的結果與「復原」按鈕（開關沒打開時沒有）。 */
@@ -198,21 +216,20 @@ export class Replies {
     if (!host.lanes.enabled()) this.round = null;
     if (!this.round) return this.startRound();
     const { round } = this;
+    round.queue.refreshRunning();
     // 剛做完的立刻重算；很大的一批每次都要讀整批，等輪到。
     const touched = [...this.touched].filter((id) => (this.sizes.get(id) ?? 0) <= QUEUE_CALM);
     for (const id of touched) this.touched.delete(id);
     const ids = new Set([...host.sql.exec<{ message_id: string }>(
       "SELECT message_id FROM replies WHERE state = 'pending' AND text = ''").toArray().map((r) => r.message_id), ...touched]);
-    const backlog = host.sql.exec<CountRow>(
+    if (!host.lanes.busy().size) this.earn();
+    const backlog = !this.credit ? 0 : host.sql.exec<CountRow>(
       "SELECT count(*) AS n FROM (SELECT 1 FROM replies WHERE state = 'pending' AND text != '' LIMIT ?)", ROUND_BACKLOG).one().n;
-    if (backlog < ROUND_BACKLOG) {
-      this.credit = Math.min(this.credit + ROUND_MESSAGES, BATCH_MAX_MESSAGES);
-      while (round.left.length) {
-        const size = Math.min(this.sizes.get(round.left[0]) ?? 1, BATCH_MAX_MESSAGES);
-        if (size > this.credit) break;
-        this.credit -= size;
-        ids.add(round.left.shift()!);
-      }
+    for (let room = ROUND_BACKLOG - backlog; room > 0 && round.left.length; room--) {
+      const size = Math.min(this.sizes.get(round.left[0]) ?? 1, BATCH_MAX_MESSAGES);
+      if (size > this.credit) break;
+      this.credit -= size;
+      ids.add(round.left.shift()!);
     }
     for (const id of ids) if (this.refresh(this.activeReplies(id)[0], round.queue)) round.changed = true;
     // 輪完了：這一輪有變過才再來一輪。

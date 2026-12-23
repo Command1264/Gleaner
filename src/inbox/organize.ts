@@ -210,8 +210,7 @@ export class Organize {
     const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
       || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
     if (!undone) return;
-    host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-      JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+    host.replies.reopen(key);
     host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
     host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL
       WHERE key = ? AND organize_reason = 'undone'`, key);
@@ -1117,9 +1116,7 @@ export class Organize {
   /** 重新打開這次整理的來源的批次回覆，讓 refreshReplies 依目前的狀態編輯（文字與按鈕）。 */
   reopenReplies(organizedId: number): void {
     const source = this.host.sql.exec<{ source_key: string }>("SELECT source_key FROM organized WHERE id = ?", organizedId).toArray()[0];
-    if (source) this.host.replies.touch(source.source_key);
-    this.host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-      JOIN messages m ON m.id = e.message_id WHERE e.source_key = (SELECT source_key FROM organized WHERE id = ?))`, organizedId);
+    if (source) this.host.replies.reopen(source.source_key);
   }
 
   /**
@@ -1192,8 +1189,7 @@ export class Organize {
       }
       host.storage.transactionSync(() => {
         // 先重新打開回覆（之後刪掉紀錄，回覆改成正在整理，整理好再改成新的結果）。
-        host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-          JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+        host.replies.reopen(key);
         host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
         if (gone) {
           host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = ?, organize_input = NULL,
@@ -1258,8 +1254,7 @@ export class Organize {
       }
     }
     host.storage.transactionSync(() => {
-      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+      host.replies.reopen(key);
       host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
       if (kept) {
         host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
@@ -1303,8 +1298,7 @@ export class Organize {
       host.sql.exec(`UPDATE sources SET organize_state = 'skipped', organize_reason = 'undone'
         WHERE key = ? AND notion_page_id = ?`, r.source_key, r.inbox_page_id);
       // 重新打開這個來源的批次回覆：文字改成「已復原」並拿掉按鈕（refreshReplies 會比對文字，沒變的不編輯）。
-      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, r.source_key);
+      host.replies.reopen(r.source_key);
     }
     // 搜尋、張數與 Claude 連線立刻跟著改（#266）：新卡片馬上搜尋不到；併入的重新匯出，好了才顯示「已復原」。
     host.cardSync.queue(row.id, row.card_page_id, row.action !== "merge");

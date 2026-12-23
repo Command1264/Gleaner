@@ -16,7 +16,7 @@ export class QueueOrder {
   /** 依第一次分享的順序。只看有分享事件的來源（補讀的舊頁不算）；兩個 sources 索引讓查詢只讀等待中的列。 */
   private load(): { running: Set<string>; seqs: Map<string, number>; waiting: number[] } {
     if (this.loaded) return this.loaded;
-    const running = this.host.laneClients?.length ? this.host.lanes.runningKeys() : new Set<string>();
+    const running = this.runningKeys();
     const rows = this.host.sql.exec<{ key: string; seq: number | null }>(`WITH waiting AS (
         SELECT key FROM sources WHERE organize_state = 'pending'
         UNION SELECT key FROM sources WHERE organize_state IS NULL AND classify_state = 'pending'
@@ -30,6 +30,15 @@ export class QueueOrder {
   /** 等著的來源數（含處理中的）。 */
   size(): number {
     return this.load().seqs.size;
+  }
+
+  /** 重讀哪些正在通道裡處理（最多幾列）；順序不變。 */
+  refreshRunning(): void {
+    if (this.loaded) this.loaded.running = this.runningKeys();
+  }
+
+  private runningKeys(): Set<string> {
+    return this.host.laneClients?.length ? this.host.lanes.runningKeys() : new Set<string>();
   }
 
   /** 正在通道裡處理。 */
