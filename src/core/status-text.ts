@@ -100,7 +100,7 @@ export interface VaultStatus {
  */
 export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSeconds, oldestWaitingSeconds, classify = null,
   attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [], missingKeys = null,
-  cards = null, worker = null }: {
+  cards = null, worker = null, stash = null }: {
   events: Record<string, number>;
   repliesNeedingCheck: number;
   notion: { state: string; seconds?: number };
@@ -120,9 +120,11 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   missingKeys?: MissingKeys | null;
   /** Worker 的網址與版本（workerLine，#234）；沒有時不寫。 */
   worker?: string | null;
+  /** 額度用完時暫存、還沒存入的分享，與最近 7 天沒有存入的（overflow.ts）；都是 0 時不寫。 */
+  stash?: StashCounts | null;
 }): string {
   // 分段、段落之間空一行（2026-11-30 使用者要求：原本每行緊接，不好分辨）。
-  const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped })];
+  const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped, stash })];
   if (classify) sections.push(classifySection(classify, backfill));
   if (vault) sections.push(vaultSection(vault, now));
   if (blockedDomains.length) {
@@ -149,11 +151,14 @@ export function keyLines({ anthropic, youtube, autoOrganize, claudeFor, unusable
   return lines;
 }
 
-function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped }: {
+export interface StashCounts { waiting: number; failed: number }
+
+function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped, stash }: {
   events: Record<string, number>;
   lastWrittenSeconds: number | null;
   oldestWaitingSeconds: number | null;
   attachmentsSkipped: number;
+  stash: StashCounts | null;
 }): string[] {
   const n = (state: string) => events[state] ?? 0;
   const total = Object.values(events).reduce((sum, count) => sum + count, 0);
@@ -162,6 +167,8 @@ function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attach
     : "還沒有收到網址。"];
   lines.push(lastWrittenSeconds === null ? "最後寫入：還沒有" : `最後寫入：${formatElapsed(lastWrittenSeconds)}前`);
   if (oldestWaitingSeconds !== null) lines.push(`最早一則等待中的分享：已等 ${formatElapsed(oldestWaitingSeconds)}`);
+  if (stash?.waiting) lines.push(`暫存中：${stash.waiting} 則還沒存入，會自動補存`);
+  if (stash?.failed) lines.push(`最近 7 天沒有存入：${stash.failed} 則，請把那幾則再傳一次`);
   if (attachmentsSkipped) lines.push(`附件：${attachmentsSkipped} 個超過 5 MiB，沒有存進 Notion`);
   return lines;
 }

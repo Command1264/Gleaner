@@ -5,6 +5,7 @@ import { DEFAULT_CLASSIFY_MODELS, ModelRouter, modelsFromSpec } from "./llm.ts";
 import { fetchMeta } from "./metadata.ts";
 import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
 import { released } from "./rpc.ts";
+import { DRAIN_CRON, DRAIN_LOOPS } from "./overflow.ts";
 import { handleHome } from "./home.ts";
 import { handleMiniApp } from "./miniapp/routes.ts";
 import { handleMcpRoutes } from "./mcp/routes.ts";
@@ -57,6 +58,14 @@ async function announceDeployed(request: Request, env: WorkerEnv): Promise<Respo
   } catch (error) {
     log("ERROR", "deployed_announce_failed", { state: String(errorField(error, "name") ?? "error").slice(0, 60) });
     return json({ ok: false, error: "announce_failed", version: version.id }, 502);
+  }
+}
+
+/** 補存額度用完時暫存的分享：一批做完還有就立刻接下一批（overflow.ts）。 */
+async function drainStashed(vaults: NonNullable<WorkerEnv["VAULT"]>, ownRun: boolean): Promise<void> {
+  const vault = vaults.get(vaults.idFromName("vault"));
+  for (let i = 0; i < DRAIN_LOOPS; i++) {
+    if (!released(await vault.drainOverflow(ownRun && i === 0)).more) return;
   }
 }
 
@@ -160,8 +169,13 @@ export default {
   // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
   // 並把目前的版本交給 InboxDO，部署了新版本或回退時通知擁有者（#124；平常由部署腳本呼叫 /deployed 立刻通知，這裡是備援）。
 // 也讓 InboxDO 跟上使用者在 Notion 畫面裡改的選項名稱（#133 第 2d 步），每天查一次 GitHub 上有沒有更新的正式版本（#54；GLEANER_UPDATE_CHECK=0 時不查）。
-  async scheduled(_controller: ScheduledController, rawEnv: WorkerEnv, ctx: ExecutionContext): Promise<void> {
+  async scheduled(controller: ScheduledController, rawEnv: WorkerEnv, ctx: ExecutionContext): Promise<void> {
     const env = cleanEnv(rawEnv);
+    if (env.VAULT && env.VAULT_BUCKET) {
+      ctx.waitUntil(drainStashed(env.VAULT, controller.cron === DRAIN_CRON).catch(() => log("ERROR", "overflow_drain_failed")));
+    }
+    // 額度重設後的那兩次只補存暫存的分享，例行工作照每 15 分鐘的排程。
+    if (controller.cron === DRAIN_CRON) return;
     const version = env.CF_VERSION_METADATA;
     if (env.INBOX && version?.id) {
       // 排程不判斷回退（可能碰到還沒換掉的舊執行個體，#137），只補送部署腳本沒送成的新版本通知。
@@ -178,9 +192,5 @@ export default {
         .then(() => undefined, () => log("ERROR", "taxonomy_sync_error")));
     }
     if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
-    if (env.VAULT && env.VAULT_BUCKET) {
-      ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).drainOverflow()
-        .then(() => undefined, () => log("ERROR", "overflow_drain_failed")));
-    }
   },
 };

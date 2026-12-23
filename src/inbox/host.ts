@@ -232,6 +232,8 @@ export interface VaultClient {
   exportProgress(since: number): Promise<ExportProgress | null>;
   exportNow(options: { confirmDelete: boolean }): Promise<ExportResult>;
   stats(): Promise<VaultStats>;
+  /** 額度用完時暫存在 R2 的分享計數（/status）；沒有 R2 時為 null。測試用的假 client 可以沒有。 */
+  overflowCounts?(): Promise<{ waiting: number; failed: number } | null>;
   /** /audit 的分段排名（#14、#30 之後）：一直呼叫到 finished；job 為 null 時開始新的排名。 */
   auditRank(job: string | null): Promise<{ job: string; finished: false } | { job: string; finished: true; stale?: boolean;
     stats?: { cards: number; vectors: number; judged: number; total: number } }>;

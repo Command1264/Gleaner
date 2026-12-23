@@ -19,7 +19,8 @@ import { NotionCards } from "./notion-cards.ts";
 import { CARD_STORE_SCHEMA, type CardWrite, CardStore } from "./card-store.ts";
 import type { CardDifference } from "./card-check.ts";
 import { settingOn } from "./miniapp/types.ts";
-import { type OverflowInbox, drainOverflow } from "./overflow.ts";
+import { type DrainResult, type OverflowInbox, type OverflowTelegram, drainOverflow, overflowCounts } from "./overflow.ts";
+import { Telegram } from "./telegram.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
 import { ApiError, backoff, withTimeout } from "./http.ts";
@@ -309,6 +310,8 @@ export class VaultDO extends DurableObject<Env> {
   cipher: VaultCipher | null;
   base: string;
   bucket: R2Bucket | null;
+  /** 補存暫存的分享時通知使用者（overflow.ts）。 */
+  telegram: OverflowTelegram | null;
   notion: NotionCards;
   fetcher: typeof fetch;
   fingerprintSource: string;
@@ -326,6 +329,7 @@ export class VaultDO extends DurableObject<Env> {
   /** 卡片的完整副本（ADR 0011、#308）。 */
   readonly store: CardStore;
   private readonly baseEnv: Env;
+  private draining: Promise<DrainResult> | null = null;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
   declare selfBreak: { at: number; until: number } | null | undefined;
@@ -352,6 +356,7 @@ export class VaultDO extends DurableObject<Env> {
     this.cipher = config.cipher;
     this.base = config.base;
     this.bucket = env.VAULT_BUCKET ?? null;
+    this.telegram = env.TELEGRAM_BOT_TOKEN ? new Telegram(env.TELEGRAM_BOT_TOKEN) : null;
     this.notion = new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID ?? "");
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
     this.timeZone = timeZoneFromEnv(env);
@@ -490,12 +495,23 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
-   * 每次 Cron：把額度用完時暫存在 R2 的分享交給 InboxDO（overflow.ts）。在這裡而不是在 Worker 做，因為解密要的 CPU
+   * 排程（每 15 分鐘與額度重設後）：把額度用完時暫存在 R2 的分享交給 InboxDO（overflow.ts）。在這裡而不是在 Worker 做，因為解密要的 CPU
    * 超過排程的 10 ms。只要有 R2 與金鑰就做：沒開卡片匯出、匯出暫停時，分享照樣要存入。
    */
-  async drainOverflow(): Promise<{ replayed: number; stopped: "quota" | null }> {
-    if (!this.bucket || !this.cipher || !this.inbox) return { replayed: 0, stopped: null };
-    return drainOverflow({ bucket: this.bucket, cipher: this.cipher, inbox: this.inbox });
+  async drainOverflow(countRequest = false): Promise<DrainResult> {
+    // 只做補存的排程沒有呼叫 scan，這次 Worker 請求記在這裡。
+    if (countRequest) this.meter.add("worker_requests", 1);
+    // 上一次還沒做完就又來：共用同一次，不重複通知，也不會兩邊同時計失敗次數。
+    if (this.draining) return this.draining;
+    if (!this.bucket || !this.cipher || !this.inbox) return { replayed: 0, stopped: null, more: false };
+    this.draining = drainOverflow({ bucket: this.bucket, cipher: this.cipher, inbox: this.inbox, telegram: this.telegram })
+      .finally(() => { this.draining = null; });
+    return this.draining;
+  }
+
+  /** 暫存在 R2、還沒存入的分享計數（/status）；沒有 R2 時為 null。 */
+  async overflowCounts(): Promise<{ waiting: number; failed: number } | null> {
+    return this.bucket ? overflowCounts(this.bucket, this.clock() * 1000) : null;
   }
 
   /**
@@ -1966,7 +1982,7 @@ export class VaultDO extends DurableObject<Env> {
 }
 
 /** VaultDO 的對外進入點：Worker 與 InboxDO 呼叫的 RPC，加上 alarm。新增 RPC 時要列在這裡，用量才會算到。 */
-export const VAULT_ENTRIES = ["alarm", "scan", "drainOverflow", "syncCards", "writeCards", "setUsageBreak", "exchangeUsage", "usageHistory",
+export const VAULT_ENTRIES = ["alarm", "scan", "drainOverflow", "overflowCounts", "syncCards", "writeCards", "setUsageBreak", "exchangeUsage", "usageHistory",
   "exportNow", "exportProgress", "stats", "labelCounts", "labelCards", "cardBody", "cardList",
   "auditRank", "auditPage", "markAudited", "similarCards", "applySettings", "vaultKeyState", "storedVaultKey", "setVaultKey"] as const;
 meterEntries(VaultDO, VAULT_ENTRIES);
