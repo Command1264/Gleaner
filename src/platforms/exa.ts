@@ -3,6 +3,7 @@
 // 官方文件：https://docs.exa.ai/reference/get-contents（2026-12-03 查證）。API key 只放在標頭，不寫進 log 或回傳值。
 // 失敗一律回傳狀態碼、不丟例外：呼叫端依狀態碼降級（key 失效、額度用完時暫停，其他只這一則改標待人工補充）。
 import { type LinkMeta, MAX_READ_TEXT } from "../core/classify.ts";
+import { withDeadline } from "../http.ts";
 import type { PageMeta } from "../metadata.ts";
 import { THREADS_HOST } from "./threads.ts";
 import { youtubeVideoId } from "./youtube.ts";
@@ -23,15 +24,19 @@ type ExaResponse = {
 
 /** 用 Exa 讀一個網址。 */
 /** maxCharacters：內文上限；reread_card 要完整的原文時給較大的值（ADR 0009）。Exa 依頁數計費，字數不影響價格。 */
-export async function fetchExa(url: string, key: string, fetcher: typeof fetch = (...args) => fetch(...args),
+export function fetchExa(url: string, key: string, fetcher: typeof fetch = (...args) => fetch(...args),
   maxCharacters = EXA_MAX_CHARACTERS): Promise<ExaOutcome> {
+  return withDeadline(TIMEOUT_MS, (signal) => readExa(url, key, fetcher, maxCharacters, signal));
+}
+
+async function readExa(url: string, key: string, fetcher: typeof fetch, maxCharacters: number, signal: AbortSignal): Promise<ExaOutcome> {
   let response: Response;
   try {
     response = await fetcher(ENDPOINT, {
       method: "POST",
       headers: { "content-type": "application/json", "x-api-key": key },
       body: JSON.stringify({ urls: [url], text: { maxCharacters } }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal,
     });
   } catch {
     return { ok: false, status: 0 };

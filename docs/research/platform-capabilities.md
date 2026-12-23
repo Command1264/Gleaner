@@ -96,6 +96,12 @@
     （官方另有 00:05 換版那一分鐘的 613 列）。寫入 4,368 對 4,109 列，多 259 列，和「官方不含 `setAlarm`」相符，但沒有另外的次數可以證實。
     還不準的：執行時間 93.2 對 155.9 GB-s（少 40%，對外請求的計時器沒取消，物件不能休眠，每次多約 20 秒，修正前的數字）；Workers AI 112.6 對 100.2 Neurons
     （Gemma 4 相同，bge-m3 9.9 對 6.0，Whisper 46.6 對 38.2）；Worker 請求 17 對 34 次。這幾項都不到每日額度的 1.3%。
+  - 這些資料集包含同一個帳號的所有 Worker，對照時要用 `scriptName` 或 namespace 篩選；每日免費額度也是整個帳號共用，Gleaner 只算自己的。
+- 執行時間（2026-12-23 查證與實測）：能休眠的閒置物件不計費；有沒到期的 `setTimeout`、沒做完的 I/O 或沒關的連線時不能休眠，閒置時間照樣計費
+  （定價頁與 https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/ ）。`AbortSignal.timeout()` 的計時器不能取消，
+  實測每次醒來都多計 20 秒（等於請求的期限），所以對外請求一律用 `src/http.ts` 的 `withDeadline`。
+- Workers AI 計費單位（同日實測）：Whisper 照實際秒數（49.0893125 秒 38.151 Neurons，沒有最低一分鐘）；bge-m3 照輸入 token，
+  當天卡片文字平均每個字元約 0.6 token，文件沒寫回應會附 token 數，Gleaner 只能估。
 
 ### B3. Queues
 - Free 方案可用（定價頁列出 Free 配額；頁面未用一句話明說「可用」，屬依頁面推論）。

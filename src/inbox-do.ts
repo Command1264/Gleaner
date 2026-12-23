@@ -516,7 +516,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 只有擁有者能呼叫（Worker 驗證過 initData）。
    */
   async settingAction(key: string, value: string | null, test = false): Promise<SettingActionResult> {
-    this.meter.add("worker_requests", 1);
     const def = settingDef(key);
     if (!def) return { done: false, message: "沒有這項設定。", editable: this.editableSettings() };
     if (test) return await this.testSetting(def, value);
@@ -612,6 +611,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
       throw new Error(`${INGEST_COMMITTED}: ${error instanceof Error ? error.message : String(error)}`);
     }
     return result;
+  }
+
+  /** Worker 把 webhook 與排程以外的請求數交過來（worker-requests.ts）；webhook 與排程各自在 ingest、pressButton、VaultDO 記。 */
+  countWorkerRequests(n: number): void {
+    this.meter.add("worker_requests", n);
   }
 
   /** 收到分享時立刻寫入並送出回覆（背景執行）。失敗時留給 alarm 照常處理。 */
@@ -740,6 +744,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 「復原」先詢問、按「確定復原」才做（#213）；復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
    */
   async pressButton(callbackId: string, data: string): Promise<void> {
+    // 按按鈕也是一次 webhook。
+    this.meter.add("worker_requests", 1);
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
     const command = parseCommandPress(data);
     // 遠端 MCP 的登入「允許」「拒絕」與 Agent 提案「同意」「拒絕」（#133 第 4 步）：按下的按鈕先變成「⏳ …中」、
@@ -990,13 +996,11 @@ export class InboxDO extends DurableObject<InboxEnv> {
   }
 
   async dashboard(): Promise<DashboardData> {
-    this.meter.add("worker_requests", 1);
     return await dashboardData(this, this.replies);
   }
 
   /** 管理畫面第二版（#52）的名單動作；Worker 驗證過擁有者才呼叫。改到名單時排 alarm，讓 /block 清單訊息跟著更新。 */
   async domainAction(action: DomainAction, input: string): Promise<DomainActionResult> {
-    this.meter.add("worker_requests", 1);
     const now = this.clock();
     const result = this.domains.appAction(action, input, now);
     if (result.done) await this.schedule.scheduleAt(now);
@@ -1005,7 +1009,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   /** 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill；Worker 驗證過擁有者才呼叫。 */
   async commandAction(action: CommandAction): Promise<CommandActionResult> {
-    this.meter.add("worker_requests", 1);
     return await appCommand(this, action);
   }
 
@@ -1014,7 +1017,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 並更新聊天室裡那批的訊息（同按下 /audit 的按鈕）。
    */
   async auditAction(action: AuditAction, batch: number, n: number | null): Promise<AuditActionResult> {
-    this.meter.add("worker_requests", 1);
     const result = this.audit.appAction(batch, action, n);
     if (result.done) this.background(this.replies.replyAudit());
     return { ...result, audits: auditRuns(this) };
@@ -1022,7 +1024,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   /** 管理畫面（#52）的匯出與補讀進度；畫面在有進行中的項目時定時呼叫，只讀進度，不檢查 Notion。 */
   async progress(): Promise<DashboardProgress> {
-    this.meter.add("worker_requests", 1);
     return await appProgress(this);
   }
 
@@ -1036,7 +1037,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
 }
 
 /** InboxDO 的對外進入點：Worker、VaultDO 與 LaneDO 呼叫的 RPC，加上 alarm。新增 RPC 時要列在這裡，用量才會算到。 */
-export const INBOX_ENTRIES = ["alarm", "ingest", "pressButton", "runJob",
+export const INBOX_ENTRIES = ["alarm", "ingest", "pressButton", "countWorkerRequests", "runJob",
   "reportVaultPause", "reportCardDifferences", "reportExportProgress", "reportCardSync", "termsBudget",
   "taxonomyView", "taxonomyAction", "taxonomyPage", "taxonomyJobList", "taxonomyUndo", "suggestionAction", "proposalAction",
   "mcpStartLogin", "mcpLoginStatus", "mcpFinishLogin", "mcpGrantIssued", "mcpGrantRevoked",
