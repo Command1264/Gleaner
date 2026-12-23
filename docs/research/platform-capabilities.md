@@ -92,6 +92,10 @@
     沒辦法保證千分之一的準確度。沒找到 Workers Logs 的資料集。官方說明這些資料集不是計費依據。
   - 未確認：`setAlarm` 有沒有算進 `rowsWritten`。2026-12-22 的 LaneDO 跑 64 個工作（每個寫入、刪除一筆並 `setAlarm` 一次）只有 128 列，
     看起來沒有算，和定價頁不同。Gleaner 先照定價頁算 1 列。
+  - 2026-12-23 UTC 00:06～01:04 實測對照（正式版本 `75ce1981`，Gleaner 自己的 `usage` 表對官方）：讀取 472,400 對 472,400 列，完全相同
+    （官方另有 00:05 換版那一分鐘的 613 列）。寫入 4,368 對 4,109 列，多 259 列，和「官方不含 `setAlarm`」相符，但沒有另外的次數可以證實。
+    還不準的：執行時間 93.2 對 155.9 GB-s（少 40%，對外請求的計時器沒取消，物件不能休眠，每次多約 20 秒，修正前的數字）；Workers AI 112.6 對 100.2 Neurons
+    （Gemma 4 相同，bge-m3 9.9 對 6.0，Whisper 46.6 對 38.2）；Worker 請求 17 對 34 次。這幾項都不到每日額度的 1.3%。
   - 這些資料集包含同一個帳號的所有 Worker，對照時要用 `scriptName` 或 namespace 篩選；每日免費額度也是整個帳號共用，Gleaner 只算自己的。
 - 執行時間（2026-12-23 查證與實測）：能休眠的閒置物件不計費；有沒到期的 `setTimeout`、沒做完的 I/O 或沒關的連線時不能休眠，閒置時間照樣計費
   （定價頁與 https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/ ）。`AbortSignal.timeout()` 的計時器不能取消，
