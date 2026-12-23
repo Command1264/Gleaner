@@ -1,7 +1,7 @@
 // Telegram Bot client：只發送與編輯回覆。移植自 prototype/node-inbox/src/api.mjs 的 Telegram 類別。
 // 刻意不提供 getUpdates、setWebhook、deleteWebhook：正式 Bot 的更新來源不能被這個程式動到（AGENTS.md）。
 // 部署按鈕裝的 Worker 的自動設定 webhook 在 home.ts，只在 GLEANER_AUTO_WEBHOOK=1 時執行，正式部署一律關閉。
-import { ApiError, readCapped, request } from "./http.ts";
+import { ApiError, readCapped, request, withDeadline } from "./http.ts";
 import { readableLinks } from "./core/urls.ts";
 
 export const HELP_TEXT = [
@@ -100,11 +100,15 @@ export class Telegram {
   /**
    * 下載附件，超過 maxBytes 就停止（file_too_large）。下載網址含 token，錯誤一律不帶網址或原始訊息。
    */
-  async download(path: string, maxBytes: number): Promise<Uint8Array> {
+  download(path: string, maxBytes: number): Promise<Uint8Array> {
+    return withDeadline(60_000, (signal) => this.readFile(path, maxBytes, signal));
+  }
+
+  private async readFile(path: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array> {
     let response: Response;
     try {
       response = await this.fetcher(`https://api.telegram.org/file/bot${this.token}/${path}`,
-        { redirect: "manual", signal: AbortSignal.timeout(60000) });
+        { redirect: "manual", signal });
     } catch {
       throw new ApiError("network");
     }

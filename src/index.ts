@@ -10,6 +10,7 @@ import { handleHome } from "./home.ts";
 import { handleMiniApp } from "./miniapp/routes.ts";
 import { handleMcpRoutes } from "./mcp/routes.ts";
 import { parseTaxonomyEdit } from "./core/taxonomy.ts";
+import { DEPLOYED_PATH, countRequest } from "./worker-requests.ts";
 
 export { InboxDO } from "./inbox-do.ts";
 export { VaultDO } from "./vault-do.ts";
@@ -34,7 +35,6 @@ const errorField = (error: unknown, field: string): unknown =>
  * 腳本帶上剛部署的版本 ID（X-Gleaner-Expected-Version）：回應的若是還沒換掉的舊版本，回 409 不比對，
  * 腳本再試（#137：舊版本先回應會被誤判成「版本沒變」，甚至「已回退」）。回應附 announce 的結果。
  */
-const DEPLOYED_PATH = "/deployed";
 const DEPLOY_SECRET_HEADER = "X-Gleaner-Deploy-Secret";
 const EXPECTED_VERSION_HEADER = "X-Gleaner-Expected-Version";
 
@@ -69,7 +69,7 @@ async function drainStashed(vaults: NonNullable<WorkerEnv["VAULT"]>, ownRun: boo
   }
 }
 
-export default {
+const routes = {
   async fetch(request: Request, rawEnv: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
     // 部署按鈕填的 "-" 當成沒設定、Notion 欄位的網址換成 ID（#194）。
     const env = cleanEnv(rawEnv);
@@ -164,6 +164,17 @@ export default {
     }
 
     return json({ ok: false, error: "not_found" }, 404);
+  },
+};
+
+export default {
+  async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {
+    const response = await routes.fetch(request, env, ctx);
+    if (env.INBOX) {
+      countRequest(new URL(request.url).pathname, response.status, () => env.INBOX.get(env.INBOX.idFromName("inbox")),
+        (work) => ctx.waitUntil(work));
+    }
+    return response;
   },
 
   // 每 15 分鐘：排一次卡片匯出掃描（ADR 0004；設定不完整時 VaultDO 自己不做事），補存額度用完時暫存在 R2 的分享（overflow.ts），
