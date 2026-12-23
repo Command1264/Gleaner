@@ -6,6 +6,7 @@ import {
   LATEST_RELEASE_API, type ReleaseNotes, changelogSections, compareVersions, deployNoticeText, latestRelease, parseLatestRelease,
   parseSeen, pendingSections, rememberVersion, updateNoticeText, versionAt, versionChange,
 } from "../core/release-notes.ts";
+import { withDeadline } from "../http.ts";
 import { log } from "../log.ts";
 import type { InboxHost } from "./host.ts";
 
@@ -103,12 +104,14 @@ export class Releases {
     let latest: { version: string; url: string } | null = null;
     let status = 0;
     try {
-      const res = await fetcher(LATEST_RELEASE_API, {
-        headers: { accept: "application/vnd.github+json", "user-agent": USER_AGENT },
-        redirect: "manual", signal: AbortSignal.timeout(10_000),
+      latest = await withDeadline(10_000, async (signal) => {
+        const res = await fetcher(LATEST_RELEASE_API, {
+          headers: { accept: "application/vnd.github+json", "user-agent": USER_AGENT },
+          redirect: "manual", signal,
+        });
+        status = res.status;
+        return res.ok ? parseLatestRelease(await res.json().catch(() => null)) : null;
       });
-      status = res.status;
-      if (res.ok) latest = parseLatestRelease(await res.json().catch(() => null));
     } catch {
       status = 0;
     }

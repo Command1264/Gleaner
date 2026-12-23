@@ -92,6 +92,12 @@
     沒辦法保證千分之一的準確度。沒找到 Workers Logs 的資料集。官方說明這些資料集不是計費依據。
   - 未確認：`setAlarm` 有沒有算進 `rowsWritten`。2026-12-22 的 LaneDO 跑 64 個工作（每個寫入、刪除一筆並 `setAlarm` 一次）只有 128 列，
     看起來沒有算，和定價頁不同。Gleaner 先照定價頁算 1 列。
+  - 這些資料集包含同一個帳號的所有 Worker，對照時要用 `scriptName` 或 namespace 篩選；每日免費額度也是整個帳號共用，Gleaner 只算自己的。
+- 執行時間（2026-12-23 查證與實測）：能休眠的閒置物件不計費；有沒到期的 `setTimeout`、沒做完的 I/O 或沒關的連線時不能休眠，閒置時間照樣計費
+  （定價頁與 https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/ ）。`AbortSignal.timeout()` 的計時器不能取消，
+  實測每次醒來都多計 20 秒（等於請求的期限），所以對外請求一律用 `src/http.ts` 的 `withDeadline`。
+- Workers AI 計費單位（同日實測）：Whisper 照實際秒數（49.0893125 秒 38.151 Neurons，沒有最低一分鐘）；bge-m3 照輸入 token，
+  當天卡片文字平均每個字元約 0.6 token，文件沒寫回應會附 token 數，Gleaner 只能估。
 
 ### B3. Queues
 - Free 方案可用（定價頁列出 Free 配額；頁面未用一句話明說「可用」，屬依頁面推論）。
