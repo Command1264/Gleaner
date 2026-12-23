@@ -73,7 +73,8 @@
 | waitUntil() | response 送出（或 client 斷線）後最多再延長 30 秒 |
 | 記憶體 | 128 MB／isolate |
 | Workers 數量 | 100／帳號 |
-- 來源：https://developers.cloudflare.com/workers/platform/limits/
+- 來源：https://developers.cloudflare.com/workers/platform/limits/ （2026-12-23 再查：對外 50 次、內部服務 1,000 次分開列；
+  Durable Object 每次請求的 CPU 是 30 秒，見 https://developers.cloudflare.com/durable-objects/platform/limits/ ）
 - 設計含意：10 ms CPU 很緊；呼叫 LLM／Notion 為 I/O 等待不計 CPU，但 JSON 解析、圖片處理要注意。
 
 ### B2. Durable Objects

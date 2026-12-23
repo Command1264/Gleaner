@@ -134,8 +134,8 @@ function gapNote(gaps: readonly CardSyncGap[] = []): string {
 export type OrganizeLine =
   /** ahead：排在這個來源前面、還在等整理的來源數（#86）。 */
   | { kind: "waiting"; ahead?: number }
-  /** 有通道時還沒輪到的來源（#86 第二段）：ahead 只算前面還沒開始的。 */
-  | { kind: "queued"; ahead: number }
+  /** 有通道時還沒輪到的來源（#86 第二段）：ahead 只算前面還沒開始的；沒有時不寫排第幾。 */
+  | { kind: "queued"; ahead?: number }
   /** 等「影片抽畫面」額度重置後才讀、才整理（#58）；resume 是重置日「MM/DD」。 */
   | { kind: "media_wait"; resume: string }
   /** 沒有字幕的 YouTube 影片排隊等 Gemini 看（ADR 0009 Q53）；看完才整理成卡片。 */
@@ -192,7 +192,7 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
     if (line.kind === "waiting") {
       out.push(`${many ? "・" : ""}正在整理成卡片…${line.ahead ? `（前面還有 ${line.ahead} 則）` : ""}`);
     } else if (line.kind === "queued") {
-      out.push(`${many ? "・" : ""}排隊中，${line.ahead ? `前面還有 ${line.ahead} 則` : "下一則就輪到"}。`);
+      out.push(`${many ? "・" : ""}排隊中${line.ahead === undefined ? "" : line.ahead ? `，前面還有 ${line.ahead} 則` : "，下一則就輪到"}。`);
     }
     else if (line.kind === "media_wait") {
       out.push(`${many ? "・" : ""}「影片抽畫面」的免費額度這個月用完了，${line.resume} 重置後再整理成卡片。`);

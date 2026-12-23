@@ -41,8 +41,9 @@ export class Intake {
   /**
    * 在單一交易內記錄 update_id、訊息、事件與回覆；回傳後資料已持久化（架構第 1 節 #1、#2、#6）。
    * share 是 parseUpdate 的結果；null 代表只記 update_id、不保留內容。receivedAt 是 ISO 時間。
+   * notice：額度用完時暫存的分享（overflow.ts），「已收到並暫存」那則回覆的編號；結果更新在那一則上。
    */
-  record(updateId: number, share: ParsedShare | null, receivedAt: string): IngestResult {
+  record(updateId: number, share: ParsedShare | null, receivedAt: string, notice: number | null = null): IngestResult {
     const { host } = this;
     return host.storage.transactionSync((): IngestResult => {
       const seen = host.sql.exec("SELECT 1 FROM updates WHERE update_id = ?", updateId).toArray();
@@ -87,7 +88,8 @@ export class Intake {
       // 網址分享、媒體分享與沒有網址的訊息併入批次，一批只有一則回覆，文字等寫入結果出來才決定。
       // /help、/retry 與編輯提醒立刻回覆；/status 的文字在 alarm 裡實際檢查 Notion 之後才決定。
       if (BATCHED_KINDS.includes(share.kind)) {
-        this.joinBatch(share);
+        if (notice) this.ownBatch(share, notice);
+        else this.joinBatch(share);
       } else {
         const texts: Record<string, string> = { help: HELP_TEXT, edited: EDITED_TEXT,
           retry: share.kind === "retry" ? this.retryAll() : "",
@@ -160,6 +162,18 @@ export class Intake {
     host.sql.exec("UPDATE messages SET batch_id = id WHERE id = ?", share.id);
     host.sql.exec("INSERT INTO replies (message_id, chat_id, grace_at, started_at, last_at) VALUES (?, ?, ?, ?, ?)",
       share.id, share.chatId, now + REPLY_GRACE_SECONDS, now, now);
+  }
+
+  /**
+   * 暫存後補存的分享：自己一批，並接手已經送出的「已收到並暫存」回覆，之後照一般流程原地改成這一則的結果
+   * （2026-12-23 使用者要求：每一則都要看得出進了沒）。started_at 是 0，之後的分享不會併進來（OPEN_BATCH_SQL）。
+   */
+  ownBatch(share: Pick<ParsedShare, "id" | "chatId">, notice: number): void {
+    const { host } = this;
+    const now = host.clock();
+    host.sql.exec("UPDATE messages SET batch_id = id WHERE id = ?", share.id);
+    host.sql.exec(`INSERT INTO replies (message_id, chat_id, telegram_id, state, grace_at, started_at, last_at)
+      VALUES (?, ?, ?, 'sent', ?, 0, ?)`, share.id, share.chatId, notice, now + REPLY_GRACE_SECONDS, now);
   }
 
   /**

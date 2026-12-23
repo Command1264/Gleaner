@@ -79,7 +79,7 @@ const PRUNED_NOTE = "讀到的內容已過保留期清掉，無法自動重新�
 /** 一批分享裡某個來源的整理結果（回覆文字用）。 */
 export type OrganizeStatus =
   | { kind: "waiting"; ahead?: number }
-  | { kind: "queued"; ahead: number }
+  | { kind: "queued"; ahead?: number }
   | { kind: "media_wait"; resume: string }
   | { kind: "video_wait" }
   | { kind: "budget_wait"; resume: string }
