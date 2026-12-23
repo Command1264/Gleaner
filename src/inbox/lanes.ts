@@ -168,11 +168,15 @@ export class Lanes {
       const classify = host.classify.classifyReady() ? 1 : 0;
       const paused = host.cardsSetup.paused(now);
       const organize = host.organize.ready() && !paused ? 1 : 0;
-      const at = host.sql.exec<AtRow>(`SELECT min(CASE
-          WHEN ? AND classify_state = 'pending' AND ${NOT_WAITING_VIDEO} THEN classify_next_at
-          WHEN ? AND organize_state = 'pending' AND (classify_state IS NULL OR classify_state != 'pending') THEN organize_next_at
-        END) AS at FROM sources WHERE notion_page_id IS NOT NULL AND key NOT IN (SELECT value FROM json_each(?))`,
-      classify, organize, JSON.stringify([...busy.keys()])).one().at;
+      // 分成兩段，各用 sources_classify 與 sources_organize 索引只讀等待中的來源；合成一個 CASE 會讀全部來源。
+      const keys = JSON.stringify([...busy.keys()]);
+      const at = host.sql.exec<AtRow>(`SELECT min(at) AS at FROM (
+          SELECT classify_next_at AS at FROM sources WHERE ? AND classify_state = 'pending' AND ${NOT_WAITING_VIDEO}
+            AND notion_page_id IS NOT NULL AND key NOT IN (SELECT value FROM json_each(?))
+          UNION ALL SELECT organize_next_at FROM sources WHERE ? AND organize_state = 'pending'
+            AND (classify_state IS NULL OR classify_state != 'pending')
+            AND notion_page_id IS NOT NULL AND key NOT IN (SELECT value FROM json_each(?)))`,
+      classify, keys, organize, keys).one().at;
       if (at !== null) out.push(Math.max(at, host.store.pausedUntil("notion_pause")));
       // 暫停中、還有等著整理的來源：到重新檢查的時間醒來，再試一次（#224）。
       if (paused && host.organize.ready() && host.sql.exec<{ n: number }>(

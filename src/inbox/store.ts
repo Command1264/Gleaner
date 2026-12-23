@@ -47,7 +47,7 @@ export const NEXT_EVENT_SQL = `
 export const EVENT_DONE = "+e.state = 'done'";
 
 export const BATCH_EVENTS_SQL = `
-  SELECT e.state, e.reason, e.original_url,
+  SELECT e.state, e.reason, e.original_url, e.attachment_kind, e.attachment_state,
          EXISTS (SELECT 1 FROM events prev WHERE prev.source_key = e.source_key AND prev.seq < e.seq
                  AND prev.state IN ('blocked', 'review')) AS dependency_blocked
   FROM events e JOIN messages m ON m.id = e.message_id WHERE m.batch_id = ? ORDER BY e.seq`;

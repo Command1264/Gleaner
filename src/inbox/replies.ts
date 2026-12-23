@@ -12,6 +12,8 @@ import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
 import type { InboxHost, VaultStats } from "./host.ts";
 import { UNDO_PREFIX } from "./organize.ts";
+import { BATCH_MAX_MESSAGES } from "./ingest.ts";
+import { QueueOrder } from "./queue-order.ts";
 import { EVENT_DONE, type AtRow, BATCH_EVENTS_SQL, BATCH_KINDS, type CountRow, MAX_ATTEMPTS, MISCONFIGURED_RETRY_SECONDS,
   REPLIES_NEEDING_CHECK_SQL, retryDelay, statusOf } from "./store.ts";
 import type { NotionHealth } from "./writer.ts";
@@ -26,8 +28,19 @@ export const PROGRESS_EDIT_SECONDS = 20;
 // /export 的進度回覆最多追蹤 30 分鐘，之後留在背景處理（/status 可查）。
 export const EXPORT_PROGRESS_SECONDS = 30 * 60;
 
+// 隊伍很長時，每做完一則就重算全部回覆，讀取量是隊伍長度的平方。超過 QUEUE_CALM 則時改成輪流：每次 refreshReplies 只重算
+// 剛做完的與還沒有文字的回覆，再加上輪到的 ROUND_MESSAGES 則分享；還沒輪完就每 ROUND_SECONDS 秒醒來接著做。
+const QUEUE_CALM = 10;
+const ROUND_MESSAGES = 10;
+const ROUND_SECONDS = 3;
+/** 一輪下來什麼都沒變（例如整隊在等預算重置）就停；之後因為別的工作醒來時，隔這麼久才再檢查一輪。 */
+const ROUND_IDLE_SECONDS = 600;
+/** 還有這麼多則等著送時先不輪：等著送的越積越多的話，每次送出都要掃過它們。 */
+const ROUND_BACKLOG = 10;
+
 /** BATCH_EVENTS_SQL 的一列：批次裡每個事件的狀態。 */
-type BatchEventRow = { state: string; reason: string | null; original_url: string | null; dependency_blocked: number };
+type BatchEventRow = { state: string; reason: string | null; original_url: string | null; dependency_blocked: number;
+  attachment_kind: string | null; attachment_state: string | null };
 
 /** replies 表的一列。 */
 type ReplyRow = {
@@ -57,6 +70,8 @@ function replyTarget(row: Pick<ReplyRow, "message_id" | "chat_id">): number {
   return Number(match[2]);
 }
 
+type ActiveReply = Pick<ReplyRow, "message_id" | "text" | "sent_text" | "state" | "telegram_id" | "grace_at" | "started_at">;
+
 export class Replies {
   private readonly host: InboxHost;
   /** 正在進行的準備工作（prepareStatus／prepareExport／進度回覆），同一個實例的記憶體狀態。 */
@@ -64,16 +79,48 @@ export class Replies {
   /** 正在跑時又有人要求：跑完後再用最新的這個做一次（2026-12-02 審查 ⑥）。 */
   private readonly again = new Map<string, () => Promise<void>>();
 
+  // 以下只在記憶體：Durable Object 重新啟動後的第一次會全部重算。
+  /** 隊伍長時這一輪的進度：還沒輪到的回覆、這一輪用的順序、開始之後有沒有變過、開始的時間。null 是隊伍不長，每次全部重算。 */
+  private round: { left: string[]; queue: QueueOrder; changed: boolean; at: number } | null = null;
+  /** 存著還沒用的則數：很大的一批每次重算都要讀整批，存夠了才輪得到。 */
+  private credit = 0;
+  /** 有來源剛做完的批次：不用等輪到。 */
+  private readonly touched = new Set<string>();
+  /** 每一批的訊息數。 */
+  private readonly sizes = new Map<string, number>();
+
   constructor(host: InboxHost) {
     this.host = host;
   }
 
+  /** 這個來源的狀態剛變了：下一次 refreshReplies 就重算它的回覆。 */
+  touch(sourceKey: string): void {
+    this.touchBatches(this.host.sql.exec<{ id: string | null }>(`SELECT DISTINCT m.batch_id AS id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?`, sourceKey).toArray());
+  }
+
+  /** 這次分享剛寫進 Notion。 */
+  touchEvent(eventId: string): void {
+    this.touchBatches(this.host.sql.exec<{ id: string | null }>(`SELECT m.batch_id AS id FROM events e
+      JOIN messages m ON m.id = e.message_id WHERE e.id = ?`, eventId).toArray());
+  }
+
+  private touchBatches(rows: Array<{ id: string | null }>): void {
+    for (const { id } of rows) if (id) this.touched.add(id);
+    if (this.round) this.round.changed = true;
+  }
+
+  /** 隊伍長、這一輪還沒做完時，什麼時候要醒來接著做；不需要時是 null。 */
+  refreshAt(): number | null {
+    return this.round && (this.round.left.length || this.round.changed) ? this.host.clock() + ROUND_SECONDS : null;
+  }
+
   /** 一批分享的回覆：收件結果，加上自動整理的結果與「復原」按鈕（開關沒打開時沒有）。 */
-  batchReply(batchId: string): ReturnType<typeof withOrganize> {
+  batchReply(batchId: string, queue?: QueueOrder): ReturnType<typeof withOrganize> {
     const base = this.storeReply(batchId);
     // 收件全部確認寫入之後才看整理結果；還在寫入或需要人工檢查時照舊。
     if (!base.final || base.text === null) return { ...base, buttons: [] };
-    const lines = this.host.organize.batchStatus(batchId);
+    const lines = this.host.organize.batchStatus(batchId, queue);
     // 補存的分享一則一個回覆（ownBatch）：前面還有幾則每次都變，每則都跟著改會超過 Telegram 的頻率上限，只寫「排隊中」。
     const own = this.host.sql.exec<{ own: number }>("SELECT started_at = 0 AND telegram_id IS NOT NULL AS own FROM replies WHERE message_id = ?",
       batchId).toArray()[0]?.own;
@@ -107,19 +154,17 @@ export class Replies {
     const size = host.sql.exec<{ n: number; none: number; note: string | null }>(`SELECT count(*) AS n,
         coalesce(sum(kind = 'no_url'), 0) AS none,
         max(CASE WHEN kind = 'no_url' THEN attachment END) AS note FROM messages WHERE batch_id = ?`, batchId).one();
+    this.sizes.set(batchId, size.n);
     const attachments = { saved: {} as Record<string, number>, skipped: 0, tooBig: 0, unavailable: 0 };
-    for (const row of host.sql.exec<{ kind: string; state: string | null; n: number }>(`SELECT e.attachment_kind AS kind,
-        e.attachment_state AS state, count(*) AS n
-        FROM events e JOIN messages m ON m.id = e.message_id
-        WHERE m.batch_id = ? AND ${EVENT_DONE} AND e.attachment_kind IS NOT NULL
-        GROUP BY e.attachment_kind, e.attachment_state`, batchId).toArray()) {
-      if (row.state === "uploaded") attachments.saved[row.kind] = (attachments.saved[row.kind] ?? 0) + row.n;
-      else if (row.state === "too_large") attachments.skipped += row.n;
-      else if (row.state === "too_large_telegram") attachments.tooBig += row.n;
-      else if (row.state === "unavailable" || row.state === "rejected") attachments.unavailable += row.n;
+    const events = host.sql.exec<BatchEventRow>(BATCH_EVENTS_SQL, batchId).toArray();
+    for (const { state, attachment_kind: kind, attachment_state: saved } of events) {
+      if (state !== "done" || kind === null) continue;
+      if (saved === "uploaded") attachments.saved[kind] = (attachments.saved[kind] ?? 0) + 1;
+      else if (saved === "too_large") attachments.skipped++;
+      else if (saved === "too_large_telegram") attachments.tooBig++;
+      else if (saved === "unavailable" || saved === "rejected") attachments.unavailable++;
     }
-    return batchReplyText({ messages: size.n, noUrl: size.none, noUrlNote: size.note, attachments,
-      events: host.sql.exec<BatchEventRow>(BATCH_EVENTS_SQL, batchId).toArray() });
+    return batchReplyText({ messages: size.n, noUrl: size.none, noUrlNote: size.note, attachments, events });
   }
 
   /**
@@ -129,13 +174,14 @@ export class Replies {
    */
   recoverReplies(): void {
     const { host } = this;
+    const queue = new QueueOrder(host);
     const rows = host.sql.exec<{ message_id: string; batch: number }>(`SELECT r.message_id, m.kind IN ${BATCH_KINDS} AS batch
       FROM replies r JOIN messages m ON m.id = r.message_id
       WHERE r.state = 'review' AND r.recovered = 0 AND r.telegram_id IS NULL AND r.next_at <= ?`, host.clock()).toArray();
     for (const row of rows) {
       let text: string | null = null;
       if (row.batch) {
-        const reply = this.batchReply(row.message_id);
+        const reply = this.batchReply(row.message_id, queue);
         if (!reply.final || reply.text === null) continue;
         text = reply.text;
       }
@@ -149,23 +195,69 @@ export class Replies {
   refreshReplies(): void {
     const { host } = this;
     this.recoverReplies();
-    const rows = host.sql.exec<Pick<ReplyRow, "message_id" | "text" | "sent_text" | "state" | "telegram_id" | "grace_at" | "started_at">>(
-      `SELECT r.message_id, r.text, r.sent_text, r.state, r.telegram_id, r.grace_at, r.started_at
-      FROM replies r JOIN messages m ON m.id = r.message_id
-      WHERE m.kind IN ${BATCH_KINDS} AND r.state IN ('pending', 'sent')`).toArray();
-    const now = host.clock();
-    for (const row of rows) {
-      const { text, final, progress } = this.batchReply(row.message_id);
-      if (text === null) continue;
-      // 寬限期內還沒送出（或還是「已暫存」）、而且只是「正在寫入」：先不發，等結果出來。
-      if (progress && (row.telegram_id === null || row.started_at === 0) && now < row.grace_at) continue;
-      if (row.state === "sent" && row.sent_text === text) {
-        if (final) host.sql.exec("UPDATE replies SET state = 'done' WHERE message_id = ?", row.message_id);
-        continue;
+    if (!host.lanes.enabled()) this.round = null;
+    if (!this.round) return this.startRound();
+    const { round } = this;
+    // 剛做完的立刻重算；很大的一批每次都要讀整批，等輪到。
+    const touched = [...this.touched].filter((id) => (this.sizes.get(id) ?? 0) <= QUEUE_CALM);
+    for (const id of touched) this.touched.delete(id);
+    const ids = new Set([...host.sql.exec<{ message_id: string }>(
+      "SELECT message_id FROM replies WHERE state = 'pending' AND text = ''").toArray().map((r) => r.message_id), ...touched]);
+    const backlog = host.sql.exec<CountRow>(
+      "SELECT count(*) AS n FROM (SELECT 1 FROM replies WHERE state = 'pending' AND text != '' LIMIT ?)", ROUND_BACKLOG).one().n;
+    if (backlog < ROUND_BACKLOG) {
+      this.credit = Math.min(this.credit + ROUND_MESSAGES, BATCH_MAX_MESSAGES);
+      while (round.left.length) {
+        const size = Math.min(this.sizes.get(round.left[0]) ?? 1, BATCH_MAX_MESSAGES);
+        if (size > this.credit) break;
+        this.credit -= size;
+        ids.add(round.left.shift()!);
       }
-      if (row.state === "pending" && row.text === text) continue;
-      host.sql.exec("UPDATE replies SET text = ?, state = 'pending' WHERE message_id = ?", text, row.message_id);
     }
+    for (const id of ids) if (this.refresh(this.activeReplies(id)[0], round.queue)) round.changed = true;
+    // 輪完了：這一輪有變過才再來一輪。
+    if (!round.left.length && (round.changed || host.clock() - round.at >= ROUND_IDLE_SECONDS)) this.startRound();
+  }
+
+  /** 開始新的一輪：隊伍不長就直接全部重算，很長就記下要輪流的回覆。所有回覆共用同一份隊伍，不各自重算。 */
+  private startRound(): void {
+    const { host } = this;
+    const queue = new QueueOrder(host);
+    const rows = this.activeReplies();
+    const first = !this.round;
+    this.round = null;
+    if (first || queue.size() <= QUEUE_CALM) {
+      for (const row of rows) this.refresh(row, queue);
+      this.touched.clear();
+    }
+    if (host.lanes.enabled() && rows.length && queue.size() > QUEUE_CALM) {
+      this.round = { left: rows.map((r) => r.message_id), queue, changed: false, at: host.clock() };
+    } else this.sizes.clear();
+  }
+
+  /** 還會變的批次回覆（或指定的這一則）。 */
+  private activeReplies(id: string | null = null): ActiveReply[] {
+    return this.host.sql.exec<ActiveReply>(`SELECT r.message_id, r.text, r.sent_text, r.state, r.telegram_id, r.grace_at, r.started_at
+      FROM replies r JOIN messages m ON m.id = r.message_id
+      WHERE m.kind IN ${BATCH_KINDS} AND r.state IN ('pending', 'sent')${id === null ? "" : " AND r.message_id = ?"}`,
+    ...(id === null ? [] : [id])).toArray();
+  }
+
+  /** 重算一則回覆；文字有變時回 true。 */
+  private refresh(row: ActiveReply | undefined, queue: QueueOrder): boolean {
+    if (!row) return false;
+    const { sql } = this.host;
+    const { text, final, progress } = this.batchReply(row.message_id, queue);
+    if (text === null) return false;
+    // 寬限期內還沒送出（或還是「已暫存」）、而且只是「正在寫入」：先不發，等結果出來。
+    if (progress && (row.telegram_id === null || row.started_at === 0) && this.host.clock() < row.grace_at) return false;
+    if (row.state === "sent" && row.sent_text === text) {
+      if (final) sql.exec("UPDATE replies SET state = 'done' WHERE message_id = ?", row.message_id);
+      return false;
+    }
+    if (row.state === "pending" && row.text === text) return false;
+    sql.exec("UPDATE replies SET text = ?, state = 'pending' WHERE message_id = ?", text, row.message_id);
+    return true;
   }
 
   /** 立刻準備並送出指令的回覆。失敗時留給下一次 alarm 照常處理。 */
@@ -259,6 +351,8 @@ export class Replies {
     const rows = host.sql.exec<ReplyRow>(`SELECT r.* FROM replies r JOIN messages m ON m.id = r.message_id
       WHERE r.state = 'pending' AND r.text != '' AND r.next_at <= ?${commandsOnly ? ` AND m.kind NOT IN ${BATCH_KINDS}` : ""}
       ORDER BY ${SEND_ORDER}, r.rowid LIMIT ${limit}`, now).toArray();
+    // 這幾則共用同一份隊伍：送出期間隊伍動了，「前面還有 N 則」會晚一點更新，下一次 refreshReplies 會補上。
+    const queue = this.round?.queue ?? new QueueOrder(host);
     for (const row of rows) {
       if (row.attempts >= MAX_ATTEMPTS) {
         host.sql.exec("UPDATE replies SET state = 'blocked', reason = 'reply_attempts_exhausted' WHERE message_id = ?",
@@ -275,14 +369,15 @@ export class Replies {
       if (!claimed.rowsWritten) continue;
       try {
         // 批次回覆附上「復原」按鈕（自動整理）；編輯時也要再給一次，否則按鈕會被拿掉。
-        const buttons = this.buttonsFor(row.message_id, row.text);
+        const { text, buttons, final } = this.outgoing(row, queue);
         const id = editing
-          ? await host.telegram.edit(row.chat_id, row.text, telegramId, buttons)
-          : await host.telegram.send(row.chat_id, row.text, replyTarget(row), buttons);
+          ? await host.telegram.edit(row.chat_id, text, telegramId, buttons)
+          : await host.telegram.send(row.chat_id, text, replyTarget(row), buttons);
         if (!Number.isSafeInteger(id) || id <= 0 || (editing && id !== telegramId)) throw new ApiError("invalid_response");
-        const state = this.replyFinal(row.message_id, row.text) ? "done" : "sent";
-        host.sql.exec(`UPDATE replies SET state = ?, telegram_id = ?, sent_text = ?, attempts = 0, next_at = 0, reason = NULL
-          WHERE message_id = ?`, state, id, row.text, row.message_id);
+        // 送出前就還沒完成的不必再讀一次：之後完成時 refreshReplies 會收尾。
+        const state = final && this.replyFinal(row.message_id, text) ? "done" : "sent";
+        host.sql.exec(`UPDATE replies SET state = ?, telegram_id = ?, text = ?, sent_text = ?, attempts = 0, next_at = 0, reason = NULL
+          WHERE message_id = ?`, state, id, text, text, row.message_id);
         log("INFO", editing ? "reply_edited" : "reply_sent", { attempt: attempts });
       } catch (error) {
         if (!(error instanceof ApiError)) {
@@ -305,6 +400,14 @@ export class Replies {
       }
     }
     return rows.length;
+  }
+
+  /** 要送出的文字與按鈕：批次回覆在送出前依目前的狀態重算（排入編輯之後可能又變了），其他照排入時的文字。 */
+  private outgoing(row: Pick<ReplyRow, "message_id" | "text">, queue: QueueOrder): { text: string; buttons: CommandButton[]; final: boolean } {
+    const { kind } = this.host.sql.exec<{ kind: string }>("SELECT kind FROM messages WHERE id = ?", row.message_id).one();
+    if (!["links", "no_url", "media"].includes(kind)) return { text: row.text, buttons: this.buttonsFor(row.message_id, row.text), final: true };
+    const reply = this.batchReply(row.message_id, queue);
+    return { text: reply.text ?? row.text, buttons: reply.text === null ? [] : reply.buttons, final: reply.final };
   }
 
   /**
@@ -728,6 +831,8 @@ export class Replies {
     const grace = host.sql.exec<AtRow>(
       "SELECT min(grace_at) AS at FROM replies WHERE state = 'pending' AND text = '' AND telegram_id IS NULL").one().at;
     if (grace !== null) candidates.push(grace);
+    const refresh = this.refreshAt();
+    if (refresh !== null) candidates.push(refresh);
     if (this.progressPending() && !host.governor.paused("core")) candidates.push(now + PROGRESS_EDIT_SECONDS);
     // 等著自動補發的 review 回覆：等待時間到了要醒來看整批完成了沒。過了時間還沒完成的不排（否則 alarm 空轉），
     // 由事件寫完時的 alarm 接手（recoverReplies 在 refreshReplies 裡）。

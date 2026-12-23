@@ -362,6 +362,11 @@ export const MIGRATIONS: readonly string[] = [
   "ALTER TABLE find_results ADD COLUMN hide_notion INTEGER NOT NULL DEFAULT 0;",
   // 直接寫入（#308）：已經寫進 Notion、還沒交給 VaultDO 的卡片修改（op 是 core/card-write.ts 的 CardOp）。
   "CREATE TABLE card_writes (seq INTEGER PRIMARY KEY, card_page_id TEXT NOT NULL, op TEXT NOT NULL);",
+  // 例行檢查與更新回覆不再讀全部來源或整理紀錄（2026-12-23）：排隊看影片的來源、要送的通知（兩個都是部分索引，
+  // 大多數的列不在裡面，寫入幾乎不變），以及依卡片找整理紀錄（併入的標題、復原）。
+  `CREATE INDEX sources_video ON sources(video_next_at) WHERE video_state = 'pending';
+   CREATE INDEX organized_notice ON organized(notice_state) WHERE notice_state IS NOT NULL;
+   CREATE INDEX organized_card ON organized(card_page_id, id);`,
 ];
 
 /**
