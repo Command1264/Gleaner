@@ -1,7 +1,9 @@
 // 額度用完時把分享暫存到 R2（2026-12-01 使用者決定）：回 200 讓 Telegram 繼續送後面的訊息，恢復後由排程補存。
+import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import worker from "../src/index.ts";
 import { FAILED_PREFIX, MAX_REPLAY_ATTEMPTS, OVERFLOW_PREFIX, drainOverflow, overflowKey, stashShare } from "../src/overflow.ts";
-import { vaultConfig } from "../src/vault-do.ts";
+import { VaultDO, vaultConfig } from "../src/vault-do.ts";
 import { INGEST_COMMITTED } from "../src/quota-fallback.ts";
 import { deriveVaultKey, vaultCipher, type VaultCipher } from "../src/vault-crypt.ts";
 import { handleWebhook } from "../src/webhook.ts";
@@ -113,6 +115,47 @@ describe("暫存與補存", () => {
   it("vault 資料夾不能設成暫存資料夾（否則暫存會被同步或被當成卡片處理）", () => {
     const env = { GLEANER_VAULT_BASE: "_gleaner-overflow", VAULT_BUCKET: {}, NOTION_CARDS_DATA_SOURCE_ID: "x" } as unknown as Env; // 只看資料夾檢查
     expect(vaultConfig(env).missing).toContain("GLEANER_VAULT_BASE");
+  });
+});
+
+describe("排程補存在 VaultDO 執行（Worker 的排程只有 10 ms CPU，每筆解密約 3 ms）", () => {
+  it("暫存超過 10 筆：一次排程全部補完，照原本的順序", async () => {
+    const bucket = new FakeBucket();
+    const c = await cipher();
+    const ids = Array.from({ length: 12 }, (_, i) => i + 1);
+    for (const id of ids) await stashShare(asBucket(bucket), c, { updateId: id, share: share(id), receivedAt: "t" });
+    const seen: number[] = [];
+    await runInDurableObject(env.VAULT.get(env.VAULT.idFromName("overflow")), async (_, state) => {
+      const vault = new VaultDO(state, env);
+      Object.assign(vault, { bucket: asBucket(bucket), cipher: c, inbox: { ingest: async (id: number) => { seen.push(id); return {}; } } });
+      // 沒開卡片匯出、用量暫停時，暫存的分享照樣要補存。
+      expect(vault.missing.length).toBeGreaterThan(0);
+      vault.setMeta("usage_break_until", Date.now() / 1000 + 3600);
+      expect(await vault.drainOverflow()).toEqual({ replayed: 12, stopped: null });
+    });
+    expect(seen).toEqual(ids);
+    expect(bucket.objects.size).toBe(0);
+  });
+
+  it("沒有金鑰或 R2：不補存、不出錯", async () => {
+    await runInDurableObject(env.VAULT.get(env.VAULT.idFromName("overflow-off")), async (_, state) => {
+      const vault = new VaultDO(state, env);
+      Object.assign(vault, { bucket: null, cipher: null });
+      expect(await vault.drainOverflow()).toEqual({ replayed: 0, stopped: null });
+    });
+  });
+
+  it("每 15 分鐘的排程請 VaultDO 補存；沒有綁定 R2 的部署不呼叫", async () => {
+    let drains = 0;
+    const vault = { idFromName: (name: string) => name, get: () => ({ scan: async () => {}, drainOverflow: async () => { drains++; return {}; } }) };
+    const waits: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => { waits.push(p); } } as unknown as ExecutionContext; // 排程只用到 waitUntil
+    const run = (bucket?: FakeBucket) => worker.scheduled({} as ScheduledController,
+      { VAULT: vault, VAULT_BUCKET: bucket } as unknown as Env, ctx); // 只看補存的呼叫
+    await run(new FakeBucket());
+    await run();
+    await Promise.all(waits);
+    expect(drains).toBe(1);
   });
 });
 

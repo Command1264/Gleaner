@@ -1,7 +1,7 @@
 // 額度用完時的分享暫存（2026-12-01 使用者決定，架構第 3 節「額度用完時的回覆」）。
 // Durable Object 的免費額度用完時，webhook 回 500 會讓 Telegram 一直重送同一則、後面的訊息全部卡住（2026-12-01 正式環境實測）。
 // 所以分享先加密存到 R2（現有的 gleaner-vault bucket，放在 Obsidian 同步範圍以外的資料夾），回 200 讓佇列繼續；
-// 額度恢復後由每 15 分鐘的排程交給 InboxDO.ingest（用原本的 update_id，重複的會被認出來，不會寫兩次）。
+// 額度恢復後由每 15 分鐘的排程請 VaultDO 補存，交給 InboxDO.ingest（用原本的 update_id，重複的會被認出來，不會寫兩次）。
 import type { ParsedShare } from "./core/message.ts";
 import { log } from "./log.ts";
 import { INGEST_COMMITTED, isQuotaError } from "./quota-fallback.ts";
@@ -14,9 +14,10 @@ export const OVERFLOW_PREFIX = "_gleaner-overflow/";
 export const FAILED_PREFIX = "_gleaner-overflow-failed/";
 /**
  * 每次排程最多處理幾筆：每筆最多 R2 讀取、寫入（記失敗次數或移走）、刪除各一次加一次 InboxDO 呼叫，
- * 10 筆約 42 個 subrequest，在 Workers Free 的 50 個以內。
+ * 100 筆約 402 次，在 Workers Free 每次執行 1,000 次內部服務呼叫以內（對外請求另外算，這裡沒有）。
+ * 在 VaultDO 執行：每筆約 3 ms CPU（2026-12-23 正式環境），排程的 Worker 只有 10 ms，Durable Object 有 30 秒。
  */
-export const DRAIN_PER_RUN = 10;
+export const DRAIN_PER_RUN = 100;
 /** 同一筆補存失敗（不是額度問題）這麼多次就移到失敗資料夾。 */
 export const MAX_REPLAY_ATTEMPTS = 5;
 

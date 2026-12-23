@@ -1,9 +1,6 @@
 import { type AcceptanceVars, cleanEnv, configStatus, runtimeEnv, webhookSecret } from "./config.ts";
 import { WEBHOOK_PATH, handleWebhook, secretMatches } from "./webhook.ts";
-import { drainOverflow } from "./overflow.ts";
 import { log } from "./log.ts";
-import { vaultCipher } from "./vault-crypt.ts";
-import { workerVaultKey } from "./vault-do.ts";
 import { DEFAULT_CLASSIFY_MODELS, ModelRouter, modelsFromSpec } from "./llm.ts";
 import { fetchMeta } from "./metadata.ts";
 import { buildPrompt, noteText, parseResult, readingScope } from "./core/classify.ts";
@@ -181,9 +178,8 @@ export default {
         .then(() => undefined, () => log("ERROR", "taxonomy_sync_error")));
     }
     if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
-    const cipher = env.VAULT_BUCKET ? vaultCipher(await workerVaultKey(env)) : null;
-    if (env.VAULT_BUCKET && cipher && env.INBOX) {
-      ctx.waitUntil(drainOverflow({ bucket: env.VAULT_BUCKET, cipher, inbox: env.INBOX.get(env.INBOX.idFromName("inbox")) })
+    if (env.VAULT && env.VAULT_BUCKET) {
+      ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).drainOverflow()
         .then(() => undefined, () => log("ERROR", "overflow_drain_failed")));
     }
   },
