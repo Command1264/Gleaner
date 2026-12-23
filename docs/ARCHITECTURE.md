@@ -1054,7 +1054,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     長度超過 300 字的網址不列。`GLEANER_FIND_NOTION_URL` 關掉時不列 Notion 網址，沒有原文網址的卡片例外；
     當時的開關存在 `find_results.hide_notion`，之後改設定，翻頁的寫法仍一致。
     說不出關鍵字、只有模糊概念時，在 Claude Code 用 `/gleaner-find`（`.claude/skills/gleaner-find/`，2026-12-08 使用者同意）：
-    Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；只讀 Notion，用使用者自己的 Claude 訂閱，不花 Worker 的額度。
+    Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；用使用者自己的 Claude 訂閱。
+    2026-12-23 起卡片讀本機的 Obsidian 檔案，不花 Notion 與 Worker 的額度：`tools/vault/cli.ts fresh` 先確認 Remotely Save 剛同步過，
+    需要時觸發一次；專案 hook（`.claude/settings.json` → `tools/vault/guard.ts`）擋下用 Notion 或 Gleaner 連接器讀卡片的呼叫。
+    整理流程用 `來源Key` 核對的查詢與測試伺服器放行；沒有放卡片的 vault 時不擋。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
   403、要求登入、逾時只記「這次沒讀到」。連結失效不刪卡片，也不刪內容。
 - **提案與刪除收件匣頁面**（2026-11-30 使用者決定，取代 2026-11-24 的兩段同意）：
