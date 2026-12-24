@@ -1,9 +1,9 @@
-// 管理畫面（Telegram Mini App，#52）的動作按鈕（第三版）與進度（第四版）：/retry、/export、/backfill。
+// 管理畫面（Telegram Mini App，#52）的動作按鈕（第三版）與進度（第四版）：/retry、/export、/backfill、/pause、/resume。
 // 和打字的指令做同一件事，但結果直接回給管理畫面，不在聊天室回覆（聊天室的回覆一定要回覆某則使用者的訊息，
 // 從管理畫面觸發時沒有那則訊息；2026-12-09 使用者決定結果顯示在管理畫面）。
 // 匯出與補讀的進度顯示在「狀態」分頁對應的卡片裡，畫面定時讀 appProgress 自動更新（2026-12-09 使用者要求）。
 import { backfillProgressText, deleteConfirmQuestion, exportExtra, exportText, progressRatio } from "../core/status-text.ts";
-import { resetText } from "../core/usage.ts";
+import { pauseView, resetText, usageRows } from "../core/usage.ts";
 import { log } from "../log.ts";
 import type { CommandAction, CommandActionResult, DashboardProgress, ProgressItem } from "../miniapp/types.ts";
 import { released } from "../rpc.ts";
@@ -21,6 +21,7 @@ const BACKFILL_CHAT_LINE = "完成前會持續更新這則訊息。";
 /** 執行一個動作。retry 與 backfill 改的是 InboxDO 的資料，排 alarm 讓背景接著處理。 */
 export async function appCommand(host: InboxHost, action: CommandAction): Promise<CommandActionResult> {
   if (action === "export" || action === "export-delete") return appExport(host, action === "export-delete");
+  if (action === "pause" || action === "resume") return appPause(host, action);
   const now = host.clock();
   // 和打字的指令一樣在單一交易內改資料（ingest 也是在交易內呼叫這兩個方法）。
   // 補讀的進度沒有聊天室訊息可以編輯：backfill_reply 留空，進度在畫面的「自動分類」與 /status 顯示。
@@ -35,6 +36,17 @@ export async function appCommand(host: InboxHost, action: CommandAction): Promis
   if (action === "retry") return { message, confirm: null, progress: null };
   const running = appProgressBackfill(host) !== null;
   return { message: started ? "已開始補讀舊頁。" : message, confirm: null, progress: running ? "backfill" : null };
+}
+
+/** 手動暫停與恢復：排 alarm 讓 VaultDO 也暫停或恢復匯出，回傳新的狀態給按鈕用。 */
+async function appPause(host: InboxHost, action: "pause" | "resume"): Promise<CommandActionResult> {
+  const now = host.clock();
+  const message = host.storage.transactionSync(() => host.governor[action]());
+  await host.schedule.scheduleAt(now);
+  log("INFO", "miniapp_command", { action });
+  const rows = usageRows(await host.governor.usageTotals());
+  return { message, confirm: null, progress: null,
+    pause: pauseView(rows, { now, timeZone: host.timeZone }, host.governor.manualUntil() > 0) };
 }
 
 /** 立即匯出。被大量刪除保護擋下時回傳確認問題，使用者確認後前端用 export-delete 再送一次。 */

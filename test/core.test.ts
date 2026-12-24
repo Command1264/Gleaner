@@ -248,6 +248,8 @@ describe("parseUpdate", () => {
   it("/retry 與帶 Bot 名稱的指令", () => {
     expect(messageKind("/retry", [])).toBe("retry");
     expect(messageKind("/status@GleanerBot", [])).toBe("status");
+    expect(messageKind("/pause", [])).toBe("pause");
+    expect(messageKind("/resume@GleanerBot", [])).toBe("resume");
   });
 
   it("沒有合法 update_id 時拒絕", async () => {

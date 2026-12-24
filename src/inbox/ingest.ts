@@ -20,7 +20,7 @@ export const UPDATE_RETENTION_SECONDS = 30 * 86400;
 export const DATA_RETENTION_SECONDS = 30 * 86400;
 const PRUNE_INTERVAL_SECONDS = 86400;
 // 指令與編輯提醒：收到就立刻回覆，不等背景工作（分類、補讀）那一輪做完。
-export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "export", "backfill", "block", "audit", "find"]);
+export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "pause", "resume", "export", "backfill", "block", "audit", "find"]);
 // 網址分享、媒體分享與沒有網址的訊息併入批次，一批只有一則回覆。
 const BATCHED_KINDS = ["links", "no_url", "media"];
 
@@ -93,6 +93,8 @@ export class Intake {
       } else {
         const texts: Record<string, string> = { help: HELP_TEXT, edited: EDITED_TEXT,
           retry: share.kind === "retry" ? this.retryAll() : "",
+          pause: share.kind === "pause" ? host.governor.pause() : "",
+          resume: share.kind === "resume" ? host.governor.resume() : "",
           backfill: share.kind === "backfill" ? host.backfill.backfillCommand(share.id, share.text) : "",
           block: share.kind === "block" ? host.domains.command(share.text, host.clock()) : "",
           // /find 沒有查詢文字時立刻說明用法；有的話在 prepareFind 轉向量、找卡片後才決定文字。

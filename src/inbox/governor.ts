@@ -1,7 +1,7 @@
 // 用量、熔斷與分類預算（架構第 3 節「用量與熔斷」、「自動分類」；issue #53 從 InboxDO 拆出）。
 import type { Provider } from "../core/openai-config.ts";
 import type { AiKind, CacheKindStats, CacheStats, ClaudeKind, UsageHistoryRow } from "../core/usage.ts";
-import { AI_KINDS, CLAUDE_KINDS, HISTORY_KEYS, isClaudeKind, breakState, mergeHistory, periodId, resetAt } from "../core/usage.ts";
+import { AI_KINDS, CLAUDE_KINDS, HISTORY_KEYS, isClaudeKind, breakState, mergeHistory, pauseText, periodId, resetAt, resumeText } from "../core/usage.ts";
 import { log } from "../log.ts";
 import { addTotals } from "../usage-meter.ts";
 import type { InboxHost } from "./host.ts";
@@ -13,6 +13,8 @@ import { released } from "../rpc.ts";
 export const MONTHLY_BUDGET_USD = 100;
 // VaultDO 的用量最多每 10 分鐘問一次（記在記憶體）；熔斷判斷用兩個 Durable Object 的合計。
 const VAULT_USAGE_SECONDS = 600;
+// 通知 VaultDO 暫停或恢復匯出失敗時，隔多久再試。
+const VAULT_BREAK_RETRY_SECONDS = 60;
 
 /** Claude API 額度用完時，隔多久再試一次付費模型（#151）。 */
 export const CREDIT_RETRY_SECONDS = 6 * 3600;
@@ -71,21 +73,54 @@ export class Governor {
   private readonly host: InboxHost;
   /** VaultDO 最近一次回報的用量與時間（記憶體，最多 10 分鐘問一次）。 */
   private vaultUsage: { at: number; totals: Record<string, number> } | null = null;
-  /** 目前熔斷的組別（alarm 開始時 updateBreaks 依用量重算）；只有 governor 能改，其他模組用 paused() 讀（#53）。 */
+  /** 目前自動熔斷的組別（alarm 開始時 updateBreaks 依用量重算）；只有 governor 能改，其他模組用 paused() 讀（#53）。 */
   private breaks = new Set<string>();
+  /** 通知 VaultDO 暫停或恢復失敗時，什麼時候再試（記憶體；0 = 沒有失敗）。 */
+  private vaultBreakRetryAt = 0;
 
   constructor(host: InboxHost) {
     this.host = host;
   }
 
-  /** 這個組別目前是否熔斷（core：資料庫類；ai：Workers AI；media：抽畫面）。 */
-  paused(group: string): boolean {
-    return this.breaks.has(group);
+  /**
+   * 手動暫停到什麼時候（epoch 秒，0 = 沒有）。使用者的保險（2026-12-24）：自己算的用量可能不準，不必等自動熔斷。
+   * 存在 meta，重新部署後仍有效；記的是下次每日重置的時間，過了就自動失效。暫停的工作和資料庫類（core）熔斷相同。
+   */
+  manualUntil(): number {
+    const until = this.host.store.meta("manual_pause_until");
+    return until > this.host.clock() ? until : 0;
   }
 
-  /** 自動分類、補讀與讀附件是否暫停（資料庫類或 Workers AI 熔斷）。 */
+  /**
+   * /pause：回傳回覆文字。在 ingest 的交易內呼叫，所以只改 meta；VaultDO 由接著的 alarm 通知（updateBreaks）。
+   */
+  pause(): string {
+    const { host } = this;
+    const again = this.manualUntil() > 0;
+    const at = { now: host.clock(), timeZone: host.timeZone };
+    host.store.setMeta("manual_pause_until", resetAt("day", at.now));
+    log("INFO", "manual_pause", { state: "on" });
+    return pauseText(at, again);
+  }
+
+  /** /resume：只解除手動暫停，自動熔斷照舊。回傳回覆文字；同 pause，在交易內呼叫。 */
+  resume(): string {
+    const { host } = this;
+    const manual = this.manualUntil() > 0;
+    const at = { now: host.clock(), timeZone: host.timeZone };
+    host.store.setMeta("manual_pause_until", 0);
+    log("INFO", "manual_pause", { state: "off" });
+    return resumeText(at, { manual, auto: host.store.meta("usage_auto_break") > at.now });
+  }
+
+  /** 這個組別目前是否暫停：自動熔斷（core：資料庫類；ai：Workers AI；media：抽畫面），或手動暫停（算 core）。 */
+  paused(group: string): boolean {
+    return this.breaks.has(group) || (group === "core" && this.manualUntil() > 0);
+  }
+
+  /** 自動分類、補讀與讀附件是否暫停（資料庫類或 Workers AI 熔斷，或手動暫停）。 */
   aiPaused(): boolean {
-    return this.breaks.has("core") || this.breaks.has("ai");
+    return this.paused("core") || this.paused("ai");
   }
 
   /** 取走模型呼叫的用量估算（Workers AI 的 Neurons、抽畫面次數）。 */
@@ -114,17 +149,23 @@ export class Governor {
     return addTotals(host.meter.totals(now), this.vaultUsage?.totals);
   }
 
-  /** 依用量重算熔斷的組別；資料庫類熔斷時也請 VaultDO 暫停匯出，到重置時間。 */
+  /** 依用量重算熔斷的組別；資料庫類熔斷或手動暫停時也請 VaultDO 暫停匯出，到重置時間（只有這裡通知 VaultDO）。 */
   async updateBreaks(): Promise<unknown> {
     const { host } = this;
-    const { rows, groups, coreUntil: until } = breakState(await this.usageTotals(), host.clock());
+    const { rows, groups, coreUntil } = breakState(await this.usageTotals(), host.clock());
     this.breaks = new Set(groups);
+    // 自動分類是否被自動熔斷：存起來給 /resume 用（breaks 在記憶體，重啟後要等下一次 alarm 才有）。
+    const auto = this.breaks.has("core") || this.breaks.has("ai") ? resetAt("day", host.clock()) : 0;
+    if (auto !== host.store.meta("usage_auto_break")) host.store.setMeta("usage_auto_break", auto);
+    const until = this.vaultUntil(coreUntil);
     if (host.reader) host.reader.framesPaused = this.breaks.has("media");
     if (host.vault && until !== host.store.meta("usage_vault_break")) {
       try {
         await host.vault.setUsageBreak(until);
         host.store.setMeta("usage_vault_break", until);
+        this.vaultBreakRetryAt = 0;
       } catch (error) {
+        this.vaultBreakRetryAt = host.clock() + VAULT_BREAK_RETRY_SECONDS;
         log("WARN", "vault_usage_break_failed", { status: statusOf(error) });
       }
     }
@@ -365,12 +406,21 @@ export class Governor {
     }
   }
 
-  /** 熔斷中：分類與補讀不排 alarm，改在重置時間醒來重新判斷。 */
+  /** VaultDO 該暫停匯出到什麼時候：自動熔斷與手動暫停較晚的一個；0 = 不暫停。 */
+  private vaultUntil(coreUntil: number): number {
+    return Math.max(coreUntil, this.manualUntil());
+  }
+
+  /** 熔斷或手動暫停中：分類與補讀不排 alarm，改在重置時間醒來重新判斷。 */
   wakeAt(now: number): number[] {
     const { breaks } = this;
     // 額度用完的暫停到期時醒來，再試一次付費模型（#151）。
     const credit = PROVIDERS.filter((provider) => this.providerPaused({ provider }, now)).map((p) => this.retryAt(p));
-    if (!breaks.size) return credit;
-    return [...credit, resetAt(breaks.has("media") && breaks.size === 1 ? "month" : "day", now)];
+    // alarm 跑到一半才按暫停或恢復：updateBreaks 已經過了，結束時的 scheduleNext 又會蓋掉剛排的 alarm，所以馬上再醒來通知 VaultDO。
+    const until = this.vaultUntil(breaks.has("core") ? resetAt("day", now) : 0);
+    if (this.host.vault && until !== this.host.store.meta("usage_vault_break")) credit.push(Math.max(now, this.vaultBreakRetryAt));
+    const manual = this.manualUntil() > 0;
+    if (!breaks.size && !manual) return credit;
+    return [...credit, resetAt(breaks.has("media") && breaks.size === 1 && !manual ? "month" : "day", now)];
   }
 }

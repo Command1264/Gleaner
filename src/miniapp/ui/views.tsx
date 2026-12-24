@@ -99,8 +99,12 @@ export function StatusView({ data, command, commanding, pending, message, progre
   );
 }
 
-export function UsageView({ data }: { data: Dashboard | null }) {
+export function UsageView({ data, togglePause, commanding, pending }: {
+  data: Dashboard | null; togglePause: (action: "pause" | "resume") => Promise<void>; commanding: boolean; pending: string | null;
+}) {
   const usage = data?.usage;
+  const pause = usage?.pause;
+  const pausing = pending === "command:pause" || pending === "command:resume";
   const daily = usage?.rows.filter((r) => r.period === "day") ?? [];
   const monthly = usage?.rows.filter((r) => r.period === "month") ?? [];
   const claude = usage?.claude ?? null;
@@ -112,6 +116,13 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   const monthMax = niceCeil(Math.max(1, ...months.map(spend)));
   return (
     <>
+      <Card title="背景工作">
+        <div class="pause-row">
+          <span role="status" aria-live="polite">{pause?.text ?? "--"}</span>
+          <button type="button" class={busyClass(pausing, "command")} aria-busy={pausing} disabled={!pause || commanding}
+            onClick={() => void togglePause(pause?.manual ? "resume" : "pause")}>{pause?.manual ? "恢復" : "暫停"}</button>
+        </div>
+      </Card>
       <Card title={`${card.name} 本月花費`}>
         <Meter label={claude ? `${usd(claude.spendUsd)} / ${usd(claude.budgetUsd)}` : "--"}
           detail={claude?.resetLabel ? `${claude.resetLabel} 重新計算` : ""}
