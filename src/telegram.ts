@@ -16,6 +16,8 @@ export const HELP_TEXT = [
   "/status　查看收件匣、Bot 回覆與 Notion 的狀態",
   "/usage　查看 Cloudflare 免費額度的用量（80% 提醒、95% 自動暫停非必要工作）；第一頁是摘要，下方按鈕看 Cloudflare 與 Claude 的明細、歷史與最近 3 個月。"
     + "打字：「/usage history」（歷史）看過去的用量，「/usage 2026-11」看某個月的明細",
+  "/pause　手動暫停：只收件與回覆，其他背景工作先停，到下次每日額度重置時自動恢復；要在額度用完之前用",
+  "/resume　提早解除手動暫停；用量到 95% 的自動暫停不受影響",
   "/block　查看與管理「讀不到的網站」（連續 3 次擋掉讀取的網站會列入）：清單下方的按鈕可以移除；"
     + "「/block 網域」手動加入，「/block remove 網域」（移除）手動移除；"
     + "白名單上的網站不會被列入：「/block allow 網域」（允許）加入，「/block unallow 網域」（取消允許）移出",
@@ -33,6 +35,8 @@ export const EDITED_TEXT = "編輯已傳出的訊息不會更新 Notion 收件�
 export const BOT_COMMANDS: Array<[command: string, description: string]> = [
   ["status", "查看收件匣與 Notion 的狀態"],
   ["usage", "查看免費額度與 Claude 的用量"],
+  ["pause", "手動暫停背景工作，只收件與回覆"],
+  ["resume", "解除手動暫停"],
   ["block", "查看與管理讀不到的網站"],
   ["export", "立即把卡片匯出到 Obsidian"],
   ["audit", "檢查卡片的標籤與分類，列出建議修改"],

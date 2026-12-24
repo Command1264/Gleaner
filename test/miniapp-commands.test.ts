@@ -67,6 +67,20 @@ describe("管理畫面第三版：動作按鈕", () => {
     expect(t.telegram.sent).toEqual([]);
   });
 
+  it("暫停與恢復：回傳新的狀態給按鈕用，不會誤開補讀，不在聊天室回覆", async () => {
+    const t = await setup(null, {});
+    const paused = await t.stub.commandAction("pause");
+    expect(paused).toMatchObject({ confirm: null, progress: null, pause: { manual: true } });
+    expect(paused.pause?.text).toContain("手動暫停中");
+    const state = await runInDurableObject(t.stub, (instance) => ({
+      listing: instance.store.meta("backfill_listing"), paused: instance.governor.aiPaused() }));
+    expect(state).toEqual({ listing: 0, paused: true });
+    expect((await t.stub.dashboard()).usage.pause.manual).toBe(true);
+    expect((await t.stub.commandAction("resume")).pause).toEqual({ manual: false, text: "照常進行" });
+    expect(await runInDurableObject(t.stub, (instance) => instance.governor.aiPaused())).toBe(false);
+    expect(t.telegram.sent).toEqual([]);
+  });
+
   it("補讀：沒開自動分類時說明；開了就開始，進度不綁聊天室訊息，進行中再按不重複開始", async () => {
     expect((await (await setup()).stub.commandAction("backfill")).message).toBe("自動分類沒有開啟，無法補讀舊頁。");
     const t = await setup(null, {});

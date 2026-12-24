@@ -172,7 +172,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **讀不到舊頁**：收件匣頁面讀取回 404 時，API 分不出「已永久刪除」與「移到 Integration 沒有權限的地方」。
   照舊開新頁，但提示改成「已讀不到：可能已永久刪除，或移到沒有權限的地方」；放進垃圾桶（`in_trash`）的提示不變。
   `sources.prior_page_removed`：0 沒有舊頁、1 在垃圾桶、2 讀不到。
-- **指令**：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
+- **指令**：`/status`、`/usage`、`/pause`、`/resume`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
   `BOT_COMMANDS` 為準，各指令的行為見本節後面各段）；從指令選單點選帶 Bot 名稱（`/status@Bot`）也接受。
   `/help` 列出所有指令；BotFather 的指令清單見 runbook D 段，與程式的 `BOT_COMMANDS` 一起維護。
 
@@ -213,7 +213,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **指令＋按鈕**（#117，2026-12-03 使用者決定）：Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出、帶不了參數
   （查證文件 A5），所以需要參數的動作做成回覆下方的按鈕，打字的寫法照常可用。參數以英文為主、大小寫不拘，中文保留為別名
   （`/usage history`／「歷史」、`/export confirm-delete`／「確認刪除」、`/backfill confirm`／「確認」；分享時的標題行
-  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`
+  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/pause`、`/resume`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`
   （`BOT_COMMANDS`，BotFather 由使用者設定）。
   - 按鈕的 callback_data 是「指令:動作:使用者那則指令訊息的 message_id」（`src/core/command-buttons.ts`，64 bytes 以內）。
     按下時 `Replies.pressCommand` 把那則指令的 `messages.raw_text` 改成按鈕對應的打字寫法、回覆清空，再立刻重算並編輯同一則訊息
@@ -697,6 +697,12 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   Workers AI（ai）：暫停補讀與自動分類；抽畫面（media）：只停抽畫面。抽畫面熔斷時，需要抽畫面才讀得到的內容
   （Whisper 讀不了音訊、要抽 m4a 的影片，例如部分 IG Reels；GIF；沒有旁白的影片）不記成讀取失敗，那個來源的分類延到下個月 1 日
   額度重置後再讀再分類，也不算一次嘗試；收件回覆說明「重置後再整理成卡片」（#58，2026-12-02 使用者決定：等重置，不先做缺內容的卡片）。熔斷中分類與補讀不排 alarm，改在重置時間醒來重新判斷。
+- **手動暫停（2026-12-24 使用者決定，`/pause`、`/resume` 與管理畫面「用量」分頁的按鈕）**：自動熔斷看的是 Gleaner 自己算的用量，
+  算少了就不會啟動（12/19～12/22 讀取少算約 5～20%，官方到 95.9% 時自動熔斷可能還沒到門檻），所以另外給使用者一個開關當保險。
+  暫停的工作和資料庫類熔斷完全相同，收件、寫 Notion 與 Bot 回覆照常；已經交給通道的那幾筆會先做完。
+  `governor` 把到期時間（下次每日重置）記在 meta `manual_pause_until`，重新部署後仍有效，過了重置時間自動失效。`updateBreaks` 送給 VaultDO 的暫停時間
+  取自動與手動較晚的一個，下一次 alarm 才不會把手動暫停解開。`/resume` 只解除手動暫停：自動熔斷還在時照實說明（meta `usage_auto_break`）。
+  額度用完後資料庫不能寫，這時按暫停沒有作用（指令照下一點回覆說明），所以要在用完之前按。
 - **額度用完時的回覆（2026-12-01 使用者決定，`src/quota-fallback.ts`）**：Gleaner 的熔斷在 95% 就停掉非必要工作，但額度仍可能用完
   （例如 2026-11-30 那次）。Durable Object 的免費額度用完時，InboxDO 的查詢都會丟錯
   （正式環境的訊息是「Exceeded allowed rows read in Durable Objects free tier.」），webhook 改由 Worker 直接回覆 Telegram：
@@ -1210,6 +1216,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   從畫面觸發時沒有那則訊息（使用者 2026-12-09 決定結果顯示在畫面）。所以補讀不綁進度訊息（`backfill_reply` 留空），
   匯出也不追蹤進度回覆；兩者的進度看「狀態」分頁。補讀會花模型費用，畫面先確認才送出（和聊天室的「確認補讀」一致）；
   匯出被大量刪除保護擋下時後端回 `confirm`，畫面確認後送 `export-delete`（等於 `/export confirm-delete`）。
+- 手動暫停（2026-12-24）：「用量」分頁最上面的「背景工作」一列，按鈕依狀態是「暫停」或「恢復」，走同一個 `POST /app/api/commands`
+  （`pause`、`resume`）。結果帶 `pause`（`core/usage.ts` 的 `pauseView`），畫面直接換上那一列，不另外顯示文字；沒做成用對話框說明。
 - 進度（第四版，2026-12-09 使用者要求）：`GET /app/api/progress`（InboxDO `progress()` → `appProgress`）回
   `{export, backfill}`，dashboard 也帶著同一份。`export` 是從畫面按「匯出」後 30 分鐘內的這次匯出
   （開始時間記在 `app_export_started_at`，和 `/export` 回覆的 `export_started_at` 分開；文字由 `Replies.exportProgressFor` 產生，

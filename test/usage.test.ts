@@ -1,6 +1,6 @@
 // 用量計量與熔斷的純函式（架構第 3 節「用量與熔斷」）。DO 流程的測試在 backfill.test.ts 的「用量」。
 import { describe, expect, it } from "vitest";
-import { USAGE_METRICS, breakGroups, breakNotice, periodId, recoverNotice, resetAt, usageLevel, usageRows, usageSummaryLine,
+import { USAGE_METRICS, breakGroups, breakNotice, pauseView, periodId, recoverNotice, resetAt, usageLevel, usageRows, usageSummaryLine,
   usageBar, usageClaudeText, usageCloudflareText, usageSummaryText, warnNotice } from "../src/core/usage.ts";
 import { exportExtra } from "../src/core/status-text.ts";
 
@@ -45,6 +45,24 @@ describe("用量：文字", () => {
     expect(usageSummaryLine(usageRows({ ai_neurons: 8_500 }), AT)).toBe("用量：注意（最高 Workers AI 85%）・詳細：/usage");
     expect(usageSummaryLine(usageRows({ do_rows_read: 4_800_000 }), AT)).toBe(
       "用量：緊急模式（資料庫讀取 96%），暫停補讀、自動分類（含讀影片與圖片）、進度條更新、匯出到 Obsidian，12/01 08:00（UTC+8） 恢復・詳細：/usage");
+  });
+
+  it("手動暫停：/status、/usage 摘要與明細都寫明；資料庫類也自動熔斷時以自動熔斷為準", () => {
+    const calm = usageRows({ do_rows_read: 600_000 });
+    const text = "手動暫停中，暫停補讀、自動分類（含讀影片與圖片）、進度條更新、匯出到 Obsidian，12/01 08:00（UTC+8） 恢復（傳 /resume 提早恢復）";
+    expect(usageSummaryLine(calm, AT, true)).toBe(`用量：${text}・詳細：/usage`);
+    expect(usageSummaryText({ rows: calm, vault: null, at: AT, manualPause: true })).toContain(`狀態：${text}`);
+    expect(usageCloudflareText({ rows: calm, vault: null, at: AT, manualPause: true })).toContain(`狀態：${text}`);
+    expect(usageSummaryLine(usageRows({ ai_neurons: 9_600 }), AT, true)).toContain("手動暫停中");
+    expect(usageSummaryLine(usageRows({ do_rows_read: 4_800_000 }), AT, true)).toContain("用量：緊急模式");
+  });
+
+  it("管理畫面的背景工作狀態：照常、手動暫停、自動暫停", () => {
+    const calm = usageRows({});
+    const broken = usageRows({ do_rows_read: 4_800_000 });
+    expect(pauseView(calm, AT, false)).toEqual({ manual: false, text: "照常進行" });
+    expect(pauseView(calm, AT, true)).toEqual({ manual: true, text: "手動暫停中，12/01 08:00（UTC+8） 恢復" });
+    expect(pauseView(broken, AT, false)).toEqual({ manual: false, text: "用量到 95%，部分工作自動暫停中" });
   });
 
   it("熔斷的組別：資料庫類、Workers AI、抽畫面各自分開", () => {

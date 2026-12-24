@@ -1013,7 +1013,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     return { ...result, domains: dashboardDomains(this) };
   }
 
-  /** 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill；Worker 驗證過擁有者才呼叫。 */
+  /** 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill、/pause、/resume；Worker 驗證過擁有者才呼叫。 */
   async commandAction(action: CommandAction): Promise<CommandActionResult> {
     return await appCommand(this, action);
   }

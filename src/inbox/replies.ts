@@ -613,13 +613,13 @@ export class Replies {
       return null;
     }) ?? null;
     return statusText({ ...this.statusCounts(notion), stash, cards, vault, now: host.clock(), worker,
-      usageLine: usageSummaryLine(usage, at), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
+      usageLine: usageSummaryLine(usage, at, host.governor.manualUntil() > 0), blockedDomains: host.domains.lines(), missingKeys: host.missingKeys });
   }
 
   /** /usage 摘要與明細的輸入（管理畫面 #52 也用）。 */
   usageInput(usage: UsageRow[], vault: VaultStats | null, at: TimeContext, vaultMissing = false): UsageInput {
     const { host } = this;
-    return { rows: usage, vault, vaultMissing, at, classify: host.classifier
+    return { rows: usage, vault, vaultMissing, at, manualPause: host.governor.manualUntil() > 0, classify: host.classifier
       ? { spendUsd: host.governor.monthSpend(), budgetUsd: host.budgetUsd, hasFree: Boolean(host.classifier.hasFree),
         resetLabel: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/"),
         ...(host.exa ? { exaPages: host.governor.exaPages() } : {}),

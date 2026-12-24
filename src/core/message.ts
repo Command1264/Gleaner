@@ -154,6 +154,8 @@ export function messageKind(text: string, urls: readonly string[], attachment: M
   const command = text.trim().split(/\s+/u)[0].replace(/@\w+$/u, '');
   if (command === '/status') return 'status';
   if (command === '/usage') return 'usage';
+  if (command === '/pause') return 'pause';
+  if (command === '/resume') return 'resume';
   if (command === '/retry') return 'retry';
   if (command === '/export') return 'export';
   if (command === '/backfill') return 'backfill';
