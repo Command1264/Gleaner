@@ -1,6 +1,6 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
-import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
+import { autoAuditDays, missingKeysFromEnv, usageTokenSet } from "./config.ts";
 import { findKeep } from "./core/find.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
@@ -26,7 +26,7 @@ import { CardsSetup } from "./inbox/cards-setup.ts";
 import type { SetupCheck } from "./home.ts";
 import type { NotionCheck } from "./core/notion-check.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
-import { Alerts } from "./inbox/alerts.ts";
+import { Alerts, type UsageNote } from "./inbox/alerts.ts";
 import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
@@ -69,6 +69,8 @@ import { auditRuns, dashboardData, dashboardDomains } from "./inbox/dashboard.ts
 import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult, TaxonomyPage } from "./miniapp/types.ts";
 import { formatLocal, timeZoneFromEnv } from "./core/time.ts";
 import { HISTORY_KEYS } from "./core/usage.ts";
+import type { OfficialUsage } from "./core/official-usage.ts";
+import { UsageCheck } from "./inbox/usage-check.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
 // 測試與其他檔案從這裡 import 的常數與函式（拆分前都定義在這個檔案）。
@@ -111,6 +113,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   owner: number | null;
   classifier!: Classifier | null;
   budgetUsd!: number;
+  officialEnabled!: boolean;
   openai!: boolean;
   budgetResetDay!: number;
   /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
@@ -183,6 +186,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly domains = new Domains(this);
   readonly services = new Services(this);
   readonly releases = new Releases(this);
+  readonly usageCheck = new UsageCheck(this);
   readonly audit = new Audit(this);
 
   constructor(ctx: DurableObjectState, rawEnv: InboxEnv) {
@@ -256,6 +260,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // /audit（#14）：有 Claude 金鑰、自動分類開著才請模型判斷；有卡片資料庫才能套用。
     this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.budgetUsd = budgetFromEnv(env);
+    this.officialEnabled = usageTokenSet(env);
     this.budgetResetDay = budgetResetDayFromEnv(env);
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
@@ -733,6 +738,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       // 中途丟出例外（例如超過平台額度）也要記用量、排下一次 alarm，否則重試用完後 alarm 就消失（#43）。
       try {
         await this.alerts.usageNotices();
+        await this.alerts.usageCheckNotice();
         await this.alerts.cardNotice();
         // 已解決的問題計數降到目前的值；alarm 中途出錯、沒跑到 alert() 時也要做（拆分前由 scheduleNext 順便寫入）。
         this.alerts.forgetResolvedAlerts();
@@ -978,6 +984,33 @@ export class InboxDO extends DurableObject<InboxEnv> {
     return result;
   }
 
+  /**
+   * 排程（每 15 分鐘）呼叫：收下 Cloudflare 官方用量（#332）。到了更高的門檻時馬上排 alarm 重算熔斷並通知。
+   * 回傳還沒核對的前一天（YYYY-MM-DD），由 Worker 查好再交給 checkOfficialUsage。
+   * notes 是 Worker 直接送過的通知，noted 是這裡今天通知到哪一級：兩邊互相交換，同一個門檻才只通知一次。
+   */
+  async recordOfficialUsage(day: string, totals: Partial<OfficialUsage>, notes: UsageNote[] = []):
+    Promise<{ checkDay: string | null; noted: Record<string, string> }> {
+    // 權杖失效只看資料庫類的查詢；Workers AI 讀得到不代表它也恢復。恢復時叫醒 alarm 忘掉通知過的狀態，再失效才會再通知。
+    const recovered = "do_rows_read" in totals && this.services.status("cloudflare") !== 0;
+    if (recovered) this.services.record("cloudflare", 0);
+    const past = this.alerts.mergeUsageNotes(notes);
+    const raised = this.governor.recordOfficial(day, totals);
+    if (raised || past || recovered) await this.schedule.scheduleAt(this.clock());
+    return { checkDay: this.usageCheck.due(), noted: this.alerts.usageNoteLevels(Object.keys(totals), this.governor.officialLevels()) };
+  }
+
+  /** 官方用量的權杖被拒（401／403）：由失敗通知送一次，恢復後忘掉。 */
+  async officialUsageDenied(status: number): Promise<void> {
+    if (this.services.status("cloudflare") !== status) await this.schedule.scheduleAt(this.clock());
+    this.services.record("cloudflare", status);
+  }
+
+  /** 每日核對（#332）：official 是 day 那天 Gleaner 自己部分的官方數字。 */
+  async checkOfficialUsage(day: string, official: OfficialUsage): Promise<void> {
+    await this.usageCheck.record(day, official);
+  }
+
   /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
   async checkUpdate(_enabled: boolean): Promise<UpdateResult> {
     // 開關以 InboxDO 生效的設定為準（管理畫面可以改，#52）；Worker 傳來的是部署設定的值，只為了相容保留參數。
@@ -1048,6 +1081,6 @@ export const INBOX_ENTRIES = ["alarm", "ingest", "pressButton", "countWorkerRequ
   "taxonomyView", "taxonomyAction", "taxonomyPage", "taxonomyJobList", "taxonomyUndo", "suggestionAction", "proposalAction",
   "mcpStartLogin", "mcpLoginStatus", "mcpFinishLogin", "mcpGrantIssued", "mcpGrantRevoked",
   "agentTaxonomy", "agentCards", "agentFind", "agentCard", "agentStatus", "agentPropose", "agentClearUndo", "agentProposal", "agentReread",
-  "announceVersion", "syncTaxonomy", "checkUpdate", "setupCheck",
+  "recordOfficialUsage", "officialUsageDenied", "checkOfficialUsage", "announceVersion", "syncTaxonomy", "checkUpdate", "setupCheck",
   "dashboard", "progress", "settingAction", "domainAction", "commandAction", "auditAction", "devSnapshot", "ping"] as const;
 meterEntries(InboxDO as unknown as { prototype: InboxDO & { meter: UsageMeter } }, INBOX_ENTRIES);

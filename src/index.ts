@@ -10,6 +10,7 @@ import { handleHome } from "./home.ts";
 import { handleMiniApp } from "./miniapp/routes.ts";
 import { handleMcpRoutes } from "./mcp/routes.ts";
 import { parseTaxonomyEdit } from "./core/taxonomy.ts";
+import { runOfficialUsage } from "./official-usage.ts";
 import { DEPLOYED_PATH, countRequest } from "./worker-requests.ts";
 
 export { InboxDO } from "./inbox-do.ts";
@@ -203,5 +204,7 @@ export default {
         .then(() => undefined, () => log("ERROR", "taxonomy_sync_error")));
     }
     if (env.VAULT) ctx.waitUntil(env.VAULT.get(env.VAULT.idFromName("vault")).scan());
+    // Cloudflare 官方用量（#332）：要等查詢十幾秒，直接等它做完（排程可以跑 15 分鐘；waitUntil 在排程裡能延長多久，官方沒寫）。
+    await runOfficialUsage(env).catch(() => log("ERROR", "official_usage_error"));
   },
 };

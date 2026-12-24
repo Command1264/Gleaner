@@ -10,6 +10,7 @@ import type { Domains } from "./domains.ts";
 import type { ClassifyResult } from "../core/classify.ts";
 import type { VaultStatus } from "../core/status-text.ts";
 import type { ReadItem } from "../core/understand.ts";
+import type { OfficialSnapshot } from "../core/official-usage.ts";
 import type { R2Usage, UsageHistoryRow, VectorStats } from "../core/usage.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import type { Card } from "../core/cards.ts";
@@ -226,7 +227,7 @@ export type VaultStats = VaultStatus & { usage?: R2Usage | null; vectors?: Vecto
 
 /** VaultDO 的 RPC（卡片匯出到 R2，ADR 0004）。 */
 export interface VaultClient {
-  exchangeUsage(totals: Record<string, number>): Promise<Record<string, number>>;
+  exchangeUsage(totals: Record<string, number>, official?: OfficialSnapshot | null): Promise<Record<string, number>>;
   usageHistory(from: string, to: string): Promise<UsageHistoryRow[]>;
   setUsageBreak(until: number): Promise<unknown>;
   exportProgress(since: number): Promise<ExportProgress | null>;
@@ -333,6 +334,8 @@ export interface InboxHost {
   owner: number | null;
   classifier: Classifier | null;
   budgetUsd: number;
+  /** 有沒有設定讀官方用量的權杖與帳號（#332）。 */
+  officialEnabled: boolean;
   /** 有沒有設定好 OpenAI 相容服務（#21）：決定用量畫面要不要列它。 */
   openai?: boolean;
   /** 每月 Claude 預算的換月日（1～28，#151）。 */
