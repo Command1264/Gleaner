@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { type OfficialUsage, usageDifferences } from "../src/core/official-usage.ts";
 import { periodId, resetAt } from "../src/core/usage.ts";
+import { ApiError } from "../src/http.ts";
 import { runOfficialUsage } from "../src/official-usage.ts";
 import { released } from "../src/rpc.ts";
 
@@ -437,6 +438,26 @@ describe("排程（Worker）", () => {
       t.clock.now = resetAt("day", NOON) + 1;
       await t.alarm();
       expect(t.notices).toEqual([expect.stringMatching(/^Gleaner 用量已重置：資料庫讀取/u)]);
+    });
+
+    for (const status of [403, 429]) it(`Telegram 拒絕（${status}）：之後照樣重送，不會因為 Worker 交換過就當成送過`, async () => {
+      const { t, w, run } = await both();
+      const telegram = (reject: boolean) => runInDurableObject(t.stub, (instance) => {
+        Object.assign(instance, { telegram: { token: "t", notify: async (_c: number, text: string) => {
+          if (reject) throw new ApiError("telegram", status);
+          t.notices.push(text); return 1; } } });
+      });
+      await telegram(true);
+      await run();
+      await t.alarm();
+      await run();
+      await telegram(false);
+      t.clock.now += 3_700;
+      await t.alarm();
+      await run();
+      await t.alarm();
+      expect(t.notices).toEqual([expect.stringMatching(/96%（資料庫讀取/u)]);
+      expect(w.sent).toEqual([]);
     });
 
     it("Worker 送過，InboxDO 隔天才恢復：隔天通知恢復一次", async () => {

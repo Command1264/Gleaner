@@ -8,7 +8,6 @@ import { AI_DATASETS, CORE_DATASETS, OBJECTS_QUERY, type OfficialUsage, type Off
 import { timeZoneFromEnv } from "./core/time.ts";
 import { breakNotice, levelRank, periodId, usageRows, warnNotice } from "./core/usage.ts";
 import { ApiError, withDeadline } from "./http.ts";
-import type { UsageNote } from "./inbox/alerts.ts";
 import { log } from "./log.ts";
 import { released } from "./rpc.ts";
 import { Telegram } from "./telegram.ts";
@@ -70,15 +69,16 @@ export async function runOfficialUsage(env: UsageEnv, deps: Deps = {}): Promise<
       }
       return null;
     }
-    const notes = await readNotes(env, group, at);
+    const { yesterday, today } = await readNotes(env, group, at);
+    const sent = [yesterday, today].map((n) => ({ day: n.day, levels: n.sent }));
     try {
       // 換版的瞬間 InboxDO 可能還是舊版，沒有 noted。
-      const { checkDay, noted = {} } = released(await inbox.recordOfficialUsage(day, usage, notes));
-      await saveNotes(env, group, day, notes, noted);
+      const { checkDay, noted = {} } = released(await inbox.recordOfficialUsage(day, usage, sent));
+      await saveInboxLevels(env, group, today, noted);
       return checkDay;
     } catch (error) {
       logFailure("official_usage_inbox_failed", error);
-      await noticeDirectly(env, group, usage, notes, at, deps.telegram);
+      await noticeDirectly(env, group, usage, today, at, deps.telegram);
       return null;
     }
   };
@@ -108,43 +108,46 @@ function logFailure(code: string, error: unknown): void {
   log("WARN", code, { state: error instanceof QueryError ? error.message : String((error as { name?: unknown } | null)?.name ?? "error").slice(0, 60) });
 }
 
-/** KV 記的「這一天每個項目通知到哪一級」。InboxDO 通知的也記在這裡，它之後沒回應時才不會重送（#332）。 */
+type Levels = Record<string, string>;
+/**
+ * KV 記的「這一天每個項目通知到哪一級」（#332）。兩種分開記：
+ * - sent：Worker 直接送過的，交給 InboxDO，它才不會再送。
+ * - inbox：InboxDO 說它送過或會送的，只用來決定 Worker 要不要直接送。不能交回去，不然它被 Telegram 拒絕、還沒送成的會被當成送過。
+ */
+interface DayNotes { day: string; sent: Levels; inbox: Levels }
 const noteKey = (day: string, group: string): string => `usage_notice:${day}:${group}`;
 
-/** 昨天與今天的紀錄；昨天的交給 InboxDO 才能通知恢復。讀不到 KV 時當成沒有，不擋熔斷。 */
-async function readNotes(env: UsageEnv, group: string, now: number): Promise<UsageNote[]> {
-  const { OAUTH_KV: kv } = env;
-  if (!kv) return [];
-  try {
-    const notes = await Promise.all([now - 86_400, now].map(async (at) => {
-      const day = periodId("day", at);
-      return { day, levels: JSON.parse(await kv.get(noteKey(day, group)) ?? "{}") as Record<string, string> };
-    }));
-    return notes.filter((n) => Object.keys(n.levels).length);
-  } catch (error) {
-    logFailure("official_usage_notes_failed", error);
-    return [];
-  }
+/** 昨天與今天的紀錄；昨天的交給 InboxDO 才能通知恢復。沒有 KV 或讀不到時當成沒有，不擋熔斷。 */
+async function readNotes(env: UsageEnv, group: string, now: number): Promise<{ yesterday: DayNotes; today: DayNotes }> {
+  const read = async (at: number): Promise<DayNotes> => {
+    const day = periodId("day", at);
+    let saved: Partial<DayNotes> = {};
+    try {
+      saved = JSON.parse(await env.OAUTH_KV?.get(noteKey(day, group)) ?? "{}") as Partial<DayNotes>;
+    } catch (error) {
+      logFailure("official_usage_notes_failed", error);
+    }
+    return { day, sent: saved.sent ?? {}, inbox: saved.inbox ?? {} };
+  };
+  const [yesterday, today] = await Promise.all([read(now - 86_400), read(now)]);
+  return { yesterday, today };
 }
 
-const levelsOn = (notes: readonly UsageNote[], day: string): Record<string, string> => notes.find((n) => n.day === day)?.levels ?? {};
+const saveNotes = (kv: KVNamespace, group: string, { day, sent, inbox }: DayNotes): Promise<void> =>
+  kv.put(noteKey(day, group), JSON.stringify({ sent, inbox }), { expirationTtl: NOTICE_TTL_SECONDS });
 
-/** 有變才寫。失敗只記 log：InboxDO 已經收下，下次排程再寫。 */
-async function saveNotes(env: UsageEnv, group: string, day: string, notes: readonly UsageNote[], noted: Record<string, string>): Promise<void> {
-  const before = levelsOn(notes, day);
-  if (!env.OAUTH_KV || !Object.entries(noted).some(([key, level]) => before[key] !== level)) return;
-  try {
-    await env.OAUTH_KV.put(noteKey(day, group), JSON.stringify({ ...before, ...noted }), { expirationTtl: NOTICE_TTL_SECONDS });
-  } catch (error) {
-    logFailure("official_usage_notes_failed", error);
-  }
+/** 記下 InboxDO 會處理的等級，有變才寫。失敗只記 log：InboxDO 已經收下，下次排程再寫。 */
+async function saveInboxLevels(env: UsageEnv, group: string, today: DayNotes, noted: Levels): Promise<void> {
+  if (!env.OAUTH_KV || !Object.entries(noted).some(([key, level]) => today.inbox[key] !== level)) return;
+  await saveNotes(env.OAUTH_KV, group, { ...today, inbox: { ...today.inbox, ...noted } })
+    .catch((error: unknown) => logFailure("official_usage_notes_failed", error));
 }
 
 /**
  * 不經過 Durable Object 的通知。先在 KV 記下再送，記不下來就不送（不然每 15 分鐘會重送一次）；
  * 被 Telegram 明確拒絕時還原，下次再送，結果不明時不補發。
  */
-async function noticeDirectly(env: UsageEnv, group: string, totals: Partial<OfficialUsage>, notes: readonly UsageNote[], now: number,
+async function noticeDirectly(env: UsageEnv, group: string, totals: Partial<OfficialUsage>, today: DayNotes, now: number,
   telegram?: Pick<Telegram, "notify">): Promise<void> {
   const owner = ownerId(env);
   const bot = telegram ?? (env.TELEGRAM_BOT_TOKEN ? new Telegram(env.TELEGRAM_BOT_TOKEN) : null);
@@ -154,18 +157,16 @@ async function noticeDirectly(env: UsageEnv, group: string, totals: Partial<Offi
     log("WARN", "official_usage_notice_no_kv");
     return;
   }
-  const day = periodId("day", now);
-  const before = levelsOn(notes, day);
-  const rows = usageRows({}, totals).filter((r) => levelRank(r.level) > levelRank(before[r.key] ?? "ok"));
+  const rank = (levels: Levels, key: string): number => levelRank(levels[key] ?? "ok");
+  const rows = usageRows({}, totals).filter((r) => levelRank(r.level) > Math.max(rank(today.sent, r.key), rank(today.inbox, r.key)));
   if (!rows.length) return;
-  const save = (levels: Record<string, string>) => kv.put(noteKey(day, group), JSON.stringify(levels), { expirationTtl: NOTICE_TTL_SECONDS });
   const at = { now, timeZone: timeZoneFromEnv(env) };
   try {
-    await save({ ...before, ...Object.fromEntries(rows.map((r) => [r.key, r.level])) });
+    await saveNotes(kv, group, { ...today, sent: { ...today.sent, ...Object.fromEntries(rows.map((r) => [r.key, r.level])) } });
     try {
       await bot.notify(owner, rows.map((r) => (r.level === "break" ? breakNotice(r, at) : warnNotice(r, at))).join("\n"));
     } catch (error) {
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) await save(before);
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) await saveNotes(kv, group, today);
       throw error;
     }
   } catch (error) {
