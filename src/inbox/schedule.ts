@@ -1,4 +1,5 @@
 // 排 alarm（issue #53 從 InboxDO 拆出）：收件時只會提早；alarm 結束時合併各模組的下一次醒來時間並覆寫。
+import { HISTORY_KEYS } from "../core/usage.ts";
 import type { InboxHost } from "./host.ts";
 
 export class Schedule {
@@ -15,8 +16,7 @@ export class Schedule {
     const current = await host.storage.getAlarm();
     if (current === null || current > at) {
       await host.storage.setAlarm(at);
-      // 每次 setAlarm 算 1 列寫入（#45）。
-      host.meter.add("do_rows_written", 1);
+      host.meter.add(HISTORY_KEYS.alarms, 1);
     }
   }
 
@@ -45,7 +45,6 @@ export class Schedule {
       return;
     }
     await host.storage.setAlarm(Math.ceil(Math.max(Math.min(...candidates), now) * 1000));
-    // 每次 setAlarm 算 1 列寫入（Cloudflare 定價頁，查證文件 B2）。
-    host.meter.add("do_rows_written", 1);
+    host.meter.add(HISTORY_KEYS.alarms, 1);
   }
 }

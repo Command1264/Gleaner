@@ -117,6 +117,33 @@ describe("計量和實際的讀寫列數相差不到千分之一", () => {
     });
   });
 
+  // 官方的寫入列數不含 setAlarm（2026-12-23 整日核對）：另外記次數。
+  it("VaultDO：排 alarm 不算寫入，另外記次數", async () => {
+    await runInDurableObject(env.VAULT.get(env.VAULT.idFromName("alarms")), async (_, state) => {
+      const vault = new VaultDO(state, env);
+      const before = saved(state, "do_rows_written");
+      const truth = counted(state);
+      const later = Date.now() + 3_600_000;
+      for (let i = 0; i < 20; i++) await vault.meter.entry(() => vault.setAlarmAt(later + i));
+      expect(saved(state, "do_alarms_set")).toBe(20);
+      expect(Math.abs(saved(state, "do_rows_written") - before - truth().written)).toBeLessThanOrEqual(2);
+      await state.storage.deleteAlarm();
+    });
+  });
+
+  it("InboxDO：通道的一個工作代記讀 2 列、寫 2 列與 1 次 setAlarm", async () => {
+    await runInDurableObject(env.INBOX.get(env.INBOX.idFromName("lane-rows")), async (_, state) => {
+      const inbox = new InboxDO(state, env as unknown as ConstructorParameters<typeof InboxDO>[1]);
+      const added: Array<[string, number]> = [];
+      const add = inbox.meter.add.bind(inbox.meter);
+      inbox.meter.add = (metric, n) => { added.push([metric, n]); add(metric, n); };
+      await inbox.runJob("沒有這個來源", 0);
+      expect(added).toContainEqual(["do_rows_read", 2]);
+      expect(added).toContainEqual(["do_rows_written", 2]);
+      expect(added.filter(([metric]) => metric === "do_alarms_set").length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
   it("執行到一半被中止：大部分的讀取量已經先寫下", async () => {
     await runInDurableObject(env.VAULT.get(env.VAULT.idFromName("aborted")), async (_, state) => {
       fillCards(state, 1000);

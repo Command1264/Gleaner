@@ -91,6 +91,8 @@ export const HISTORY_KEYS = {
   r2StoredMb: "r2_stored_mb",
   // 卡片向量（#14）用掉的 Neurons（也算在 ai_neurons 裡）。
   embedNeurons: "ai_embed_neurons",
+  // setAlarm 的次數：定價頁說每次算 1 列寫入，官方用量的寫入列數看起來沒算（查證文件 B2），所以不加進 do_rows_written。
+  alarms: "do_alarms_set",
 } as const;
 /**
  * 資料庫讀取依查詢分項（2026-12-08 使用者同意）：usage 表的項目名稱是這個前綴加上查詢文字（sqlFingerprint）。

@@ -242,13 +242,13 @@ describe("schedule：合併各模組的醒來時間", () => {
     return { schedule: new Schedule(host as unknown as InboxHost), calls };
   };
 
-  it("取最早的候選時間（不早於現在），setAlarm 算 1 列寫入", async () => {
+  it("取最早的候選時間（不早於現在），setAlarm 另外記次數、不算寫入", async () => {
     const a = fakeHost({ writer: [300], replies: [200.2], classify: [150] });
     await a.schedule.scheduleNext();
-    expect(a.calls).toEqual([["setAlarm", 150_000], ["do_rows_written", 1]]);
+    expect(a.calls).toEqual([["setAlarm", 150_000], ["do_alarms_set", 1]]);
     const b = fakeHost({ writer: [50] });
     await b.schedule.scheduleNext();
-    expect(b.calls).toEqual([["setAlarm", 100_000], ["do_rows_written", 1]]);
+    expect(b.calls).toEqual([["setAlarm", 100_000], ["do_alarms_set", 1]]);
   });
 
   it("分類暫停時不看分類的候選；沒有任何候選就刪掉 alarm", async () => {
@@ -266,7 +266,7 @@ describe("schedule：合併各模組的醒來時間", () => {
     expect(a.calls).toEqual([]);
     const b = fakeHost({ getAlarm: 500_000 });
     await b.schedule.scheduleAt(120);
-    expect(b.calls).toEqual([["setAlarm", 120_000], ["do_rows_written", 1]]);
+    expect(b.calls).toEqual([["setAlarm", 120_000], ["do_alarms_set", 1]]);
   });
 });
 

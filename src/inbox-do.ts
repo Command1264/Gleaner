@@ -68,6 +68,7 @@ import { UsageMeter, meterEntries } from "./usage-meter.ts";
 import { auditRuns, dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
 import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult, TaxonomyPage } from "./miniapp/types.ts";
 import { formatLocal, timeZoneFromEnv } from "./core/time.ts";
+import { HISTORY_KEYS } from "./core/usage.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
 // 測試與其他檔案從這裡 import 的常數與函式（拆分前都定義在這個檔案）。
@@ -95,9 +96,9 @@ function errorState(error: unknown): string {
 
 /** 通道做完時最多送幾則回覆（#227）：一個來源通常只有一兩則批次回覆。 */
 const LANE_REPLY_LIMIT = 2;
-/** 通道每個工作自己的資料庫讀寫（官方資料 2026-12-22：64 個工作讀 128、寫 128 列）；寫入多的 1 列是 setAlarm，照定價頁算，官方資料看起來沒算，待部署後核對。 */
+/** 通道每個工作自己的資料庫讀寫（官方資料 2026-12-23：86 個工作讀 172、寫 172 列）；setAlarm 另外記次數。 */
 const LANE_ROWS_READ = 2;
-const LANE_ROWS_WRITTEN = 3;
+const LANE_ROWS_WRITTEN = 2;
 
 export class InboxDO extends DurableObject<InboxEnv> {
   readonly storage: DurableObjectStorage;
@@ -645,11 +646,12 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.replies.touch(key);
       await this.repliesAfterJob();
       // 通道（LaneDO）沒有自己的用量表：它整段時間都在等這裡，由這裡代記它的兩次請求（start、alarm）與執行時間，
-      // 以及存、讀、刪那筆工作與 setAlarm 的讀寫。
+      // 以及存、讀、刪那筆工作的讀寫與 setAlarm 的次數。
       this.meter.request(0);
       this.meter.request(Date.now() - started);
       this.meter.add("do_rows_read", LANE_ROWS_READ);
       this.meter.add("do_rows_written", LANE_ROWS_WRITTEN);
+      this.meter.add(HISTORY_KEYS.alarms, 1);
     }
   }
 
