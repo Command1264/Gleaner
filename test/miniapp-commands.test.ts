@@ -71,7 +71,7 @@ describe("管理畫面第三版：動作按鈕", () => {
     const t = await setup(null, {});
     const paused = await t.stub.commandAction("pause");
     expect(paused).toMatchObject({ confirm: null, progress: null, pause: { manual: true } });
-    expect(paused.pause?.text).toContain("手動暫停中");
+    expect(paused.pause?.text).toContain("手動暫停到");
     const state = await runInDurableObject(t.stub, (instance) => ({
       listing: instance.store.meta("backfill_listing"), paused: instance.governor.aiPaused() }));
     expect(state).toEqual({ listing: 0, paused: true });

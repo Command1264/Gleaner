@@ -13,6 +13,8 @@ import { released } from "../rpc.ts";
 export const MONTHLY_BUDGET_USD = 100;
 // VaultDO 的用量最多每 10 分鐘問一次（記在記憶體）；熔斷判斷用兩個 Durable Object 的合計。
 const VAULT_USAGE_SECONDS = 600;
+// 通知 VaultDO 暫停或恢復匯出失敗時，隔多久再試。
+const VAULT_BREAK_RETRY_SECONDS = 60;
 
 /** Claude API 額度用完時，隔多久再試一次付費模型（#151）。 */
 export const CREDIT_RETRY_SECONDS = 6 * 3600;
@@ -73,6 +75,8 @@ export class Governor {
   private vaultUsage: { at: number; totals: Record<string, number> } | null = null;
   /** 目前自動熔斷的組別（alarm 開始時 updateBreaks 依用量重算）；只有 governor 能改，其他模組用 paused() 讀（#53）。 */
   private breaks = new Set<string>();
+  /** 通知 VaultDO 暫停或恢復失敗時，什麼時候再試（記憶體；0 = 沒有失敗）。 */
+  private vaultBreakRetryAt = 0;
 
   constructor(host: InboxHost) {
     this.host = host;
@@ -153,13 +157,15 @@ export class Governor {
     // 自動分類是否被自動熔斷：存起來給 /resume 用（breaks 在記憶體，重啟後要等下一次 alarm 才有）。
     const auto = this.breaks.has("core") || this.breaks.has("ai") ? resetAt("day", host.clock()) : 0;
     if (auto !== host.store.meta("usage_auto_break")) host.store.setMeta("usage_auto_break", auto);
-    const until = Math.max(coreUntil, this.manualUntil());
+    const until = this.vaultUntil(coreUntil);
     if (host.reader) host.reader.framesPaused = this.breaks.has("media");
     if (host.vault && until !== host.store.meta("usage_vault_break")) {
       try {
         await host.vault.setUsageBreak(until);
         host.store.setMeta("usage_vault_break", until);
+        this.vaultBreakRetryAt = 0;
       } catch (error) {
+        this.vaultBreakRetryAt = host.clock() + VAULT_BREAK_RETRY_SECONDS;
         log("WARN", "vault_usage_break_failed", { status: statusOf(error) });
       }
     }
@@ -400,11 +406,19 @@ export class Governor {
     }
   }
 
+  /** VaultDO 該暫停匯出到什麼時候：自動熔斷與手動暫停較晚的一個；0 = 不暫停。 */
+  private vaultUntil(coreUntil: number): number {
+    return Math.max(coreUntil, this.manualUntil());
+  }
+
   /** 熔斷或手動暫停中：分類與補讀不排 alarm，改在重置時間醒來重新判斷。 */
   wakeAt(now: number): number[] {
     const { breaks } = this;
     // 額度用完的暫停到期時醒來，再試一次付費模型（#151）。
     const credit = PROVIDERS.filter((provider) => this.providerPaused({ provider }, now)).map((p) => this.retryAt(p));
+    // alarm 跑到一半才按暫停或恢復：updateBreaks 已經過了，結束時的 scheduleNext 又會蓋掉剛排的 alarm，所以馬上再醒來通知 VaultDO。
+    const until = this.vaultUntil(breaks.has("core") ? resetAt("day", now) : 0);
+    if (this.host.vault && until !== this.host.store.meta("usage_vault_break")) credit.push(Math.max(now, this.vaultBreakRetryAt));
     const manual = this.manualUntil() > 0;
     if (!breaks.size && !manual) return credit;
     return [...credit, resetAt(breaks.has("media") && breaks.size === 1 && !manual ? "month" : "day", now)];

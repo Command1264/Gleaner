@@ -61,7 +61,7 @@ describe("用量：文字", () => {
     const calm = usageRows({});
     const broken = usageRows({ do_rows_read: 4_800_000 });
     expect(pauseView(calm, AT, false)).toEqual({ manual: false, text: "照常進行" });
-    expect(pauseView(calm, AT, true)).toEqual({ manual: true, text: "手動暫停中，12/01 08:00（UTC+8） 恢復" });
+    expect(pauseView(calm, AT, true)).toEqual({ manual: true, text: "手動暫停到 12/01 08:00（UTC+8）" });
     expect(pauseView(broken, AT, false)).toEqual({ manual: false, text: "用量到 95%，部分工作自動暫停中" });
   });
 

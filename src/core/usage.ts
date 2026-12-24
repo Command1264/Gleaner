@@ -269,7 +269,7 @@ function manualLine(rows: UsageRow[], at: TimeContext, manual: boolean): string 
 /** 管理畫面「背景工作」那一列：manual 決定按鈕是「暫停」還是「恢復」。 */
 export interface PauseView { manual: boolean; text: string }
 export function pauseView(rows: UsageRow[], at: TimeContext, manual: boolean): PauseView {
-  if (manual) return { manual, text: `手動暫停中，${resetText("day", at)} 恢復` };
+  if (manual) return { manual, text: `手動暫停到 ${resetText("day", at)}` };
   return { manual, text: breakGroups(rows).length ? "用量到 95%，部分工作自動暫停中" : "照常進行" };
 }
 

@@ -611,6 +611,31 @@ describe("用量計量與熔斷（2026-11-30）", () => {
         Object.assign(instance, { vault: null });
       });
     });
+
+    it("alarm 跑到一半才按暫停或恢復：結束時馬上再排一次通知 VaultDO；叫不到時隔一分鐘再試，不空轉", async () => {
+      const t = await setup();
+      let down = false;
+      await runInDurableObject(t.stub, async (instance) => {
+        Object.assign(instance, { vault: { exchangeUsage: async () => ({}), setUsageBreak: async () => { if (down) throw new Error("down"); } } });
+        const now = t.clock.now;
+        const { governor } = instance;
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([]);
+        governor.pause();
+        expect(governor.wakeAt(now)).toContain(now);
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([resetAt("day", now)]);
+        governor.resume();
+        expect(governor.wakeAt(now)).toEqual([now]);
+        down = true;
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([now + 60]);
+        down = false;
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([]);
+        Object.assign(instance, { vault: null });
+      });
+    });
   });
 
   it("通知送出結果不明時不重送；被明確拒絕才在一小時後重送（#44）", async () => {
