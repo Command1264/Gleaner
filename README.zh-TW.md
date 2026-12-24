@@ -19,7 +19,7 @@
 - **自動分類**（選用）：Claude 或 Workers AI 依[分類樹](docs/TAXONOMY.md)寫分類、建議、摘要與標籤。
 - **自動整理**（選用）：分類後用 Claude 寫成 Notion 卡片，同主題的分享併進同一張卡片，回覆附「復原」按鈕。
 - **Obsidian 同步**（選用）：卡片加密匯出到 Cloudflare R2，再由 Remotely Save 同步到電腦與手機。
-- **用量與預算**：`/usage` 看 Cloudflare 免費額度與 Claude 花費，接近上限時自動降級；額度用完時分享先暫存，恢復後補存。
+- **用量與預算**：`/usage` 看 Cloudflare 免費額度與 Claude 花費，接近上限時自動降級，也可以用 `/pause`、`/resume` 手動暫停與恢復背景工作；額度用完時分享先暫存，恢復後補存。
 - **部署通知**：每次部署後 Bot 靜音通知新功能與修正；跳過幾版直接升級時，列出中間每一版的內容。
 
 開發歷程與各階段的完成條件見 [ROADMAP](docs/ROADMAP.md)，變更見 [CHANGELOG](CHANGELOG.md)。

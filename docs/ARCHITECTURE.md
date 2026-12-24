@@ -172,7 +172,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **讀不到舊頁**：收件匣頁面讀取回 404 時，API 分不出「已永久刪除」與「移到 Integration 沒有權限的地方」。
   照舊開新頁，但提示改成「已讀不到：可能已永久刪除，或移到沒有權限的地方」；放進垃圾桶（`in_trash`）的提示不變。
   `sources.prior_page_removed`：0 沒有舊頁、1 在垃圾桶、2 讀不到。
-- **指令**：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
+- **指令**：`/status`、`/usage`、`/pause`、`/resume`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
   `BOT_COMMANDS` 為準，各指令的行為見本節後面各段）；從指令選單點選帶 Bot 名稱（`/status@Bot`）也接受。
   `/help` 列出所有指令；BotFather 的指令清單見 runbook D 段，與程式的 `BOT_COMMANDS` 一起維護。
 
@@ -213,7 +213,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **指令＋按鈕**（#117，2026-12-03 使用者決定）：Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出、帶不了參數
   （查證文件 A5），所以需要參數的動作做成回覆下方的按鈕，打字的寫法照常可用。參數以英文為主、大小寫不拘，中文保留為別名
   （`/usage history`／「歷史」、`/export confirm-delete`／「確認刪除」、`/backfill confirm`／「確認」；分享時的標題行
-  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`
+  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/pause`、`/resume`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`
   （`BOT_COMMANDS`，BotFather 由使用者設定）。
   - 按鈕的 callback_data 是「指令:動作:使用者那則指令訊息的 message_id」（`src/core/command-buttons.ts`，64 bytes 以內）。
     按下時 `Replies.pressCommand` 把那則指令的 `messages.raw_text` 改成按鈕對應的打字寫法、回覆清空，再立刻重算並編輯同一則訊息
@@ -621,6 +621,8 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   找同一批的查詢不寫 `last_at > 0`：SQLite 會拿它當索引範圍，變成掃過所有回覆（issue #38）。
 - VaultDO 的資料表用 `CREATE INDEX IF NOT EXISTS` 補上 `vault_images(page_id)`、`vault_images(state)`、`vault_cards(state, next_at)`；
   已存大小最多每 10 分鐘加總一次、中間的寫入直接累加；新卡片決定路徑時只查同一個檔名開頭的路徑（issue #37）。
+- schema v32（2026-12-23）：索引 `sources_video`（排隊看影片的來源）、`organized_notice`（要送的通知）、`organized_card`（依卡片找整理紀錄）。
+  每次醒來與例行檢查不再讀全部來源或整理紀錄。
 - schema v21（#133 第 2 步，2026-12-10 使用者決定）：`taxonomy_versions` 表，每改一次分類樹存一份完整的 JSON（`data`）、
   誰改的（`source`）與時間（`at`）；最新一筆就是目前使用的分類樹，沒有任何一筆時用程式裡的預設值（`src/core/taxonomy.ts`）。
   自動分類、自動整理、稽核與卡片檢查都從 `src/inbox/taxonomy.ts` 讀；模型的結構化輸出 schema 也每次依分類樹產生。
@@ -645,7 +647,7 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
 個人使用量（每日數十則）遠低於這些上限，但上限要寫進程式並有測試，不靠「應該用不完」。
 
 **用量與熔斷（2026-11-30）**：起因是補讀時用完 Durable Object 每天 500 萬列的讀取上限，收件與回覆整晚失敗（schema v9）。
-- 計量（`src/usage-meter.ts`）：兩個 Durable Object 都包住 SQL，累加每次查詢的 `rowsRead`／`rowsWritten`；每次 `setAlarm` 加 1 列寫入；
+- 計量（`src/usage-meter.ts`）：兩個 Durable Object 都包住 SQL，累加每次查詢的 `rowsRead`／`rowsWritten`；`setAlarm` 另外記次數（`do_alarms_set`），不算寫入；
   每次 alarm 與 RPC 算 1 次 Durable Object 請求，執行時間以 0.128 GB × 有工作在跑的時間計算（同時跑的不重複算）；每則 Telegram 更新、按鈕與每次 Cron 算 1 次 Worker 請求，其他請求由 `src/worker-requests.ts` 累計後交給 InboxDO（沒通過驗證的累計 20 次才交，不讓外人消耗額度）；
   Workers AI 的 Neurons 依 Whisper 音訊長度與模型回應的 token 數估算；抽畫面與抽音訊各算 1 次 Media Transformations；Workers Logs 以每行 log 與每次請求各約 1.5 KB 估資料量（`LOG_EVENT_MB`）。
   累積在記憶體，每個對外進入點結束時寫進 `usage` 表（每個週期、每個項目一列；舊週期保留 400 天，見下方「用量歷史」），寫入本身的列數也算進去。
@@ -653,13 +655,36 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   新增 RPC 沒列進去時 `test/usage-accuracy.test.ts` 會失敗。沒寫下的讀取到 2,000 列（寫入 200 列）就先寫一次，執行到一半被平台中止時少丟一些。
   通道（LaneDO）沒有用量表，由 `InboxDO.runJob` 代記。
 - 準確度（2026-12-23）：資料庫讀寫列數取自 SQLite 回報的每次查詢列數，測試要求寫下的和回報的相差不超過千分之一；這不等於和 Cloudflare 官方數字一致
-  （執行到一半被中止時，每次最多丟約 2,000 列；`setAlarm` 照定價頁算 1 列，官方資料看起來沒算）。其他項目是估算：
+  （執行到一半被中止時，每次最多丟約 2,000 列；`setAlarm` 照官方用量不算寫入，如果 Cloudflare 照定價頁每次算 1 列，寫入會少算約 7%）。其他項目是估算：
   執行時間用自己量的經過時間，Neurons 在模型沒有回報時依長度估（語音照秒數；卡片向量依字元估 token），Log 依行數估，Worker 請求在實例被回收前沒交出去的會少算，也不含同一個帳號的其他 Worker。
   額度由整個 Cloudflare 帳戶共用，同一帳戶其他 Worker 的用量 Gleaner 看不到。正式環境的誤差要拿整個 UTC 日的官方數字比對。
 - 減少讀取（2026-12-23，12/22 單日讀到 95.9% 後）：更新一則回覆時從那一批的訊息找事件（`EVENT_DONE`），不走 `events_ready` 索引把全部已寫入的分享讀一遍；
   匯出每一步的比對文字、小節與小節向量檢查，只在卡片重新匯出後、部署新版本後與每天第一次才讀全部卡片（`VaultDO.formsDue`）；
   Notion 選項和上次一樣時不重寫 `taxonomy_options`（原本每 15 分鐘寫約 200 列）。
-  讀取列數另外依查詢分項（2026-12-08 使用者同意，為了找出每處理一則就讀 1 萬多列的來源）：項目名稱是 `sql_read:` 加上
+- **讀取量最多和資料量成正比（O(N)，2026-12-23 使用者要求）**：不能是平方或三次方。`test/read-growth.test.ts` 量整個流程（一次傳很多則、
+  各自排隊、舊分享變多、全部卡片重做、看完稽核建議），總量成長明顯超過正比、或任何一個查詢接近平方就失敗，並列出是哪些查詢。做法：
+  - 排隊順序（`src/inbox/queue-order.ts`）一輪只讀一次，所有回覆共用。之前每個來源各自重算整個隊伍，接近三次方。
+  - 超過 10 則在排隊時，`Replies.refreshReplies` 只重算狀態剛變的（寫入、開始、做完、復原）與還沒有文字的回覆；每有一個來源往前一步，
+    再多輪 5 則分享，所以重算的量和進度成正比，和醒來幾次無關。很大的一批存夠則數才輪到。通道都空著時每 3 秒醒來接著輪；
+    一輪下來什麼都沒變就停，不會空轉。進度只在記憶體，重新啟動後全部重算一次。
+  - 派工的順序（`Lanes.take`）讀一次，派出約四分之一後才重讀，派之前依主鍵確認還要做。
+  - 卡片的向量、聯想詞與比對文字整批重做時，記住還沒做的卡片或做到哪裡，不必每一批重讀全部；稽核候選的順序只讀一次。
+  - 本機實測（800 則舊分享、同樣的假服務、照真實時間順序觸發 alarm；InboxDO 的列數）：
+
+    | 情況 | 讀取：修正前 | 讀取：修正後 | 寫入：修正前 | 寫入：修正後 |
+    |---|---:|---:|---:|---:|
+    | 傳 1 則 | 9,125 | 1,003 | 156 | 151 |
+    | 一次傳 10 則 | 61,082 | 15,874 | 1,176 | 1,140 |
+    | 一次傳 20 則 | 271,181 | 38,878 | 2,581 | 2,131 |
+    | 一次傳 40 則 | 1,610,197 | 85,056 | 5,763 | 3,962 |
+    | 一次傳 50 則 | 2,981,281 | 108,500 | 7,351 | 4,892 |
+    | 各自一個回覆、一起排隊 40 則 | 2,307,667 | 96,427 | 13,313 | 8,616 |
+    | 醒來一次 | 801 | 2 | | |
+  - 正式環境（2026-12-23 部署後，Cloudflare 官方數字）：沒有分享時，InboxDO 每 15 分鐘從 717 列降到 112 列；20:00～20:45 存入 7 則，
+    InboxDO 共讀 53,833 列，平均每則約 7,700 列（部署前量到的單則是 21,267 列），比本機的假服務多。還沒有一次傳很多則的正式數字。
+  - 各自排隊的每則成本在 40、80、160 則時約 2,400、2,900、3,200 列：比正比多一些，逐漸持平。
+  - 沒有改的：每天第一次的完整檢查、`/status`、`/find` 與找相似卡片仍會讀全部卡片（正比）；標籤與分類的稽核排名是卡片數乘上組數，組數有上限。
+- 讀取列數另外依查詢分項（2026-12-08 使用者同意，為了找出每處理一則就讀 1 萬多列的來源）：項目名稱是 `sql_read:` 加上
   正規化的查詢文字（空白合一、最多 120 字元，`sqlFingerprint`）；每種查詢在記憶體累積滿 2,000 列才記一次（`SQL_READ_FLUSH`），
   寫入量不隨查詢次數增加，沒滿的部分在 Durable Object 被回收時遺失，所以數字偏少。`/usage 某天`、`/usage 某月` 列出讀取最多的 5 種查詢。
 - 上限與週期（`src/core/usage.ts`，查證文件 B1、B2、B6、B9）：資料庫讀取 500 萬列／日、寫入 10 萬列／日、Durable Object 請求 10 萬次／日、
@@ -672,6 +697,12 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   Workers AI（ai）：暫停補讀與自動分類；抽畫面（media）：只停抽畫面。抽畫面熔斷時，需要抽畫面才讀得到的內容
   （Whisper 讀不了音訊、要抽 m4a 的影片，例如部分 IG Reels；GIF；沒有旁白的影片）不記成讀取失敗，那個來源的分類延到下個月 1 日
   額度重置後再讀再分類，也不算一次嘗試；收件回覆說明「重置後再整理成卡片」（#58，2026-12-02 使用者決定：等重置，不先做缺內容的卡片）。熔斷中分類與補讀不排 alarm，改在重置時間醒來重新判斷。
+- **手動暫停（2026-12-24 使用者決定，`/pause`、`/resume` 與管理畫面「用量」分頁的按鈕）**：自動熔斷看的是 Gleaner 自己算的用量，
+  算少了就不會啟動（12/19～12/22 讀取少算約 5～20%，官方到 95.9% 時自動熔斷可能還沒到門檻），所以另外給使用者一個開關當保險。
+  暫停的工作和資料庫類熔斷完全相同，收件、寫 Notion 與 Bot 回覆照常；已經交給通道的那幾筆會先做完。
+  `governor` 把到期時間（下次每日重置）記在 meta `manual_pause_until`，重新部署後仍有效，過了重置時間自動失效。`updateBreaks` 送給 VaultDO 的暫停時間
+  取自動與手動較晚的一個，下一次 alarm 才不會把手動暫停解開。`/resume` 只解除手動暫停：自動熔斷還在時照實說明（meta `usage_auto_break`）。
+  額度用完後資料庫不能寫，這時按暫停沒有作用（指令照下一點回覆說明），所以要在用完之前按。
 - **額度用完時的回覆（2026-12-01 使用者決定，`src/quota-fallback.ts`）**：Gleaner 的熔斷在 95% 就停掉非必要工作，但額度仍可能用完
   （例如 2026-11-30 那次）。Durable Object 的免費額度用完時，InboxDO 的查詢都會丟錯
   （正式環境的訊息是「Exceeded allowed rows read in Durable Objects free tier.」），webhook 改由 Worker 直接回覆 Telegram：
@@ -1029,7 +1060,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     長度超過 300 字的網址不列。`GLEANER_FIND_NOTION_URL` 關掉時不列 Notion 網址，沒有原文網址的卡片例外；
     當時的開關存在 `find_results.hide_notion`，之後改設定，翻頁的寫法仍一致。
     說不出關鍵字、只有模糊概念時，在 Claude Code 用 `/gleaner-find`（`.claude/skills/gleaner-find/`，2026-12-08 使用者同意）：
-    Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；只讀 Notion，用使用者自己的 Claude 訂閱，不花 Worker 的額度。
+    Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；用使用者自己的 Claude 訂閱。
+    2026-12-23 起卡片讀本機的 Obsidian 檔案，不花 Notion 與 Worker 的額度：`tools/vault/cli.ts fresh` 先確認 Remotely Save 剛同步過，
+    需要時觸發一次；專案 hook（`.claude/settings.json` → `tools/vault/guard.ts`）擋下用 Notion 或 Gleaner 連接器讀卡片的呼叫。
+    整理流程用 `來源Key` 核對的查詢與測試伺服器放行；沒有放卡片的 vault 時不擋。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
   403、要求登入、逾時只記「這次沒讀到」。連結失效不刪卡片，也不刪內容。
 - **提案與刪除收件匣頁面**（2026-11-30 使用者決定，取代 2026-11-24 的兩段同意）：
@@ -1182,6 +1216,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   從畫面觸發時沒有那則訊息（使用者 2026-12-09 決定結果顯示在畫面）。所以補讀不綁進度訊息（`backfill_reply` 留空），
   匯出也不追蹤進度回覆；兩者的進度看「狀態」分頁。補讀會花模型費用，畫面先確認才送出（和聊天室的「確認補讀」一致）；
   匯出被大量刪除保護擋下時後端回 `confirm`，畫面確認後送 `export-delete`（等於 `/export confirm-delete`）。
+- 手動暫停（2026-12-24）：「用量」分頁最上面的「背景工作」一列，按鈕依狀態是「暫停」或「恢復」，走同一個 `POST /app/api/commands`
+  （`pause`、`resume`）。結果帶 `pause`（`core/usage.ts` 的 `pauseView`），畫面直接換上那一列，不另外顯示文字；沒做成用對話框說明。
 - 進度（第四版，2026-12-09 使用者要求）：`GET /app/api/progress`（InboxDO `progress()` → `appProgress`）回
   `{export, backfill}`，dashboard 也帶著同一份。`export` 是從畫面按「匯出」後 30 分鐘內的這次匯出
   （開始時間記在 `app_export_started_at`，和 `/export` 回覆的 `export_started_at` 分開；文字由 `Replies.exportProgressFor` 產生，

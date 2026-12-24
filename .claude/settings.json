@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^mcp__.*__(list_cards|get_card|find_cards|notion-query-data-sources)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/tools/vault/guard.ts"],
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
