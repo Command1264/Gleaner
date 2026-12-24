@@ -9,6 +9,11 @@
   --warn: #d97706;
   --break: #dc2626;
   --track: rgba(127, 127, 127, 0.2);
+  /* 並排用量的來源顏色固定，不跟 Telegram 主題，才不會和主題的按鈕色撞在一起。 */
+  --own: #2481cc;
+  --official: #12967f;
+  --warn-text: #a85505;
+  --break-text: #c81e1e;
   color-scheme: light;
 }
 :root[data-scheme="dark"] {
@@ -16,6 +21,10 @@
   --text: var(--tg-theme-text-color, #f5f5f5);
   --muted: var(--tg-theme-hint-color, #9ca3af);
   --card: var(--tg-theme-secondary-bg-color, #232e3c);
+  --own: #4a9be0;
+  --official: #3cc7ab;
+  --warn-text: #f5a524;
+  --break-text: #ff7b72;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -49,6 +58,21 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .level-ok { background: var(--accent); }
 .level-warn { background: var(--warn); }
 .level-break { background: var(--break); }
+.card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.card-head h2 { margin: 0; }
+.card-head .muted { flex: none; font-size: 13px; font-variant-numeric: tabular-nums; }
+/* 每日額度的並排進度條（#332）：上半估算、下半官方，右邊兩個數字對齊上下兩半。 */
+.split-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; color: var(--muted); font-size: 13px; }
+.split-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.split-legend i { width: 12px; height: 8px; border-radius: 2px; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) 36px; align-items: center; gap: 8px; margin-top: 4px; }
+.split-track { display: grid; grid-auto-rows: 1fr; height: 26px; border-radius: 5px; background: var(--track); overflow: hidden; }
+.split-fill { height: 100%; }
+.split-own { background: var(--own); }
+.split-official { background: var(--official); }
+.split-values { display: grid; justify-content: end; white-space: nowrap; font-size: 13px; line-height: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.text-warn { color: var(--warn-text); font-weight: 700; }
+.text-break { color: var(--break-text); font-weight: 700; }
 .chart-wrap { position: relative; --tip-height: 52px; --tip-gap: 8px; }
 /* 「Claude 本月花費」（#123）：每項一條橫條（占本月總花費的比例），快取明細收合。 */
 .shares { margin-top: 12px; }

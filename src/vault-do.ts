@@ -32,6 +32,7 @@ import { type SettingRows, activeOverrides } from "./inbox/settings.ts";
 import { USAGE_TABLE, UsageMeter, addTotals, meterEntries } from "./usage-meter.ts";
 import { HISTORY_KEYS, USAGE_METRICS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
+import { type OfficialSnapshot, type OfficialUsage, officialTotals } from "./core/official-usage.ts";
 import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
   labelsKey, nearestCards, normalize, scoreCard, tokenNeurons } from "./core/vectors.ts";
 import type { AuditCandidate, FoundSection, Groups, SimilarCard } from "./core/vectors.ts";
@@ -585,7 +586,7 @@ export class VaultDO extends DurableObject<Env> {
     // InboxDO 閒置時沒人幫忙判斷：自己用「這邊的用量＋最近一次知道的 InboxDO 用量」判斷資料庫類 95%（#39）。
     // 結果記 60 秒（匯出每秒一步，每步都加總用量也要讀列數）。
     if (!this.selfBreak || now - this.selfBreak.at >= 60) {
-      this.selfBreak = { at: now, until: breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now).coreUntil };
+      this.selfBreak = { at: now, until: breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now, this.officialUsage(now)).coreUntil };
     }
     return this.selfBreak.until > now ? this.selfBreak.until : 0;
   }
@@ -600,6 +601,11 @@ export class VaultDO extends DurableObject<Env> {
     }
   }
 
+  /** 今天的 Cloudflare 官方用量（#332），由 InboxDO 在交換用量時帶過來；還沒有時是空的。 */
+  private officialUsage(now: number): Partial<OfficialUsage> {
+    return officialTotals(JSON.parse(this.meta("official_usage") || "null") as OfficialSnapshot | null, now);
+  }
+
   /** InboxDO 判斷資料庫類用量到 95% 時呼叫：暫停匯出到 until；until = 0 解除並補做該做的掃描。 */
   async setUsageBreak(until: number): Promise<void> {
     this.setMeta("usage_break_until", until);
@@ -608,12 +614,13 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
-   * 和 InboxDO 交換用量：收下 InboxDO 自己的用量（存起來給 usageBreakUntil 用），回傳這個 Durable Object 本週期的用量。
+   * 和 InboxDO 交換用量：收下 InboxDO 自己的用量與官方數字（存起來給 usageBreakUntil、aiBreak 用），回傳這個 Durable Object 本週期的用量。
    */
-  exchangeUsage(inbox: Record<string, number> | null = null): Record<string, number> {
+  exchangeUsage(inbox: Record<string, number> | null = null, official: OfficialSnapshot | null = null): Record<string, number> {
     const now = this.clock();
     if (inbox) {
       this.setMeta("inbox_usage", JSON.stringify({ day: periodId("day", now), totals: inbox }));
+      if (official) this.setMeta("official_usage", JSON.stringify(official));
       this.selfBreak = null;
     }
     return this.meter.totals(now);
@@ -1046,7 +1053,7 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 用量是否到了 Workers AI 的 95%（和 InboxDO 合計）：到了就先不算向量，等每天的額度重置。 */
   aiBreak(now: number): boolean {
-    return breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now).groups.includes("ai");
+    return breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now, this.officialUsage(now)).groups.includes("ai");
   }
 
   /** 目前每張卡片（only：只看這一張）要轉成向量的文字、雜湊與已存的向量雜湊（刪除中與還沒讀過 Notion 的卡片不算）。 */
@@ -1396,7 +1403,7 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 當天 Workers AI（和 InboxDO 合計）用到 FIND_TERMS_SHARE 了嗎：聯想詞可以等，先把額度留給分類與向量。 */
   findTermsBreak(now: number): boolean {
-    const used = addTotals(this.meter.totals(now), this.inboxUsage(now)).ai_neurons ?? 0;
+    const used = Math.max(addTotals(this.meter.totals(now), this.inboxUsage(now)).ai_neurons ?? 0, this.officialUsage(now).ai_neurons ?? 0);
     return this.aiBreak(now) || used >= AI_DAILY_NEURONS * FIND_TERMS_SHARE;
   }
 

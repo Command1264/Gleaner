@@ -8,6 +8,7 @@
   // Worker 只會拿到這裡列出的 secret；本機由 scripts/dev.ps1 以 --env-file 從 repo 外的檔案載入。
   // 名稱與 .env.example 一致，也列在 src/config.ts（收件必要）。TELEGRAM_WEBHOOK_SECRET 也用來驗證部署腳本呼叫的 POST /deployed（#124）。
   // 選用的 ANTHROPIC_API_KEY、YOUTUBE_API_KEY、EXA_API_KEY 不列在這裡（新手模式，#54）：部署按鈕會把列出的每一項當成必填。
+  // 讀官方用量的 GLEANER_USAGE_TOKEN、GLEANER_USAGE_ACCOUNT_ID 也是選用，同樣不列（#332）。
   // npm run deploy 有填就上傳；npm run dev 把有填的加進清單（tools/deploy/config.ts 的 devWrangler）。
   "secrets": {
     "required": [
