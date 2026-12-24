@@ -15,7 +15,12 @@
       "TELEGRAM_BOT_TOKEN",
       "TELEGRAM_ALLOWED_USER_ID",
       "NOTION_TOKEN",
-      "NOTION_INBOX_DATA_SOURCE_ID"
+      "NOTION_INBOX_DATA_SOURCE_ID",
+      "NOTION_CARDS_DATA_SOURCE_ID",
+      "ANTHROPIC_API_KEY",
+      "YOUTUBE_API_KEY",
+      "EXA_API_KEY",
+      "GEMINI_API_KEY"
       // 收件匣與卡片資料庫的 ID 是 secret（#223，2026-12-17 使用者決定）：按鈕頁的 secret 依這裡的順序列出，兩個 ID 接在
       // NOTION_TOKEN 下面（secret 區排在設定區前面是推測，待實測）。卡片資料庫 NOTION_CARDS_DATA_SOURCE_ID 只在完整版與 Obsidian 版加在收件匣後面
       // （tools/variants/variants.ts）；npm run deploy 有設定卡片資料庫時才上傳。1.4.0 以前叫 NOTION_DATA_SOURCE_ID，仍然認得（src/config.ts）。
@@ -32,6 +37,7 @@
   // 遠端 MCP 的 OAuth 資料（#133 第 4 步）：client、grant、token 的雜湊，由 @cloudflare/workers-oauth-provider 管理。
   // 不寫 id：第一次部署時 Wrangler 自動建立這個 KV namespace（之後沿用）。免費方案每天寫入 1,000 次，一個人用很夠。
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "r2_buckets": [{ "binding": "VAULT_BUCKET", "bucket_name": "gleaner-vault" }],
   // 卡片匯出到 R2（ADR 0004）的 VAULT_BUCKET 不綁在這裡：綁了 R2，部署按鈕（#54）會要求先開通 R2。
   // Obsidian 同步開啟時，npm run deploy 依 gleaner.config.json 的 r2Bucket 加上綁定（tools/deploy/config.ts）；
   // 部署按鈕的 Obsidian 版由 tools/variants/variants.ts 加在這一行之前的 kv_namespaces 後面（#194）。
@@ -63,8 +69,9 @@
   // GLEANER_AUTO_AUDIT：自動稽核（ADR 0007 補充）。預設關閉；開啟時每 GLEANER_AUTO_AUDIT_DAYS 天（1～90，預設 7）
   //   檢查所有卡片的標籤與分類並直接套用 Claude 的建議，有改卡片時發靜音通知附「全部復原」。要 Obsidian 同步。
   "vars": {
-    "GLEANER_CLASSIFY": "0",
-    "GLEANER_AUTO_ORGANIZE": "0",
+    "GLEANER_VAULT_BASE": "Gleaner",
+    "GLEANER_CLASSIFY": "1",
+    "GLEANER_AUTO_ORGANIZE": "1",
     "GLEANER_AUTO_AUDIT": "0",
     "GLEANER_AUTO_AUDIT_DAYS": "7",
     "GLEANER_CLASSIFY_MODELS": "anthropic:claude-sonnet-5-5,workers-ai:@cf/google/gemma-4-26b-a4b-it,workers-ai:@cf/qwen/qwen3.8-27b",
