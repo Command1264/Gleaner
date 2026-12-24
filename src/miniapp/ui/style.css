@@ -70,7 +70,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .split-fill { height: 100%; }
 .split-own { background: var(--own); }
 .split-official { background: var(--official); }
-.split-values { display: grid; font-size: 13px; line-height: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.split-values { display: grid; justify-content: end; white-space: nowrap; font-size: 13px; line-height: 13px; text-align: right; font-variant-numeric: tabular-nums; }
 .text-warn { color: var(--warn-text); font-weight: 700; }
 .text-break { color: var(--break-text); font-weight: 700; }
 .chart-wrap { position: relative; --tip-height: 52px; --tip-gap: 8px; }
