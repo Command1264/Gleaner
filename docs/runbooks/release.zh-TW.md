@@ -100,6 +100,9 @@ Worker 的資料庫結構（schema）在新版本第一次執行時自動升級�
         在測試帳戶部署：每個欄位都看得到說明、部署成功、Worker 首頁設好 webhook、`/status` 有回應。測試用現有的測試 Bot。
         再在管理畫面輸入加密密碼、按「匯出」，確認 R2 的 vault 資料夾有加密的檔案。
      3. 測完刪掉測試 Worker、按鈕建立的複本 repo 與暫時分支。
+   - 只想在測試帳戶試新版本時，用本機憑證檔部署（不經過按鈕，不能代替上面的按鈕測試）：
+     `npm run deploy:test -- --account <測試帳戶 ID>`，第一次先執行 `npm run deploy:test -- --login`，授權頁只選測試帳戶。
+     憑證放在 `<專案資料夾>/secrets/gleaner.test.env`；Bot、資料庫或帳戶和正式環境相同時會停止。測完加 `--delete` 刪除測試 Worker。
 2. 合併後，開 PR 把 `develop` 合併到 `main`。
 3. 在 `main` 的合併 commit 上打 tag 並建立 GitHub Release，內容是 CHANGELOG 的那一段：
 

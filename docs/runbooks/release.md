@@ -114,6 +114,11 @@ in the CHANGELOG. To release:
         and `/status` answers. Use the existing test bot. Then enter the encryption password on the management screen, select
         「匯出」 (Export), and check that the vault folder in R2 has encrypted files.
      3. Afterwards, delete the test Worker, the copy that the button created, and the temporary branch.
+   - To try a new version in the test account without the button, deploy with a local credentials file. This does not
+     replace the button test above: `npm run deploy:test -- --account <test account ID>`. The first time, run
+     `npm run deploy:test -- --login` and select only the test account on the authorization page. The credentials go in
+     `<project folder>/secrets/gleaner.test.env`. The script stops if the bot, a database, or the account is the production one.
+     Add `--delete` afterwards to delete the test Worker.
 2. After it is merged, open a PR that merges `develop` into `main`.
 3. Tag the merge commit on `main` and create a GitHub Release with that CHANGELOG section as the notes:
 
