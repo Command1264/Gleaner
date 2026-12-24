@@ -74,6 +74,9 @@ export interface AlertState {
   cards: number;
 }
 
+/** Worker 直接送過的用量通知：那一天每個項目通知到哪一級（#332）。 */
+export interface UsageNote { day: string; levels: Record<string, string> }
+
 /** 記下前的 meta 值，被明確拒絕時用來還原。 */
 type Previous = Array<[string, string | number]>;
 
@@ -234,6 +237,36 @@ export class Alerts {
     for (const [key, value] of updates) store.setMeta(key, value);
     if (!lines.length) return;
     await this.notifyOwner(lines, previous, "usage_notice", "usage_notice_retry_at");
+  }
+
+  /**
+   * 併入 Worker 直接送過的用量通知（#332，這裡沒回應的那段時間）：同一個門檻不再送，隔天照樣通知恢復。
+   * 回傳有沒有前幾天的（要叫醒 alarm 才會通知恢復）。
+   */
+  mergeUsageNotes(notes: readonly UsageNote[]): boolean {
+    const { store } = this.host;
+    const today = periodId("day", this.host.clock());
+    let past = false;
+    for (const { day, levels } of notes) {
+      for (const [key, level] of Object.entries(levels)) {
+        const [period, noted = "ok"] = store.metaText(`usage_note:${key}`).split(":");
+        if (period > day || (period === day && levelRank(noted) >= levelRank(level))) continue;
+        store.setMeta(`usage_note:${key}`, `${day}:${level}`);
+        if (day < today) past = true;
+      }
+    }
+    return past;
+  }
+
+  /** 今天已經通知或馬上會通知的等級，交給 Worker 記住：之後這裡沒回應時，它才不會再送一次。 */
+  usageNoteLevels(keys: readonly string[], official: Record<string, string>): Record<string, string> {
+    const today = periodId("day", this.host.clock());
+    return Object.fromEntries(keys.flatMap((key) => {
+      const [period, noted = "ok"] = this.host.store.metaText(`usage_note:${key}`).split(":");
+      const own = period === today ? noted : "ok";
+      const level = levelRank(official[key] ?? "ok") > levelRank(own) ? official[key] : own;
+      return level === "ok" ? [] : [[key, level]];
+    }));
   }
 
   /** 每日核對發現差太多的通知（#332，usage-check.ts 記下）；送出與失敗規則見 notifyOwner。 */

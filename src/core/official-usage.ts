@@ -94,7 +94,9 @@ export function ownObjects(response: unknown, inboxId: string): { script: string
   });
   const script = list.find((r) => r.object === inboxId)?.script;
   if (!script || !/^[\w-]+$/u.test(script)) return null;
-  const own = list.filter((r) => r.script === script && /^[0-9a-f]{32}$/u.test(r.namespace) && Number.isFinite(r.requests));
+  const own = list.filter((r) => r.script === script);
+  // 少算一個類別會變成錯誤的「差太多」通知，所以缺欄位時整次不核對。
+  if (own.some((r) => !/^[0-9a-f]{32}$/u.test(r.namespace) || !Number.isFinite(r.requests))) throw new Error("official_usage_bad_response");
   return { script, namespaces: [...new Set(own.map((r) => r.namespace))], requests: own.reduce((n, r) => n + r.requests, 0) };
 }
 

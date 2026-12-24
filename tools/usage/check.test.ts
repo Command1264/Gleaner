@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AI_DATASETS, CORE_DATASETS, OFFICIAL_USAGE_DATASETS, parseOfficialUsage as parse, totalsQuery } from "../../src/core/official-usage.ts";
+import { AI_DATASETS, CORE_DATASETS, OFFICIAL_USAGE_DATASETS, ownObjects, parseOfficialUsage as parse, totalsQuery } from "../../src/core/official-usage.ts";
 import { checkUsageToken, redact } from "./check.ts";
 
 const TOKEN = "test-token-value";
@@ -79,6 +79,22 @@ test("權杖檢查：連不上時逐項說明，不中斷", async () => {
     fetcher: () => Promise.reject(new Error(`fetch failed ${TOKEN}`)), print: (l) => lines.push(l) }), false);
   assert.ok(lines.filter((l) => l.startsWith("[不行]")).length >= 9);
   assert.ok(!lines.join("\n").includes(TOKEN));
+});
+
+test("權杖檢查：很長的錯誤訊息先遮再截斷，不會印出半個權杖或代號", async () => {
+  for (const secret of [TOKEN, ACCOUNT]) {
+    const lines: string[] = [];
+    await checkUsageToken({ token: TOKEN, accountId: ACCOUNT, day: "2026-12-23", now: NOW, print: (l) => lines.push(l),
+      fetcher: async () => Response.json({ errors: [{ message: "x".repeat(290) + secret }] }, { status: 403 }) });
+    assert.ok(lines.some((l) => l.startsWith("[不行]")));
+    assert.ok(!lines.join("\n").includes(secret.slice(0, 8)));
+  }
+});
+
+test("每日核對：自己的列缺欄位時丟錯，不默默少算", () => {
+  const row = (ns: string, object: string, sum: unknown) => ({ dimensions: { scriptName: "g", namespaceId: ns, objectId: object }, sum });
+  assert.throws(() => ownObjects(wrap({ durableObjectsInvocationsAdaptiveGroups: [
+    row("b".repeat(32), "inbox", { requests: 30 }), row("c".repeat(32), "vault", {})] }), "inbox"), /bad_response/u);
 });
 
 test("redact 遮住權杖與長代號", () => {

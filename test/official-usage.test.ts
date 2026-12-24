@@ -136,7 +136,72 @@ describe("任一邊到 95% 就熔斷", () => {
   });
 });
 
+describe("alarm 與 VaultDO 的時間差", () => {
+  it("alarm 送通知途中官方才到 95%：結束後馬上再醒來套用，不是只通知", async () => {
+    const t = await inbox();
+    await t.stub.officialUsageDenied(403);
+    const hold = { on: true, entered: false };
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    await runInDurableObject(t.stub, (instance) => {
+      Object.assign(instance, { telegram: { token: "t", notify: async (_c: number, text: string) => {
+        t.notices.push(text); hold.entered = true; while (hold.on) await tick(); return 1; } } });
+    });
+    const running = t.alarm();
+    while (!hold.entered) await tick();
+    await t.official({ do_rows_read: 4_800_000 });
+    hold.on = false;
+    await running;
+    expect(await t.alarmAt()).toBe(NOON * 1000);
+    await t.alarm();
+    expect(await t.paused()).toEqual(["core"]);
+    expect(await t.alarmAt()).toBe(resetAt("day", NOON) * 1000);
+    expect(t.notices.filter((n) => n.includes("96%"))).toHaveLength(1);
+  });
+
+  it("官方跨門檻時 VaultDO 沒回應：用上次的用量，已經觸發的熔斷不解除", async () => {
+    const v = { up: true, breaks: [] as number[] };
+    const t = await inbox({ vault: { exchangeUsage: async () => { if (!v.up) throw new Error("vault_timeout"); return { do_rows_read: 3_000_000 }; },
+      setUsageBreak: async (until: number) => { v.breaks.push(until); } } });
+    await t.own("do_rows_read", 1_800_000);
+    await t.alarm();
+    v.up = false;
+    await t.official({ ai_neurons: 8_100 });
+    await t.alarm();
+    const paused = await t.paused();
+    await runInDurableObject(t.stub, (instance) => { Object.assign(instance, { vault: null }); });
+    expect(paused).toEqual(["core"]);
+    expect(v.breaks).toEqual([resetAt("day", NOON)]);
+  });
+
+  it("帶給 VaultDO 失敗：10 分鐘後醒來再帶一次", async () => {
+    const v = { up: false, sent: [] as unknown[] };
+    const t = await inbox({ vault: { exchangeUsage: async (_own: unknown, official: unknown) => {
+      if (!v.up) throw new Error("vault_timeout"); v.sent.push(official); return {}; }, setUsageBreak: async () => {} } });
+    await t.official({ ai_neurons: 9_700 });
+    await t.alarm();
+    const retryAt = await t.alarmAt();
+    v.up = true;
+    t.clock.now = NOON + 600;
+    await t.alarm();
+    const after = await t.alarmAt();
+    await runInDurableObject(t.stub, (instance) => { Object.assign(instance, { vault: null }); });
+    expect(retryAt).toBe((NOON + 600) * 1000);
+    expect(v.sent).toEqual([{ day: DAY, totals: { ai_neurons: 9_700 } }]);
+    expect(after).toBe(resetAt("day", NOON) * 1000);
+  });
+});
+
 describe("權杖失效", () => {
+  it("Workers AI 讀得到不代表資料庫類也恢復；恢復後沒有其他工作時也會忘掉，再失效會再通知", async () => {
+    const t = await inbox();
+    await t.stub.officialUsageDenied(403);
+    await t.official({ ai_neurons: 5 });
+    await t.alarm();
+    expect(t.notices).toHaveLength(1);
+    await t.official({ do_rows_read: 1 });
+    expect(await t.alarmAt()).toBe(NOON * 1000);
+  });
+
   it("只通知一次；恢復後再失效才再通知", async () => {
     const t = await inbox();
     await t.stub.officialUsageDenied(403);
@@ -235,7 +300,7 @@ describe("排程（Worker）", () => {
   const wrap = (account: unknown) => ({ data: { viewer: { accounts: [account] } }, errors: null });
 
   function worker({ rpcDown = false, checkDay = null as string | null, reply = (_q: string): Response | null => null,
-    read = 100, kv = true } = {}) {
+    read = 100, neurons = 5, kv = true } = {}) {
     const calls: Array<[string, ...unknown[]]> = [];
     const queries: Array<{ query: string; variables: Record<string, string>; auth: string }> = [];
     const sent: string[] = [];
@@ -254,7 +319,7 @@ describe("排程（Worker）", () => {
       queries.push({ query, variables, auth: (init.headers as Record<string, string>).Authorization });
       const custom = reply(query);
       if (custom) return custom;
-      if (query.includes("aiInferenceAdaptiveGroups")) return Response.json(wrap({ aiInferenceAdaptiveGroups: [{ sum: { totalNeurons: 5 } }] }));
+      if (query.includes("aiInferenceAdaptiveGroups")) return Response.json(wrap({ aiInferenceAdaptiveGroups: [{ sum: { totalNeurons: neurons } }] }));
       if (query.includes("objectId")) {
         return Response.json(wrap({ durableObjectsInvocationsAdaptiveGroups: [
           { dimensions: { scriptName: "my-gleaner", namespaceId: NS, objectId: inboxId }, sum: { requests: 30 } },
@@ -268,7 +333,7 @@ describe("排程（Worker）", () => {
       ...(kv ? { OAUTH_KV: { get: async (k: string) => store.get(k) ?? null, put: async (k: string, v: string) => { store.set(k, v); } } } : {}) };
     const run = (extra: object = {}, now = NOON) => runOfficialUsage({ ...testEnv, ...extra } as unknown as Env,
       { fetcher, now: () => now, telegram: { notify: async (_c: number, text: string) => { sent.push(text); return 1; } } });
-    return { run, calls, queries, sent };
+    return { run, calls, queries, sent, set: (next: { read: number }) => { read = next.read; } };
   }
 
   it("沒設權杖或帳號：什麼都不做", async () => {
@@ -317,10 +382,76 @@ describe("排程（Worker）", () => {
     expect(t.sent).toHaveLength(2);
   });
 
+  it("InboxDO 沒回應時 Workers AI 到門檻也直接送；KV 寫不進去時不送，不會每 15 分鐘重送", async () => {
+    const t = worker({ rpcDown: true, neurons: 9_900 });
+    await t.run();
+    await t.run();
+    expect(t.sent).toEqual([expect.stringMatching(/99%（Workers AI.*Cloudflare 官方數字）/u)]);
+    const broken = worker({ rpcDown: true, read: 4_900_000 });
+    const kv = { get: async () => null, put: async () => { throw new Error("KV put 429"); } };
+    await broken.run({ OAUTH_KV: kv });
+    await broken.run({ OAUTH_KV: kv });
+    expect(broken.sent).toEqual([]);
+  });
+
   it("InboxDO 有回應時 Worker 不自己送（由 InboxDO 通知，才不會重複）", async () => {
     const t = worker({ read: 4_900_000 });
     await t.run();
     expect(t.sent).toEqual([]);
+  });
+
+  describe("和真的 InboxDO 接起來：同一個門檻只通知一次", () => {
+    async function both() {
+      const t = await inbox();
+      const down = { on: false };
+      const w = worker({ read: 4_800_000 });
+      const stub = {
+        recordOfficialUsage: async (...args: Parameters<typeof t.stub.recordOfficialUsage>) => {
+          if (down.on) throw new Error("quota");
+          return { ...released(await t.stub.recordOfficialUsage(...args)), checkDay: null };
+        },
+        officialUsageDenied: async () => {}, checkOfficialUsage: async () => {},
+      };
+      const run = () => w.run({ INBOX: { idFromName: () => ({ toString: () => inboxId }), get: () => stub } }, t.clock.now);
+      return { t, w, down, run };
+    }
+
+    it("InboxDO 通知過，之後沒回應：Worker 不再送", async () => {
+      const { t, w, down, run } = await both();
+      await run();
+      await t.alarm();
+      down.on = true;
+      await run();
+      expect([t.notices.length, w.sent.length]).toEqual([1, 0]);
+    });
+
+    it("Worker 先送，InboxDO 當天恢復：照樣暫停、不再通知，隔天通知恢復", async () => {
+      const { t, w, down, run } = await both();
+      down.on = true;
+      await run();
+      down.on = false;
+      await run();
+      await t.alarm();
+      expect(await t.paused()).toEqual(["core"]);
+      expect([t.notices.length, w.sent.length]).toEqual([0, 1]);
+      t.clock.now = resetAt("day", NOON) + 1;
+      await t.alarm();
+      expect(t.notices).toEqual([expect.stringMatching(/^Gleaner 用量已重置：資料庫讀取/u)]);
+    });
+
+    it("Worker 送過，InboxDO 隔天才恢復：隔天通知恢復一次", async () => {
+      const { t, w, down, run } = await both();
+      down.on = true;
+      await run();
+      down.on = false;
+      t.clock.now = resetAt("day", NOON) + 900;
+      w.set({ read: 10 });
+      await run();
+      await t.alarm();
+      await run();
+      await t.alarm();
+      expect(t.notices).toEqual([expect.stringMatching(/^Gleaner 用量已重置：資料庫讀取/u)]);
+    });
   });
 
   it("每日核對只算 Gleaner 自己的 Worker 與 Durable Object；找不到自己時不交結果", async () => {

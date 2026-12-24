@@ -80,6 +80,10 @@ export class Governor {
   private breaks = new Set<string>();
   /** 通知 VaultDO 暫停或恢復失敗時，什麼時候再試（記憶體；0 = 沒有失敗）。 */
   private vaultBreakRetryAt = 0;
+  /** 官方數字到了更高的門檻、updateBreaks 還沒套用（記憶體）：alarm 跑到一半才收到時，結束後要馬上再醒來。 */
+  private officialPending = false;
+  /** 什麼時候要把官方數字帶給 VaultDO（不等 10 分鐘的間隔；記憶體，null = 不用）。 */
+  private vaultSendAt: number | null = null;
 
   constructor(host: InboxHost) {
     this.host = host;
@@ -139,13 +143,17 @@ export class Governor {
   async usageTotals(): Promise<Record<string, number>> {
     const { host } = this;
     const now = host.clock();
-    if (host.vault && (!this.vaultUsage || now - this.vaultUsage.at >= VAULT_USAGE_SECONDS)) {
+    const send = this.vaultSendAt !== null && this.vaultSendAt <= now;
+    if (host.vault && (send || !this.vaultUsage || now - this.vaultUsage.at >= VAULT_USAGE_SECONDS)) {
+      if (send) this.vaultSendAt = null;
       let totals: Record<string, number>;
       try {
         totals = released(await host.vault.exchangeUsage(host.meter.totals(now), this.officialSnapshot()));
       } catch (error) {
         log("WARN", "vault_usage_failed", { status: statusOf(error) });
         totals = this.vaultUsage?.totals ?? {};
+        // 等的時候可能又收到更高的官方數字（已設成馬上再帶），不要往後延。
+        if (send) this.vaultSendAt ??= now + VAULT_USAGE_SECONDS;
       }
       this.vaultUsage = { at: now, totals };
     }
@@ -179,14 +187,23 @@ export class Governor {
     host.store.setMeta(OFFICIAL_KEY, JSON.stringify({ day, totals: merged } satisfies OfficialSnapshot));
     const levels = usageRows({}, before);
     const raised = usageRows({}, merged).some((row, i) => levelRank(row.level) > levelRank(levels[i].level));
-    // VaultDO 自己判斷 Workers AI 的熔斷：下次重算時馬上把官方數字帶過去，不等 10 分鐘。
-    if (raised) this.vaultUsage = null;
+    if (raised) {
+      this.officialPending = true;
+      // VaultDO 自己判斷 Workers AI 的熔斷：下次重算時馬上把官方數字帶過去。上次問到的用量留著，問不到時才不會變成 0。
+      if (host.vault) this.vaultSendAt = 0;
+    }
     return raised;
+  }
+
+  /** 今天每個項目的官方數字到哪一級。 */
+  officialLevels(): Record<string, string> {
+    return Object.fromEntries(usageRows({}, this.officialToday()).map((r) => [r.key, r.level]));
   }
 
   /** 依用量重算熔斷的組別；資料庫類熔斷或手動暫停時也請 VaultDO 暫停匯出，到重置時間（只有這裡通知 VaultDO）。 */
   async updateBreaks(): Promise<unknown> {
     const { host } = this;
+    this.officialPending = false;
     const { rows, groups, coreUntil } = breakState(await this.usageTotals(), host.clock(), this.officialToday());
     this.breaks = new Set(groups);
     // 自動分類是否被自動熔斷：存起來給 /resume 用（breaks 在記憶體，重啟後要等下一次 alarm 才有）。
@@ -454,6 +471,8 @@ export class Governor {
     // alarm 跑到一半才按暫停或恢復：updateBreaks 已經過了，結束時的 scheduleNext 又會蓋掉剛排的 alarm，所以馬上再醒來通知 VaultDO。
     const until = this.vaultUntil(breaks.has("core") ? resetAt("day", now) : 0);
     if (this.host.vault && until !== this.host.store.meta("usage_vault_break")) credit.push(Math.max(now, this.vaultBreakRetryAt));
+    if (this.officialPending) credit.push(now);
+    if (this.host.vault && this.vaultSendAt !== null) credit.push(Math.max(now, this.vaultSendAt));
     const manual = this.manualUntil() > 0;
     if (!breaks.size && !manual) return credit;
     return [...credit, resetAt(breaks.has("media") && breaks.size === 1 && !manual ? "month" : "day", now)];

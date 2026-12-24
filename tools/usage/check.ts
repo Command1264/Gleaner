@@ -28,7 +28,7 @@ function errorsOf(json: unknown): string {
   const errors = (json as { errors?: unknown } | null)?.errors;
   if (!Array.isArray(errors) || !errors.length) return "";
   return errors.slice(0, 3).map((e: { message?: unknown; code?: unknown }) =>
-    [e?.code, e?.message].filter((v) => v !== undefined).join(" ")).join("；").slice(0, 300);
+    [e?.code, e?.message].filter((v) => v !== undefined).join(" ")).join("；");
 }
 
 /** 回傳四種資料與合併查詢是否都讀得到。其他項目讀不到只影響之後的做法，不算失敗。 */
@@ -59,7 +59,7 @@ export async function checkUsageToken(input: CheckInput): Promise<boolean> {
     }
   }
   function ok(reply: Reply): Reply {
-    const problem = errorsOf(reply.json);
+    const problem = redact(errorsOf(reply.json), token).slice(0, 300); // 先遮再截斷，才不會留下半個權杖
     if (reply.status !== 200 || problem || reply.json === null) throw new Error(`HTTP ${reply.status} ${problem || "回應不是預期的格式"}`);
     return reply;
   }

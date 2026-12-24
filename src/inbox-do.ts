@@ -26,7 +26,7 @@ import { CardsSetup } from "./inbox/cards-setup.ts";
 import type { SetupCheck } from "./home.ts";
 import type { NotionCheck } from "./core/notion-check.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
-import { Alerts } from "./inbox/alerts.ts";
+import { Alerts, type UsageNote } from "./inbox/alerts.ts";
 import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
@@ -985,11 +985,17 @@ export class InboxDO extends DurableObject<InboxEnv> {
   /**
    * 排程（每 15 分鐘）呼叫：收下 Cloudflare 官方用量（#332）。到了更高的門檻時馬上排 alarm 重算熔斷並通知。
    * 回傳還沒核對的前一天（YYYY-MM-DD），由 Worker 查好再交給 checkOfficialUsage。
+   * notes 是 Worker 直接送過的通知，noted 是這裡今天通知到哪一級：兩邊互相交換，同一個門檻才只通知一次。
    */
-  async recordOfficialUsage(day: string, totals: Partial<OfficialUsage>): Promise<{ checkDay: string | null }> {
-    this.services.record("cloudflare", 0);
-    if (this.governor.recordOfficial(day, totals)) await this.schedule.scheduleAt(this.clock());
-    return { checkDay: this.usageCheck.due() };
+  async recordOfficialUsage(day: string, totals: Partial<OfficialUsage>, notes: UsageNote[] = []):
+    Promise<{ checkDay: string | null; noted: Record<string, string> }> {
+    // 權杖失效只看資料庫類的查詢；Workers AI 讀得到不代表它也恢復。恢復時叫醒 alarm 忘掉通知過的狀態，再失效才會再通知。
+    const recovered = "do_rows_read" in totals && this.services.status("cloudflare") !== 0;
+    if (recovered) this.services.record("cloudflare", 0);
+    const past = this.alerts.mergeUsageNotes(notes);
+    const raised = this.governor.recordOfficial(day, totals);
+    if (raised || past || recovered) await this.schedule.scheduleAt(this.clock());
+    return { checkDay: this.usageCheck.due(), noted: this.alerts.usageNoteLevels(Object.keys(totals), this.governor.officialLevels()) };
   }
 
   /** 官方用量的權杖被拒（401／403）：由失敗通知送一次，恢復後忘掉。 */

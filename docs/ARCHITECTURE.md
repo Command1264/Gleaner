@@ -711,7 +711,8 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
     `usageRows` 拿自己的和官方的比，等級高的算數：官方較高時那一列換成官方數字，`/status`、`/usage`、管理畫面與通知都寫明來源；平常只顯示自己的。
     到了更高的門檻才排 alarm，平常不多叫醒。VaultDO 在交換用量時收到官方數字，自己判斷匯出與 Workers AI。
   - 通知由 InboxDO 送（同一個 `usage_note`），兩邊先後到門檻只通知一次，隔天也會通知恢復。InboxDO 沒回應時（例如額度用完）由 Worker 直接送
-    Telegram，送過的記在 KV `usage_notice:<日期>:<項目>:<等級>`，每個門檻一天一次。
+    Telegram。通知到哪一級記在 KV `usage_notice:<日期>:<core 或 ai>`，每次交數字時和 InboxDO 的 `usage_note` 互相交換，所以換誰送都只送一次；
+    KV 寫不進去時不直接送。alarm 跑到一半才收到更高門檻時，結束後馬上再醒來套用；帶給 VaultDO 失敗時 10 分鐘後再帶。
   - 官方數字最慢晚約 15 分鐘，加上檢查間隔，最慢約 30 分鐘才暫停。讀不到時只看自己的；權杖被拒（401／403）通知一次。
   - 每日核對（`src/inbox/usage-check.ts`）：UTC 00:30 之後比前一天 Gleaner 自己的 Worker 與 Durable Object（Workers AI 沒有分 Worker，用整個帳號的），
     失敗時當天之後的排程會補做。差超過標準才通知：讀寫 0.1%、執行時間 2%、其他 5%，差距小於每日額度 0.1% 不算；當天部署過會註明。

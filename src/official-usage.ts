@@ -6,8 +6,9 @@ import { ownerId } from "./config.ts";
 import { AI_DATASETS, CORE_DATASETS, OBJECTS_QUERY, type OfficialUsage, type OfficialUsageDataset, deniedStatus, ownObjects, ownQuery,
   parseOfficialUsage, totalsQuery } from "./core/official-usage.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
-import { breakNotice, periodId, usageRows, warnNotice } from "./core/usage.ts";
+import { breakNotice, levelRank, periodId, usageRows, warnNotice } from "./core/usage.ts";
 import { ApiError, withDeadline } from "./http.ts";
+import type { UsageNote } from "./inbox/alerts.ts";
 import { log } from "./log.ts";
 import { released } from "./rpc.ts";
 import { Telegram } from "./telegram.ts";
@@ -57,28 +58,31 @@ export async function runOfficialUsage(env: UsageEnv, deps: Deps = {}): Promise<
   const day = periodId("day", at);
   const midnight = Date.parse(`${day}T00:00:00Z`) / 1000;
 
-  const readCore = async (): Promise<string | null> => {
-    let core: Partial<OfficialUsage>;
+  /** 查一組項目交給 InboxDO；它沒回應時直接通知。group 是 KV 裡分開記的名稱（兩組同時跑，不會互相蓋掉）。 */
+  const read = async (group: "core" | "ai", datasets: readonly OfficialUsageDataset[]): Promise<string | null> => {
+    let usage: Partial<OfficialUsage>;
     try {
-      core = await totals(CORE_DATASETS, midnight, at);
+      usage = await totals(datasets, midnight, at);
     } catch (error) {
-      logFailure("official_usage_failed", error);
-      if (error instanceof QueryError && error.denied) await inbox.officialUsageDenied(error.denied);
+      logFailure(`official_usage_${group}_failed`, error);
+      if (group === "core" && error instanceof QueryError && error.denied) {
+        await inbox.officialUsageDenied(error.denied).catch((e: unknown) => logFailure("official_usage_inbox_failed", e));
+      }
       return null;
     }
+    const notes = await readNotes(env, group, at);
     try {
-      return released(await inbox.recordOfficialUsage(day, core)).checkDay;
+      // 換版的瞬間 InboxDO 可能還是舊版，沒有 noted。
+      const { checkDay, noted = {} } = released(await inbox.recordOfficialUsage(day, usage, notes));
+      await saveNotes(env, group, day, notes, noted);
+      return checkDay;
     } catch (error) {
       logFailure("official_usage_inbox_failed", error);
-      await noticeDirectly(env, core, at, deps.telegram);
+      await noticeDirectly(env, group, usage, notes, at, deps.telegram);
       return null;
     }
   };
-  const readAi = async (): Promise<void> => {
-    const ai = await totals(AI_DATASETS, midnight, at);
-    await inbox.recordOfficialUsage(day, ai);
-  };
-  const [checkDay] = await Promise.all([readCore(), readAi().catch((error: unknown) => logFailure("official_usage_ai_failed", error))]);
+  const [checkDay] = await Promise.all([read("core", CORE_DATASETS), read("ai", AI_DATASETS)]);
   if (!checkDay) return;
 
   try {
@@ -104,26 +108,67 @@ function logFailure(code: string, error: unknown): void {
   log("WARN", code, { state: error instanceof QueryError ? error.message : String((error as { name?: unknown } | null)?.name ?? "error").slice(0, 60) });
 }
 
-/** 不經過 Durable Object 的通知。先查 KV 有沒有送過；被 Telegram 明確拒絕時不記，下次再送，結果不明時不補發。 */
-async function noticeDirectly(env: UsageEnv, totals: Partial<OfficialUsage>, now: number, telegram?: Pick<Telegram, "notify">): Promise<void> {
+/** KV 記的「這一天每個項目通知到哪一級」。InboxDO 通知的也記在這裡，它之後沒回應時才不會重送（#332）。 */
+const noteKey = (day: string, group: string): string => `usage_notice:${day}:${group}`;
+
+/** 昨天與今天的紀錄；昨天的交給 InboxDO 才能通知恢復。讀不到 KV 時當成沒有，不擋熔斷。 */
+async function readNotes(env: UsageEnv, group: string, now: number): Promise<UsageNote[]> {
+  const { OAUTH_KV: kv } = env;
+  if (!kv) return [];
+  try {
+    const notes = await Promise.all([now - 86_400, now].map(async (at) => {
+      const day = periodId("day", at);
+      return { day, levels: JSON.parse(await kv.get(noteKey(day, group)) ?? "{}") as Record<string, string> };
+    }));
+    return notes.filter((n) => Object.keys(n.levels).length);
+  } catch (error) {
+    logFailure("official_usage_notes_failed", error);
+    return [];
+  }
+}
+
+const levelsOn = (notes: readonly UsageNote[], day: string): Record<string, string> => notes.find((n) => n.day === day)?.levels ?? {};
+
+/** 有變才寫。失敗只記 log：InboxDO 已經收下，下次排程再寫。 */
+async function saveNotes(env: UsageEnv, group: string, day: string, notes: readonly UsageNote[], noted: Record<string, string>): Promise<void> {
+  const before = levelsOn(notes, day);
+  if (!env.OAUTH_KV || !Object.entries(noted).some(([key, level]) => before[key] !== level)) return;
+  try {
+    await env.OAUTH_KV.put(noteKey(day, group), JSON.stringify({ ...before, ...noted }), { expirationTtl: NOTICE_TTL_SECONDS });
+  } catch (error) {
+    logFailure("official_usage_notes_failed", error);
+  }
+}
+
+/**
+ * 不經過 Durable Object 的通知。先在 KV 記下再送，記不下來就不送（不然每 15 分鐘會重送一次）；
+ * 被 Telegram 明確拒絕時還原，下次再送，結果不明時不補發。
+ */
+async function noticeDirectly(env: UsageEnv, group: string, totals: Partial<OfficialUsage>, notes: readonly UsageNote[], now: number,
+  telegram?: Pick<Telegram, "notify">): Promise<void> {
   const owner = ownerId(env);
   const bot = telegram ?? (env.TELEGRAM_BOT_TOKEN ? new Telegram(env.TELEGRAM_BOT_TOKEN) : null);
   if (!bot || owner === null) return;
-  if (!env.OAUTH_KV) {
+  const { OAUTH_KV: kv } = env;
+  if (!kv) {
     log("WARN", "official_usage_notice_no_kv");
     return;
   }
+  const day = periodId("day", now);
+  const before = levelsOn(notes, day);
+  const rows = usageRows({}, totals).filter((r) => levelRank(r.level) > levelRank(before[r.key] ?? "ok"));
+  if (!rows.length) return;
+  const save = (levels: Record<string, string>) => kv.put(noteKey(day, group), JSON.stringify(levels), { expirationTtl: NOTICE_TTL_SECONDS });
   const at = { now, timeZone: timeZoneFromEnv(env) };
-  for (const row of usageRows({}, totals)) {
-    if (row.level === "ok") continue;
-    const key = `usage_notice:${periodId("day", now)}:${row.key}:${row.level}`;
-    if (await env.OAUTH_KV.get(key)) continue;
+  try {
+    await save({ ...before, ...Object.fromEntries(rows.map((r) => [r.key, r.level])) });
     try {
-      await bot.notify(owner, row.level === "break" ? breakNotice(row, at) : warnNotice(row, at));
+      await bot.notify(owner, rows.map((r) => (r.level === "break" ? breakNotice(r, at) : warnNotice(r, at))).join("\n"));
     } catch (error) {
-      logFailure("official_usage_notice_failed", error);
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) continue;
+      if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) await save(before);
+      throw error;
     }
-    await env.OAUTH_KV.put(key, "1", { expirationTtl: NOTICE_TTL_SECONDS });
+  } catch (error) {
+    logFailure("official_usage_notice_failed", error);
   }
 }
