@@ -1,7 +1,8 @@
 // Cloudflare 官方用量（#332）：GraphQL Analytics 的查詢文字、回應解析與每日核對，純函式。
 // Worker 的排程（src/official-usage.ts）與 scripts/check-usage-token.ts 用同一份查詢。
 // 欄位與單位的實測紀錄在 docs/research/platform-capabilities.md 的 B2。
-import { USAGE_METRICS, periodId } from "./usage.ts";
+import { type TimeContext, formatLocal } from "./time.ts";
+import { type OfficialView, USAGE_METRICS, periodId, usageRows } from "./usage.ts";
 
 /** 和 USAGE_METRICS 的 key 相同，才能直接和 Gleaner 自己的數字比。 */
 export type OfficialUsage = {
@@ -9,7 +10,12 @@ export type OfficialUsage = {
   do_requests: number; worker_requests: number; ai_neurons: number;
 };
 /** 某一天（UTC）查到的官方累計；兩個查詢分開做，所以可能只有一部分項目。 */
-export interface OfficialSnapshot { day: string; totals: Partial<OfficialUsage> }
+export interface OfficialSnapshot {
+  day: string;
+  totals: Partial<OfficialUsage>;
+  /** 每個項目最後一次讀到的時間（epoch 秒），給管理畫面用；交給 VaultDO 時不帶。 */
+  at?: Partial<Record<keyof OfficialUsage, number>>;
+}
 
 /** 每種資料的欄位對到哪個計量項目。 */
 const FIELDS = {
@@ -137,3 +143,19 @@ export function differenceNotice(day: string, differences: readonly UsageDiffere
 /** 官方數字只算查詢那一天的；換日後才到的舊數字不影響新的一天。 */
 export const officialTotals = (snapshot: OfficialSnapshot | null | undefined, now: number): Partial<OfficialUsage> =>
   (snapshot?.day === periodId("day", now) ? snapshot.totals : {});
+
+const OFFICIAL_KEYS = new Set<string>(Object.values(FIELDS).flatMap((fields) => Object.values(fields)));
+
+/** 管理畫面並排的兩邊用量。時間取今天讀到的項目裡最舊的一個；當地已經換日時才寫日期。 */
+export function officialView(own: Record<string, number>, snapshot: OfficialSnapshot | null, { now, timeZone }: TimeContext): OfficialView {
+  const official = officialTotals(snapshot, now);
+  const theirs = usageRows(official);
+  const items = usageRows(own).flatMap((row, i) => (OFFICIAL_KEYS.has(row.key) ? [[row.key, {
+    own: { percent: row.percent, level: row.level },
+    official: row.key in official ? { percent: theirs[i].percent, level: theirs[i].level } : null,
+  }] as const] : []));
+  const times = Object.keys(official).length ? Object.values(snapshot?.at ?? {}) : [];
+  const local = times.length ? formatLocal(Math.min(...times), timeZone) : null;
+  const today = formatLocal(now, timeZone).slice(0, 10);
+  return { at: local && (local.startsWith(today) ? local.slice(11, 16) : local.slice(5, 16).replace("-", "/")), items: Object.fromEntries(items) };
+}

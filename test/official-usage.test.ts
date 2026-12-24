@@ -192,6 +192,50 @@ describe("alarm 與 VaultDO 的時間差", () => {
   });
 });
 
+describe("管理畫面：兩邊的用量並排", () => {
+  const view = (t: Awaited<ReturnType<typeof inbox>>, enabled = true) => runInDurableObject(t.stub, async (instance) => {
+    Object.assign(instance, { officialEnabled: enabled });
+    return (await instance.dashboard()).usage.official;
+  });
+
+  it("沒設定權杖時沒有這一段；設定了但還沒讀到時官方是空的", async () => {
+    const t = await inbox();
+    expect(await view(t, false)).toBeNull();
+    expect(await view(t)).toMatchObject({ at: null, items: { do_rows_read: { official: null } } });
+  });
+
+  it("各自的百分比與等級；官方查不到的項目不列；今天只寫時間", async () => {
+    const t = await inbox();
+    await t.own("do_rows_read", 2_500_000);
+    await t.official({ do_rows_read: 4_100_000 });
+    const shown = await view(t);
+    expect(shown?.at).toBe("20:00");
+    expect(shown?.items.do_rows_read).toEqual({ own: { percent: 50, level: "ok" }, official: { percent: 82, level: "warn" } });
+    expect(shown?.items.ai_neurons.official).toBeNull();
+    expect(shown?.items).not.toHaveProperty("log_mb");
+  });
+
+  it("兩組讀到的時間不同時寫較舊的；讀到較小的數字也算更新", async () => {
+    const t = await inbox();
+    await t.official({ ai_neurons: 5 });
+    t.clock.now += 900;
+    await t.official({ do_rows_read: 100 });
+    expect((await view(t))?.at).toBe("20:00");
+    t.clock.now += 900;
+    await t.official({ ai_neurons: 4 });
+    expect((await view(t))?.at).toBe("20:15");
+  });
+
+  it("當地已經換日時加上日期；額度重置後不顯示前一天的", async () => {
+    const t = await inbox({ now: Date.parse("2027-01-15T15:55:00Z") / 1000 });
+    await t.official({ do_rows_read: 100 });
+    t.clock.now += 1_200;
+    expect((await view(t))?.at).toBe("01/15 23:55");
+    t.clock.now = resetAt("day", NOON) + 1;
+    expect(await view(t)).toMatchObject({ at: null, items: { do_rows_read: { official: null } } });
+  });
+});
+
 describe("權杖失效", () => {
   it("Workers AI 讀得到不代表資料庫類也恢復；恢復後沒有其他工作時也會忘掉，再失效會再通知", async () => {
     const t = await inbox();

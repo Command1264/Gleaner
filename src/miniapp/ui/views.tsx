@@ -4,7 +4,7 @@ import type { AgentConnection, AppSetting, AuditAction, CardProgress, CommandAct
   ProgressItem, SettingGroup, VaultKeyState } from "../types.ts";
 import { claudeCard } from "../../core/claude-card.ts";
 import { MAX_VAULT_PASSWORD, settingDef, settingTestable } from "../types.ts";
-import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter } from "./components.tsx";
+import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter, SplitLegend, SplitMeter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
 export type Dashboard = DashboardData & { settings: SettingGroup[]; vaultKey: VaultKeyState | null; workerVersion?: string };
@@ -154,16 +154,27 @@ export function UsageView({ data, togglePause, commanding, pending }: {
       <Card title="其他服務">
         <KeyValues items={card.services} />
       </Card>
-      <Card title="Cloudflare 每日額度">
-        {daily.length ? daily.map((r) => (
-          <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}
-            detail={`${r.official ? "官方 " : r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
-        )) : <Meter label="--" detail="" pct={null} />}
-      </Card>
+      {usage?.official ? (
+        <Card title="Cloudflare 每日額度" aside={`官方更新 ${usage.official.at ?? "--"}`}>
+          <SplitLegend />
+          {daily.map((r) => {
+            const sides = usage.official?.items[r.key];
+            return <SplitMeter key={r.key} label={r.label} detail={`上限 ${number(r.limit)} ${r.unit}`}
+              own={sides?.own ?? { percent: r.percent, level: r.level }} official={sides?.official} />;
+          })}
+        </Card>
+      ) : (
+        <Card title="Cloudflare 每日額度">
+          {daily.length ? daily.map((r) => (
+            <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}
+              detail={`${r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
+          )) : <Meter label="--" detail="" pct={null} />}
+        </Card>
+      )}
       <Card title="Cloudflare 每月額度">
         {monthly.map((r) => (
           <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}
-            detail={`${r.official ? "官方 " : r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
+            detail={`${r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
         ))}
         {usage?.r2 ? (
           <>

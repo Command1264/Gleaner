@@ -1,8 +1,8 @@
 // 用量、熔斷與分類預算（架構第 3 節「用量與熔斷」、「自動分類」；issue #53 從 InboxDO 拆出）。
 import type { Provider } from "../core/openai-config.ts";
-import type { AiKind, CacheKindStats, CacheStats, ClaudeKind, UsageHistoryRow, UsageRow } from "../core/usage.ts";
+import type { AiKind, CacheKindStats, CacheStats, ClaudeKind, OfficialView, UsageHistoryRow, UsageRow } from "../core/usage.ts";
 import { AI_KINDS, CLAUDE_KINDS, HISTORY_KEYS, isClaudeKind, breakState, levelRank, mergeHistory, pauseText, periodId, resetAt, resumeText, usageRows } from "../core/usage.ts";
-import { type OfficialSnapshot, type OfficialUsage, officialTotals } from "../core/official-usage.ts";
+import { type OfficialSnapshot, type OfficialUsage, officialTotals, officialView } from "../core/official-usage.ts";
 import { log } from "../log.ts";
 import { addTotals } from "../usage-meter.ts";
 import type { InboxHost } from "./host.ts";
@@ -148,7 +148,7 @@ export class Governor {
       if (send) this.vaultSendAt = null;
       let totals: Record<string, number>;
       try {
-        totals = released(await host.vault.exchangeUsage(host.meter.totals(now), this.officialSnapshot()));
+        totals = released(await host.vault.exchangeUsage(host.meter.totals(now), this.officialForVault()));
       } catch (error) {
         log("WARN", "vault_usage_failed", { status: statusOf(error) });
         totals = this.vaultUsage?.totals ?? {};
@@ -163,6 +163,18 @@ export class Governor {
   /** 每個項目的目前狀態：Gleaner 自己的用量加上官方數字（#332）。/status、/usage、管理畫面與用量通知都用這一份。 */
   async rows(): Promise<UsageRow[]> {
     return usageRows(await this.usageTotals(), this.officialToday());
+  }
+
+  /** 管理畫面並排的兩邊用量；沒設定權杖時為 null（只畫原本的一條）。 */
+  async officialView(): Promise<OfficialView | null> {
+    const { host } = this;
+    if (!host.officialEnabled) return null;
+    return officialView(await this.usageTotals(), this.officialSnapshot(), { now: host.clock(), timeZone: host.timeZone });
+  }
+
+  private officialForVault(): OfficialSnapshot | null {
+    const saved = this.officialSnapshot();
+    return saved && { day: saved.day, totals: saved.totals };
   }
 
   private officialSnapshot(): OfficialSnapshot | null {
@@ -184,7 +196,9 @@ export class Governor {
     const before = this.officialToday();
     const merged: Partial<OfficialUsage> = { ...before };
     for (const [key, value] of Object.entries(totals) as Array<[keyof OfficialUsage, number]>) merged[key] = Math.max(merged[key] ?? 0, value);
-    host.store.setMeta(OFFICIAL_KEY, JSON.stringify({ day, totals: merged } satisfies OfficialSnapshot));
+    const saved = this.officialSnapshot();
+    const at = { ...(saved?.day === day ? saved.at : {}), ...Object.fromEntries(Object.keys(totals).map((key) => [key, host.clock()])) };
+    host.store.setMeta(OFFICIAL_KEY, JSON.stringify({ day, totals: merged, at } satisfies OfficialSnapshot));
     const levels = usageRows({}, before);
     const raised = usageRows({}, merged).some((row, i) => levelRank(row.level) > levelRank(levels[i].level));
     if (raised) {

@@ -708,7 +708,9 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   - Worker 每 15 分鐘的排程（`src/official-usage.ts`）查當天（UTC）整個帳號的累計，交給 `InboxDO.recordOfficialUsage`。日期在查詢前決定，
     換日後才到的數字不收。Workers AI 的查詢很慢，分開查、分開交，它失敗時不影響資料庫類。
   - InboxDO 記在 meta `official_usage`，同一天每個項目只增不減，所以之後讀不到或數字變小，暫停仍維持到每日重置。
-    `usageRows` 拿自己的和官方的比，等級高的算數：官方較高時那一列換成官方數字，`/status`、`/usage`、管理畫面與通知都寫明來源；平常只顯示自己的。
+    `usageRows` 拿自己的和官方的比，等級高的算數：官方較高時那一列換成官方數字，`/status`、`/usage` 與通知都寫明來源；平常只顯示自己的。
+    管理畫面的每日額度把兩邊並排在同一條（上半估算、下半官方），「官方更新」是各項目最後讀到的時間裡最舊的一個（meta 的 `at`）；
+    官方查不到的項目（Log 資料量）只畫估算，沒設定權杖時維持原本的一條。
     到了更高的門檻才排 alarm，平常不多叫醒。VaultDO 在交換用量時收到官方數字，自己判斷匯出與 Workers AI。
   - 通知由 InboxDO 送（同一個 `usage_note`），兩邊先後到門檻只通知一次，隔天也會通知恢復。InboxDO 沒回應時（例如額度用完）由 Worker 直接送
     Telegram。通知到哪一級記在 KV `usage_notice:<日期>:<core 或 ai>`，分成 `sent`（Worker 送過的，會交給 InboxDO）與 `inbox`（InboxDO 會處理的，

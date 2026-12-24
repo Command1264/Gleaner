@@ -201,6 +201,11 @@ export function usageRows(totals: Record<string, number>, official: Partial<Reco
   });
 }
 
+/** 一邊的用量：占額度的百分比與等級。 */
+export interface UsageShare { percent: number; level: UsageLevel }
+/** 管理畫面並排的 Gleaner 估算與 Cloudflare 官方用量（#332）。at 是官方數字的讀取時間（當地），還沒讀到時為 null。 */
+export interface OfficialView { at: string | null; items: Record<string, { own: UsageShare; official: UsageShare | null }> }
+
 /** 項目名稱；官方的數字寫明來源，才不會和 Gleaner 自己的混在一起。 */
 const OFFICIAL_LABEL = "Cloudflare 官方數字";
 export const rowLabel = (row: Pick<UsageRow, "label" | "official">): string =>

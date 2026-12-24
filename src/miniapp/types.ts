@@ -1,7 +1,7 @@
 // 管理畫面（Telegram Mini App，#52）Worker 與前端共用的資料型別。前端也會載入這個檔案，所以只能 import 不依賴 Workers 的模組。
 import type { AuditChange, ApplyResult } from "../core/audit.ts";
 import type { TaxonomyView } from "../core/taxonomy.ts";
-import type { ClassifyUsage, PauseView, R2Usage, UsagePoint, UsageRow, VectorStats } from "../core/usage.ts";
+import type { ClassifyUsage, OfficialView, PauseView, R2Usage, UsagePoint, UsageRow, VectorStats } from "../core/usage.ts";
 
 export interface DashboardAuditItem {
   /** 這筆在那一批裡的編號（1 起算，同 /audit apply 的編號）。 */
@@ -69,6 +69,8 @@ export interface DashboardData {
   status: string[][];
   usage: {
     rows: UsageRow[];
+    /** 每日額度並排的 Gleaner 估算與 Cloudflare 官方用量；沒設定權杖時為 null。 */
+    official: OfficialView | null;
     r2: R2Usage | null;
     vectors: VectorStats | null;
     vaultMissing: boolean;

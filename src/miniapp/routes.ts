@@ -19,7 +19,7 @@
 //                           同樣驗證擁有者。推導被 Cloudflare 中止或 VaultDO 沒回應時回 vault_key_failed，畫面請使用者再試或改用電腦上的腳本。
 //   GET /app/api/progress   第四版：匯出與補讀的進度（畫面在有進行中的項目時定時讀），同樣驗證擁有者。
 //     驗證放在自訂標頭、只收 application/json，又不回 CORS 標頭：其他網站的表單或腳本送不出這種請求（瀏覽器會先做 preflight）。
-import { ownerId } from "../config.ts";
+import { ownerId, usageTokenSet } from "../config.ts";
 import { openAiBaseUrl } from "../core/openai-config.ts";
 import { changelogSections } from "../core/release-notes.ts";
 import { versionLabel } from "../core/status-text.ts";
@@ -43,8 +43,6 @@ export const INIT_DATA_HEADER = "X-Telegram-Init-Data";
 
 type MiniAppEnv = Env & {
   EXA_API_KEY?: string;
-  GLEANER_USAGE_TOKEN?: string;
-  GLEANER_USAGE_ACCOUNT_ID?: string;
   GEMINI_API_KEY?: string;
   GLEANER_ORGANIZE_MODEL?: string;
 };
@@ -126,7 +124,7 @@ export function settingGroups(env: MiniAppEnv, origin = ""): SettingGroup[] {
       { label: "YouTube API key", value: present(env.YOUTUBE_API_KEY) },
       { label: "Exa API key", value: present(env.EXA_API_KEY) },
       { label: "Gemini API key", value: present(env.GEMINI_API_KEY) },
-      { label: "Cloudflare 官方用量", value: present(env.GLEANER_USAGE_TOKEN && env.GLEANER_USAGE_ACCOUNT_ID) },
+      { label: "Cloudflare 官方用量", value: present(usageTokenSet(env)) },
     ] },
   ];
 }

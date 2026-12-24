@@ -41,6 +41,7 @@ export async function dashboardData(host: InboxHost, replies: Replies): Promise<
   }) : null;
   const vaultMissing = Boolean(host.vault) && vault === null;
   const rows = await host.governor.rows();
+  const official = await host.governor.officialView();
   const status = (await replies.statusFor(rows, vault, at)).split("\n\n").map((section) => section.split("\n"));
   const input = replies.usageInput(rows, vault, at, vaultMissing);
   const d = new Date(now * 1000);
@@ -51,7 +52,7 @@ export async function dashboardData(host: InboxHost, replies: Replies): Promise<
     at: localMinute(now, host.timeZone),
     timeZone: host.timeZone,
     status,
-    usage: { rows, r2: vault?.usage ?? null, vectors: vault?.vectors ?? null, vaultMissing: vaultMissing || history.vaultMissing,
+    usage: { rows, official, r2: vault?.usage ?? null, vectors: vault?.vectors ?? null, vaultMissing: vaultMissing || history.vaultMissing,
       claude: input.classify ?? null, pause: pauseView(rows, at, host.governor.manualUntil() > 0), ...series },
     domains: dashboardDomains(host),
     audits: auditRuns(host),

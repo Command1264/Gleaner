@@ -1,6 +1,6 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
-import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
+import { autoAuditDays, missingKeysFromEnv, usageTokenSet } from "./config.ts";
 import { findKeep } from "./core/find.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
@@ -113,6 +113,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   owner: number | null;
   classifier!: Classifier | null;
   budgetUsd!: number;
+  officialEnabled!: boolean;
   openai!: boolean;
   budgetResetDay!: number;
   /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
@@ -259,6 +260,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // /audit（#14）：有 Claude 金鑰、自動分類開著才請模型判斷；有卡片資料庫才能套用。
     this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.budgetUsd = budgetFromEnv(env);
+    this.officialEnabled = usageTokenSet(env);
     this.budgetResetDay = budgetResetDayFromEnv(env);
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
