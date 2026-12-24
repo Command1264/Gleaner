@@ -3,7 +3,7 @@
 // 從管理畫面觸發時沒有那則訊息；2026-12-09 使用者決定結果顯示在管理畫面）。
 // 匯出與補讀的進度顯示在「狀態」分頁對應的卡片裡，畫面定時讀 appProgress 自動更新（2026-12-09 使用者要求）。
 import { backfillProgressText, deleteConfirmQuestion, exportExtra, exportText, progressRatio } from "../core/status-text.ts";
-import { pauseView, resetText, usageRows } from "../core/usage.ts";
+import { pauseView, resetText } from "../core/usage.ts";
 import { log } from "../log.ts";
 import type { CommandAction, CommandActionResult, DashboardProgress, ProgressItem } from "../miniapp/types.ts";
 import { released } from "../rpc.ts";
@@ -44,7 +44,7 @@ async function appPause(host: InboxHost, action: "pause" | "resume"): Promise<Co
   const message = host.storage.transactionSync(() => host.governor[action]());
   await host.schedule.scheduleAt(now);
   log("INFO", "miniapp_command", { action });
-  const rows = usageRows(await host.governor.usageTotals());
+  const rows = await host.governor.rows();
   return { message, confirm: null, progress: null,
     pause: pauseView(rows, { now, timeZone: host.timeZone }, host.governor.manualUntil() > 0) };
 }

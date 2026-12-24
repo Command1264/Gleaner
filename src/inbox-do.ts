@@ -69,6 +69,8 @@ import { auditRuns, dashboardData, dashboardDomains } from "./inbox/dashboard.ts
 import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult, TaxonomyPage } from "./miniapp/types.ts";
 import { formatLocal, timeZoneFromEnv } from "./core/time.ts";
 import { HISTORY_KEYS } from "./core/usage.ts";
+import type { OfficialUsage } from "./core/official-usage.ts";
+import { UsageCheck } from "./inbox/usage-check.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
 // 測試與其他檔案從這裡 import 的常數與函式（拆分前都定義在這個檔案）。
@@ -183,6 +185,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly domains = new Domains(this);
   readonly services = new Services(this);
   readonly releases = new Releases(this);
+  readonly usageCheck = new UsageCheck(this);
   readonly audit = new Audit(this);
 
   constructor(ctx: DurableObjectState, rawEnv: InboxEnv) {
@@ -733,6 +736,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       // 中途丟出例外（例如超過平台額度）也要記用量、排下一次 alarm，否則重試用完後 alarm 就消失（#43）。
       try {
         await this.alerts.usageNotices();
+        await this.alerts.usageCheckNotice();
         await this.alerts.cardNotice();
         // 已解決的問題計數降到目前的值；alarm 中途出錯、沒跑到 alert() 時也要做（拆分前由 scheduleNext 順便寫入）。
         this.alerts.forgetResolvedAlerts();
@@ -978,6 +982,27 @@ export class InboxDO extends DurableObject<InboxEnv> {
     return result;
   }
 
+  /**
+   * 排程（每 15 分鐘）呼叫：收下 Cloudflare 官方用量（#332）。到了更高的門檻時馬上排 alarm 重算熔斷並通知。
+   * 回傳還沒核對的前一天（YYYY-MM-DD），由 Worker 查好再交給 checkOfficialUsage。
+   */
+  async recordOfficialUsage(day: string, totals: Partial<OfficialUsage>): Promise<{ checkDay: string | null }> {
+    this.services.record("cloudflare", 0);
+    if (this.governor.recordOfficial(day, totals)) await this.schedule.scheduleAt(this.clock());
+    return { checkDay: this.usageCheck.due() };
+  }
+
+  /** 官方用量的權杖被拒（401／403）：由失敗通知送一次，恢復後忘掉。 */
+  async officialUsageDenied(status: number): Promise<void> {
+    if (this.services.status("cloudflare") !== status) await this.schedule.scheduleAt(this.clock());
+    this.services.record("cloudflare", status);
+  }
+
+  /** 每日核對（#332）：official 是 day 那天 Gleaner 自己部分的官方數字。 */
+  async checkOfficialUsage(day: string, official: OfficialUsage): Promise<void> {
+    await this.usageCheck.record(day, official);
+  }
+
   /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
   async checkUpdate(_enabled: boolean): Promise<UpdateResult> {
     // 開關以 InboxDO 生效的設定為準（管理畫面可以改，#52）；Worker 傳來的是部署設定的值，只為了相容保留參數。
@@ -1048,6 +1073,6 @@ export const INBOX_ENTRIES = ["alarm", "ingest", "pressButton", "countWorkerRequ
   "taxonomyView", "taxonomyAction", "taxonomyPage", "taxonomyJobList", "taxonomyUndo", "suggestionAction", "proposalAction",
   "mcpStartLogin", "mcpLoginStatus", "mcpFinishLogin", "mcpGrantIssued", "mcpGrantRevoked",
   "agentTaxonomy", "agentCards", "agentFind", "agentCard", "agentStatus", "agentPropose", "agentClearUndo", "agentProposal", "agentReread",
-  "announceVersion", "syncTaxonomy", "checkUpdate", "setupCheck",
+  "recordOfficialUsage", "officialUsageDenied", "checkOfficialUsage", "announceVersion", "syncTaxonomy", "checkUpdate", "setupCheck",
   "dashboard", "progress", "settingAction", "domainAction", "commandAction", "auditAction", "devSnapshot", "ping"] as const;
 meterEntries(InboxDO as unknown as { prototype: InboxDO & { meter: UsageMeter } }, INBOX_ENTRIES);

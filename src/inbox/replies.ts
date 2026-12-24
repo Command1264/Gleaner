@@ -3,7 +3,7 @@ import { type FindOutcome, findButtons, findPageCount, findQuery, findText } fro
 import type { SimilarCard } from "../core/vectors.ts";
 import { batchReplyText, withOrganize } from "../core/reply-text.ts";
 import { type ClassifyStatus, exportExtra, exportProgressText, exportText, statusText, workerLine } from "../core/status-text.ts";
-import { type AiKind, type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageRows, usageSummaryLine,
+import { type AiKind, type UsageInput, type UsageRow, resetText, usageButtons, usageDetailText, usageHistoryText, usageQuery, usageSummaryLine,
   usageClaudeText, usageCloudflareText, usageSummaryText } from "../core/usage.ts";
 import { BACKFILL_CONFIRM_TEXT, type CommandButton, type CommandPress, EXPORT_CONFIRM_HINT, backfillConfirmButton,
   exportConfirmButton, isConfirmDelete } from "../core/command-buttons.ts";
@@ -580,7 +580,7 @@ export class Replies {
     }) : null;
     // 有開匯出、但這次沒取到用量（#148）：/usage 說明暫時取不到，和沒有開啟匯出分開。
     const vaultMissing = Boolean(host.vault) && vault === null;
-    const usage = usageRows(await host.governor.usageTotals());
+    const usage = await host.governor.rows();
     const at = { now: host.clock(), timeZone: host.timeZone };
     const texts: Record<string, string> = {};
     if (rows.some((r) => r.kind === "status")) texts.status = await this.statusFor(usage, vault, at);
@@ -597,7 +597,7 @@ export class Replies {
       log("WARN", "vault_stats_failed", { status: statusOf(error) });
       return null;
     }) : null;
-    const usage = usageRows(await host.governor.usageTotals());
+    const usage = await host.governor.rows();
     return this.statusFor(usage, vault, { now: host.clock(), timeZone: host.timeZone });
   }
 

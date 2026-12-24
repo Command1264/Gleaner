@@ -1,10 +1,10 @@
 // 確認 Cloudflare 用量權杖讀不讀得到官方用量（#332）。只讀，不改任何設定；由 scripts/check-usage-token.ts 執行。
 // 輸出要能直接貼給別人看：不含權杖，帳號與 Durable Object 代號只留前 4 個字元。
-import { accountOf, accountQuery, datasetQuery, OFFICIAL_USAGE_DATASETS, OFFICIAL_USAGE_QUERY, parseOfficialUsage,
+import { accountOf, accountQuery, AI_DATASETS, CORE_DATASETS, datasetQuery, OFFICIAL_USAGE_DATASETS, parseOfficialUsage, totalsQuery,
   type OfficialUsageDataset } from "../../src/core/official-usage.ts";
 
 const API = "https://api.cloudflare.com/client/v4";
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 60_000; // 和 src/official-usage.ts 相同：Workers AI 的查詢實測會超過 20 秒
 
 /** 不用 CLOUDFLARE_API_TOKEN／CLOUDFLARE_ACCOUNT_ID：Wrangler 會讀那兩個名稱，唯讀權杖會蓋掉部署用的登入。 */
 export const TOKEN_NAME = "GLEANER_USAGE_TOKEN";
@@ -79,11 +79,13 @@ export async function checkUsageToken(input: CheckInput): Promise<boolean> {
     }) && usable;
   }
 
-  print("二、今天到現在整個帳號，一次查完（熔斷要用的查詢）");
-  usable = await step("合併查詢", async () => {
-    const reply = ok(await graphql(OFFICIAL_USAGE_QUERY, today));
-    return `${JSON.stringify(parseOfficialUsage(reply.json))}，${reply.ms} ms，${reply.bytes} 字元`;
-  }) && usable;
+  print("二、今天到現在整個帳號（熔斷用的兩個查詢）");
+  for (const [name, datasets] of [["資料庫與請求", CORE_DATASETS], ["Workers AI", AI_DATASETS]] as const) {
+    usable = await step(name, async () => {
+      const reply = ok(await graphql(totalsQuery(datasets), today));
+      return `${JSON.stringify(parseOfficialUsage(reply.json, datasets))}，${reply.ms} ms，${reply.bytes} 字元`;
+    }) && usable;
+  }
 
   print("三、資料多新");
   await step("最新一分鐘", async () => {

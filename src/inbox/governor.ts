@@ -1,7 +1,8 @@
 // 用量、熔斷與分類預算（架構第 3 節「用量與熔斷」、「自動分類」；issue #53 從 InboxDO 拆出）。
 import type { Provider } from "../core/openai-config.ts";
-import type { AiKind, CacheKindStats, CacheStats, ClaudeKind, UsageHistoryRow } from "../core/usage.ts";
-import { AI_KINDS, CLAUDE_KINDS, HISTORY_KEYS, isClaudeKind, breakState, mergeHistory, pauseText, periodId, resetAt, resumeText } from "../core/usage.ts";
+import type { AiKind, CacheKindStats, CacheStats, ClaudeKind, UsageHistoryRow, UsageRow } from "../core/usage.ts";
+import { AI_KINDS, CLAUDE_KINDS, HISTORY_KEYS, isClaudeKind, breakState, levelRank, mergeHistory, pauseText, periodId, resetAt, resumeText, usageRows } from "../core/usage.ts";
+import { type OfficialSnapshot, type OfficialUsage, officialTotals } from "../core/official-usage.ts";
 import { log } from "../log.ts";
 import { addTotals } from "../usage-meter.ts";
 import type { InboxHost } from "./host.ts";
@@ -13,6 +14,8 @@ import { released } from "../rpc.ts";
 export const MONTHLY_BUDGET_USD = 100;
 // VaultDO 的用量最多每 10 分鐘問一次（記在記憶體）；熔斷判斷用兩個 Durable Object 的合計。
 const VAULT_USAGE_SECONDS = 600;
+/** meta：今天的 Cloudflare 官方用量（OfficialSnapshot 的 JSON，#332）。 */
+const OFFICIAL_KEY = "official_usage";
 // 通知 VaultDO 暫停或恢復匯出失敗時，隔多久再試。
 const VAULT_BREAK_RETRY_SECONDS = 60;
 
@@ -139,7 +142,7 @@ export class Governor {
     if (host.vault && (!this.vaultUsage || now - this.vaultUsage.at >= VAULT_USAGE_SECONDS)) {
       let totals: Record<string, number>;
       try {
-        totals = released(await host.vault.exchangeUsage(host.meter.totals(now)));
+        totals = released(await host.vault.exchangeUsage(host.meter.totals(now), this.officialSnapshot()));
       } catch (error) {
         log("WARN", "vault_usage_failed", { status: statusOf(error) });
         totals = this.vaultUsage?.totals ?? {};
@@ -149,10 +152,42 @@ export class Governor {
     return addTotals(host.meter.totals(now), this.vaultUsage?.totals);
   }
 
+  /** 每個項目的目前狀態：Gleaner 自己的用量加上官方數字（#332）。/status、/usage、管理畫面與用量通知都用這一份。 */
+  async rows(): Promise<UsageRow[]> {
+    return usageRows(await this.usageTotals(), this.officialToday());
+  }
+
+  private officialSnapshot(): OfficialSnapshot | null {
+    return JSON.parse(this.host.store.metaText(OFFICIAL_KEY) || "null") as OfficialSnapshot | null;
+  }
+
+  /** 今天（UTC）的 Cloudflare 官方用量；沒設定權杖或還沒讀到時是空的。 */
+  private officialToday(): Partial<OfficialUsage> {
+    return officialTotals(this.officialSnapshot(), this.host.clock());
+  }
+
+  /**
+   * 收下 Worker 查到的官方累計（day 是查詢當時的 UTC 日期）。不是今天的不收；同一天每個項目只增不減，
+   * 之後讀不到或讀到較小的數字時，已經觸發的暫停維持到重置。回傳有沒有項目到了更高的門檻（要馬上重算熔斷並通知）。
+   */
+  recordOfficial(day: string, totals: Partial<OfficialUsage>): boolean {
+    const { host } = this;
+    if (day !== periodId("day", host.clock())) return false;
+    const before = this.officialToday();
+    const merged: Partial<OfficialUsage> = { ...before };
+    for (const [key, value] of Object.entries(totals) as Array<[keyof OfficialUsage, number]>) merged[key] = Math.max(merged[key] ?? 0, value);
+    host.store.setMeta(OFFICIAL_KEY, JSON.stringify({ day, totals: merged } satisfies OfficialSnapshot));
+    const levels = usageRows({}, before);
+    const raised = usageRows({}, merged).some((row, i) => levelRank(row.level) > levelRank(levels[i].level));
+    // VaultDO 自己判斷 Workers AI 的熔斷：下次重算時馬上把官方數字帶過去，不等 10 分鐘。
+    if (raised) this.vaultUsage = null;
+    return raised;
+  }
+
   /** 依用量重算熔斷的組別；資料庫類熔斷或手動暫停時也請 VaultDO 暫停匯出，到重置時間（只有這裡通知 VaultDO）。 */
   async updateBreaks(): Promise<unknown> {
     const { host } = this;
-    const { rows, groups, coreUntil } = breakState(await this.usageTotals(), host.clock());
+    const { rows, groups, coreUntil } = breakState(await this.usageTotals(), host.clock(), this.officialToday());
     this.breaks = new Set(groups);
     // 自動分類是否被自動熔斷：存起來給 /resume 用（breaks 在記憶體，重啟後要等下一次 alarm 才有）。
     const auto = this.breaks.has("core") || this.breaks.has("ai") ? resetAt("day", host.clock()) : 0;

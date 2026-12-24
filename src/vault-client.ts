@@ -12,7 +12,7 @@ export const VAULT_TIMEOUT_MS = 20_000;
 export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): Required<VaultClient> {
   const limit = <T>(call: Promise<T>): Promise<Awaited<T>> => withTimeout(call, ms, "vault_timeout");
   return {
-    exchangeUsage: (totals) => limit(stub.exchangeUsage(totals)),
+    exchangeUsage: (totals, official) => limit(stub.exchangeUsage(totals, official)),
     usageHistory: (from, to) => limit(stub.usageHistory(from, to)),
     setUsageBreak: (until) => limit(stub.setUsageBreak(until)),
     exportProgress: (since) => limit(stub.exportProgress(since)),

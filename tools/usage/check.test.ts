@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { OFFICIAL_USAGE_QUERY, parseOfficialUsage } from "../../src/core/official-usage.ts";
+import { AI_DATASETS, CORE_DATASETS, OFFICIAL_USAGE_DATASETS, parseOfficialUsage as parse, totalsQuery } from "../../src/core/official-usage.ts";
 import { checkUsageToken, redact } from "./check.ts";
 
 const TOKEN = "test-token-value";
@@ -14,6 +14,7 @@ const totals = {
   workersInvocationsAdaptive: [{ sum: { requests: 9 } }],
   aiInferenceAdaptiveGroups: [] as unknown[],
 };
+const parseOfficialUsage = (response: unknown) => parse(response, OFFICIAL_USAGE_DATASETS);
 const wrap = (account: unknown) => ({ data: { viewer: { accounts: [account] } }, errors: null });
 
 test("官方用量：沒有資料列是 0，帶錯誤、沒有帳號或缺欄位時丟錯", () => {
@@ -38,7 +39,7 @@ function fakeApi(denied = "") {
     if (denied && q.includes(denied)) return send({ data: null, errors: [{ message: `not authorized for ${ACCOUNT}` }] });
     if (q.includes("__schema")) return send({ data: { __schema: { types: [{ name: "Other" }, { name: "AccountDurableObjectsPeriodicGroupsDimensions" }] } } });
     if (q.includes("__type")) return send({ data: { __type: { fields: [{ name: "namespaceId" }] } } });
-    if (q === OFFICIAL_USAGE_QUERY) return send(wrap(totals));
+    if (q === totalsQuery(CORE_DATASETS) || q === totalsQuery(AI_DATASETS)) return send(wrap(totals));
     if (q.includes("settings")) return send(wrap({ settings: { durableObjectsPeriodicGroups: { enabled: true } } }));
     if (q.includes("orderBy")) return send(wrap({ durableObjectsPeriodicGroups: [{ dimensions: { datetimeMinute: "2026-12-24T06:10:00Z" } }] }));
     return send(wrap(Object.fromEntries(Object.entries(totals).map(([k, rows]) =>

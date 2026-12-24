@@ -657,7 +657,7 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
 - 準確度（2026-12-23）：資料庫讀寫列數取自 SQLite 回報的每次查詢列數，測試要求寫下的和回報的相差不超過千分之一；這不等於和 Cloudflare 官方數字一致
   （執行到一半被中止時，每次最多丟約 2,000 列；`setAlarm` 照官方用量不算寫入，如果 Cloudflare 照定價頁每次算 1 列，寫入會少算約 7%）。其他項目是估算：
   執行時間用自己量的經過時間，Neurons 在模型沒有回報時依長度估（語音照秒數；卡片向量依字元估 token），Log 依行數估，Worker 請求在實例被回收前沒交出去的會少算，也不含同一個帳號的其他 Worker。
-  額度由整個 Cloudflare 帳戶共用，同一帳戶其他 Worker 的用量 Gleaner 看不到。正式環境的誤差要拿整個 UTC 日的官方數字比對。
+  額度由整個 Cloudflare 帳戶共用，同一帳戶其他 Worker 的用量要設定官方用量的權杖才看得到（見下面「官方用量」）。
 - 減少讀取（2026-12-23，12/22 單日讀到 95.9% 後）：更新一則回覆時從那一批的訊息找事件（`EVENT_DONE`），不走 `events_ready` 索引把全部已寫入的分享讀一遍；
   匯出每一步的比對文字、小節與小節向量檢查，只在卡片重新匯出後、部署新版本後與每天第一次才讀全部卡片（`VaultDO.formsDue`）；
   Notion 選項和上次一樣時不重寫 `taxonomy_options`（原本每 15 分鐘寫約 200 列）。
@@ -703,6 +703,19 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   `governor` 把到期時間（下次每日重置）記在 meta `manual_pause_until`，重新部署後仍有效，過了重置時間自動失效。`updateBreaks` 送給 VaultDO 的暫停時間
   取自動與手動較晚的一個，下一次 alarm 才不會把手動暫停解開。`/resume` 只解除手動暫停：自動熔斷還在時照實說明（meta `usage_auto_break`）。
   額度用完後資料庫不能寫，這時按暫停沒有作用（指令照下一點回覆說明），所以要在用完之前按。
+- **官方用量（#332，2026-12-24 使用者決定：自己算的或官方的任一邊到 95% 就暫停）**：選用，要設定 `GLEANER_USAGE_TOKEN`
+  （只有 Account Analytics 的 Read 權限）與 `GLEANER_USAGE_ACCOUNT_ID`；沒設定時完全不做。
+  - Worker 每 15 分鐘的排程（`src/official-usage.ts`）查當天（UTC）整個帳號的累計，交給 `InboxDO.recordOfficialUsage`。日期在查詢前決定，
+    換日後才到的數字不收。Workers AI 的查詢很慢，分開查、分開交，它失敗時不影響資料庫類。
+  - InboxDO 記在 meta `official_usage`，同一天每個項目只增不減，所以之後讀不到或數字變小，暫停仍維持到每日重置。
+    `usageRows` 拿自己的和官方的比，等級高的算數：官方較高時那一列換成官方數字，`/status`、`/usage`、管理畫面與通知都寫明來源；平常只顯示自己的。
+    到了更高的門檻才排 alarm，平常不多叫醒。VaultDO 在交換用量時收到官方數字，自己判斷匯出與 Workers AI。
+  - 通知由 InboxDO 送（同一個 `usage_note`），兩邊先後到門檻只通知一次，隔天也會通知恢復。InboxDO 沒回應時（例如額度用完）由 Worker 直接送
+    Telegram，送過的記在 KV `usage_notice:<日期>:<項目>:<等級>`，每個門檻一天一次。
+  - 官方數字最慢晚約 15 分鐘，加上檢查間隔，最慢約 30 分鐘才暫停。讀不到時只看自己的；權杖被拒（401／403）通知一次。
+  - 每日核對（`src/inbox/usage-check.ts`）：UTC 00:30 之後比前一天 Gleaner 自己的 Worker 與 Durable Object（Workers AI 沒有分 Worker，用整個帳號的），
+    失敗時當天之後的排程會補做。差超過標準才通知：讀寫 0.1%、執行時間 2%、其他 5%，差距小於每日額度 0.1% 不算；當天部署過會註明。
+    官方數字存進 `usage` 表（項目名稱加 `official:`），不算進自己的合計。
 - **額度用完時的回覆（2026-12-01 使用者決定，`src/quota-fallback.ts`）**：Gleaner 的熔斷在 95% 就停掉非必要工作，但額度仍可能用完
   （例如 2026-11-30 那次）。Durable Object 的免費額度用完時，InboxDO 的查詢都會丟錯
   （正式環境的訊息是「Exceeded allowed rows read in Durable Objects free tier.」），webhook 改由 Worker 直接回覆 Telegram：
@@ -1423,7 +1436,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
 - `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 4 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
-  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
+  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY`、`GLEANER_USAGE_TOKEN`、`GLEANER_USAGE_ACCOUNT_ID`、同步用的 `GLEANER_VAULT_KEY` 與
   `TELEGRAM_WEBHOOK_SECRET`（沒設定時由 Bot token 以 HMAC-SHA256 推導，`src/config.ts` 的 `webhookSecret`）不列。
   依 Wrangler 原始碼，有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
   `wrangler.dev.json`，把憑證檔裡有填的 `TELEGRAM_WEBHOOK_SECRET` 與選用 secret 加進清單，並把 `GLEANER_AUTO_WEBHOOK`

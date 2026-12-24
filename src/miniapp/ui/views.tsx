@@ -157,13 +157,13 @@ export function UsageView({ data, togglePause, commanding, pending }: {
       <Card title="Cloudflare 每日額度">
         {daily.length ? daily.map((r) => (
           <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}
-            detail={`${r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
+            detail={`${r.official ? "官方 " : r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
         )) : <Meter label="--" detail="" pct={null} />}
       </Card>
       <Card title="Cloudflare 每月額度">
         {monthly.map((r) => (
           <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}
-            detail={`${r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
+            detail={`${r.official ? "官方 " : r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
         ))}
         {usage?.r2 ? (
           <>

@@ -1,10 +1,11 @@
 // 給擁有者的通知：失敗通知與用量通知（架構第 3 節「用量與熔斷」，issue #44、#51；#53 從 InboxDO 拆出）。
-import { breakNotice, levelRank, periodId, r2PauseNotice, recoverNotice, usageRows, warnNotice } from "../core/usage.ts";
+import { breakNotice, levelRank, periodId, r2PauseNotice, recoverNotice, warnNotice } from "../core/usage.ts";
 import { ApiError } from "../http.ts";
 import { log } from "../log.ts";
 import type { InboxHost } from "./host.ts";
 import { type CountRow, REPLIES_NEEDING_CHECK_SQL, retryDelay } from "./store.ts";
 import { SERVICE_NAMES, type ServiceName } from "./services.ts";
+import { CHECK_NOTICE_KEY } from "./usage-check.ts";
 import { problemText } from "../core/notion-check.ts";
 import { cardDifferenceText } from "../core/status-text.ts";
 import type { CardDifference } from "../card-check.ts";
@@ -23,6 +24,9 @@ const SERVICE_TEXT: Record<ServiceName, (status: number) => string> = {
     + (status === 402 ? "到 https://dashboard.exa.ai 確認額度。" : "請到 https://dashboard.exa.ai 建立新 key，更新 secrets\\gleaner.env 的 EXA_API_KEY 後重新部署。"),
   youtube: (status) => `Gleaner 的 YouTube Data API 無法使用（HTTP ${status}：key 失效、沒有權限或今天的額度用完）：`
     + "YouTube 影片暫時改用 oEmbed，只讀得到標題與作者。key 失效時請更新 secrets\\gleaner.env 的 YOUTUBE_API_KEY 後重新部署。",
+  cloudflare: (status) => `Gleaner 讀不到 Cloudflare 官方用量（${status}：權杖失效、沒有權限或帳號 ID 不對）：`
+    + "暫時只用自己算的用量判斷要不要暫停。"
+    + "請到 https://dash.cloudflare.com/profile/api-tokens 檢查權杖，更新 secrets\\gleaner.env 的 GLEANER_USAGE_TOKEN 後重新部署。",
   gemini: (status) => `Gleaner 的 Gemini API key 失效或沒有權限（${status}）：`
     + "沒有字幕的 YouTube 影片暫時只用說明與章節整理，每 6 小時自動再試一次。"
     + "請到 https://aistudio.google.com 建立新 key，更新 secrets\\gleaner.env 的 GEMINI_API_KEY 後重新部署。",
@@ -205,7 +209,7 @@ export class Alerts {
     if (!host.telegram.token || host.owner === null) return;
     const now = host.clock();
     if (store.pausedUntil("telegram_pause") > now || store.meta("usage_notice_retry_at") > now) return;
-    const rows = usageRows(await host.governor.usageTotals());
+    const rows = await host.governor.rows();
     const lines: string[] = [];
     const updates: Array<[string, string]> = [];
     for (const row of rows) {
@@ -230,6 +234,17 @@ export class Alerts {
     for (const [key, value] of updates) store.setMeta(key, value);
     if (!lines.length) return;
     await this.notifyOwner(lines, previous, "usage_notice", "usage_notice_retry_at");
+  }
+
+  /** 每日核對發現差太多的通知（#332，usage-check.ts 記下）；送出與失敗規則見 notifyOwner。 */
+  async usageCheckNotice(): Promise<void> {
+    const { host } = this;
+    const { store } = host;
+    const text = store.metaText(CHECK_NOTICE_KEY);
+    if (!text || !host.telegram.token || host.owner === null) return;
+    if (Math.max(store.pausedUntil("telegram_pause"), store.meta("official_check_retry_at")) > host.clock()) return;
+    store.setMeta(CHECK_NOTICE_KEY, "");
+    await this.notifyOwner([text], [[CHECK_NOTICE_KEY, text]], "official_check", "official_check_retry_at");
   }
 
   /** 記下要通知的卡片（#308）；同一張只留最新的一次。 */
@@ -296,6 +311,9 @@ export class Alerts {
     }
     if (host.telegram.token && host.owner !== null && store.metaText("card_diffs")) {
       candidates.push(Math.max(now, store.meta("card_diffs_retry_at"), store.pausedUntil("telegram_pause")));
+    }
+    if (host.telegram.token && host.owner !== null && store.metaText(CHECK_NOTICE_KEY)) {
+      candidates.push(Math.max(now, store.meta("official_check_retry_at"), store.pausedUntil("telegram_pause")));
     }
     // 有該發卻因為間隔還沒到而延後的通知。
     if (host.telegram.token && host.owner !== null && this.alertLines().length) {

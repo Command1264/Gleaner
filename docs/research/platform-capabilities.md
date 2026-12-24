@@ -91,12 +91,18 @@
   - 請求數（`durableObjectsInvocationsAdaptiveGroups`、`workersInvocationsAdaptive`）與 Workers AI（`aiInferenceAdaptiveGroups`）是抽樣資料集，
     沒辦法保證千分之一的準確度。沒找到 Workers Logs 的資料集。官方說明這些資料集不是計費依據。
   - 免費方案的限制（`settings` 節點，2026-12-24 用後台登入狀態查）：四種資料都是 `enabled`，一次最多查 32 天；
-    前三種可查 90 天內，`aiInferenceAdaptiveGroups` 32 天內。只有 Account Analytics Read 的權杖能不能讀，等使用者用
-    `scripts/check-usage-token.ts` 確認（#332）。
+    前三種可查 90 天內，`aiInferenceAdaptiveGroups` 32 天內。只有 Account Analytics Read 的權杖讀得到四種資料
+    （2026-12-24 使用者用 `scripts/check-usage-token.ts` 實測，#332）；同一個權杖讀不到 REST 的 Durable Object 清單（403）。
+  - 速度（2026-12-24 同一次實測）：四種合併查詢 11.9 秒；`aiInferenceAdaptiveGroups` 單獨查超過 20 秒逾時，用後台登入狀態查同一天
+    只要 1.5 秒。所以正式功能把它和其他三種分開查，逾時設 60 秒。最新資料晚 3 分鐘，另一次看到約 11 分鐘。
   - 不加分組就是整個帳號的合計，四種資料可以一次查完（約 360 字元）。2026-12-23 整天的合計和下表官方數字相同，
     只有 Worker 請求是 622 次：同一個帳號的其他 Worker 也算在內。
   - `durableObjectsInvocationsAdaptiveGroups` 有 `scriptName` 與 `namespaceId`，可以由 Worker 名稱找出它的 Durable Object 代號；
-    `durableObjectsPeriodicGroups` 只有 `namespaceId`。
+    兩種資料都有 `objectId`（64 個十六進位字元）與 `name`（例如 `inbox`），`durableObjectsPeriodicGroups` 沒有 `scriptName`。
+    Worker 用 `idFromName("inbox").toString()` 對 `objectId` 認出自己；這個對應要部署後才能確認（對不上時只記 log，不核對）。
+  - 排程（Cron Trigger）每次最多跑 15 分鐘、CPU 10 ms；`ctx.waitUntil` 的 30 秒限制官方只寫 HTTP 請求，排程沒有寫
+    （https://developers.cloudflare.com/workers/platform/limits/ 、https://developers.cloudflare.com/workers/runtime-apis/context/ ，2026-12-24），
+    所以官方用量在 `scheduled()` 裡直接等它做完。
   - 未確認：`setAlarm` 有沒有算進 `rowsWritten`。2026-12-22 的 LaneDO 跑 64 個工作（每個寫入、刪除一筆並 `setAlarm` 一次）只有 128 列，
     看起來沒有算，和定價頁不同。2026-12-24 起 Gleaner 不把 `setAlarm` 算進寫入，另外記次數（`usage` 表的 `do_alarms_set`，使用者同意），部署後用次數核對。
   - 2026-12-23 UTC 整日核對（2026-12-24 查）。13:04 後是正式版本 `63608e67`；整天混了前面的版本。Gleaner 對官方：
