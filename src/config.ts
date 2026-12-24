@@ -39,7 +39,7 @@ export function autoOrganizeEnabled(env: { GLEANER_AUTO_ORGANIZE?: string } | nu
 /** 讀 Cloudflare 官方用量的權杖與帳號 ID 都設定了才查（#332，選用）。 */
 export function usageTokenSet(env: object): boolean {
   const { GLEANER_USAGE_TOKEN: token, GLEANER_USAGE_ACCOUNT_ID: account } = env as { GLEANER_USAGE_TOKEN?: string; GLEANER_USAGE_ACCOUNT_ID?: string };
-  return Boolean(token && account);
+  return Boolean(token?.trim() && account?.trim());
 }
 
 /** 自動稽核預設每幾天跑一次（2026-12-09 使用者決定：每週一次）。 */
