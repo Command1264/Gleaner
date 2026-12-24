@@ -762,10 +762,10 @@ export class VaultDO extends DurableObject<Env> {
     if (current === null || current > at) await this.setAlarmAt(at);
   }
 
-  /** setAlarm 並計 1 列寫入（Cloudflare 定價頁，查證文件 B2）。 */
+  /** setAlarm 並記一次次數。 */
   async setAlarmAt(ms: number): Promise<void> {
     await this.ctx.storage.setAlarm(ms);
-    this.meter.add("do_rows_written", 1);
+    this.meter.add(HISTORY_KEYS.alarms, 1);
   }
 
   override async alarm(): Promise<void> {

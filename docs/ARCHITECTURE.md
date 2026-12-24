@@ -647,7 +647,7 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
 個人使用量（每日數十則）遠低於這些上限，但上限要寫進程式並有測試，不靠「應該用不完」。
 
 **用量與熔斷（2026-11-30）**：起因是補讀時用完 Durable Object 每天 500 萬列的讀取上限，收件與回覆整晚失敗（schema v9）。
-- 計量（`src/usage-meter.ts`）：兩個 Durable Object 都包住 SQL，累加每次查詢的 `rowsRead`／`rowsWritten`；每次 `setAlarm` 加 1 列寫入；
+- 計量（`src/usage-meter.ts`）：兩個 Durable Object 都包住 SQL，累加每次查詢的 `rowsRead`／`rowsWritten`；`setAlarm` 另外記次數（`do_alarms_set`），不算寫入；
   每次 alarm 與 RPC 算 1 次 Durable Object 請求，執行時間以 0.128 GB × 有工作在跑的時間計算（同時跑的不重複算）；每則 Telegram 更新、按鈕與每次 Cron 算 1 次 Worker 請求，其他請求由 `src/worker-requests.ts` 累計後交給 InboxDO（沒通過驗證的累計 20 次才交，不讓外人消耗額度）；
   Workers AI 的 Neurons 依 Whisper 音訊長度與模型回應的 token 數估算；抽畫面與抽音訊各算 1 次 Media Transformations；Workers Logs 以每行 log 與每次請求各約 1.5 KB 估資料量（`LOG_EVENT_MB`）。
   累積在記憶體，每個對外進入點結束時寫進 `usage` 表（每個週期、每個項目一列；舊週期保留 400 天，見下方「用量歷史」），寫入本身的列數也算進去。
@@ -655,7 +655,7 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   新增 RPC 沒列進去時 `test/usage-accuracy.test.ts` 會失敗。沒寫下的讀取到 2,000 列（寫入 200 列）就先寫一次，執行到一半被平台中止時少丟一些。
   通道（LaneDO）沒有用量表，由 `InboxDO.runJob` 代記。
 - 準確度（2026-12-23）：資料庫讀寫列數取自 SQLite 回報的每次查詢列數，測試要求寫下的和回報的相差不超過千分之一；這不等於和 Cloudflare 官方數字一致
-  （執行到一半被中止時，每次最多丟約 2,000 列；`setAlarm` 照定價頁算 1 列，官方資料看起來沒算）。其他項目是估算：
+  （執行到一半被中止時，每次最多丟約 2,000 列；`setAlarm` 照官方用量不算寫入，如果 Cloudflare 照定價頁每次算 1 列，寫入會少算約 7%）。其他項目是估算：
   執行時間用自己量的經過時間，Neurons 在模型沒有回報時依長度估（語音照秒數；卡片向量依字元估 token），Log 依行數估，Worker 請求在實例被回收前沒交出去的會少算，也不含同一個帳號的其他 Worker。
   額度由整個 Cloudflare 帳戶共用，同一帳戶其他 Worker 的用量 Gleaner 看不到。正式環境的誤差要拿整個 UTC 日的官方數字比對。
 - 減少讀取（2026-12-23，12/22 單日讀到 95.9% 後）：更新一則回覆時從那一批的訊息找事件（`EVENT_DONE`），不走 `events_ready` 索引把全部已寫入的分享讀一遍；
