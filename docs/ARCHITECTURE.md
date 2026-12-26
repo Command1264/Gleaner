@@ -20,7 +20,7 @@
 | 6 | 每一批分享只有一則 Bot 回覆（連續傳的訊息合併成一批），後續狀態以編輯同一則訊息更新；首次發送結果不明時不補中間狀態，等整批完成後另發一則最終結果，最多補發一次 | 舊原型的單一回覆行為；避免重複通知。批次合併經使用者同意（2026-11-25）。結果不明時 Telegram 查不到那則訊息、也無法編輯，畫面會一直停在中間狀態，所以改為完成後補發一次（2026-12-08 使用者同意） |
 | 7 | 只接受指定使用者的私人聊天；其他來源不保留內容、不回覆 | 個人工具，避免收進陌生內容 |
 | 8 | 不登入、不爬取需要登入的內容；IG 以使用者轉傳的截圖／影片為主 | 平台條款與帳號安全 |
-| 9 | Log 只記事件代碼與計數，不記 token、訊息原文、網址或 chat ID；時間格式 `[YYYY-MM-DD HH:MM:SS] [INFO] ...` | 舊原型的隱私要求 |
+| 9 | Log 只記事件代碼、狀態碼、公開的模型名稱與計數，不記 token、訊息原文、網址或 chat ID；時間格式 `[YYYY-MM-DD HH:MM:SS] [INFO] ...` | 舊原型的隱私要求 |
 
 這是「持久接收、去重與保守處理不明結果」，**不是跨 Telegram、Cloudflare、Notion 的 exactly-once 保證**。
 
@@ -172,7 +172,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **讀不到舊頁**：收件匣頁面讀取回 404 時，API 分不出「已永久刪除」與「移到 Integration 沒有權限的地方」。
   照舊開新頁，但提示改成「已讀不到：可能已永久刪除，或移到沒有權限的地方」；放進垃圾桶（`in_trash`）的提示不變。
   `sources.prior_page_removed`：0 沒有舊頁、1 在垃圾桶、2 讀不到。
-- **指令**：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
+- **指令**：`/status`、`/usage`、`/pause`、`/resume`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`（`/start` 同 `/help`；完整清單以程式的
   `BOT_COMMANDS` 為準，各指令的行為見本節後面各段）；從指令選單點選帶 Bot 名稱（`/status@Bot`）也接受。
   `/help` 列出所有指令；BotFather 的指令清單見 runbook D 段，與程式的 `BOT_COMMANDS` 一起維護。
 
@@ -213,7 +213,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **指令＋按鈕**（#117，2026-12-03 使用者決定）：Telegram 的指令選單沒有子指令，點選單裡的指令會直接送出、帶不了參數
   （查證文件 A5），所以需要參數的動作做成回覆下方的按鈕，打字的寫法照常可用。參數以英文為主、大小寫不拘，中文保留為別名
   （`/usage history`／「歷史」、`/export confirm-delete`／「確認刪除」、`/backfill confirm`／「確認」；分享時的標題行
-  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`
+  `title:`／「標題：」）；Bot 的回覆與按鈕文字維持中文。選單順序：`/status`、`/usage`、`/pause`、`/resume`、`/block`、`/export`、`/audit`、`/find`、`/retry`、`/backfill`、`/help`
   （`BOT_COMMANDS`，BotFather 由使用者設定）。
   - 按鈕的 callback_data 是「指令:動作:使用者那則指令訊息的 message_id」（`src/core/command-buttons.ts`，64 bytes 以內）。
     按下時 `Replies.pressCommand` 把那則指令的 `messages.raw_text` 改成按鈕對應的打字寫法、回覆清空，再立刻重算並編輯同一則訊息
@@ -353,6 +353,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     每分鐘額度用完時 1 分鐘後再試；當天額度用完或出錯時改用 `gemini-4-hydrogen`（每天 20 次，常回 503）。
     兩個都沒拿到時：3.8 Flash 是當天額度用完就每 30 分鐘再試、不算重試次數，等額度恢復（不改用 Lite，使用者決定）；
     3.8 Flash 是出錯就隔 10、30 分鐘重試，第 3 次再加上 `gemini-3.5-flash-lite`、`gemini-3.1-flash-lite`，都沒拿到就照說明與章節分類。
+    Log 的 `video_retry`、`video_gave_up` 記兩個模型的狀態碼（`primary`、`backup`；0 是逾時或連不上），`video_read` 記用到的模型。
     重點最多 8,000 字，交給分類模型、寫進收件匣頁面的「網址讀到的內容」，標題寫明是 Gemini 的筆記、不是逐字稿；閱讀範圍寫「Gemini 看影片整理的重點」。
     看過的來源再分類（例如再分享帶新備註）時沿用存下的重點，不再看、也不再向 Exa 補讀字幕。
     成功時記用量歷史 `gemini_videos`，`/usage` 的 Claude 明細列出本月支數。沒設定 `GEMINI_API_KEY` 時不排；
@@ -384,13 +385,15 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   | Gemma 4 26B A4B（關掉思考） | 20／20 | 15 | 3.8 秒／17.7 秒 | 約 467 |
   | Qwen3.8 27B（思考 low） | 19／20（1 次 2 分鐘逾時） | 16／19 | 21.7 秒／120 秒 | 約 5,918 |
 
-  - `anthropic:`：`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
-    用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 系列的思考不能關），
+  - `anthropic:`：`claude-opus-5-6`、`claude-opus-5-5`、`claude-sonnet-5-6`、`claude-sonnet-5-5`、`claude-haiku-5-5`（`src/llm.ts` 的單價表裡有的才接受）。
+    5.6 系列 2026-12-22 加入選單，同日比較後兩版差不多（平台查證 E2），使用者決定整理預設改用 Opus 5.6，分類與稽核留在 Sonnet 5.5；輸出不符合格式時的停止原因 `schema_enforcement_failed` 當失敗處理。
+    Opus 5.6 要求 Anthropic 保留資料 30 天，設成零資料保留的帳號不能用（平台查證 E2）。
+    用官方 SDK `@anthropic-ai/sdk`，結構化輸出（`output_config.format` 的 JSON schema）、effort `low`（5.5 與 5.6 系列的思考不能關），
     不自己重試（逾時 60 秒）。憑證是 secret `ANTHROPIC_API_KEY`；沒有值時跳過 Claude。
     開 prompt caching（ADR 0005，2026-12-01 起；2026-12-02 改成 1 小時）：系統提示與「既有標籤」各標一個快取點放在前面，這筆素材的內容放最後。
     既有標籤用快照（2026-12-06）：上次 Claude 分類呼叫在 55 分鐘內、而且快照裡的標籤都還在 Notion 上時，沿用上次標成快取的清單，
     之後新增的標籤以「既有標籤（續）」接在快取點之後（不快取）；模型看到的標籤與順序和 Notion 一樣。快照存在 DO 的 `meta` 表（`classify_tag_snapshot`）；
-    費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 是 0.05 倍，定價頁 2026-12-01 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
+    費用分開算快取寫入（1 小時快取是輸入單價 2 倍）與命中（Opus／Sonnet 5.5 與 5.6 是 0.05 倍，定價頁 2026-12-01、2026-12-22 查證）。`/usage` 列出本月 Claude 呼叫、命中次數與讀取的 tokens，再分開列出分類與整理（含寫入的 tokens 與省下的金額，見下方「用量歷史」）。
   - `workers-ai:`：`@cf/` 開頭的模型，JSON schema 輸出、每日免費額度內。Gemma 4 關掉思考（`chat_template_kwargs.enable_thinking: false`），
     Qwen3.8 思考不能關，用 `reasoning_effort: low`、留 4,000 tokens（`workersAiOptions`）；兩者回 OpenAI 相容格式（`choices`），
     用量照回應的 `usage.neurons` 記。
@@ -403,7 +406,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
     | 用途 | 設定 | 預設 | OpenAI 相容服務失敗或暫停時 |
     |---|---|---|---|
     | 分類、整理分類樹的建議 | `GLEANER_CLASSIFY_MODELS` | Sonnet 5.5 → Gemma 4 → Qwen3.8 | 清單裡的下一個 |
-    | 自動整理 | `GLEANER_ORGANIZE_MODEL` | Opus 5.5 | 不換模型，稍後再試 |
+    | 自動整理 | `GLEANER_ORGANIZE_MODEL` | Opus 5.6 | 不換模型，稍後再試 |
     | 稽核（`/audit`、自動稽核） | `GLEANER_AUDIT_MODEL` | Sonnet 5.5 | 不換模型，那一批只列候選 |
     | 看圖片與影片畫面 | `GLEANER_VISION_MODEL` | Gemma 4 | Gemma 4 |
     | 聯想詞 | `GLEANER_TERMS_MODEL` | Gemma 4 | Gemma 4 |
@@ -577,6 +580,17 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   規則改變之前建立的頁面與卡片，Key 用的是含追蹤參數的網址，不會自動對上新規則的 Key（以前每次分享的參數本來就不同，也對不上）。
   卡片的「來源網址」與來源行也用同一套規則清理（`cardSourceUrl`，#225，2026-12-18 使用者決定）；之前的卡片還是原始網址，
   所以再分享時同時用原始網址與清理後的網址找卡片上的來源行。盤點結果見 [網址參數盤點](research/url-params.md)。
+
+  **同一個來源的不同網址**（2026-12-22 使用者同意）：短網址（同一篇 Threads 貼文每次分享的短網址可能不同）與 YouTube 的
+  `youtu.be`、`/watch`、`/shorts` 等寫法，Key 各自不同。Key 不改：收件時還不知道短網址指向哪裡，改了也會對不上以前的頁面與卡片。
+  改在整理時處理（`sameSourceCards`）：用 Key 找不到卡片時，再用分類時展開的網址查卡片的「來源網址」
+  （YouTube 只看影片 ID，其他看正規化後的網址，`sameSource`），找到就當成同一個來源再分享，不呼叫寫卡片的模型。
+  對到的網址記在 `organized.card.urls`，之後單純再分享（不重讀網頁）也找得到；不改卡片的「來源Key」。
+  - 展開後停在首頁、登入頁或找不到的頁面，或沒讀成功時不採用（看得出是哪支影片或哪篇貼文的網址除外，`landedUrl`）。
+  - 對到兩張以上的卡片時不猜，照 `duplicate_cards` 留給 `/gleaner-organize`。
+  - 卡片上已經把同一個來源列成幾行時，分享紀錄記在網址相同的那一行，都不同時記在第一行。
+  - 限制：每種寫法第一次分享仍會分類一次；同一篇的兩種網址幾乎同時分享時，可能來不及看到對方而各建一張。
+    `landedUrl` 只認得常見的首頁、登入頁與 404；兩個不相干的短網址都停在其他固定頁面時會被當成同一個來源，回覆會寫併入哪張卡片，可以復原。
 - `events`：每則訊息中每個網址一筆；狀態 `pending → uncertain → done`，或 `review`／`blocked`；
   嘗試次數、下次執行時間、原因代碼。
 - `replies`：每一批一筆 Bot 回覆（`/status`、`/help` 各自一筆）；要顯示的文字、已送出的文字、已確認的 Telegram message_id；
@@ -607,6 +621,8 @@ migration 必須只增不改（新表、索引、可為 NULL 或有預設值的�
   找同一批的查詢不寫 `last_at > 0`：SQLite 會拿它當索引範圍，變成掃過所有回覆（issue #38）。
 - VaultDO 的資料表用 `CREATE INDEX IF NOT EXISTS` 補上 `vault_images(page_id)`、`vault_images(state)`、`vault_cards(state, next_at)`；
   已存大小最多每 10 分鐘加總一次、中間的寫入直接累加；新卡片決定路徑時只查同一個檔名開頭的路徑（issue #37）。
+- schema v32（2026-12-23）：索引 `sources_video`（排隊看影片的來源）、`organized_notice`（要送的通知）、`organized_card`（依卡片找整理紀錄）。
+  每次醒來與例行檢查不再讀全部來源或整理紀錄。
 - schema v21（#133 第 2 步，2026-12-10 使用者決定）：`taxonomy_versions` 表，每改一次分類樹存一份完整的 JSON（`data`）、
   誰改的（`source`）與時間（`at`）；最新一筆就是目前使用的分類樹，沒有任何一筆時用程式裡的預設值（`src/core/taxonomy.ts`）。
   自動分類、自動整理、稽核與卡片檢查都從 `src/inbox/taxonomy.ts` 讀；模型的結構化輸出 schema 也每次依分類樹產生。
@@ -631,11 +647,44 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
 個人使用量（每日數十則）遠低於這些上限，但上限要寫進程式並有測試，不靠「應該用不完」。
 
 **用量與熔斷（2026-11-30）**：起因是補讀時用完 Durable Object 每天 500 萬列的讀取上限，收件與回覆整晚失敗（schema v9）。
-- 計量（`src/usage-meter.ts`）：兩個 Durable Object 都包住 SQL，累加每次查詢的 `rowsRead`／`rowsWritten`；每次 `setAlarm` 加 1 列寫入；
-  每次 alarm 與 RPC 算 1 次 Durable Object 請求，執行時間以 128 MB × 經過時間估算；每則 Telegram 更新與每次 Cron 算 1 次 Worker 請求；
+- 計量（`src/usage-meter.ts`）：兩個 Durable Object 都包住 SQL，累加每次查詢的 `rowsRead`／`rowsWritten`；`setAlarm` 另外記次數（`do_alarms_set`），不算寫入；
+  每次 alarm 與 RPC 算 1 次 Durable Object 請求，執行時間以 0.128 GB × 有工作在跑的時間計算（同時跑的不重複算）；每則 Telegram 更新、按鈕與每次 Cron 算 1 次 Worker 請求，其他請求由 `src/worker-requests.ts` 累計後交給 InboxDO（沒通過驗證的累計 20 次才交，不讓外人消耗額度）；
   Workers AI 的 Neurons 依 Whisper 音訊長度與模型回應的 token 數估算；抽畫面與抽音訊各算 1 次 Media Transformations；Workers Logs 以每行 log 與每次請求各約 1.5 KB 估資料量（`LOG_EVENT_MB`）。
-  累積在記憶體，每次收件與 alarm 結束時寫進 `usage` 表（每個週期、每個項目一列；舊週期保留 400 天，見下方「用量歷史」）。
-  讀取列數另外依查詢分項（2026-12-08 使用者同意，為了找出每處理一則就讀 1 萬多列的來源）：項目名稱是 `sql_read:` 加上
+  累積在記憶體，每個對外進入點結束時寫進 `usage` 表（每個週期、每個項目一列；舊週期保留 400 天，見下方「用量歷史」），寫入本身的列數也算進去。
+  進入點列在 `INBOX_ENTRIES`、`VAULT_ENTRIES`，由 `meterEntries` 統一包上計量（2026-12-23；之前靠每個方法自己寫，找到多個漏記的 RPC；12/19～12/22 的讀取量比官方少約 5～20%，部署後再確認差距是否消失）。
+  新增 RPC 沒列進去時 `test/usage-accuracy.test.ts` 會失敗。沒寫下的讀取到 2,000 列（寫入 200 列）就先寫一次，執行到一半被平台中止時少丟一些。
+  通道（LaneDO）沒有用量表，由 `InboxDO.runJob` 代記。
+- 準確度（2026-12-23）：資料庫讀寫列數取自 SQLite 回報的每次查詢列數，測試要求寫下的和回報的相差不超過千分之一；這不等於和 Cloudflare 官方數字一致
+  （執行到一半被中止時，每次最多丟約 2,000 列；`setAlarm` 照官方用量不算寫入，如果 Cloudflare 照定價頁每次算 1 列，寫入會少算約 7%）。其他項目是估算：
+  執行時間用自己量的經過時間，Neurons 在模型沒有回報時依長度估（語音照秒數；卡片向量依字元估 token），Log 依行數估，Worker 請求在實例被回收前沒交出去的會少算，也不含同一個帳號的其他 Worker。
+  額度由整個 Cloudflare 帳戶共用，同一帳戶其他 Worker 的用量要設定官方用量的權杖才看得到（見下面「官方用量」）。
+- 減少讀取（2026-12-23，12/22 單日讀到 95.9% 後）：更新一則回覆時從那一批的訊息找事件（`EVENT_DONE`），不走 `events_ready` 索引把全部已寫入的分享讀一遍；
+  匯出每一步的比對文字、小節與小節向量檢查，只在卡片重新匯出後、部署新版本後與每天第一次才讀全部卡片（`VaultDO.formsDue`）；
+  Notion 選項和上次一樣時不重寫 `taxonomy_options`（原本每 15 分鐘寫約 200 列）。
+- **讀取量最多和資料量成正比（O(N)，2026-12-23 使用者要求）**：不能是平方或三次方。`test/read-growth.test.ts` 量整個流程（一次傳很多則、
+  各自排隊、舊分享變多、全部卡片重做、看完稽核建議），總量成長明顯超過正比、或任何一個查詢接近平方就失敗，並列出是哪些查詢。做法：
+  - 排隊順序（`src/inbox/queue-order.ts`）一輪只讀一次，所有回覆共用。之前每個來源各自重算整個隊伍，接近三次方。
+  - 超過 10 則在排隊時，`Replies.refreshReplies` 只重算狀態剛變的（寫入、開始、做完、復原）與還沒有文字的回覆；每有一個來源往前一步，
+    再多輪 5 則分享，所以重算的量和進度成正比，和醒來幾次無關。很大的一批存夠則數才輪到。通道都空著時每 3 秒醒來接著輪；
+    一輪下來什麼都沒變就停，不會空轉。進度只在記憶體，重新啟動後全部重算一次。
+  - 派工的順序（`Lanes.take`）讀一次，派出約四分之一後才重讀，派之前依主鍵確認還要做。
+  - 卡片的向量、聯想詞與比對文字整批重做時，記住還沒做的卡片或做到哪裡，不必每一批重讀全部；稽核候選的順序只讀一次。
+  - 本機實測（800 則舊分享、同樣的假服務、照真實時間順序觸發 alarm；InboxDO 的列數）：
+
+    | 情況 | 讀取：修正前 | 讀取：修正後 | 寫入：修正前 | 寫入：修正後 |
+    |---|---:|---:|---:|---:|
+    | 傳 1 則 | 9,125 | 1,003 | 156 | 151 |
+    | 一次傳 10 則 | 61,082 | 15,874 | 1,176 | 1,140 |
+    | 一次傳 20 則 | 271,181 | 38,878 | 2,581 | 2,131 |
+    | 一次傳 40 則 | 1,610,197 | 85,056 | 5,763 | 3,962 |
+    | 一次傳 50 則 | 2,981,281 | 108,500 | 7,351 | 4,892 |
+    | 各自一個回覆、一起排隊 40 則 | 2,307,667 | 96,427 | 13,313 | 8,616 |
+    | 醒來一次 | 801 | 2 | | |
+  - 正式環境（2026-12-23 部署後，Cloudflare 官方數字）：沒有分享時，InboxDO 每 15 分鐘從 717 列降到 112 列；20:00～20:45 存入 7 則，
+    InboxDO 共讀 53,833 列，平均每則約 7,700 列（部署前量到的單則是 21,267 列），比本機的假服務多。還沒有一次傳很多則的正式數字。
+  - 各自排隊的每則成本在 40、80、160 則時約 2,400、2,900、3,200 列：比正比多一些，逐漸持平。
+  - 沒有改的：每天第一次的完整檢查、`/status`、`/find` 與找相似卡片仍會讀全部卡片（正比）；標籤與分類的稽核排名是卡片數乘上組數，組數有上限。
+- 讀取列數另外依查詢分項（2026-12-08 使用者同意，為了找出每處理一則就讀 1 萬多列的來源）：項目名稱是 `sql_read:` 加上
   正規化的查詢文字（空白合一、最多 120 字元，`sqlFingerprint`）；每種查詢在記憶體累積滿 2,000 列才記一次（`SQL_READ_FLUSH`），
   寫入量不隨查詢次數增加，沒滿的部分在 Durable Object 被回收時遺失，所以數字偏少。`/usage 某天`、`/usage 某月` 列出讀取最多的 5 種查詢。
 - 上限與週期（`src/core/usage.ts`，查證文件 B1、B2、B6、B9）：資料庫讀取 500 萬列／日、寫入 10 萬列／日、Durable Object 請求 10 萬次／日、
@@ -648,6 +697,28 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   Workers AI（ai）：暫停補讀與自動分類；抽畫面（media）：只停抽畫面。抽畫面熔斷時，需要抽畫面才讀得到的內容
   （Whisper 讀不了音訊、要抽 m4a 的影片，例如部分 IG Reels；GIF；沒有旁白的影片）不記成讀取失敗，那個來源的分類延到下個月 1 日
   額度重置後再讀再分類，也不算一次嘗試；收件回覆說明「重置後再整理成卡片」（#58，2026-12-02 使用者決定：等重置，不先做缺內容的卡片）。熔斷中分類與補讀不排 alarm，改在重置時間醒來重新判斷。
+- **手動暫停（2026-12-24 使用者決定，`/pause`、`/resume` 與管理畫面「用量」分頁的按鈕）**：自動熔斷看的是 Gleaner 自己算的用量，
+  算少了就不會啟動（12/19～12/22 讀取少算約 5～20%，官方到 95.9% 時自動熔斷可能還沒到門檻），所以另外給使用者一個開關當保險。
+  暫停的工作和資料庫類熔斷完全相同，收件、寫 Notion 與 Bot 回覆照常；已經交給通道的那幾筆會先做完。
+  `governor` 把到期時間（下次每日重置）記在 meta `manual_pause_until`，重新部署後仍有效，過了重置時間自動失效。`updateBreaks` 送給 VaultDO 的暫停時間
+  取自動與手動較晚的一個，下一次 alarm 才不會把手動暫停解開。`/resume` 只解除手動暫停：自動熔斷還在時照實說明（meta `usage_auto_break`）。
+  額度用完後資料庫不能寫，這時按暫停沒有作用（指令照下一點回覆說明），所以要在用完之前按。
+- **官方用量（#332，2026-12-24 使用者決定：自己算的或官方的任一邊到 95% 就暫停）**：選用，要設定 `GLEANER_USAGE_TOKEN`
+  （只有 Account Analytics 的 Read 權限）與 `GLEANER_USAGE_ACCOUNT_ID`；沒設定時完全不做。
+  - Worker 每 15 分鐘的排程（`src/official-usage.ts`）查當天（UTC）整個帳號的累計，交給 `InboxDO.recordOfficialUsage`。日期在查詢前決定，
+    換日後才到的數字不收。Workers AI 的查詢很慢，分開查、分開交，它失敗時不影響資料庫類。
+  - InboxDO 記在 meta `official_usage`，同一天每個項目只增不減，所以之後讀不到或數字變小，暫停仍維持到每日重置。
+    `usageRows` 拿自己的和官方的比，等級高的算數：官方較高時那一列換成官方數字，`/status`、`/usage` 與通知都寫明來源；平常只顯示自己的。
+    管理畫面的每日額度把兩邊並排在同一條（上半估算、下半官方），「官方更新」是各項目最後讀到的時間裡最舊的一個（meta 的 `at`）；
+    官方查不到的項目（Log 資料量）只畫估算，沒設定權杖時維持原本的一條。
+    到了更高的門檻才排 alarm，平常不多叫醒。VaultDO 在交換用量時收到官方數字，自己判斷匯出與 Workers AI。
+  - 通知由 InboxDO 送（同一個 `usage_note`），兩邊先後到門檻只通知一次，隔天也會通知恢復。InboxDO 沒回應時（例如額度用完）由 Worker 直接送
+    Telegram。通知到哪一級記在 KV `usage_notice:<日期>:<core 或 ai>`，分成 `sent`（Worker 送過的，會交給 InboxDO）與 `inbox`（InboxDO 會處理的，
+    只給 Worker 自己看；InboxDO 被 Telegram 拒絕時要能重送，所以不交回去），換誰送都只送一次。沒有 KV（基本版）或 KV 寫不進去時不直接送。alarm 跑到一半才收到更高門檻時，結束後馬上再醒來套用；帶給 VaultDO 失敗時 10 分鐘後再帶。
+  - 官方數字最慢晚約 15 分鐘，加上檢查間隔，最慢約 30 分鐘才暫停。讀不到時只看自己的；權杖被拒（401／403）通知一次。
+  - 每日核對（`src/inbox/usage-check.ts`）：UTC 00:30 之後比前一天 Gleaner 自己的 Worker 與 Durable Object（Workers AI 沒有分 Worker，用整個帳號的），
+    失敗時當天之後的排程會補做。差超過標準才通知：讀寫 0.1%、執行時間 2%、其他 5%，差距小於每日額度 0.1% 不算；當天部署過會註明。
+    官方數字存進 `usage` 表（項目名稱加 `official:`），不算進自己的合計。
 - **額度用完時的回覆（2026-12-01 使用者決定，`src/quota-fallback.ts`）**：Gleaner 的熔斷在 95% 就停掉非必要工作，但額度仍可能用完
   （例如 2026-11-30 那次）。Durable Object 的免費額度用完時，InboxDO 的查詢都會丟錯
   （正式環境的訊息是「Exceeded allowed rows read in Durable Objects free tier.」），webhook 改由 Worker 直接回覆 Telegram：
@@ -662,11 +733,20 @@ Workers Free 的關鍵限制：每次呼叫 10 ms CPU、50 個 subrequest；DO �
   `_gleaner-overflow/` 資料夾（Remotely Save 的遠端資料夾設成 `GLEANER_VAULT_BASE`，所以不會同步這裡；vault 資料夾也不准設成這個名字），內容是 Telegram 解析後的分享
   （含原文與網址），用 vault 金鑰加密（部署設定的 `GLEANER_VAULT_KEY`，或管理畫面設定、存在 VaultDO 的金鑰；後者在 Durable Objects
   額度用完時拿不到，就不暫存、照舊回 500 讓 Telegram 重送）；key 是補零的 update_id，補存時照原本的順序。每 15 分鐘的排程
-  （`index.ts` 的 `scheduled`）一次最多補存 10 筆：交給 `InboxDO.ingest`（用原本的 update_id，重複的只記一次），
+  （`index.ts` 的 `scheduled`）請 VaultDO 補存（`drainOverflow`），一批最多 100 筆，做完還有就立刻接下一批（最多 5 批），不等下一次排程；
+  另有一個只做補存的排程（`DRAIN_CRON`，UTC 00:05、00:10）：額度在 UTC 00:00 重設，但 2026-12-23 正式環境 00:00:52 的排程仍然失敗。
+  補存交給 `InboxDO.ingest`（用原本的 update_id，重複的只記一次），
   成功才刪暫存；額度還沒恢復或存入後才出錯就停下，下次再試；其他錯誤記下次數、繼續下一筆，失敗 5 次或讀不出來的
-  移到 `_gleaner-overflow-failed/`（保留給人工檢查，記 ERROR log），不擋後面的暫存。同一次補存的幾筆會併成一則批次回覆。
+  移到 `_gleaner-overflow-failed/`（保留給人工檢查，記 ERROR log），不擋後面的暫存。
+  每一則都看得到結果（2026-12-23 使用者要求）：webhook 把「已收到並暫存」那則回覆的編號記在暫存的 metadata（`notice`），補存時一起交給
+  InboxDO；有編號的分享自己一批（`Intake.ownBatch`），照一般流程把同一則回覆改成「已存入」與整理結果，「已存入」仍然只在 Notion 確認後才寫。
+  沒有編號的（回覆沒送成、舊版本暫存的）照舊併成一則批次回覆。修改訊息不會跳通知，所以開始補存時另外發一則；
+  放棄的那一則改成「沒有存入，請再傳一次」。`/status` 列出暫存中與最近 7 天沒有存入的則數（`overflowCounts`，每次 2 次 R2 列出）。
+  在 VaultDO 做是因為 CPU：2026-12-23 正式環境補 10 筆用了 41 ms、2 筆 17 ms、沒有暫存時約 3～15 ms，每筆約 3 ms；
+  排程的 Worker 每次只有 10 ms，Durable Object 每次有 30 秒。之前在 Worker 做、一次 10 筆，第 11 筆起要多等 15 分鐘。
+  沒開卡片匯出或匯出暫停時照樣補存。
   不是擁有者的訊息（陌生人、群組）在額度用完時直接回 200（本來就不保存內容）。
-  補存後照一般流程寫 Notion，並以回覆原訊息的方式通知「已存入」。R2 用量：每則暫存 1 次寫入，每次排程 1 次列出
+  補存後照一般流程寫 Notion，並以回覆原訊息的方式通知「已存入」。R2 用量：每則暫存 2 次寫入（第二次記回覆編號），每次排程 1 次列出
   （每月約 2,900 次），補存時讀取與刪除；這些不算進 VaultDO 的 R2 自訂上限（額度用完時 VaultDO 也不能用），
   和免費額度每月 100 萬次寫入相比可以忽略。
   （Cache API 在 `workers.dev` 上不一定有作用，所以不用。）已經存進資料庫之後才出錯時（排 alarm 或記用量時），
@@ -845,7 +925,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   - 加密：RClone Crypt（`@fyears/rclone-crypt`，檔名 base64、每層資料夾各自加密，與 Remotely Save 相同；`src/vault-crypt.ts`）。
     Worker 只存推導好的金鑰，不存密碼：部署設定 `GLEANER_VAULT_KEY`（`scripts/vault-key.ts` 在使用者電腦推導並設定）優先；
     沒有時用管理畫面「設定」分頁輸入密碼：`/app/api/vault-key` 的請求推導金鑰，VaultDO 核對 R2 上現有檔名後存在 `vault_meta`（#194，ADR 0004 補充）。
-    Worker 暫存分享與補存時用 `workerVaultKey` 取得同一把金鑰。金鑰、bucket、卡片資料庫或
+    Worker 暫存分享時用 `workerVaultKey` 取得同一把金鑰，補存由 VaultDO 用自己的金鑰。金鑰、bucket、卡片資料庫或
     vault 資料夾缺一項就不匯出，絕不寫明文（Remotely Save 會解不開，內容也會外洩）。
   - 圖片：每次重新讀圖片區塊取得 Notion 的短期網址，只收 https 的 png／jpeg／gif／webp、5 MiB 以內。開始前先記「處理中」並計一次嘗試，
     CPU 超限被中止時下一次執行看到還在處理中就算失敗；3 次後降級成只在 Notion 卡片頁，每天重試一次，`/export` 立即重試；
@@ -858,6 +938,62 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     寫入到 10 萬次（Class A 免費額度的 10%，其餘留給 Remotely Save）或儲存到 8 GB（免費額度的 80%）就暫停匯出，請 InboxDO 用 Telegram 通知一次，
     `/usage` 顯示用量；刪除照常，下個月寫入次數歸零後自動恢復。電腦與手機的操作 Worker 看不到，只靠預留的額度。
     已知上限：掃描每 100 張卡片要一次 Notion 呼叫，約 4,000 張以上會超過一次執行的 subrequest 上限，到時再改成分段掃描。
+- **卡片的完整副本**（#308，2026-12-22 使用者同意，ADR 0011；`src/card-store.ts`、`src/core/card-copy.ts`）：
+  - 管理畫面「設定」的「卡片完整副本」（`GLEANER_CARD_STORE`，預設關）打開後，VaultDO 另外把每張卡片完整存進 `card_copies`：
+    所有欄位、建立與編輯時間，以及整棵區塊樹（含收合的逐字稿、每一層子區塊與區塊 ID）。匯出用的 `vault_cards` 不含逐字稿、
+    太長會截斷，不能當完整的卡片。要先設定好卡片匯出（R2、vault 資料夾、金鑰）才會運作。
+  - 圖片只留類型、說明與外部網址；Notion 代管檔案的下載網址約一小時就過期，不存。檔案本身仍由上面的圖片匯出存到 R2。
+  - 時機：卡片每次匯出後排入 `card_copy_queue`。匯出都做完才輪到完整副本，失敗也不影響匯出的退避，所以不會拖慢 `/export` 的進度；
+    剛存好的卡片最多等一步（8 次 Notion 呼叫，約 4 秒）。一步讀不完的長卡片把進度存在 `work`，下一步接著讀；途中卡片又改了就從頭讀。
+  - 第一次打開會補存所有已匯出的卡片。之後每天和 `vault_cards` 核對一次：編輯時間和副本不同的重新排入、漏記的刪除補記、過期的清掉，
+    所以關掉一陣子再打開，或回退到沒有這個功能的版本再升級，都會自己補齊。
+  - Notion 刪掉的卡片只記 `deleted_at`，保留 30 天才清除（使用者決定）；期間從垃圾桶還原就恢復。換金鑰、資料夾或卡片資料庫時
+    全部先記成刪除，還在的卡片重新匯出後恢復；`vault_cards` 一張都沒有時不核對、不清除。
+  - 失敗：Notion 整個不能用（連不上、429、5xx、權杖無效）時全部一起等，不算卡片失敗；單張卡片的錯誤試 5 次後停下，
+    等卡片下次更新再試。一張超過 1.9 MB（SQLite 一列上限 2 MB）也算失敗，不截斷。`/status` 顯示已存、等待中與失敗的張數。
+  - 用量（2026-12-22 用假資料在本機量，是估計）：一張卡片要 2 次 Notion 呼叫，每個有子項目的區塊（來源、細節、逐字稿）再加 1 次，
+    一般 4～6 次；寫入約 12 列。補存 711 張約 2,800～4,300 次呼叫、30～60 分鐘，寫入約 8,500 列（免費額度每天 10 萬列）、
+    讀取約 100 萬列（每天 500 萬列；每次喚醒都要先檢查匯出工作，讀取隨卡片總數增加）。正式環境的數字部署後再補。
+    正式環境補存 715 張實測約 41 分鐘、資料庫讀取約 145 萬列（含平常使用），副本共約 3.1 MB。
+- **直接寫入**（#308 第 2 步，ADR 0011；`src/core/card-write.ts`、`src/inbox/card-writes.ts`、`src/card-store.ts`）：
+  - 跟著同一個開關「卡片完整副本」。Gleaner 每次把卡片改進 Notion 之後，把同一個修改也套用在 VaultDO 自己的一份（`card_direct`），
+    不經過 Notion 讀回來。涵蓋建立、再分享、人工補充與全文、主題卡併入、復原、更新日期，以及 `/audit` 與分類樹改的分類與標籤。
+    Notion 仍是唯一來源；目前沒有任何功能讀 `card_direct`，它是給第 3 步比對用的。
+  - 和 `card_copies` 分開兩張表：完整副本是備份，直接寫入有錯也不能弄壞它；兩份分開才比得出差異。
+  - 記錄：`NotionCards` 每次確認寫入成功後呼叫 `onWrite`，在 InboxDO 的 `card_writes` 記一筆（要改什麼與 Notion 回傳的區塊 ID）。
+    Notion 失敗的不記；流程重試時已完成的步驟不會再呼叫 Notion，所以也不會重複記。插入結果不明、查證後發現已經寫進去的用 `foundInserted` 補記。
+    新增會改卡片的方法時一定要呼叫 `onWrite`（`test/card-write.test.ts` 會掃描原始碼檢查）。
+  - 傳送：和「卡片存好就立刻更新」同一個時機（`CardSync.flush`、`touch`），先用 RPC `writeCards` 依編號順序送修改，再請 VaultDO 重新匯出。
+    收到確認才刪；失敗就留著，1 分鐘起逐次加倍（最長 1 小時）後由 alarm 再送，超過 InboxDO 的資料保留期就放棄。一筆出錯不擋住後面的。每張卡片記著套用到第幾筆，重複送到的略過。
+    這裡失敗都不影響整理與回覆。
+  - 起點：沒有直接寫過的舊卡片，第一次修改時拿完整副本當起點；副本不存在或還在等著重存時就不寫，等下一次修改。
+  - 套不上去（找不到要改的區塊、超過 1.9 MB）時標成過期（`stale`），內容不動、不猜位置；等更新的完整副本存好，下次修改再從那一份重新開始。
+  - 關掉開關就清掉 `card_writes` 與 `card_direct`（關著的期間沒有記修改，接不起來）。沒有完整副本、30 天沒再改的直接寫入內容每天清除一次。
+  - Notion 存下來時會改寫兩種值（2026-12-22 用正式環境的完整副本核對）：日期去掉秒數、只有網域的連結補上結尾斜線。
+    `card_direct` 保留原本送出的值，比對時要當成一樣。
+  - 回退：退到沒有這個功能的版本時，期間的修改不會記到 `card_direct`，再升級後內容會落後而不會標成過期。
+    升級後把「卡片完整副本」關掉再打開，就會清掉重來。
+  - 已知限制：圖片只留「有一張圖片」，檔案仍由匯出從 Notion 讀到 R2；使用者在 Notion 手動改的內容不會進 `card_direct`；
+    分享紀錄、補充、分類與標籤的寫入結果不明時沒有補記，會和 Notion 不同；第一層 100 個以後與新卡片下層的區塊沒有 ID。這些由第 3 步的比對處理。
+- **比對直接寫入與 Notion**（#308 第 3 步，ADR 0011；`src/card-check.ts`、`src/core/card-compare.ts`）：
+  - 時機：有 `card_direct` 的卡片，完整副本每次從 Notion 存好就比一次，所以 Gleaner 或使用者改過卡片後都會比。
+    每天核對時，把還沒和目前版本比過的（例如修改晚到）排入重存再比；兩邊都沒變的不重讀 Notion。結果記在 `card_checks`。
+  - 不算不同：日期的秒數與時差寫法（比到分鐘）、只有網域的連結結尾的斜線、相鄰的同樣式文字怎麼分段、沒填的欄位、選項的順序、
+    只有一邊知道的區塊 ID、Notion 自己算的欄位，以及 Notion 上整欄刪掉的欄位。圖片只比「有一張圖片」。
+  - 第一次不一樣先記成 `suspect`，5 分鐘後再讀一次 Notion；直接寫入的版本沒變、仍不一樣才算，避免讀到一半的內容造成誤報。
+  - 原因看頁面的 `last_edited_by`：
+    - 別人（使用者手動改、`/gleaner-organize`）：`edited`，不算差異。從垃圾桶還原的也算這類。
+    - Gleaner 自己，而且上次比對後有記到修改：`different`，直接寫入出錯，通知使用者。
+    - Gleaner 自己，但沒有記到修改、修改沒套上，或查不到身分：`unsure`，只計數、不通知。
+    官方文件沒有寫明 integration 寫入時 `last_edited_by` 是它自己的 bot；Notion 的版本紀錄是這樣記（2026-12-22 用測試卡片查證），
+    上線後要用實例確認。如果不成立，`/status` 的「在 Notion 改過」會異常地多。
+  - 確認後 `card_direct` 改用 Notion 的內容，同一個差異只算一次；直接寫入出錯或原因不明時，當時的內容留在 `card_checks.data` 供查原因。
+  - 通知：VaultDO 用 RPC `reportCardDifferences` 交給 InboxDO，一則列出卡片與不一樣的部分。`/status` 列出比過幾張、各類張數與上次比對時間。
+  - 關掉「卡片完整副本」時清掉 `card_checks`，張數從頭算。
+  - 已知限制：使用者改了 Notion、Gleaner 還沒重存那張卡片（定時掃描 15 分鐘一次，加上排隊時間）就又改同一張時，
+    最後改的人是 Gleaner，會誤報成直接寫入出錯；
+    使用者在 Notion 改分類或標籤的選項名稱時，頁面的編輯時間不會變，之後 Gleaner 改到這些卡片時可能誤報（通知裡會提醒）。
+  - 收到通知後怎麼查：[比對卡片的差異](runbooks/card-compare.md)。
 - **卡片向量與 /audit**（#14，2026-12-04 使用者同意，ADR 0007）：
   - VaultDO 匯出完卡片後用 Workers AI `@cf/baai/bge-m3` 算向量（標題＋摘要＋重點），存在 `vault_vectors`；
     文字沒變不重算，卡片刪除時一起刪；Neurons 先記進用量，Workers AI 熔斷時暫停，失敗 10 分鐘後再試。
@@ -940,7 +1076,10 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
     長度超過 300 字的網址不列。`GLEANER_FIND_NOTION_URL` 關掉時不列 Notion 網址，沒有原文網址的卡片例外；
     當時的開關存在 `find_results.hide_notion`，之後改設定，翻頁的寫法仍一致。
     說不出關鍵字、只有模糊概念時，在 Claude Code 用 `/gleaner-find`（`.claude/skills/gleaner-find/`，2026-12-08 使用者同意）：
-    Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；只讀 Notion，用使用者自己的 Claude 訂閱，不花 Worker 的額度。
+    Agent 讀整份卡片清單（標題、分類、標籤）挑候選，再讀內容確認；用使用者自己的 Claude 訂閱。
+    2026-12-23 起卡片讀本機的 Obsidian 檔案，不花 Notion 與 Worker 的額度：`tools/vault/cli.ts fresh` 先確認 Remotely Save 剛同步過，
+    需要時觸發一次；專案 hook（`.claude/settings.json` → `tools/vault/guard.ts`）擋下用 Notion 或 Gleaner 連接器讀卡片的呼叫。
+    整理流程用 `來源Key` 核對的查詢與測試伺服器放行；沒有放卡片的 vault 時不擋。
 - **失效連結**：整理時用 Gleaner 的 User-Agent 對每個網址讀一次。只有 404、410 才把卡片標成「連結失效（日期）」；
   403、要求登入、逾時只記「這次沒讀到」。連結失效不刪卡片，也不刪內容。
 - **提案與刪除收件匣頁面**（2026-11-30 使用者決定，取代 2026-11-24 的兩段同意）：
@@ -1010,7 +1149,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
        的來源排回整理，每則間隔 60 秒（不在短時間內連續問 fxtwitter），整理時走上面的重讀；自動整理關閉時不做、也不記。
     自動整理關閉時：不建卡片，分類寫回時同一次 PATCH 把 `Status` 標「待人工補充」，`sources` 同樣記 `skipped／incomplete`；
     X 貼文還在分類時回覆先不收尾，分類後只讀到開頭就加一行提醒貼上原文。
-  - 新卡片：Opus 5.5 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。
+  - 新卡片：Opus 5.6 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。
     讀回不符時卡片移到垃圾桶；建立或讀回中途失敗時，下一次先把那張卡片移到垃圾桶再重寫，不當成既有卡片併入。
     建立前先在 `sources.organize_reason` 記下 `create:pending@<時間>`（#138）：建好卡片、還沒記錄就被中斷（重新部署、DO 被換掉）時，
     下一次照樣認得那張卡片是這裡建的；結果不明又查不到卡片時，先等 `CREATE_INDEX_WAIT_SECONDS`（2 分鐘，Notion 查詢可能晚幾秒才看得到）
@@ -1093,6 +1232,8 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   從畫面觸發時沒有那則訊息（使用者 2026-12-09 決定結果顯示在畫面）。所以補讀不綁進度訊息（`backfill_reply` 留空），
   匯出也不追蹤進度回覆；兩者的進度看「狀態」分頁。補讀會花模型費用，畫面先確認才送出（和聊天室的「確認補讀」一致）；
   匯出被大量刪除保護擋下時後端回 `confirm`，畫面確認後送 `export-delete`（等於 `/export confirm-delete`）。
+- 手動暫停（2026-12-24）：「用量」分頁最上面的「背景工作」一列，按鈕依狀態是「暫停」或「恢復」，走同一個 `POST /app/api/commands`
+  （`pause`、`resume`）。結果帶 `pause`（`core/usage.ts` 的 `pauseView`），畫面直接換上那一列，不另外顯示文字；沒做成用對話框說明。
 - 進度（第四版，2026-12-09 使用者要求）：`GET /app/api/progress`（InboxDO `progress()` → `appProgress`）回
   `{export, backfill}`，dashboard 也帶著同一份。`export` 是從畫面按「匯出」後 30 分鐘內的這次匯出
   （開始時間記在 `app_export_started_at`，和 `/export` 回覆的 `export_started_at` 分開；文字由 `Replies.exportProgressFor` 產生，
@@ -1117,7 +1258,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   InboxDO `settingAction()` → `src/inbox/settings.ts`）：可改的項目列在 `SETTING_DEFS`（`src/miniapp/types.ts`），2026-12-09 使用者
   決定第一批只放只有 InboxDO 用到的設定：`GLEANER_AUTO_ORGANIZE`、`GLEANER_AUTO_AUDIT`、`GLEANER_AUTO_AUDIT_DAYS`、
   `GLEANER_MONTHLY_BUDGET_USD`、`GLEANER_BUDGET_RESET_DAY`、`GLEANER_LANES`、`GLEANER_UPDATE_CHECK`、
-  `GLEANER_FIND_KEEP`、`GLEANER_FIND_NOTION_URL`、`GLEANER_MERGE_TOPICS`（自動分類、時區、模型 VaultDO
+  `GLEANER_FIND_KEEP`、`GLEANER_FIND_NOTION_URL`、`GLEANER_MERGE_TOPICS`；2026-12-22 加上 `GLEANER_CARD_STORE`（卡片完整副本，存在 VaultDO、同步過去，#308）（自動分類、時區、模型 VaultDO
   或 Worker 也會讀，要同步到其他 DO，之後再做）。改的值存在 InboxDO 的 `settings` 表（schema v20），每筆同時記下改的時候部署設定的值；
   InboxDO 以「部署設定 + 還生效的管理畫面設定」重算跟著設定的欄位（`applySettings()`，建構時與每次改設定後），立刻生效。
   最後改的生效（使用者決定）：重新部署後部署設定的值和記下的不同，那筆就不再生效，改用部署設定。檢查新版本的開關也以 InboxDO
@@ -1298,7 +1439,7 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
   再執行 `wrangler dev --env-file <憑證檔>`。`--env-file` 出現在 4.167.0 的 `wrangler dev --help`；
   Cloudflare 的指令文件頁 dev 段落沒有列出它（其他指令有），所以升級 Wrangler 後要重新確認。
 - `wrangler.jsonc` 的 `secrets.required` 只列收件必要的 4 個變數：部署按鈕會把列出的每一項當成必填（#54），所以
-  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY`、同步用的 `GLEANER_VAULT_KEY` 與
+  選用的 `ANTHROPIC_API_KEY`、`YOUTUBE_API_KEY`、`EXA_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY`、`GLEANER_USAGE_TOKEN`、`GLEANER_USAGE_ACCOUNT_ID`、同步用的 `GLEANER_VAULT_KEY` 與
   `TELEGRAM_WEBHOOK_SECRET`（沒設定時由 Bot token 以 HMAC-SHA256 推導，`src/config.ts` 的 `webhookSecret`）不列。
   依 Wrangler 原始碼，有這個設定時只載入列出的名稱，其餘環境變數不會進入 Worker 的 `env`；所以 `scripts/dev.ts` 產生暫時的
   `wrangler.dev.json`，把憑證檔裡有填的 `TELEGRAM_WEBHOOK_SECRET` 與選用 secret 加進清單，並把 `GLEANER_AUTO_WEBHOOK`

@@ -1,7 +1,7 @@
 // 管理畫面（Telegram Mini App，#52）Worker 與前端共用的資料型別。前端也會載入這個檔案，所以只能 import 不依賴 Workers 的模組。
 import type { AuditChange, ApplyResult } from "../core/audit.ts";
 import type { TaxonomyView } from "../core/taxonomy.ts";
-import type { ClassifyUsage, R2Usage, UsagePoint, UsageRow, VectorStats } from "../core/usage.ts";
+import type { ClassifyUsage, OfficialView, PauseView, R2Usage, UsagePoint, UsageRow, VectorStats } from "../core/usage.ts";
 
 export interface DashboardAuditItem {
   /** 這筆在那一批裡的編號（1 起算，同 /audit apply 的編號）。 */
@@ -69,10 +69,14 @@ export interface DashboardData {
   status: string[][];
   usage: {
     rows: UsageRow[];
+    /** 每日額度並排的 Gleaner 估算與 Cloudflare 官方用量；沒設定權杖時為 null。 */
+    official: OfficialView | null;
     r2: R2Usage | null;
     vectors: VectorStats | null;
     vaultMissing: boolean;
     claude: ClassifyUsage | null;
+    /** 背景工作照常或暫停中（/pause、/resume 的按鈕）。 */
+    pause: PauseView;
     days: UsagePoint[];
     months: UsagePoint[];
   };
@@ -122,17 +126,18 @@ export type DomainActionResponse =
   | { ok: false; error: "unauthorized" | "expired" | "bad_request" | "unavailable" | string };
 
 /**
- * 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill。export-delete 是匯出被大量刪除保護擋下後，
+ * 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill，以及「用量」分頁的 /pause、/resume。export-delete 是匯出被大量刪除保護擋下後，
  * 使用者確認要從 Obsidian 刪除時再送一次（等於「/export confirm-delete」）。補讀會花模型費用，前端先確認才送出。
  */
-export const COMMAND_ACTIONS = ["retry", "export", "export-delete", "backfill"] as const;
+export const COMMAND_ACTIONS = ["retry", "export", "export-delete", "backfill", "pause", "resume"] as const;
 export type CommandAction = typeof COMMAND_ACTIONS[number];
 
 /**
  * 動作的結果。message：給使用者看的文字（可能多行）；confirm：要使用者確認的問題，確認後改用 export-delete 再送一次；
- * progress：開始了匯出或補讀時，進度顯示在「狀態」分頁的哪一張卡片（畫面引導過去並自動更新）。
+ * progress：開始了匯出或補讀時，進度顯示在「狀態」分頁的哪一張卡片（畫面引導過去並自動更新）；
+ * pause：按了暫停或恢復時的新狀態，畫面直接換上。
  */
-export interface CommandActionResult { message: string; confirm: string | null; progress: CardProgress | null }
+export interface CommandActionResult { message: string; confirm: string | null; progress: CardProgress | null; pause?: PauseView }
 
 /** POST /app/api/commands 的回應。 */
 export type CommandActionResponse =
@@ -166,6 +171,8 @@ export const SETTING_DEFS = [
   { key: "GLEANER_FIND_NOTION_URL", label: "/find 顯示 Notion 網址", kind: "bool" },
   // 關掉後新的分享一律建新卡片，只標「可能同主題」（#267）。
   { key: "GLEANER_MERGE_TOPICS", label: "併入舊卡片", kind: "bool" },
+  // VaultDO 另存含逐字稿的完整卡片（ADR 0011、#308）；要有 Obsidian 同步。
+  { key: "GLEANER_CARD_STORE", label: "卡片完整副本", kind: "bool" },
 ] as const satisfies ReadonlyArray<{ key: string; label: string; kind: SettingKind; min?: number; max?: number }>;
 export type SettingKey = typeof SETTING_DEFS[number]["key"];
 /** 開關、整數、數字（最多兩位小數）、模型清單（逗號分隔、依序備援）、單一模型。 */

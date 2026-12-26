@@ -27,6 +27,8 @@ export interface UsageRow extends UsageMetric {
   used: number;
   percent: number;
   level: UsageLevel;
+  /** 這一列的數字是 Cloudflare 官方的（#332）：官方已到門檻、Gleaner 自己算的還沒到時才用。 */
+  official?: true;
 }
 
 /** R2 的用量（VaultDO 計算）。 */
@@ -91,6 +93,8 @@ export const HISTORY_KEYS = {
   r2StoredMb: "r2_stored_mb",
   // 卡片向量（#14）用掉的 Neurons（也算在 ai_neurons 裡）。
   embedNeurons: "ai_embed_neurons",
+  // setAlarm 的次數：定價頁說每次算 1 列寫入，官方用量的寫入列數看起來沒算（查證文件 B2），所以不加進 do_rows_written。
+  alarms: "do_alarms_set",
 } as const;
 /**
  * 資料庫讀取依查詢分項（2026-12-08 使用者同意）：usage 表的項目名稱是這個前綴加上查詢文字（sqlFingerprint）。
@@ -182,15 +186,30 @@ export function amount(n: number): string {
 }
 
 /**
- * 每個項目的目前狀態。totals：{ key: 本週期用量 }。
+ * 每個項目的目前狀態。totals：{ key: 本週期用量 }；official：Cloudflare 官方當天的用量（#332）。
+ * 任一邊到門檻就算到；平常顯示 Gleaner 自己的數字，只有官方的等級比較高時才換成官方的，畫面才說得出為什麼暫停。
  */
-export function usageRows(totals: Record<string, number>): UsageRow[] {
+export function usageRows(totals: Record<string, number>, official: Partial<Record<string, number>> = {}): UsageRow[] {
   return USAGE_METRICS.map((m) => {
-    const used = totals[m.key] ?? 0;
-    const level = usageLevel(used, m.limit);
-    return { ...m, used, percent: percent(used, m.limit), level: m.warnOnly && level === "break" ? "warn" : level };
+    const row = (used: number): UsageRow => {
+      const level = usageLevel(used, m.limit);
+      return { ...m, used, percent: percent(used, m.limit), level: m.warnOnly && level === "break" ? "warn" : level };
+    };
+    const own = row(totals[m.key] ?? 0);
+    const theirs = row(official[m.key] ?? 0);
+    return levelRank(theirs.level) > levelRank(own.level) ? { ...theirs, estimated: false, official: true } : own;
   });
 }
+
+/** 一邊的用量：占額度的百分比與等級。 */
+export interface UsageShare { percent: number; level: UsageLevel }
+/** 管理畫面並排的 Gleaner 估算與 Cloudflare 官方用量（#332）。at 是官方數字的讀取時間（當地），還沒讀到時為 null。 */
+export interface OfficialView { at: string | null; items: Record<string, { own: UsageShare; official: UsageShare | null }> }
+
+/** 項目名稱；官方的數字寫明來源，才不會和 Gleaner 自己的混在一起。 */
+const OFFICIAL_LABEL = "Cloudflare 官方數字";
+export const rowLabel = (row: Pick<UsageRow, "label" | "official">): string =>
+  (row.official ? `${row.label}（${OFFICIAL_LABEL}）` : row.label);
 
 /** 正在熔斷的組別。 */
 export function breakGroups(rows: UsageRow[]): UsageGroup[] {
@@ -201,9 +220,9 @@ export function breakGroups(rows: UsageRow[]): UsageGroup[] {
  * 熔斷狀態（InboxDO 與 VaultDO 共用，#51）。totals：兩個 Durable Object 本週期的用量合計。
  * coreUntil：資料庫類熔斷時暫停匯出到下一次每日重置（秒），沒有熔斷時為 0。
  */
-export function breakState(totals: Record<string, number>, nowSeconds: number):
+export function breakState(totals: Record<string, number>, nowSeconds: number, official: Partial<Record<string, number>> = {}):
   { rows: UsageRow[]; groups: UsageGroup[]; coreUntil: number } {
-  const rows = usageRows(totals);
+  const rows = usageRows(totals, official);
   const groups = breakGroups(rows);
   return { rows, groups, coreUntil: groups.includes("core") ? resetAt("day", nowSeconds) : 0 };
 }
@@ -229,13 +248,13 @@ export function r2PausedLine(reason: string): string {
 
 /** 80% 提醒。 */
 export function warnNotice(row: UsageRow, at: TimeContext): string {
-  return `Gleaner 用量提醒：${row.label}已用 ${row.percent}%（${row.estimated ? "約 " : ""}${amount(row.used)}／` +
+  return `Gleaner 用量提醒：${rowLabel(row)}已用 ${row.percent}%（${row.estimated ? "約 " : ""}${amount(row.used)}／` +
     `${amount(row.limit)} ${row.unit}），${resetText(row.period, at)} 重置。傳 /usage 查看。`;
 }
 
 /** 95% 熔斷。 */
 export function breakNotice(row: UsageRow, at: TimeContext): string {
-  return `Gleaner 用量已達 ${row.percent}%（${row.label}）。接下來只收件與回覆，暫停：${PAUSED_WORK[row.group]}。` +
+  return `Gleaner 用量已達 ${row.percent}%（${row.label}${row.official ? `，${OFFICIAL_LABEL}` : ""}）。接下來只收件與回覆，暫停：${PAUSED_WORK[row.group]}。` +
     `${resetText(row.period, at)} 自動恢復。傳 /usage 查看。`;
 }
 
@@ -244,27 +263,59 @@ export function recoverNotice(row: Pick<UsageRow, "label">): string {
   return `Gleaner 用量已重置：${row.label}恢復正常，暫停的工作已恢復。`;
 }
 
+/** /pause 的回覆；again：本來就在手動暫停中。 */
+export function pauseText(at: TimeContext, again: boolean): string {
+  return `${again ? "已經在手動暫停中" : "已手動暫停"}。接下來只收件與回覆，暫停：${PAUSED_WORK.core}。` +
+    `正在處理的那幾筆會先做完。${resetText("day", at)} 自動恢復，傳 /resume 可以提早恢復。`;
+}
+
+/** /resume 的回覆。manual：原本有手動暫停；auto：用量到 95% 的自動暫停還在（手動解除不影響它）。 */
+export function resumeText(at: TimeContext, { manual, auto }: { manual: boolean; auto: boolean }): string {
+  if (auto) {
+    return `${manual ? "已解除手動暫停，但" : "目前沒有手動暫停；"}用量已達 95%，自動暫停會繼續到 ${resetText("day", at)}。傳 /usage 查看。`;
+  }
+  return manual ? "已解除手動暫停，暫停的工作會接著做。" : "目前沒有手動暫停，所有工作照常。";
+}
+
+/** 手動暫停中的說明（/status、/usage）；資料庫類也自動熔斷時回 null，以自動熔斷的說明為準（/resume 解不開）。 */
+function manualLine(rows: UsageRow[], at: TimeContext, manual: boolean): string | null {
+  if (!manual || breakGroups(rows).includes("core")) return null;
+  return `手動暫停中，暫停${PAUSED_WORK.core}，${resetText("day", at)} 恢復（傳 /resume 提早恢復）`;
+}
+
+/** 管理畫面「背景工作」那一列：manual 決定按鈕是「暫停」還是「恢復」。 */
+export interface PauseView { manual: boolean; text: string }
+export function pauseView(rows: UsageRow[], at: TimeContext, manual: boolean): PauseView {
+  if (manual) return { manual, text: `手動暫停到 ${resetText("day", at)}` };
+  const breaking = rows.filter((r) => r.level === "break");
+  if (!breaking.length) return { manual, text: "照常進行" };
+  const source = breaking.every((r) => r.official) ? OFFICIAL_LABEL : "用量";
+  return { manual, text: `${source}到 95%，部分工作自動暫停中` };
+}
+
 /**
- * /status 最後的一行摘要：正常時寫最高的一項；熔斷時寫暫停了什麼。
+ * /status 最後的一行摘要：正常時寫最高的一項；熔斷或手動暫停時寫暫停了什麼。
  */
-export function usageSummaryLine(rows: UsageRow[], at: TimeContext): string {
+export function usageSummaryLine(rows: UsageRow[], at: TimeContext, manualPause = false): string {
+  const manual = manualLine(rows, at, manualPause);
+  if (manual) return `用量：${manual}・詳細：/usage`;
   const breaking = rows.filter((r) => r.level === "break").sort((a, b) => b.percent - a.percent);
   if (breaking.length) {
     const top = breaking[0];
     const groups = breakGroups(rows);
-    return `用量：緊急模式（${top.label} ${top.percent}%），暫停${groups.map((g) => PAUSED_WORK[g]).join("；")}，` +
+    return `用量：緊急模式（${top.label} ${top.percent}%${top.official ? `，${OFFICIAL_LABEL}` : ""}），暫停${groups.map((g) => PAUSED_WORK[g]).join("；")}，` +
       `${resetText(top.period, at)} 恢復・詳細：/usage`;
   }
   const top = [...rows].sort((a, b) => b.percent - a.percent)[0];
   const state = top.level === "warn" ? "注意" : "正常";
-  return `用量：${state}（最高 ${top.label} ${top.percent}%）・詳細：/usage`;
+  return `用量：${state}（最高 ${rowLabel(top)} ${top.percent}%）・詳細：/usage`;
 }
 
 const MARK: Record<UsageLevel, string> = { ok: "", warn: "（注意）", break: "（已熔斷）" };
 
 /** 明細的一項：行首一條進度條，再寫百分比與用量（#148：手機上一行放得下，數字用「萬」縮短）。 */
 function metricLine(r: UsageRow): string {
-  return `${barCells(r.percent)} ${r.label} ${r.percent}%（${r.estimated ? "約 " : ""}${amount(r.used)}／${amount(r.limit)} ${r.unit}）`
+  return `${barCells(r.percent)} ${rowLabel(r)} ${r.percent}%（${r.estimated ? "約 " : ""}${amount(r.used)}／${amount(r.limit)} ${r.unit}）`
     + MARK[r.level];
 }
 
@@ -359,6 +410,8 @@ export interface UsageInput {
   /** 有開匯出、但這次沒取到 VaultDO 的用量（#148）。 */
   vaultMissing?: boolean;
   classify?: ClassifyUsage | null;
+  /** 使用者手動暫停中（/pause）。 */
+  manualPause?: boolean;
   at: TimeContext;
 }
 
@@ -388,8 +441,10 @@ function dollars(usd: number): string {
   return usd.toFixed(1).replace(/\.0$/u, "");
 }
 
-/** 整體狀態一行：正常、注意（有額度到 80%）或緊急模式（暫停了什麼、何時恢復）。 */
-function stateLine(rows: UsageRow[], at: TimeContext): string {
+/** 整體狀態一行：正常、注意（有額度到 80%）、手動暫停或緊急模式（暫停了什麼、何時恢復）。 */
+function stateLine(rows: UsageRow[], at: TimeContext, manualPause: boolean): string {
+  const manual = manualLine(rows, at, manualPause);
+  if (manual) return `狀態：${manual}`;
   const breaking = rows.filter((r) => r.level === "break").sort((a, b) => b.percent - a.percent);
   if (breaking.length) {
     return `狀態：緊急模式，只收件與回覆；暫停${breakGroups(rows).map((g) => PAUSED_WORK[g]).join("；")}，` +
@@ -403,8 +458,8 @@ function stateLine(rows: UsageRow[], at: TimeContext): string {
  * /usage 第一頁：摘要（#116）。一行整體狀態；永遠列出用量最高的 SUMMARY_TOP 項（加進度條，高的在前，含 R2 的自訂上限，#148），
  * 其餘收成一行；一行本月 Claude（進度條與換月日）。明細與歷史放在回覆下方的按鈕。
  */
-export function usageSummaryText({ rows, vault, vaultMissing = false, classify = null, at }: UsageInput): string {
-  const items = rows.map((r) => ({ label: r.label, percent: r.percent, mark: MARK[r.level] }));
+export function usageSummaryText({ rows, vault, vaultMissing = false, classify = null, manualPause = false, at }: UsageInput): string {
+  const items = rows.map((r) => ({ label: rowLabel(r), percent: r.percent, mark: MARK[r.level] }));
   const r2 = vault?.usage;
   if (r2) {
     items.push({ label: "R2 寫入", percent: percent(r2.puts, r2.putLimit), mark: "" },
@@ -413,7 +468,7 @@ export function usageSummaryText({ rows, vault, vaultMissing = false, classify =
   const sorted = [...items].sort((a, b) => b.percent - a.percent);
   const top = sorted.slice(0, SUMMARY_TOP);
   const rest = sorted.slice(SUMMARY_TOP);
-  const lines = ["Gleaner 用量摘要", stateLine(rows, at)];
+  const lines = ["Gleaner 用量摘要", stateLine(rows, at, manualPause)];
   if (r2?.paused) lines.push("已暫停匯出到 Obsidian（R2 到了 Gleaner 自訂上限）");
   if (vaultMissing) lines.push("（這次沒取到匯出服務的用量，R2 沒有列入）");
   lines.push("", ...top.map((i) => `${i.label} ${usageBar(i.percent)}${i.mark}`));
@@ -428,13 +483,13 @@ export function usageSummaryText({ rows, vault, vaultMissing = false, classify =
 }
 
 /** /usage 的「Cloudflare 明細」：每日與每月的每一項、R2 與整體狀態（#116 之前的 /usage 第一頁，去掉 Claude）。 */
-export function usageCloudflareText({ rows, vault, vaultMissing = false, at }: UsageInput): string {
+export function usageCloudflareText({ rows, vault, vaultMissing = false, manualPause = false, at }: UsageInput): string {
   const daily = rows.filter((r) => r.period === "day").map(metricLine);
   const monthly = rows.filter((r) => r.period === "month").map(metricLine);
   const groups = breakGroups(rows);
-  const state = groups.length
+  const state = manualLine(rows, at, manualPause) ?? (groups.length
     ? `緊急模式：只收件與回覆，暫停${groups.map((g) => PAUSED_WORK[g]).join("；")}`
-    : "正常：所有工作照常";
+    : "正常：所有工作照常");
   return [
     "Cloudflare 用量明細",
     "（Cloudflare 免費方案；標「約」的是估算，用到 80% 提醒、95% 自動暫停非必要工作）",

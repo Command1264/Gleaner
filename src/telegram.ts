@@ -1,7 +1,7 @@
 // Telegram Bot client：只發送與編輯回覆。移植自 prototype/node-inbox/src/api.mjs 的 Telegram 類別。
 // 刻意不提供 getUpdates、setWebhook、deleteWebhook：正式 Bot 的更新來源不能被這個程式動到（AGENTS.md）。
 // 部署按鈕裝的 Worker 的自動設定 webhook 在 home.ts，只在 GLEANER_AUTO_WEBHOOK=1 時執行，正式部署一律關閉。
-import { ApiError, readCapped, request } from "./http.ts";
+import { ApiError, readCapped, request, withDeadline } from "./http.ts";
 import { readableLinks } from "./core/urls.ts";
 
 export const HELP_TEXT = [
@@ -16,6 +16,8 @@ export const HELP_TEXT = [
   "/status　查看收件匣、Bot 回覆與 Notion 的狀態",
   "/usage　查看 Cloudflare 免費額度的用量（80% 提醒、95% 自動暫停非必要工作）；第一頁是摘要，下方按鈕看 Cloudflare 與 Claude 的明細、歷史與最近 3 個月。"
     + "打字：「/usage history」（歷史）看過去的用量，「/usage 2026-11」看某個月的明細",
+  "/pause　手動暫停：只收件與回覆，其他背景工作先停，到下次每日額度重置時自動恢復；要在額度用完之前用",
+  "/resume　提早解除手動暫停；用量到 95% 的自動暫停不受影響",
   "/block　查看與管理「讀不到的網站」（連續 3 次擋掉讀取的網站會列入）：清單下方的按鈕可以移除；"
     + "「/block 網域」手動加入，「/block remove 網域」（移除）手動移除；"
     + "白名單上的網站不會被列入：「/block allow 網域」（允許）加入，「/block unallow 網域」（取消允許）移出",
@@ -33,6 +35,8 @@ export const EDITED_TEXT = "編輯已傳出的訊息不會更新 Notion 收件�
 export const BOT_COMMANDS: Array<[command: string, description: string]> = [
   ["status", "查看收件匣與 Notion 的狀態"],
   ["usage", "查看免費額度與 Claude 的用量"],
+  ["pause", "手動暫停背景工作，只收件與回覆"],
+  ["resume", "解除手動暫停"],
   ["block", "查看與管理讀不到的網站"],
   ["export", "立即把卡片匯出到 Obsidian"],
   ["audit", "檢查卡片的標籤與分類，列出建議修改"],
@@ -100,11 +104,15 @@ export class Telegram {
   /**
    * 下載附件，超過 maxBytes 就停止（file_too_large）。下載網址含 token，錯誤一律不帶網址或原始訊息。
    */
-  async download(path: string, maxBytes: number): Promise<Uint8Array> {
+  download(path: string, maxBytes: number): Promise<Uint8Array> {
+    return withDeadline(60_000, (signal) => this.readFile(path, maxBytes, signal));
+  }
+
+  private async readFile(path: string, maxBytes: number, signal: AbortSignal): Promise<Uint8Array> {
     let response: Response;
     try {
       response = await this.fetcher(`https://api.telegram.org/file/bot${this.token}/${path}`,
-        { redirect: "manual", signal: AbortSignal.timeout(60000) });
+        { redirect: "manual", signal });
     } catch {
       throw new ApiError("network");
     }

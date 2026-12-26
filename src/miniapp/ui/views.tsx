@@ -4,7 +4,7 @@ import type { AgentConnection, AppSetting, AuditAction, CardProgress, CommandAct
   ProgressItem, SettingGroup, VaultKeyState } from "../types.ts";
 import { claudeCard } from "../../core/claude-card.ts";
 import { MAX_VAULT_PASSWORD, settingDef, settingTestable } from "../types.ts";
-import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter } from "./components.tsx";
+import { AddForm, BarChart, busyClass, Card, KeyValues, LinearProgress, Meter, SplitLegend, SplitMeter } from "./components.tsx";
 import { confirmBox } from "./webapp.ts";
 
 export type Dashboard = DashboardData & { settings: SettingGroup[]; vaultKey: VaultKeyState | null; workerVersion?: string };
@@ -99,8 +99,12 @@ export function StatusView({ data, command, commanding, pending, message, progre
   );
 }
 
-export function UsageView({ data }: { data: Dashboard | null }) {
+export function UsageView({ data, togglePause, commanding, pending }: {
+  data: Dashboard | null; togglePause: (action: "pause" | "resume") => Promise<void>; commanding: boolean; pending: string | null;
+}) {
   const usage = data?.usage;
+  const pause = usage?.pause;
+  const pausing = pending === "command:pause" || pending === "command:resume";
   const daily = usage?.rows.filter((r) => r.period === "day") ?? [];
   const monthly = usage?.rows.filter((r) => r.period === "month") ?? [];
   const claude = usage?.claude ?? null;
@@ -112,6 +116,13 @@ export function UsageView({ data }: { data: Dashboard | null }) {
   const monthMax = niceCeil(Math.max(1, ...months.map(spend)));
   return (
     <>
+      <Card title="背景工作">
+        <div class="pause-row">
+          <span role="status" aria-live="polite">{pause?.text ?? "--"}</span>
+          <button type="button" class={busyClass(pausing, "command")} aria-busy={pausing} disabled={!pause || commanding}
+            onClick={() => void togglePause(pause?.manual ? "resume" : "pause")}>{pause?.manual ? "恢復" : "暫停"}</button>
+        </div>
+      </Card>
       <Card title={`${card.name} 本月花費`}>
         <Meter label={claude ? `${usd(claude.spendUsd)} / ${usd(claude.budgetUsd)}` : "--"}
           detail={claude?.resetLabel ? `${claude.resetLabel} 重新計算` : ""}
@@ -143,12 +154,23 @@ export function UsageView({ data }: { data: Dashboard | null }) {
       <Card title="其他服務">
         <KeyValues items={card.services} />
       </Card>
-      <Card title="Cloudflare 每日額度">
-        {daily.length ? daily.map((r) => (
-          <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}
-            detail={`${r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
-        )) : <Meter label="--" detail="" pct={null} />}
-      </Card>
+      {usage?.official ? (
+        <Card title="Cloudflare 每日額度" aside={`官方更新 ${usage.official.at ?? "--"}`}>
+          <SplitLegend />
+          {daily.map((r) => {
+            const sides = usage.official?.items[r.key];
+            return <SplitMeter key={r.key} label={r.label} detail={`上限 ${number(r.limit)} ${r.unit}`}
+              own={sides?.own ?? { percent: r.percent, level: r.level }} official={sides?.official} />;
+          })}
+        </Card>
+      ) : (
+        <Card title="Cloudflare 每日額度">
+          {daily.length ? daily.map((r) => (
+            <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}
+              detail={`${r.official ? "官方 " : r.estimated ? "約 " : ""}${number(r.used)} / ${number(r.limit)} ${r.unit}`} />
+          )) : <Meter label="--" detail="" pct={null} />}
+        </Card>
+      )}
       <Card title="Cloudflare 每月額度">
         {monthly.map((r) => (
           <Meter key={r.key} label={r.label} level={r.level} pct={r.percent}

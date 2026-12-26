@@ -4,10 +4,11 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { barIndexAt } from "./chart.ts";
 import { hostSegments } from "./wrap.ts";
 
-export function Card({ title, children }: { title: string; children: ComponentChildren }) {
+/** aside：標題右邊的一小段文字（例如整張卡片共用的更新時間）。 */
+export function Card({ title, aside, children }: { title: string; aside?: string; children: ComponentChildren }) {
   return (
     <section class="card">
-      <h2>{title}</h2>
+      {aside === undefined ? <h2>{title}</h2> : <div class="card-head"><h2>{title}</h2><span class="muted">{aside}</span></div>}
       {children}
     </section>
   );
@@ -27,6 +28,55 @@ export function Meter({ label, detail, pct, level = "ok" }: { label: string; det
       <div class="meter-track" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={pct ?? undefined}>
         <div class={`meter-fill level-${level}`} style={{ width: `${width}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** 一邊的用量；整個是 null 時還沒有資料（不畫條，數字寫 --）。 */
+export interface Share { percent: number; level: Level }
+const SOURCES = [{ key: "own", label: "Gleaner 估算" }, { key: "official", label: "Cloudflare 官方" }] as const;
+
+/** SplitMeter 的顏色說明，一張卡片放一次。 */
+export function SplitLegend() {
+  return (
+    <div class="split-legend">
+      {SOURCES.map((s) => <span key={s.key}><i class={`split-${s.key}`} />{s.label}</span>)}
+    </div>
+  );
+}
+
+/**
+ * 上下對半的進度條（#332）：上半是 Gleaner 估算，下半是 Cloudflare 官方，右邊的百分比各自對齊那一半。
+ * 顏色代表來源，接近上限時改由數字變色。official 不給時是官方查不到的項目，畫成一整條估算。
+ */
+export function SplitMeter({ label, detail, own, official }: { label: string; detail: string; own: Share; official?: Share | null }) {
+  const shares = { own, official };
+  const shown = SOURCES.filter((s) => shares[s.key] !== undefined);
+  return (
+    <div class="meter">
+      <div class="meter-head">
+        <span>{label}</span>
+        <span class="muted">{detail}</span>
+      </div>
+      <div class="split">
+        <div class="split-track">
+          {shown.map((s) => {
+            const pct = shares[s.key]?.percent;
+            return (
+              <div key={s.key} role="meter" aria-label={`${label} ${s.label}`} aria-valuemin={0} aria-valuemax={100}
+                aria-valuenow={pct === undefined ? undefined : Math.min(100, pct)} aria-valuetext={pct === undefined ? "--" : `${pct}%`}>
+                <div class={`split-fill split-${s.key}`} style={{ width: `${Math.min(100, pct ?? 0)}%` }} />
+              </div>
+            );
+          })}
+        </div>
+        <div class="split-values" aria-hidden="true">
+          {shown.map((s) => {
+            const share = shares[s.key];
+            return <span key={s.key} class={`text-${share?.level ?? "ok"}`}>{share ? `${share.percent}%` : "--"}</span>;
+          })}
+        </div>
       </div>
     </div>
   );

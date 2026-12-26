@@ -3,6 +3,7 @@
 // 只送影片網址與固定的提示詞，不送分享備註或其他使用者資料：免費層的輸入與輸出會被 Google 用來改進產品（G14）。
 // 官方文件：https://aistudio.google.com/docs/video-understanding（2026-12-12 查證）。API key 只放在標頭，不寫進 log 或回傳值。
 // 失敗一律回傳狀態碼、不丟例外：換模型、等額度與重試由呼叫端（src/inbox/video.ts）決定。
+import { withDeadline } from "../http.ts";
 
 /**
  * 看影片用的模型（2026-12-12 隨機 5 支影片比較 4 個模型，使用者選品質優先）。各模型的免費額度分開計算（G14）。
@@ -57,8 +58,12 @@ async function quotaKind(response: Response): Promise<"day" | "minute"> {
 /**
  * 請一個 Gemini 模型看一支公開的 YouTube 影片（videoUrl 用 watch 網址）。換模型與重試由呼叫端決定（src/inbox/video.ts）。
  */
-export async function fetchGeminiVideoNotes(videoUrl: string, key: string, model: string,
+export function fetchGeminiVideoNotes(videoUrl: string, key: string, model: string,
   fetcher: typeof fetch = (...args) => fetch(...args)): Promise<GeminiVideoOutcome> {
+  return withDeadline(TIMEOUT_MS[model] ?? DEFAULT_TIMEOUT_MS, (signal) => readVideoNotes(videoUrl, key, model, fetcher, signal));
+}
+
+async function readVideoNotes(videoUrl: string, key: string, model: string, fetcher: typeof fetch, signal: AbortSignal): Promise<GeminiVideoOutcome> {
   let response: Response;
   try {
     response = await fetcher(`${ENDPOINT}/${model}:generateContent`, {
@@ -69,7 +74,7 @@ export async function fetchGeminiVideoNotes(videoUrl: string, key: string, model
         // 低解析度每秒約 100 token，15 分鐘影片約 9 萬；預設解析度約 3 倍，會超過免費層每分鐘 250K token（G14）。
         generationConfig: { mediaResolution: "MEDIA_RESOLUTION_LOW" },
       }),
-      signal: AbortSignal.timeout(TIMEOUT_MS[model] ?? DEFAULT_TIMEOUT_MS),
+      signal,
     });
   } catch {
     return { ok: false, status: 0 };

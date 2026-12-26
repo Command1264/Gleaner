@@ -294,6 +294,7 @@ export class Classify {
       host.organize.enqueue(source.key, {
         key: source.key,
         url: source.media ? null : (meta?.finalUrl || sourceUrl || null),
+        ...(meta?.skipped ? { unread: true } : {}),
         note: [...new Set(events.map((e) => noteText(e.raw_text)).filter(Boolean))].join(" / "),
         category: result.category, adoption: result.adoption, summary: result.summary, tags: result.tags,
         confidence: result.confidence, ...(result.uncertain ? { uncertain: true } : {}),

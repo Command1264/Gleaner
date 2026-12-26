@@ -11,7 +11,7 @@
 // 跳轉自己跟（最多 5 次），以最後的網址判斷。
 // 任何失敗都不丟錯，只回報「沒抓到」，分類照樣以網址與備註進行。
 
-import { USER_AGENT } from "./http.ts";
+import { USER_AGENT, withDeadline } from "./http.ts";
 import { problemOf } from "./core/fetch-problem.ts";
 import type { LinkMeta } from "./core/classify.ts";
 import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_TITLE, type FetchOptions, type Fetcher, clean, readText } from "./platforms/text.ts";
@@ -83,8 +83,13 @@ function httpUrl(value: string, base?: string): string | null {
  * @param options.youtubeKey YouTube Data API key，沒有時 YouTube 用 oEmbed
  * @returns kind 為 html、oembed、url_text、x_post、youtube、threads、instagram、bluesky、facebook，或讀不到時為 null
  */
-export async function fetchMeta(url: string,
+export function fetchMeta(url: string,
   { fetcher = (...args: Parameters<typeof fetch>) => fetch(...args), youtubeKey = "" }: { fetcher?: Fetcher; youtubeKey?: string } = {}): Promise<PageMeta> {
+  // 期限是整串跳轉加起來的時間。
+  return withDeadline(TIMEOUT_MS, (signal) => readMeta(url, fetcher, youtubeKey, signal));
+}
+
+async function readMeta(url: string, fetcher: Fetcher, youtubeKey: string, signal: AbortSignal): Promise<PageMeta> {
   let current = url;
   const empty = (skipped: string): PageMeta => ({ kind: null, title: "", description: "", author: "", skipped, finalUrl: current });
   // Threads 讀不到公開頁時，退回網址裡的貼文文字；IG 讀不到時提示改轉傳影片檔。
@@ -102,7 +107,7 @@ export async function fetchMeta(url: string,
   if (!httpUrl(url)) return empty("不是網頁網址");
 
   const options: FetchOptions = { headers: { "User-Agent": USER_AGENT, Accept: "text/html,application/json" },
-    redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) };
+    redirect: "manual", signal };
   const pageOptions: FetchOptions = { ...options, headers: { ...options.headers, Accept: PAGE_ACCEPT } };
   try {
     for (let hops = 0; ; hops++) {

@@ -28,6 +28,23 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, code = "timeout"
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * 有期限的對外請求：超過 ms 就中止。work 要包含讀完內容，期限才涵蓋整個請求；做完（或失敗）馬上取消計時器，
+ * 並中止還沒讀完的回應（沒關掉的連線同樣會擋住休眠）。
+ * 不用 AbortSignal.timeout：它的計時器不能取消，請求做完後 Durable Object 還要等到期限才能休眠，這段時間照樣計費
+ * （2026-12-23 官方數字：每次醒來都多 20 秒）。
+ */
+export async function withDeadline<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException("The operation timed out", "TimeoutError")), ms);
+  try {
+    return await work(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+}
+
 const TELEGRAM_NOT_MODIFIED = new Set([
   "Bad Request: message is not modified",
   "Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message",
@@ -54,13 +71,17 @@ export interface RequestOptions {
   telegramEdit?: boolean;
 }
 
-export async function request<T = ApiBody>(url: string, options: RequestOptions = {}, fetcher: typeof fetch = fetch): Promise<T> {
+export function request<T = ApiBody>(url: string, options: RequestOptions = {}, fetcher: typeof fetch = fetch): Promise<T> {
+  return withDeadline(options.timeout ?? 20000, (signal) => send<T>(url, options, fetcher, signal));
+}
+
+async function send<T>(url: string, options: RequestOptions, fetcher: typeof fetch, signal: AbortSignal): Promise<T> {
   try {
     const response = await fetcher(url, {
       method: options.method ?? "GET",
       // Workers 不支援 redirect: "error"（workerd 直接丟 TypeError）；改用 manual，3xx 一律當錯誤、不跟隨。
       redirect: "manual",
-      signal: AbortSignal.timeout(options.timeout ?? 20000),
+      signal,
       // FormData（上傳附件）由 fetch 自己產生 multipart 的 Content-Type；其他一律送 JSON。
       headers: options.form ? { ...options.headers } : { "Content-Type": "application/json", ...options.headers },
       body: options.form ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),

@@ -20,7 +20,7 @@ export const UPDATE_RETENTION_SECONDS = 30 * 86400;
 export const DATA_RETENTION_SECONDS = 30 * 86400;
 const PRUNE_INTERVAL_SECONDS = 86400;
 // 指令與編輯提醒：收到就立刻回覆，不等背景工作（分類、補讀）那一輪做完。
-export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "export", "backfill", "block", "audit", "find"]);
+export const COMMAND_KINDS = new Set(["help", "edited", "retry", "status", "usage", "pause", "resume", "export", "backfill", "block", "audit", "find"]);
 // 網址分享、媒體分享與沒有網址的訊息併入批次，一批只有一則回覆。
 const BATCHED_KINDS = ["links", "no_url", "media"];
 
@@ -41,8 +41,9 @@ export class Intake {
   /**
    * 在單一交易內記錄 update_id、訊息、事件與回覆；回傳後資料已持久化（架構第 1 節 #1、#2、#6）。
    * share 是 parseUpdate 的結果；null 代表只記 update_id、不保留內容。receivedAt 是 ISO 時間。
+   * notice：額度用完時暫存的分享（overflow.ts），「已收到並暫存」那則回覆的編號；結果更新在那一則上。
    */
-  record(updateId: number, share: ParsedShare | null, receivedAt: string): IngestResult {
+  record(updateId: number, share: ParsedShare | null, receivedAt: string, notice: number | null = null): IngestResult {
     const { host } = this;
     return host.storage.transactionSync((): IngestResult => {
       const seen = host.sql.exec("SELECT 1 FROM updates WHERE update_id = ?", updateId).toArray();
@@ -87,10 +88,13 @@ export class Intake {
       // 網址分享、媒體分享與沒有網址的訊息併入批次，一批只有一則回覆，文字等寫入結果出來才決定。
       // /help、/retry 與編輯提醒立刻回覆；/status 的文字在 alarm 裡實際檢查 Notion 之後才決定。
       if (BATCHED_KINDS.includes(share.kind)) {
-        this.joinBatch(share);
+        if (notice) this.ownBatch(share, notice);
+        else this.joinBatch(share);
       } else {
         const texts: Record<string, string> = { help: HELP_TEXT, edited: EDITED_TEXT,
           retry: share.kind === "retry" ? this.retryAll() : "",
+          pause: share.kind === "pause" ? host.governor.pause() : "",
+          resume: share.kind === "resume" ? host.governor.resume() : "",
           backfill: share.kind === "backfill" ? host.backfill.backfillCommand(share.id, share.text) : "",
           block: share.kind === "block" ? host.domains.command(share.text, host.clock()) : "",
           // /find 沒有查詢文字時立刻說明用法；有的話在 prepareFind 轉向量、找卡片後才決定文字。
@@ -163,6 +167,18 @@ export class Intake {
   }
 
   /**
+   * 暫存後補存的分享：自己一批，並接手已經送出的「已收到並暫存」回覆，之後照一般流程原地改成這一則的結果
+   * （2026-12-23 使用者要求：每一則都要看得出進了沒）。started_at 是 0，之後的分享不會併進來（OPEN_BATCH_SQL）。
+   */
+  ownBatch(share: Pick<ParsedShare, "id" | "chatId">, notice: number): void {
+    const { host } = this;
+    const now = host.clock();
+    host.sql.exec("UPDATE messages SET batch_id = id WHERE id = ?", share.id);
+    host.sql.exec(`INSERT INTO replies (message_id, chat_id, telegram_id, state, grace_at, started_at, last_at)
+      VALUES (?, ?, ?, 'sent', ?, 0, ?)`, share.id, share.chatId, notice, now + REPLY_GRACE_SECONDS, now);
+  }
+
+  /**
    * 刪除超過保留期的 update_id 與已完成的回覆，並清掉已寫進 Notion 的舊逐字稿與畫面描述（issue #53 起由 pruneUpdates 改名）。
    * 訊息與事件本身不刪；需要人工檢查、還沒送出，或整批還有事件沒完成的回覆不動（/retry 之後要更新原回覆，#47）。
    * 清掉的事件標成 pruned：之後重新分類時跳過這個來源，保留 Notion 上原本的分類（classifyNext）。
@@ -181,6 +197,7 @@ export class Intake {
     // /find 保留的翻頁結果（#260）：過了保留期，按鈕改成請使用者重新搜尋。
     host.sql.exec("DELETE FROM find_results WHERE at < ?", keep);
     host.cardSync.prune(keep);
+    host.cardWrites.prune(keep);
     host.sql.exec(`UPDATE events SET transcript = NULL, visual = NULL, understand_state = 'pruned'
       WHERE reading_written = 1 AND understand_state = 'done' AND (transcript IS NOT NULL OR visual IS NOT NULL)
         AND message_id IN (SELECT id FROM messages WHERE received_at < ?)`, new Date(keep * 1000).toISOString());

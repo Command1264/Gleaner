@@ -208,6 +208,7 @@ export class Writer {
 
   change(id: string, state: string, nextAt: number, reason: string | null = null): void {
     this.host.sql.exec("UPDATE events SET state = ?, next_at = ?, reason = ? WHERE id = ?", state, nextAt, reason, id);
+    if (state === "done") this.host.replies.touchEvent(id);
   }
 
   savePage(key: string, page: string): void {
