@@ -12,17 +12,19 @@ export const VAULT_TIMEOUT_MS = 20_000;
 export function vaultClient(stub: VaultClient, ms = VAULT_TIMEOUT_MS): Required<VaultClient> {
   const limit = <T>(call: Promise<T>): Promise<Awaited<T>> => withTimeout(call, ms, "vault_timeout");
   return {
-    exchangeUsage: (totals) => limit(stub.exchangeUsage(totals)),
+    exchangeUsage: (totals, official) => limit(stub.exchangeUsage(totals, official)),
     usageHistory: (from, to) => limit(stub.usageHistory(from, to)),
     setUsageBreak: (until) => limit(stub.setUsageBreak(until)),
     exportProgress: (since) => limit(stub.exportProgress(since)),
     exportNow: (options) => limit(stub.exportNow(options)),
     stats: () => limit(stub.stats()),
+    overflowCounts: () => limit(stub.overflowCounts!()),
     auditRank: (job) => limit(stub.auditRank(job)),
     auditPage: (job, offset, n) => limit(stub.auditPage(job, offset, n)),
     markAudited: (marks) => limit(stub.markAudited(marks)),
     similarCards: (text, n, options) => limit(stub.similarCards(text, n, options)),
     syncCards: (items) => limit(stub.syncCards!(items)),
+    writeCards: (writes) => limit(stub.writeCards!(writes)),
     applySettings: (rows) => limit(stub.applySettings!(rows)),
     labelCounts: () => limit(stub.labelCounts!()),
     labelCards: (field, name, max, offset) => limit(stub.labelCards!(field, name, max, offset)),

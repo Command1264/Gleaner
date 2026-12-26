@@ -22,7 +22,7 @@ const raw = (env: Env, key: string): string => {
 };
 
 /** VaultDO 也要知道的設定（InboxDO 改了就同步過去）。 */
-export const VAULT_SETTING_KEYS: readonly SettingKey[] = ["GLEANER_CLASSIFY", "GLEANER_TERMS_MODEL"];
+export const VAULT_SETTING_KEYS: readonly SettingKey[] = ["GLEANER_CLASSIFY", "GLEANER_TERMS_MODEL", "GLEANER_CARD_STORE"];
 
 /** 一筆管理畫面改的紀錄：值，以及改的時候部署設定的值。 */
 export type SettingRows = Record<string, { value: string; env: string }>;
@@ -53,16 +53,54 @@ export const modelEntries = (value: string): string[] => value.split(",").map((s
 /** 看圖與聯想詞只有 Workers AI 的 Gemma 4 與 OpenAI 相容服務（#21）；整理與稽核只有 Claude 與 OpenAI 相容服務。 */
 const GEMMA_KEYS: readonly string[] = ["GLEANER_VISION_MODEL", "GLEANER_TERMS_MODEL"];
 
-/** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入）。填了價格的 OpenAI 相容服務模型列在最後。 */
+// 版本號（5、5-10、3.3）當一段，其他文字當一段。
+const NAME_PARTS = /\d+(?:[-.]\d+)*|\D+/gu;
+
+/** 版本號由大到小；少一節的算比較舊（5 在 5-9 下面）。 */
+function compareVersionsDesc(a: string, b: string): number {
+  const [x, y] = [a.split(/[-.]/u).map(Number), b.split(/[-.]/u).map(Number)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const order = (y[i] ?? -1) - (x[i] ?? -1);
+    if (order) return order;
+  }
+  return 0;
+}
+
+/** 文字照 A 到 Z、版本號由大到小，同系列的新版就在舊版上面（5-10、5-9、5-9-mini、5；2026-12-22 使用者決定）。 */
+function compareNames(a: string, b: string): number {
+  const partsA = a.match(NAME_PARTS) ?? [];
+  const partsB = b.match(NAME_PARTS) ?? [];
+  for (let i = 0; i < Math.min(partsA.length, partsB.length); i++) {
+    const [x, y] = [partsA[i]!, partsB[i]!];
+    const order = /^\d/u.test(x) && /^\d/u.test(y) ? compareVersionsDesc(x, y) : x.localeCompare(y, "en");
+    if (order) return order;
+  }
+  return partsA.length - partsB.length;
+}
+
+/** 模型照名稱排序：先比「:」前面的供應者，再比後面的模型；沒有「:」的（整理與稽核的 Claude）整個當供應者比。 */
+function sortModels(entries: string[]): string[] {
+  const parts = (entry: string): [string, string] => {
+    const at = entry.indexOf(":");
+    return at < 0 ? [entry, ""] : [entry.slice(0, at), entry.slice(at + 1)];
+  };
+  return [...new Set(entries)].sort((a, b) => {
+    const [providerA, modelA] = parts(a);
+    const [providerB, modelB] = parts(b);
+    return compareNames(providerA, providerB) || compareNames(modelA, modelB);
+  });
+}
+
+/** 模型類設定的建議選項（畫面的下拉選單；也可以自己輸入），照名稱排序；包含填了價格的 OpenAI 相容服務模型。 */
 export function settingOptions(key: SettingKey, env: Env = {}): string[] | undefined {
   const openai = Object.keys(openAiConfig(env)?.prices ?? {}).map((m) => `${OPENAI_PREFIX}${m}`);
   // 舊的 Llama 3.3 留在選單裡，想換回時不用自己打。
   const workers = "workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-  if (key === "GLEANER_ORGANIZE_MODEL" || key === "GLEANER_AUDIT_MODEL") return [...Object.keys(ANTHROPIC_PRICES), ...openai];
-  if (GEMMA_KEYS.includes(key)) return [GEMMA_ENTRY, ...openai];
+  if (key === "GLEANER_ORGANIZE_MODEL" || key === "GLEANER_AUDIT_MODEL") return sortModels([...Object.keys(ANTHROPIC_PRICES), ...openai]);
+  if (GEMMA_KEYS.includes(key)) return sortModels([GEMMA_ENTRY, ...openai]);
   if (key === "GLEANER_CLASSIFY_MODELS") {
     // 畫面一行放一個模型，建議也是一個一個的模型。
-    return [...new Set([...modelEntries(DEFAULT_CLASSIFY_MODELS), ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m}`), workers, ...openai])];
+    return sortModels([...modelEntries(DEFAULT_CLASSIFY_MODELS), ...Object.keys(ANTHROPIC_PRICES).map((m) => `anthropic:${m}`), workers, ...openai]);
   }
   return undefined;
 }

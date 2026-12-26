@@ -16,19 +16,25 @@ import { cardFromProperties, cardMarkdown, fillImages } from "./core/vault-card.
 import type { ExportCard } from "./core/vault-card.ts";
 import type { CardSummary } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
+import { CARD_STORE_SCHEMA, type CardWrite, CardStore } from "./card-store.ts";
+import type { CardDifference } from "./card-check.ts";
+import { settingOn } from "./miniapp/types.ts";
+import { type DrainResult, type OverflowInbox, type OverflowTelegram, drainOverflow, overflowCounts } from "./overflow.ts";
+import { Telegram } from "./telegram.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import type { VaultCipher } from "./vault-crypt.ts";
-import { ApiError, backoff, withTimeout } from "./http.ts";
+import { ApiError, backoff, withDeadline, withTimeout } from "./http.ts";
 import { log } from "./log.ts";
 import type { VaultKeyResult, VaultKeyState } from "./miniapp/types.ts";
 import { type LabelCounts, countLabels } from "./core/taxonomy.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import { type SettingRows, activeOverrides } from "./inbox/settings.ts";
-import { USAGE_TABLE, UsageMeter, addTotals } from "./usage-meter.ts";
+import { USAGE_TABLE, UsageMeter, addTotals, meterEntries } from "./usage-meter.ts";
 import { HISTORY_KEYS, USAGE_METRICS, breakState, periodId } from "./core/usage.ts";
 import type { UsageHistoryRow } from "./core/usage.ts";
+import { type OfficialSnapshot, type OfficialUsage, officialTotals } from "./core/official-usage.ts";
 import { EMBED_BATCH, EMBED_MODEL, addToGroups, auditMarkText, decodeVector, embedNeurons, embedText, encodeVector, finishGroups,
-  labelsKey, nearestCards, normalize, scoreCard } from "./core/vectors.ts";
+  labelsKey, nearestCards, normalize, scoreCard, tokenNeurons } from "./core/vectors.ts";
 import type { AuditCandidate, FoundSection, Groups, SimilarCard } from "./core/vectors.ts";
 import { FIND_SECTIONS, SEARCH_FORM_VERSION, hybridRank, searchForm } from "./core/find.ts";
 import { SECTIONS_VERSION, cardSections, sectionText } from "./core/sections.ts";
@@ -93,10 +99,12 @@ const SYNC_GRACE_SECONDS = 600;
 const AI_DAILY_NEURONS = USAGE_METRICS.find((m) => m.key === "ai_neurons")!.limit;
 
 /** VaultDO 呼叫 InboxDO 的 RPC（只列用到的方法，不直接 import InboxDO）。 */
-export interface InboxStub {
+export interface InboxStub extends OverflowInbox {
   reportVaultPause(tag: string): Promise<void>;
   reportExportProgress(): Promise<void>;
   reportCardSync(report: CardSyncReport): Promise<void>;
+  /** 直接寫入的內容和 Notion 不一樣的卡片（#308）：請 InboxDO 通知。 */
+  reportCardDifferences(cards: CardDifference[]): Promise<void>;
   /** 聯想詞用 OpenAI 相容服務時（#21）：回報還沒記的花費與金鑰狀態，回傳現在還能不能用。 */
   termsBudget(report: TermsReport): Promise<boolean>;
 }
@@ -250,6 +258,10 @@ const findHash = (textHash: string): string => `${FIND_TERMS_VERSION}:${textHash
 /** vault_find.form：比對用寫法的版本加卡片的文字雜湊，換了 searchForm 的規則或卡片文字都會重算比對文字。 */
 const formHash = (textHash: string): string => `${SEARCH_FORM_VERSION}:${textHash}`;
 
+/** 三種檢查各自做完的標記（vault_meta，見 VaultDO.formsDue）。 */
+const FORM_CHECKS = ["find_forms_checked", "section_forms_checked", "section_vectors_checked"] as const;
+type FormCheck = typeof FORM_CHECKS[number];
+
 /** vault_cards.sections_form 的前半（後半是 exported_at）。 */
 const SECTIONS_FORM = `${SECTIONS_VERSION}:${SEARCH_FORM_VERSION}`;
 
@@ -274,7 +286,7 @@ const VAULT_KEY_CHANGE = "R2 的 vault 資料夾裡已經有用目前密碼加�
 const VAULT_KEY_TIMEOUT_MS = 5_000;
 
 /**
- * Worker 暫存分享（webhook）與補寫（cron）用的金鑰：部署設定優先；沒有時向 VaultDO 拿管理畫面設定的金鑰（#194）。
+ * Worker 暫存分享（webhook）用的金鑰：部署設定優先；沒有時向 VaultDO 拿管理畫面設定的金鑰（#194）。
  * 拿不到（沒開 Obsidian 同步、VaultDO 沒回應）時回 undefined，呼叫端照「沒有金鑰」處理。
  * Durable Objects 額度用完時 VaultDO 也叫不到，所以只用管理畫面設定金鑰的部署，那時不能暫存分享（照舊請 Telegram 重送）。
  */
@@ -299,6 +311,8 @@ export class VaultDO extends DurableObject<Env> {
   cipher: VaultCipher | null;
   base: string;
   bucket: R2Bucket | null;
+  /** 補存暫存的分享時通知使用者（overflow.ts）。 */
+  telegram: OverflowTelegram | null;
   notion: NotionCards;
   fetcher: typeof fetch;
   fingerprintSource: string;
@@ -313,9 +327,18 @@ export class VaultDO extends DurableObject<Env> {
   ai!: AiBinding | null;
   // 寫聯想詞的 OpenAI 相容服務（GLEANER_TERMS_MODEL 選了才有，#21）；不能用或失敗時退回 Gemma 4。
   terms!: OpenAiChat | null;
+  /** 卡片的完整副本（ADR 0011、#308）。 */
+  readonly store: CardStore;
   private readonly baseEnv: Env;
+  private draining: Promise<DrainResult> | null = null;
   // 以下兩個欄位用到才設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare stored: { at: number; bytes: number } | null | undefined;
+  // 還沒做完的卡片與做到哪裡：整批重做時不必每一批都重讀全部卡片。只在記憶體，重新啟動後從頭找一次。
+  private vectorTodo: string[] = [];
+  private termsTodo: string[] = [];
+  private readonly formCursor = { find: "", section: "", sectionVector: "" };
+  /** 目前這次稽核排好的卡片順序。 */
+  private auditOrder: { job: string; ids: string[] } | null = null;
   declare selfBreak: { at: number; until: number } | null | undefined;
 
   constructor(ctx: DurableObjectState, rawEnv: Env) {
@@ -323,9 +346,11 @@ export class VaultDO extends DurableObject<Env> {
     // 部署按鈕填的 "-" 與資料庫網址先整理好（#194）。
     const env = cleanEnv(rawEnv);
     // 用量計量：包住 SQL，累加讀寫列數；InboxDO 合計兩邊的用量判斷熔斷（架構第 3 節「用量與熔斷」）。
-    this.meter = new UsageMeter(ctx.storage.sql);
+    this.meter = new UsageMeter(ctx.storage.sql, () => this.clock());
     this.sql = this.meter.sql;
     this.sql.exec(SCHEMA);
+    this.sql.exec(CARD_STORE_SCHEMA);
+    this.store = new CardStore(this);
     this.sql.exec(USAGE_TABLE);
     migrate(this.sql);
     this.clock = () => Date.now() / 1000;
@@ -338,6 +363,7 @@ export class VaultDO extends DurableObject<Env> {
     this.cipher = config.cipher;
     this.base = config.base;
     this.bucket = env.VAULT_BUCKET ?? null;
+    this.telegram = env.TELEGRAM_BOT_TOKEN ? new Telegram(env.TELEGRAM_BOT_TOKEN) : null;
     this.notion = new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID ?? "");
     this.fetcher = (...args: Parameters<typeof fetch>) => fetch(...args);
     this.timeZone = timeZoneFromEnv(env);
@@ -354,7 +380,7 @@ export class VaultDO extends DurableObject<Env> {
     return { source, bucket: Boolean(this.bucket && this.base) };
   }
 
-  /** Worker 暫存分享與補寫時用的金鑰：只在部署設定沒有金鑰時回傳管理畫面設定的金鑰（部署設定的由 Worker 自己讀）。 */
+  /** Worker 暫存分享時用的金鑰：只在部署設定沒有金鑰時回傳管理畫面設定的金鑰（部署設定的由 Worker 自己讀）。 */
   async storedVaultKey(): Promise<string | null> {
     return this.deployKey ? null : this.meta(VAULT_KEY_META);
   }
@@ -422,12 +448,18 @@ export class VaultDO extends DurableObject<Env> {
     const env = { ...this.baseEnv, ...activeOverrides(rows, this.baseEnv) } as Env;
     this.ai = env.GLEANER_CLASSIFY === "1" && env.AI ? env.AI as unknown as AiBinding : null;
     this.terms = this.ai ? openAiChatFromEnv(gemmaOrOpenAi(env.GLEANER_TERMS_MODEL), env) : null;
+    this.store.on = settingOn("GLEANER_CARD_STORE", (env as { GLEANER_CARD_STORE?: string }).GLEANER_CARD_STORE);
   }
 
   /** InboxDO 改了自動分類（#52）：存下紀錄並立刻套用；下一次匯出或算向量時跟著新的開關。 */
   async applySettings(rows: SettingRows): Promise<void> {
     this.setMeta("app_settings", JSON.stringify(rows));
+    const stored = this.store.on;
     this.useSettings();
+    // 馬上清掉，不等下一步：關掉後很快又打開時，中間沒記到的修改不能接在舊內容後面。
+    this.store.prepare();
+    // 剛打開完整副本：馬上開始補存，不等下一次定時掃描。
+    if (this.store.on && !stored && this.ready()) await this.schedule(Math.max(this.clock(), this.usageBreakUntil()));
   }
 
   ready(): boolean {
@@ -463,13 +495,30 @@ export class VaultDO extends DurableObject<Env> {
 
   /** Cron（每 15 分鐘）呼叫：排一次掃描。熔斷中只記下要掃描，重置後才做。 */
   async scan(): Promise<void> {
-    const started = Date.now();
-    // 每次 Cron：一次 Worker 請求加一次 Durable Object 請求。
+    // 每次 Cron：一次 Worker 請求（Durable Object 請求由 meterEntries 算）。
     this.meter.add("worker_requests", 1);
     this.setMeta("scan_due", 1);
     await this.schedule(Math.max(this.clock(), this.usageBreakUntil()));
-    this.meter.request(Date.now() - started);
-    this.meter.flush(this.clock());
+  }
+
+  /**
+   * 排程（每 15 分鐘與額度重設後）：把額度用完時暫存在 R2 的分享交給 InboxDO（overflow.ts）。在這裡而不是在 Worker 做，因為解密要的 CPU
+   * 超過排程的 10 ms。只要有 R2 與金鑰就做：沒開卡片匯出、匯出暫停時，分享照樣要存入。
+   */
+  async drainOverflow(countRequest = false): Promise<DrainResult> {
+    // 只做補存的排程沒有呼叫 scan，這次 Worker 請求記在這裡。
+    if (countRequest) this.meter.add("worker_requests", 1);
+    // 上一次還沒做完就又來：共用同一次，不重複通知，也不會兩邊同時計失敗次數。
+    if (this.draining) return this.draining;
+    if (!this.bucket || !this.cipher || !this.inbox) return { replayed: 0, stopped: null, more: false };
+    this.draining = drainOverflow({ bucket: this.bucket, cipher: this.cipher, inbox: this.inbox, telegram: this.telegram })
+      .finally(() => { this.draining = null; });
+    return this.draining;
+  }
+
+  /** 暫存在 R2、還沒存入的分享計數（/status）；沒有 R2 時為 null。 */
+  async overflowCounts(): Promise<{ waiting: number; failed: number } | null> {
+    return this.bucket ? overflowCounts(this.bucket, this.clock() * 1000) : null;
   }
 
   /**
@@ -479,7 +528,6 @@ export class VaultDO extends DurableObject<Env> {
    * ready 是 false：沒有開卡片匯出；paused 是 true：用量熔斷中，重置後才更新。
    */
   async syncCards(items: Array<{ id: string; seq?: number; gone?: boolean }>): Promise<{ ready: boolean; paused: boolean }> {
-    this.meter.request(0);
     if (!this.ready()) return { ready: false, paused: false };
     const now = this.clock();
     this.ctx.storage.transactionSync(() => {
@@ -502,8 +550,32 @@ export class VaultDO extends DurableObject<Env> {
     });
     const paused = this.usageBreakUntil() > 0;
     await this.schedule(Math.max(now, this.usageBreakUntil()));
-    this.meter.flush(now);
     return { ready: true, paused };
+  }
+
+  /** Gleaner 直接寫入的卡片修改（RPC，#308）：依序套用在 card_direct。ready 是 false：沒有開，不用再送。 */
+  async writeCards(writes: CardWrite[]): Promise<{ ready: boolean }> {
+    if (!this.ready() || !this.store.on) return { ready: false };
+    this.ctx.storage.transactionSync(() => this.store.write(writes));
+    return { ready: true };
+  }
+
+  /**
+   * 比對文字、小節與小節向量要不要檢查。檢查要讀全部卡片，所以沒有卡片重新匯出時不做；checked 記的是檢查完那時的規則、Worker 版本與日期：
+   * 部署了新版本會重新檢查（回退到舊版本期間，舊程式不會清這些標記），每天也完整檢查一次。
+   */
+  private formsDue(key: FormCheck): boolean {
+    return this.meta(key) !== this.formsMark();
+  }
+
+  private formsMark(): string {
+    const version = (this.baseEnv as { CF_VERSION_METADATA?: { id?: string } }).CF_VERSION_METADATA?.id ?? "";
+    return `${SECTIONS_FORM}:${EMBED_MODEL}:${version}:${periodId("day", this.clock())}`;
+  }
+
+  /** 卡片內容或匯出時間變了：下一步重新檢查。 */
+  private formsChanged(): void {
+    for (const key of FORM_CHECKS) if (this.meta(key)) this.setMeta(key, "");
   }
 
   /** 用量熔斷到什麼時候（秒）；0 = 沒有熔斷。 */
@@ -514,7 +586,7 @@ export class VaultDO extends DurableObject<Env> {
     // InboxDO 閒置時沒人幫忙判斷：自己用「這邊的用量＋最近一次知道的 InboxDO 用量」判斷資料庫類 95%（#39）。
     // 結果記 60 秒（匯出每秒一步，每步都加總用量也要讀列數）。
     if (!this.selfBreak || now - this.selfBreak.at >= 60) {
-      this.selfBreak = { at: now, until: breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now).coreUntil };
+      this.selfBreak = { at: now, until: breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now, this.officialUsage(now)).coreUntil };
     }
     return this.selfBreak.until > now ? this.selfBreak.until : 0;
   }
@@ -529,6 +601,11 @@ export class VaultDO extends DurableObject<Env> {
     }
   }
 
+  /** 今天的 Cloudflare 官方用量（#332），由 InboxDO 在交換用量時帶過來；還沒有時是空的。 */
+  private officialUsage(now: number): Partial<OfficialUsage> {
+    return officialTotals(JSON.parse(this.meta("official_usage") || "null") as OfficialSnapshot | null, now);
+  }
+
   /** InboxDO 判斷資料庫類用量到 95% 時呼叫：暫停匯出到 until；until = 0 解除並補做該做的掃描。 */
   async setUsageBreak(until: number): Promise<void> {
     this.setMeta("usage_break_until", until);
@@ -537,13 +614,13 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
-   * 和 InboxDO 交換用量：收下 InboxDO 自己的用量（存起來給 usageBreakUntil 用），回傳這個 Durable Object 本週期的用量。
+   * 和 InboxDO 交換用量：收下 InboxDO 自己的用量與官方數字（存起來給 usageBreakUntil、aiBreak 用），回傳這個 Durable Object 本週期的用量。
    */
-  exchangeUsage(inbox: Record<string, number> | null = null): Record<string, number> {
-    this.meter.request(0);
+  exchangeUsage(inbox: Record<string, number> | null = null, official: OfficialSnapshot | null = null): Record<string, number> {
     const now = this.clock();
     if (inbox) {
       this.setMeta("inbox_usage", JSON.stringify({ day: periodId("day", now), totals: inbox }));
+      if (official) this.setMeta("official_usage", JSON.stringify(official));
       this.selfBreak = null;
     }
     return this.meter.totals(now);
@@ -551,7 +628,6 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 這個 Durable Object 的用量歷史（RPC，給 InboxDO 的 /usage 歷史與明細）：週期在 from～to 之間。 */
   usageHistory(from: string, to: string): UsageHistoryRow[] {
-    this.meter.request(0);
     return this.meter.history(from, to, this.clock());
   }
 
@@ -683,6 +759,7 @@ export class VaultDO extends DurableObject<Env> {
       usage: { puts: this.usagePuts(), putLimit: PUT_LIMIT, storedBytes: this.storedBytes(),
         storageLimit: STORAGE_LIMIT_BYTES, paused: this.pausedReason() },
       vectors: this.vectorStats(),
+      copies: this.store.stats(),
     };
   }
 
@@ -692,20 +769,14 @@ export class VaultDO extends DurableObject<Env> {
     if (current === null || current > at) await this.setAlarmAt(at);
   }
 
-  /** setAlarm 並計 1 列寫入（Cloudflare 定價頁，查證文件 B2）。 */
+  /** setAlarm 並記一次次數。 */
   async setAlarmAt(ms: number): Promise<void> {
     await this.ctx.storage.setAlarm(ms);
-    this.meter.add("do_rows_written", 1);
+    this.meter.add(HISTORY_KEYS.alarms, 1);
   }
 
   override async alarm(): Promise<void> {
-    const started = Date.now();
-    try {
-      await this.work();
-    } finally {
-      this.meter.request(Date.now() - started);
-      this.meter.flush(this.clock());
-    }
+    await this.work();
   }
 
   async work(): Promise<void> {
@@ -744,9 +815,16 @@ export class VaultDO extends DurableObject<Env> {
     // /export 追蹤的這一輪做完：下一次 /export 的回報從這裡算起。
     if (!more && Number(this.meta("notify_until") ?? 0)) this.setMeta("summary_end", this.clock());
     await this.notifyProgress(more);
+    // 匯出都做完才存完整副本（#308）；它自己處理失敗，不影響匯出的退避。
+    const storing = !more && await this.store.step(this.clock());
+    if (!more && !storing) await this.reportDifferences();
     // 有卡片等著立刻更新（#266）：步驟之間不停頓，使用者在等回覆。
     const gap = this.sql.exec("SELECT 1 FROM vault_syncs WHERE next_at <= ? LIMIT 1", this.clock()).toArray().length ? 0 : STEP_SECONDS;
-    if (more) await this.setAlarmAt(Math.ceil((this.clock() + gap) * 1000));
+    if (more || storing) await this.setAlarmAt(Math.ceil((this.clock() + gap) * 1000));
+    else {
+      const at = this.store.wakeAt();
+      if (at !== null) await this.schedule(Math.max(at, this.clock() + STEP_SECONDS));
+    }
   }
 
   /**
@@ -805,6 +883,7 @@ export class VaultDO extends DurableObject<Env> {
         this.sql.exec("DELETE FROM vault_audit");
         this.sql.exec("DELETE FROM vault_audit_groups");
         this.sql.exec("DELETE FROM vault_audit_rank");
+        this.store.markAllDeleted();
         this.setMeta("audit_job", "");
         this.stored = null;
         this.setMeta("notes_done", 0);
@@ -922,13 +1001,13 @@ export class VaultDO extends DurableObject<Env> {
       if (row.stored !== row.hash && !missing.has("vector")) {
         return !this.aiBreak(now) && await this.embedCards([row], now) ? true : miss("vector");
       }
-      if (this.findFormStep()) return true;
+      if (this.findFormStep(id)) return true;
       const terms = this.sql.exec<{ hash: string }>("SELECT hash FROM vault_find WHERE page_id = ?", id).toArray()[0]?.hash;
       // 一張卡片約 7 Neurons：不受 FIND_TERMS_SHARE（60%，大量補寫用）限制，到 95% 才停。
       if (row.stored === row.hash && terms !== findHash(row.hash) && !missing.has("terms")) {
         return !this.aiBreak(now) && await this.writeTerms([row], now) ? true : miss("terms");
       }
-    } else if (this.findFormStep()) return true;
+    } else if (this.findFormStep(id)) return true;
     if (!missing.has("obsidian")) {
       const image = this.sql.exec<{ block_id: string }>("SELECT block_id FROM vault_images WHERE page_id = ? AND state = 'pending' LIMIT 1", id)
         .toArray()[0];
@@ -974,7 +1053,7 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 用量是否到了 Workers AI 的 95%（和 InboxDO 合計）：到了就先不算向量，等每天的額度重置。 */
   aiBreak(now: number): boolean {
-    return breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now).groups.includes("ai");
+    return breakState(addTotals(this.meter.totals(now), this.inboxUsage(now)), now, this.officialUsage(now)).groups.includes("ai");
   }
 
   /** 目前每張卡片（only：只看這一張）要轉成向量的文字、雜湊與已存的向量雜湊（刪除中與還沒讀過 Notion 的卡片不算）。 */
@@ -992,24 +1071,50 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /**
+   * 還要處理的前 limit 張卡片。todo 是上次讀全部卡片時找到的：先從裡面拿、依主鍵重讀確認還要做，拿完才再讀一次全部；
+   * 每一批都讀全部的話，重做 N 張要讀 N 的平方列。做完的由呼叫的人從 todo 前面拿掉。
+   */
+  private async nextRows(todo: string[], needed: (r: VectorRow) => boolean, limit: number): Promise<VectorRow[]> {
+    while (todo.length) {
+      const ids = todo.slice(0, limit);
+      const rows = (await Promise.all(ids.map((id) => this.vectorRows(id)))).flat().filter(needed);
+      // 已經不用做的（途中更新過或刪掉了）拿掉，剩下的排在最前面。
+      todo.splice(0, ids.length, ...rows.map((r) => r.page_id));
+      if (rows.length) return rows;
+    }
+    const all = (await this.vectorRows()).filter(needed);
+    todo.push(...all.map((r) => r.page_id));
+    return all.slice(0, limit);
+  }
+
+  /**
    * 算卡片向量（#14）：匯出的工作都做完之後，一次最多 EMBED_BATCH 張；文字沒變的不重算。
    * 失敗不影響匯出：隔 VECTOR_RETRY_SECONDS 再試。還有要算的回傳 true。
    */
   async vectorStep(now: number): Promise<boolean> {
     if (!this.ai || this.meta("vectors_due") === "0") return false;
     if (Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
-    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored !== r.hash);
-    if (!todo.length) { this.setMeta("vectors_due", 0); return false; }
-    return await this.embedCards(todo.slice(0, EMBED_BATCH), now) && todo.length > EMBED_BATCH;
+    const stale = (r: VectorRow): boolean => Boolean(r.text) && r.stored !== r.hash;
+    const batch = await this.nextRows(this.vectorTodo, stale, EMBED_BATCH);
+    if (!batch.length) { this.setMeta("vectors_due", 0); return false; }
+    if (!await this.embedCards(batch, now)) return false;
+    this.vectorTodo.splice(0, batch.length);
+    return this.vectorTodo.length > 0;
   }
 
   /** 呼叫 bge-m3 把幾段文字轉成向量；失敗或回傳格式不對時丟出錯誤。 */
   private async embed(texts: string[]): Promise<number[][]> {
     // 失敗或逾時也可能已經消耗 Neurons：先記用量再呼叫。
-    const neurons = embedNeurons(texts);
-    this.meter.add("ai_neurons", neurons);
-    this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
-    const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown } | null;
+    const count = (neurons: number): void => {
+      this.meter.add("ai_neurons", neurons);
+      this.meter.add(HISTORY_KEYS.embedNeurons, neurons);
+    };
+    const estimate = embedNeurons(texts);
+    count(estimate);
+    const result = await withTimeout(this.ai!.run(EMBED_MODEL, { text: texts }), EMBED_TIMEOUT_MS) as { data?: unknown; usage?: { prompt_tokens?: unknown } } | null;
+    // 官方文件沒寫回應有 token 數；有的話就改用實際的量。
+    const tokens = result?.usage?.prompt_tokens;
+    if (typeof tokens === "number" && tokens > 0) count(tokenNeurons(tokens) - estimate);
     const data = result?.data;
     if (!Array.isArray(data) || data.length !== texts.length || !data.every((v) => Array.isArray(v) && v.length > 0)) {
       throw new Error("invalid_embedding");
@@ -1022,12 +1127,23 @@ export class VaultDO extends DurableObject<Env> {
    * 其中有小節的只算一張（CPU 10 ms）。標題與內文沒變的小節留著原本的向量。only：只看這一張。有算時回傳 true。
    */
   sectionFormStep(only: string | null = null): boolean {
+    if (only === null && !this.formsDue("section_forms_checked")) return false;
     const stale = `card IS NOT NULL AND body IS NOT NULL AND state != 'delete' AND sections_form IS NOT ? || ':' || exported_at
-      ${only === null ? "" : "AND page_id = ?"}`;
-    const args = [SECTIONS_FORM, ...(only === null ? [] : [only])];
-    const rows = this.sql.exec<{ page_id: string; has: number }>(
-      `SELECT page_id, instr(body, char(10) || '### ') > 0 AS has FROM vault_cards WHERE ${stale} LIMIT ?`, ...args, FIND_FORM_BATCH).toArray();
-    if (!rows.length) return false;
+      AND page_id ${only === null ? ">" : "="} ?`;
+    const read = (after: string) => this.sql.exec<{ page_id: string; has: number }>(
+      `SELECT page_id, instr(body, char(10) || '### ') > 0 AS has FROM vault_cards WHERE ${stale} ORDER BY page_id LIMIT ?`,
+      SECTIONS_FORM, only ?? after, FIND_FORM_BATCH).toArray();
+    let rows = only === null ? this.fromCursor("section", read) : read(only);
+    // 一步只處理一張有小節的卡片：第二張以後留給下一步，才記得住做到哪裡。
+    const first = rows.findIndex((r) => r.has);
+    const second = first < 0 ? -1 : rows.findIndex((r, i) => i > first && r.has);
+    if (second > 0) rows = rows.slice(0, second);
+    if (!rows.length) {
+      if (only === null) this.setMeta("section_forms_checked", this.formsMark());
+      return false;
+    }
+    if (only === null) this.formCursor.section = rows.at(-1)!.page_id;
+    if (this.meta("section_vectors_checked")) this.setMeta("section_vectors_checked", "");
     const mark = (id: string): void => {
       this.sql.exec("UPDATE vault_cards SET sections_form = ? || ':' || exported_at WHERE page_id = ?", SECTIONS_FORM, id);
     };
@@ -1056,16 +1172,29 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 還沒有向量（或換了模型）的小節，最多 EMBED_BATCH 個。 */
   private sectionRows(only: string | null = null): SectionRow[] {
-    return this.sql.exec<SectionRow>(`SELECT page_id, n, title, text FROM vault_sections WHERE model IS NOT ?
-      ${only === null ? "" : "AND page_id = ?"} LIMIT ?`, EMBED_MODEL, ...(only === null ? [] : [only]), EMBED_BATCH).toArray();
+    // 同一張卡片的小節可能分兩批，所以從上次最後那一張（含）接著找。
+    const read = (from: string): SectionRow[] => this.sql.exec<SectionRow>(`SELECT page_id, n, title, text FROM vault_sections
+      WHERE model IS NOT ? AND page_id ${only === null ? ">=" : "="} ? ORDER BY page_id, n LIMIT ?`, EMBED_MODEL, only ?? from, EMBED_BATCH).toArray();
+    return only === null ? this.fromCursor("sectionVector", read) : read(only);
+  }
+
+  /** 從上次做到的地方接著找；後面沒有了就從頭再找一次（前面的卡片可能又改了），都沒有才是做完。 */
+  private fromCursor<T>(key: "find" | "section" | "sectionVector", read: (after: string) => T[]): T[] {
+    const rows = read(this.formCursor[key]);
+    if (rows.length || !this.formCursor[key]) return rows;
+    this.formCursor[key] = "";
+    return read("");
   }
 
   /** 小節的向量（#267），只給 /find 用；額度與重試的規則同 vectorStep。還有要算的回傳 true。 */
   async sectionVectorStep(now: number): Promise<boolean> {
-    if (!this.ai) return false;
+    if (!this.ai || !this.formsDue("section_vectors_checked")) return false;
+    if (Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
     const rows = this.sectionRows();
-    if (!rows.length || Number(this.meta("vector_retry_at") ?? 0) > now || this.aiBreak(now)) return false;
-    return await this.embedSections(rows, now) && rows.length === EMBED_BATCH;
+    if (!rows.length) { this.setMeta("section_vectors_checked", this.formsMark()); return false; }
+    if (!await this.embedSections(rows, now)) return false;
+    this.formCursor.sectionVector = rows.at(-1)!.page_id;
+    return rows.length === EMBED_BATCH;
   }
 
   /** 算這幾個小節的向量並存起來；模型失敗時記下重試時間、回 false。 */
@@ -1110,14 +1239,21 @@ export class VaultDO extends DurableObject<Env> {
   /**
    * /find 的比對文字（#256 後續）：卡片文字改了、還沒算過，或比對用寫法換版本（SEARCH_FORM_VERSION）時，
    * 用目前的卡片文字算好比對用的標題、文字與聯想詞，一步最多 FIND_FORM_BATCH 張。不呼叫模型、不重寫聯想詞，
-   * 也不等聯想詞：查詢時不必每張卡片即時轉換（Workers Free 每次執行 CPU 10 ms）。有算時回傳 true。
+   * 也不等聯想詞：查詢時不必每張卡片即時轉換（Workers Free 每次執行 CPU 10 ms）。only：只看這一張。有算時回傳 true。
    */
-  findFormStep(): boolean {
-    const rows = this.sql.exec<{ page_id: string; card: string; body: string | null; text_hash: string; terms: string | null }>(
+  findFormStep(only: string | null = null): boolean {
+    if (only === null && !this.formsDue("find_forms_checked")) return false;
+    const read = (after: string) => this.sql.exec<{ page_id: string; card: string; body: string | null; text_hash: string; terms: string | null }>(
       `SELECT c.page_id, c.card, c.body, c.text_hash, f.terms FROM vault_cards c LEFT JOIN vault_find f ON f.page_id = c.page_id
       WHERE c.card IS NOT NULL AND c.state != 'delete' AND c.text_hash IS NOT NULL
-        AND (f.form IS NULL OR f.form != ? || ':' || c.text_hash) LIMIT ?`, SEARCH_FORM_VERSION, FIND_FORM_BATCH).toArray();
-    if (!rows.length) return false;
+        AND (f.form IS NULL OR f.form != ? || ':' || c.text_hash)
+        AND c.page_id ${only === null ? ">" : "="} ? ORDER BY c.page_id LIMIT ?`, SEARCH_FORM_VERSION, only ?? after, FIND_FORM_BATCH).toArray();
+    const rows = only === null ? this.fromCursor("find", read) : read(only);
+    if (!rows.length) {
+      if (only === null) this.setMeta("find_forms_checked", this.formsMark());
+      return false;
+    }
+    if (only === null) this.formCursor.find = rows.at(-1)!.page_id;
     const now = this.clock();
     this.ctx.storage.transactionSync(() => {
       for (const r of rows) {
@@ -1145,12 +1281,23 @@ export class VaultDO extends DurableObject<Env> {
   async findTermsStep(now: number): Promise<boolean> {
     if (!this.ai || this.meta("find_terms_due") === "0") return false;
     if (Number(this.meta("find_terms_retry_at") ?? 0) > now || this.findTermsBreak(now)) return false;
-    const done = new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_find").toArray()
-      .map((r) => [r.page_id, r.hash]));
+    // 手上還有要做的卡片時逐張查，沒有時才讀全部。
+    const one = (id: string): string | undefined =>
+      this.sql.exec<{ hash: string }>("SELECT hash FROM vault_find WHERE page_id = ?", id).toArray()[0]?.hash;
+    const every = this.termsTodo.length ? null : this.findHashes();
     // 只處理向量已經是目前文字的卡片（向量還沒算好時 vectorStep 會先做）；聯想詞版本換了也重寫。
-    const todo = (await this.vectorRows()).filter((r) => r.text && r.stored === r.hash && done.get(r.page_id) !== findHash(r.hash));
-    if (!todo.length) { this.setMeta("find_terms_due", 0); return false; }
-    return await this.writeTerms(todo.slice(0, FIND_TERMS_BATCH), now) && todo.length > FIND_TERMS_BATCH;
+    const stale = (r: VectorRow): boolean =>
+      Boolean(r.text) && r.stored === r.hash && (every ? every.get(r.page_id) : one(r.page_id)) !== findHash(r.hash);
+    const batch = await this.nextRows(this.termsTodo, stale, FIND_TERMS_BATCH);
+    if (!batch.length) { this.setMeta("find_terms_due", 0); return false; }
+    if (!await this.writeTerms(batch, now)) return false;
+    this.termsTodo.splice(0, batch.length);
+    return this.termsTodo.length > 0;
+  }
+
+  private findHashes(): Map<string, string> {
+    return new Map(this.sql.exec<{ page_id: string; hash: string }>("SELECT page_id, hash FROM vault_find").toArray()
+      .map((r) => [r.page_id, r.hash]));
   }
 
   /**
@@ -1256,7 +1403,7 @@ export class VaultDO extends DurableObject<Env> {
 
   /** 當天 Workers AI（和 InboxDO 合計）用到 FIND_TERMS_SHARE 了嗎：聯想詞可以等，先把額度留給分類與向量。 */
   findTermsBreak(now: number): boolean {
-    const used = addTotals(this.meter.totals(now), this.inboxUsage(now)).ai_neurons ?? 0;
+    const used = Math.max(addTotals(this.meter.totals(now), this.inboxUsage(now)).ai_neurons ?? 0, this.officialUsage(now).ai_neurons ?? 0);
     return this.aiBreak(now) || used >= AI_DAILY_NEURONS * FIND_TERMS_SHARE;
   }
 
@@ -1293,7 +1440,6 @@ export class VaultDO extends DurableObject<Env> {
    * 給使用者看過、文字與標籤都沒變的卡片不列入（算進 judged）；套用後記的新標籤在匯出更新前後都算看過。
    */
   async auditRank(job: string | null): Promise<AuditRankResult> {
-    this.meter.request(0);
     const current = this.meta("audit_job") ?? "";
     if (job !== null && job !== current) return { job: current, finished: true, stale: true };
     if (job === null) {
@@ -1325,6 +1471,7 @@ export class VaultDO extends DurableObject<Env> {
     const hashes = await Promise.all(rows.map((r) => textHash((JSON.parse(r.card) as ExportCard).title, r.body)));
     this.ctx.storage.transactionSync(() => {
       rows.forEach((r, i) => this.sql.exec("UPDATE vault_cards SET text_hash = ? WHERE page_id = ?", hashes[i], r.page_id));
+      if (rows.length) this.formsChanged();
       if (rows.length < AUDIT_HASH_CHUNK) this.setMeta("audit_phase", "groups");
     });
   }
@@ -1425,12 +1572,17 @@ export class VaultDO extends DurableObject<Env> {
    * 排名之後被刪掉的卡片略過（不重排，後面的頁不會錯開）。
    */
   async auditPage(job: string, offset: number, limit: number): Promise<Array<AuditCandidate & { hash: string }> | null> {
-    this.meter.request(0);
     if (job !== this.meta("audit_job") || this.meta("audit_phase") !== "done") return null;
-    const rows = this.sql.exec<{ page_id: string; score: number; tags: string; categories: string; card: string | null;
-      body: string | null; text_hash: string | null }>(`SELECT r.page_id, r.score, r.tags, r.categories, c.card, c.body, c.text_hash
-      FROM vault_audit_rank r LEFT JOIN vault_cards c ON c.page_id = r.page_id
-      ORDER BY r.score DESC, r.page_id LIMIT ? OFFSET ?`, Math.max(0, Math.floor(limit)), Math.max(0, Math.floor(offset))).toArray();
+    // 排好之後順序不會變：整張排名只讀一次、記住順序，每一頁再依主鍵讀那幾張。每頁都排序的話，看完全部要讀平方列。
+    if (this.auditOrder?.job !== job) {
+      this.auditOrder = { job, ids: this.sql.exec<{ page_id: string }>("SELECT page_id FROM vault_audit_rank ORDER BY score DESC, page_id")
+        .toArray().map((r) => r.page_id) };
+    }
+    const from = Math.max(0, Math.floor(offset));
+    const rows = this.auditOrder.ids.slice(from, from + Math.max(0, Math.floor(limit))).flatMap((id) => this.sql.exec<{ page_id: string;
+      score: number; tags: string; categories: string; card: string | null; body: string | null; text_hash: string | null }>(
+      `SELECT r.page_id, r.score, r.tags, r.categories, c.card, c.body, c.text_hash
+      FROM vault_audit_rank r LEFT JOIN vault_cards c ON c.page_id = r.page_id WHERE r.page_id = ?`, id).toArray());
     const out: Array<AuditCandidate & { hash: string }> = [];
     for (const r of rows) {
       if (!r.card || r.body === null || !r.text_hash) continue;
@@ -1447,7 +1599,6 @@ export class VaultDO extends DurableObject<Env> {
    * （和看的時候的值一起保留）。之後文字、分類或標籤改成別的才會再列為候選。沒有內容的卡片不記。
    */
   async markAudited(marks: Array<{ id: string; category: string; tags: string[]; applied?: boolean }>): Promise<void> {
-    this.meter.request(0);
     if (!marks.length) return;
     const now = this.clock();
     const rows: Array<{ id: string; hash: string; key: string; applied: boolean }> = [];
@@ -1486,7 +1637,6 @@ export class VaultDO extends DurableObject<Env> {
    */
   async similarCards(text: string, limit: number, options: { keywords?: boolean } = {}):
     Promise<{ cards: SimilarCard[]; keywordOnly?: boolean } | null> {
-    this.meter.request(0);
     if (options.keywords) return this.findCards(text, limit);
     if (!this.ai || this.aiBreak(this.clock())) return null;
     const query = await this.embedQuery(text);
@@ -1688,6 +1838,18 @@ export class VaultDO extends DurableObject<Env> {
     }
   }
 
+  /** 比對出直接寫入有錯的卡片（#308）：請 InboxDO 通知。回報失敗時下一次醒來再試。 */
+  private async reportDifferences(): Promise<void> {
+    const cards = this.store.checks.pending();
+    if (!cards.length || !this.inbox) return;
+    try {
+      await this.inbox.reportCardDifferences(cards);
+      this.store.checks.reported(cards);
+    } catch (error) {
+      log("WARN", "card_check_report_failed", { status: (error as { status?: unknown } | null | undefined)?.status ?? 0 });
+    }
+  }
+
   /**
    * 刪掉舊版建立的分類筆記（2026-12-04 起改用 tags 分群，不再匯出分類筆記）。一次一則。
    * R2 上的大小和當初寫入的不同，表示使用者在 Obsidian 改過（Remotely Save 傳回同一個位置）：保留檔案，只移除紀錄。
@@ -1725,6 +1887,7 @@ export class VaultDO extends DurableObject<Env> {
       // 欄位不完整（例如還沒選分類）：先不匯出，等下次編輯後的掃描。
       this.sql.exec("UPDATE vault_cards SET state = 'incomplete', attempts = 0, edited = ? WHERE page_id = ?",
         String(page.last_edited_time ?? ""), pageId);
+      this.store.enqueue(pageId);
       return;
     }
     const { blocks, truncated } = await this.notion.blocks(pageId);
@@ -1750,6 +1913,7 @@ export class VaultDO extends DurableObject<Env> {
       // 卡片內容可能改了：之後檢查向量與聯想詞要不要重算（文字沒變就不算）。
       this.setMeta("vectors_due", 1);
       this.setMeta("find_terms_due", 1);
+      this.formsChanged();
       // 圖片檔名用這張卡片的流水號：拿掉圖片後新加的圖片不會和舊檔同名（不重用號碼）。
       let next = this.sql.exec<{ n: number }>("SELECT coalesce(max(n), 0) AS n FROM vault_images WHERE page_id = ?", pageId).one().n;
       for (const b of images) {
@@ -1760,6 +1924,7 @@ export class VaultDO extends DurableObject<Env> {
           b.id, pageId, next, stem, stem);
       }
     });
+    this.store.enqueue(pageId);
     await this.renderCard(pageId);
   }
 
@@ -1798,6 +1963,7 @@ export class VaultDO extends DurableObject<Env> {
     this.sql.exec(`UPDATE vault_cards SET r2_key = ?, bytes = ?, exported_at = ?,
       first_at = CASE WHEN r2_key IS NULL THEN ? ELSE first_at END,
       state = CASE WHEN state = 'render' THEN 'done' ELSE state END WHERE page_id = ?`, key, size, now, now, pageId);
+    this.formsChanged();
   }
 
   /** 可能同主題的卡片在 vault 裡的路徑（不含 .md）；還沒匯出或已刪除的不連。 */
@@ -1847,12 +2013,16 @@ export class VaultDO extends DurableObject<Env> {
     this.markRender(row.page_id);
   }
 
-  async downloadImage(blockId: string): Promise<DownloadResult> {
+  downloadImage(blockId: string): Promise<DownloadResult> {
+    return withDeadline(30_000, (signal) => this.readImage(blockId, signal));
+  }
+
+  private async readImage(blockId: string, signal: AbortSignal): Promise<DownloadResult> {
     const url = await this.notion.imageUrl(blockId);
     if (!url) return "gone";
     if (new URL(url).protocol !== "https:") throw new Error("not_https");
     const response = await this.fetcher(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; GleanerBot/1.0)" },
-      signal: AbortSignal.timeout(30000) });
+      signal });
     if (response.status === 404 || response.status === 410) return "gone";
     if (!response.ok) throw new Error(`http_${response.status}`);
     const type = String(response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
@@ -1884,8 +2054,15 @@ export class VaultDO extends DurableObject<Env> {
       this.sql.exec("DELETE FROM vault_find WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_sections WHERE page_id = ?", pageId);
       this.sql.exec("DELETE FROM vault_audit WHERE page_id = ?", pageId);
+      this.store.markDeleted(pageId);
     });
     // 刪除不常見：已存大小下次重算，暫停中的匯出才能立刻恢復。
     this.stored = null;
   }
 }
+
+/** VaultDO 的對外進入點：Worker 與 InboxDO 呼叫的 RPC，加上 alarm。新增 RPC 時要列在這裡，用量才會算到。 */
+export const VAULT_ENTRIES = ["alarm", "scan", "drainOverflow", "overflowCounts", "syncCards", "writeCards", "setUsageBreak", "exchangeUsage", "usageHistory",
+  "exportNow", "exportProgress", "stats", "labelCounts", "labelCards", "cardBody", "cardList",
+  "auditRank", "auditPage", "markAudited", "similarCards", "applySettings", "vaultKeyState", "storedVaultKey", "setVaultKey"] as const;
+meterEntries(VaultDO, VAULT_ENTRIES);

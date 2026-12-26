@@ -4,11 +4,12 @@
 // - gemini：YouTube 影片沒有字幕時請 Gemini 看影片（ADR 0009 Q53）。key 失效（401／403）時暫停，期間照原本的說明與章節整理；
 //   額度用完（429）、逾時與影片不能讀只這一支影片少了重點。
 // - youtube：YouTube Data API 失敗時本來就改用 oEmbed（只有標題與作者），這裡只記狀態給失敗通知用，不暫停。
+// - cloudflare：讀官方用量（#332）。權杖失效時只看 Gleaner 自己算的用量，每 15 分鐘的排程照常再試，不暫停。
 // 狀態記在 meta service:<名稱>（0 正常；其他是最近一次失敗的 HTTP 狀態碼），失敗通知由 alerts 送一次。
 import type { InboxHost } from "./host.ts";
 import { log } from "../log.ts";
 
-export const SERVICE_NAMES = ["exa", "youtube", "gemini"] as const;
+export const SERVICE_NAMES = ["exa", "youtube", "gemini", "cloudflare"] as const;
 export type ServiceName = (typeof SERVICE_NAMES)[number];
 /** key 失效或額度用完時，隔多久再試一次。 */
 export const SERVICE_RETRY_SECONDS = 6 * 3600;

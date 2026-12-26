@@ -12,7 +12,7 @@ import { FALLBACK_WINDOW_SECONDS, INGEST_COMMITTED, fallbackPlan, isQuotaError }
 import { Telegram } from "./telegram.ts";
 import { timeZoneFromEnv } from "./core/time.ts";
 import type { ParsedShare } from "./core/message.ts";
-import { stashShare } from "./overflow.ts";
+import { rememberNotice, stashShare } from "./overflow.ts";
 import { vaultCipher } from "./vault-crypt.ts";
 import { workerVaultKey } from "./vault-do.ts";
 import { released } from "./rpc.ts";
@@ -137,9 +137,12 @@ export async function handleWebhook(request: Request, env: Env & AcceptanceVars,
       const plan = fallbackPlan(parsed.share.kind, { now: nowSeconds, timeZone: timeZoneFromEnv(env) });
       if (plan && message) {
         // 分享先暫存到 R2 再回 200：回 500 會讓 Telegram 一直重送這一則、後面的訊息全部卡住（overflow.ts）。
-        if (plan.retry && await stash(env, parsed.updateId, parsed.share, new Date(nowSeconds * 1000).toISOString())) {
+        const data = plan.retry ? await stash(env, parsed.updateId, parsed.share, new Date(nowSeconds * 1000).toISOString()) : null;
+        if (data) {
           const stashed = { text: plan.text.replace("已收到，但", "已收到並暫存，但"), retry: false };
-          await notifyQuota(env, parsed.updateId, parsed.share.chatId, message, stashed, nowSeconds, deps);
+          const notice = await notifyQuota(env, parsed.updateId, parsed.share.chatId, message, stashed, nowSeconds, deps);
+          // 記不下來也沒關係：分享已經暫存，補存後改用一則新的回覆通知。
+          if (notice && env.VAULT_BUCKET) await rememberNotice(env.VAULT_BUCKET, parsed.updateId, data, notice).catch(() => log("WARN", "overflow_notice_not_saved"));
           return reply(200);
         }
         await notifyQuota(env, parsed.updateId, parsed.share.chatId, message, plan, nowSeconds, deps);
@@ -150,18 +153,18 @@ export async function handleWebhook(request: Request, env: Env & AcceptanceVars,
   }
 }
 
-/** 把分享加密暫存到 R2；沒有 R2 或 vault 金鑰、或寫入失敗時回 false（改回 500，讓 Telegram 重送）。 */
-async function stash(env: Env, updateId: number, share: ParsedShare, receivedAt: string): Promise<boolean> {
-  if (!env.VAULT_BUCKET) return false;
+/** 把分享加密暫存到 R2，回傳加密後的內容；沒有 R2 或 vault 金鑰、或寫入失敗時回 null（改回 500，讓 Telegram 重送）。 */
+async function stash(env: Env, updateId: number, share: ParsedShare, receivedAt: string): Promise<Uint8Array | null> {
+  if (!env.VAULT_BUCKET) return null;
   const cipher = vaultCipher(await workerVaultKey(env));
-  if (!cipher) return false;
+  if (!cipher) return null;
   try {
-    await stashShare(env.VAULT_BUCKET, cipher, { updateId, share, receivedAt });
+    const data = await stashShare(env.VAULT_BUCKET, cipher, { updateId, share, receivedAt });
     log("INFO", "overflow_stashed");
-    return true;
+    return data;
   } catch {
     log("WARN", "overflow_stash_failed");
-    return false;
+    return null;
   }
 }
 
@@ -169,23 +172,26 @@ async function stash(env: Env, updateId: number, share: ParsedShare, receivedAt:
  * 額度用完時回覆。指令與暫存好的分享回 200、不會重送，所以一律回覆（否則會無聲消失）。暫存不了的分享回 500、Telegram 會重送，
  * 所以只在訊息送出後 FALLBACK_WINDOW_SECONDS 內通知（之後的重送都超過時限，不需要任何儲存），並記下這個 Worker 實例
  * 已經通知過的 update_id。送出失敗只記 log，不影響回給 Telegram 的狀態碼。
+ * 回傳送出的回覆編號；沒有送出時為 null。
  */
 async function notifyQuota(env: Env, updateId: number, chat: number, message: { message_id?: number; date?: number;
-  edit_date?: number }, plan: { text: string; retry: boolean }, nowSeconds: number, deps: FallbackDeps): Promise<void> {
+  edit_date?: number }, plan: { text: string; retry: boolean }, nowSeconds: number, deps: FallbackDeps): Promise<number | null> {
   const replyTo = message.message_id ?? 0;
   const telegram = deps.telegram ?? (env.TELEGRAM_BOT_TOKEN ? new Telegram(env.TELEGRAM_BOT_TOKEN) : null);
-  if (!replyTo || !telegram) return;
+  if (!replyTo || !telegram) return null;
   const notified = deps.notified ?? NOTIFIED;
   if (plan.retry) {
     const sentAt = message.edit_date ?? message.date ?? 0;
-    if (nowSeconds - sentAt > FALLBACK_WINDOW_SECONDS || notified.has(updateId)) return;
+    if (nowSeconds - sentAt > FALLBACK_WINDOW_SECONDS || notified.has(updateId)) return null;
   }
   try {
-    await telegram.send(chat, plan.text, replyTo);
+    const sent = await telegram.send(chat, plan.text, replyTo);
     if (plan.retry) notified.add(updateId);
     log("INFO", "webhook_quota_notice_sent");
+    return sent;
   } catch (error) {
     log("WARN", "webhook_quota_notice_failed", { status: typeof (error as { status?: unknown })?.status === "number"
       ? (error as { status: number }).status : 0 });
+    return null;
   }
 }

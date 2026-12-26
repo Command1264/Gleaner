@@ -24,31 +24,13 @@ export interface YouTubeData {
   seconds: number | null;
 }
 
-export const YOUTUBE_HOST = /(^|\.)(youtube\.com|youtu\.be)$/u;
-
-export { youtubePostId } from "../core/urls.ts";
+export { YOUTUBE_HOST, youtubePostId, youtubeVideoId } from "../core/urls.ts";
 
 /**
  * YouTube 貼文讀不到時的說明（#226）。官方的 posts.list 還在試辦、只開放給合作夥伴（預計 2027 年開放），
  * oEmbed 只支援影片（貼文回 404），條款禁止爬網頁，所以目前不讀，請使用者在人工補充貼上文字。
  */
 export const YOUTUBE_POST_UNREAD = "YouTube 貼文目前讀不到內容，可以在人工補充貼上文字";
-
-/** YouTube 影片 ID（watch?v=、youtu.be/、/shorts/、/live/、/embed/）；不是影片網址時回 null。 */
-export function youtubeVideoId(url: string): string | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!YOUTUBE_HOST.test(host)) return null;
-  const id = /(^|\.)youtu\.be$/u.test(host) ? parsed.pathname.split("/")[1]
-    : parsed.pathname === "/watch" ? parsed.searchParams.get("v")
-      : parsed.pathname.match(/^\/(?:shorts|live|embed|v)\/([^/]+)/u)?.[1];
-  return id && /^[A-Za-z0-9_-]{11}$/u.test(id) ? id : null;
-}
 
 /** ISO 8601 時長（PT1H2M3S）轉秒數；無法解析時回 null。 */
 export function isoDurationSeconds(value: unknown): number | null {

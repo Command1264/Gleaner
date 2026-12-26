@@ -5,8 +5,9 @@ import { describe, expect, it } from "vitest";
 import { messageKind, parseUpdate } from "../src/core/message.ts";
 import { backfillProgressText, exportProgressText, progressBar, progressRatio, statusText } from "../src/core/status-text.ts";
 import { ApiError } from "../src/http.ts";
+import { Governor } from "../src/inbox/governor.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
-import type { ClassifyResult, PageFields, ReadyEvent } from "../src/inbox/host.ts";
+import type { ClassifyResult, InboxHost, PageFields, ReadyEvent } from "../src/inbox/host.ts";
 import { CLASSIFY_MAX_ATTEMPTS } from "../src/inbox-do.ts";
 import { Notion } from "../src/notion.ts";
 import { BOT_COMMANDS, HELP_TEXT } from "../src/telegram.ts";
@@ -521,6 +522,120 @@ describe("用量計量與熔斷（2026-11-30）", () => {
     await t.drain();
     expect(t.telegram.notices.at(-1)).toBe("Gleaner 用量已重置：資料庫讀取恢復正常，暫停的工作已恢復。");
     expect(t.notion.writes.map((w) => w.id)).toContain("a");
+  });
+
+  describe("手動暫停（/pause、/resume）", () => {
+    it("暫停後補讀與分類停下、收件與回覆照常，重啟後仍有效；重置時間到了自動恢復", async () => {
+      const t = await setup();
+      t.notion.old.set("a", oldPage("a"));
+      const reset = resetAt("day", t.clock.now);
+      await t.send("/pause");
+      await t.send("/backfill confirm");
+      await t.drain();
+      expect(t.telegram.sent[0].text).toMatch(/^已手動暫停。接下來只收件與回覆，暫停：補讀、自動分類/u);
+      expect(t.model.calls).toHaveLength(0);
+      expect(t.notion.writes).toHaveLength(0);
+      await t.share("https://example.com/new");
+      await t.drain();
+      expect([...t.notion.old.values()].some((p) => p.url === "https://example.com/new")).toBe(true);
+      // 不空轉：下一次醒來是重置時間。
+      expect(await runInDurableObject(t.stub, (_i, state) => state.storage.getAlarm())).toBe(reset * 1000);
+      // 狀態存在資料庫，換一個 governor（等於重新部署）仍然暫停。
+      await runInDurableObject(t.stub, (instance) => {
+        const fresh = new Governor(instance as unknown as InboxHost);
+        expect([fresh.paused("core"), fresh.aiPaused(), fresh.paused("media")]).toEqual([true, true, false]);
+      });
+      await t.send("/status");
+      await t.send("/usage");
+      await t.drain();
+      const texts = t.telegram.sent.map((s) => s.text);
+      expect(texts.some((x) => x.includes("用量：手動暫停中"))).toBe(true);
+      expect(texts.some((x) => x.startsWith("Gleaner 用量摘要\n狀態：手動暫停中"))).toBe(true);
+      t.clock.now = reset + 1;
+      await t.drain();
+      expect(t.notion.writes.map((w) => w.id)).toContain("a");
+    });
+
+    it("/resume 提早恢復，接著做完暫停的工作；沒有暫停時照實說明", async () => {
+      const t = await setup();
+      t.notion.old.set("a", oldPage("a"));
+      await t.send("/resume");
+      await t.send("/pause");
+      await t.send("/pause");
+      await t.send("/backfill confirm");
+      await t.drain();
+      expect(t.notion.writes).toHaveLength(0);
+      await t.send("/resume");
+      await t.drain();
+      const texts = t.telegram.sent.map((s) => s.text);
+      expect(texts[0]).toBe("目前沒有手動暫停，所有工作照常。");
+      expect(texts[2]).toMatch(/^已經在手動暫停中/u);
+      expect(texts).toContain("已解除手動暫停，暫停的工作會接著做。");
+      expect(t.notion.writes.map((w) => w.id)).toContain("a");
+    });
+
+    it("自動熔斷時 /resume 只解除手動暫停，自動的繼續到重置（重啟後也說得對）", async () => {
+      const t = await setup();
+      t.notion.old.set("a", oldPage("a"));
+      await setUsage(t, "do_rows_read", 4_800_000);
+      await t.send("/pause");
+      await t.send("/backfill confirm");
+      await t.drain();
+      await runInDurableObject(t.stub, (instance) => {
+        Object.assign(instance, { governor: new Governor(instance as unknown as InboxHost) });
+      });
+      await t.send("/resume");
+      await t.drain();
+      expect(t.telegram.sent.at(-1)?.text).toMatch(/^已解除手動暫停，但用量已達 95%/u);
+      expect(t.notion.writes).toHaveLength(0);
+    });
+
+    it("VaultDO 一起暫停匯出：下一次 alarm 不會誤解除，/resume 才送 0，叫不到時下次再送", async () => {
+      const t = await setup();
+      const calls: number[] = [];
+      let down = true;
+      await runInDurableObject(t.stub, async (instance) => {
+        Object.assign(instance, { vault: { exchangeUsage: async () => ({}),
+          setUsageBreak: async (until: number) => { if (down) throw new Error("down"); calls.push(until); } } });
+        const reset = resetAt("day", t.clock.now);
+        instance.governor.pause();
+        await instance.governor.updateBreaks();
+        expect(calls).toEqual([]);
+        down = false;
+        await instance.governor.updateBreaks();
+        await instance.governor.updateBreaks();
+        expect(calls).toEqual([reset]);
+        instance.governor.resume();
+        await instance.governor.updateBreaks();
+        expect(calls).toEqual([reset, 0]);
+        Object.assign(instance, { vault: null });
+      });
+    });
+
+    it("alarm 跑到一半才按暫停或恢復：結束時馬上再排一次通知 VaultDO；叫不到時隔一分鐘再試，不空轉", async () => {
+      const t = await setup();
+      let down = false;
+      await runInDurableObject(t.stub, async (instance) => {
+        Object.assign(instance, { vault: { exchangeUsage: async () => ({}), setUsageBreak: async () => { if (down) throw new Error("down"); } } });
+        const now = t.clock.now;
+        const { governor } = instance;
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([]);
+        governor.pause();
+        expect(governor.wakeAt(now)).toContain(now);
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([resetAt("day", now)]);
+        governor.resume();
+        expect(governor.wakeAt(now)).toEqual([now]);
+        down = true;
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([now + 60]);
+        down = false;
+        await governor.updateBreaks();
+        expect(governor.wakeAt(now)).toEqual([]);
+        Object.assign(instance, { vault: null });
+      });
+    });
   });
 
   it("通知送出結果不明時不重送；被明確拒絕才在一小時後重送（#44）", async () => {
