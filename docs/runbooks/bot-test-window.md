@@ -120,11 +120,13 @@ node scripts/telegram-webhook.ts --set --url https://gleaner.<子網域>.workers
 
 1. 在 Telegram 開啟 `@BotFather`，傳 `/setcommands`。
 2. 選擇 Gleaner 使用的 Bot。
-3. 把下面九行整段貼上送出（格式是「指令 - 說明」，指令不加斜線）：
+3. 把下面十一行整段貼上送出（格式是「指令 - 說明」，指令不加斜線）：
 
    ```text
    status - 查看收件匣與 Notion 的狀態
    usage - 查看免費額度與 Claude 的用量
+   pause - 手動暫停背景工作，只收件與回覆
+   resume - 解除手動暫停
    block - 查看與管理讀不到的網站
    export - 立即把卡片匯出到 Obsidian
    audit - 檢查卡片的標籤與分類，列出建議修改

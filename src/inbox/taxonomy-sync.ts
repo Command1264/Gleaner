@@ -60,7 +60,10 @@ export class TaxonomySync {
       .map((r) => ({ db: r.db, property: r.property, id: r.option_id, name: r.name }));
   }
 
-  private remember(options: readonly RememberedOption[]): void {
+  /** 記住這次的選項。排程每 15 分鐘檢查一次，和上次一樣時不寫（整張表重寫一次約 200 列）。 */
+  private remember(options: readonly RememberedOption[], before: readonly RememberedOption[]): void {
+    const same = (list: readonly RememberedOption[]): string => JSON.stringify(list.map((o) => [o.db, o.property, o.id, o.name]).sort());
+    if (same(options) === same(before)) return;
     this.host.sql.exec("DELETE FROM taxonomy_options");
     for (const o of options) {
       this.host.sql.exec(`INSERT INTO taxonomy_options (db, property, option_id, name) VALUES (?, ?, ?, ?)
@@ -96,7 +99,8 @@ export class TaxonomySync {
     }
     // 讀 Notion 的期間可能開始了別的工作：跑完再看。
     if (this.jobs.active()) return result;
-    const plan = planOptionSync(this.store.current(), this.remembered(), snapshots);
+    const before = this.remembered();
+    const plan = planOptionSync(this.store.current(), before, snapshots);
     result.checked = true;
     result.notes = plan.notes;
     if (plan.taxonomy) {
@@ -110,14 +114,15 @@ export class TaxonomySync {
       result.jobs = this.jobs.queueSync(plan.relabels);
       log("INFO", "taxonomy_sync_renamed", { renames: plan.renames.length, jobs: result.jobs.length, version: saved.id });
     }
-    this.remember(plan.remember);
+    this.remember(plan.remember, before);
 
     // 通知：有改名時一定發；待處理事項和上次通知過的不同時才發（同一件事不每 15 分鐘重複）。
     const notes = plan.notes.map(noteText);
-    this.host.store.setMeta(OPEN_KEY, JSON.stringify(notes.map((n) => n.replace(/^・/u, ""))));
+    const open = JSON.stringify(notes.map((n) => n.replace(/^・/u, "")));
+    if (open !== this.host.store.metaText(OPEN_KEY)) this.host.store.setMeta(OPEN_KEY, open);
     const signature = JSON.stringify([...notes].sort());
     const newNotes = notes.length > 0 && signature !== this.host.store.metaText(NOTES_KEY);
-    if (!notes.length) this.host.store.setMeta(NOTES_KEY, "");
+    if (!notes.length && this.host.store.metaText(NOTES_KEY)) this.host.store.setMeta(NOTES_KEY, "");
     if (!plan.renames.length && !newNotes) return result;
     const lines: string[] = [];
     for (const r of plan.renames) {

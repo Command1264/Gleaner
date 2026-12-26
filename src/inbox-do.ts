@@ -1,6 +1,6 @@
 // 單一收件匣：所有更新依序在這裡寫入，SQLite 交易保證同一則更新只記一次。
 // issue #53：這個 Durable Object 只負責接上依賴與排順序；實際工作在 src/inbox/ 的模組（架構「程式結構」）。
-import { autoAuditDays, missingKeysFromEnv } from "./config.ts";
+import { autoAuditDays, missingKeysFromEnv, usageTokenSet } from "./config.ts";
 import { findKeep } from "./core/find.ts";
 import { Settings, VAULT_SETTING_KEYS, modelEntries, parseSetting, settingText } from "./inbox/settings.ts";
 import { type TaxonomyActionResult, TaxonomyStore, editTaxonomy } from "./inbox/taxonomy.ts";
@@ -21,11 +21,12 @@ import type { ParsedShare } from "./core/message.ts";
 import { type AcceptanceVars, ownerId, runtimeEnv } from "./config.ts";
 import type { CardSyncReport } from "./core/card-sync-gap.ts";
 import { CardSync } from "./inbox/card-sync.ts";
+import { CardWrites } from "./inbox/card-writes.ts";
 import { CardsSetup } from "./inbox/cards-setup.ts";
 import type { SetupCheck } from "./home.ts";
 import type { NotionCheck } from "./core/notion-check.ts";
 import { fixtureFiles } from "./dev-fixtures.ts";
-import { Alerts } from "./inbox/alerts.ts";
+import { Alerts, type UsageNote } from "./inbox/alerts.ts";
 import { appCommand, appProgress } from "./inbox/app-commands.ts";
 import { Backfill, type BackfillProgress } from "./inbox/backfill.ts";
 import { Classify } from "./inbox/classify.ts";
@@ -54,6 +55,7 @@ import { Audit } from "./inbox/audit.ts";
 import { AUDIT_MODEL, AUDIT_SCHEMA } from "./core/audit.ts";
 import { ORGANIZE_SCHEMA } from "./core/organize.ts";
 import { NotionCards } from "./notion-cards.ts";
+import type { CardDifference } from "./card-check.ts";
 import { vaultClient } from "./vault-client.ts";
 import { log } from "./log.ts";
 import { downloadLinkVideo, fetchMeta } from "./metadata.ts";
@@ -62,10 +64,13 @@ import type { CardReread } from "./core/card-reread.ts";
 import { Notion } from "./notion.ts";
 import { readerFromEnv } from "./reader.ts";
 import { Telegram } from "./telegram.ts";
-import { UsageMeter } from "./usage-meter.ts";
+import { UsageMeter, meterEntries } from "./usage-meter.ts";
 import { auditRuns, dashboardData, dashboardDomains } from "./inbox/dashboard.ts";
 import type { AuditAction, AuditActionResult, CommandAction, CommandActionResult, DashboardData, DashboardProgress, DomainAction, DomainActionResult, TaxonomyPage } from "./miniapp/types.ts";
 import { formatLocal, timeZoneFromEnv } from "./core/time.ts";
+import { HISTORY_KEYS } from "./core/usage.ts";
+import type { OfficialUsage } from "./core/official-usage.ts";
+import { UsageCheck } from "./inbox/usage-check.ts";
 import { INGEST_COMMITTED } from "./quota-fallback.ts";
 
 // 測試與其他檔案從這裡 import 的常數與函式（拆分前都定義在這個檔案）。
@@ -93,6 +98,9 @@ function errorState(error: unknown): string {
 
 /** 通道做完時最多送幾則回覆（#227）：一個來源通常只有一兩則批次回覆。 */
 const LANE_REPLY_LIMIT = 2;
+/** 通道每個工作自己的資料庫讀寫（官方資料 2026-12-23：86 個工作讀 172、寫 172 列）；setAlarm 另外記次數。 */
+const LANE_ROWS_READ = 2;
+const LANE_ROWS_WRITTEN = 2;
 
 export class InboxDO extends DurableObject<InboxEnv> {
   readonly storage: DurableObjectStorage;
@@ -105,6 +113,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   owner: number | null;
   classifier!: Classifier | null;
   budgetUsd!: number;
+  officialEnabled!: boolean;
   openai!: boolean;
   budgetResetDay!: number;
   /** 收到分享就在背景寫入（#86 第二段）。只測 alarm 行為的測試會關掉。 */
@@ -151,6 +160,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   /** 在背景跑，不等它；Durable Object 會等它做完才休眠。 */
   private background(work: Promise<void>): void {
+    void this.meter.track(() => work).catch(() => undefined);
     this.auditing.add(work);
     void work.finally(() => this.auditing.delete(work));
     this.ctx.waitUntil(work);
@@ -166,6 +176,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly organize = new Organize(this);
   readonly cardsSetup = new CardsSetup(this);
   readonly cardSync = new CardSync(this);
+  readonly cardWrites = new CardWrites(this);
   readonly backfill = new Backfill(this);
   readonly replies = new Replies(this);
   readonly governor = new Governor(this);
@@ -175,6 +186,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   readonly domains = new Domains(this);
   readonly services = new Services(this);
   readonly releases = new Releases(this);
+  readonly usageCheck = new UsageCheck(this);
   readonly audit = new Audit(this);
 
   constructor(ctx: DurableObjectState, rawEnv: InboxEnv) {
@@ -182,10 +194,13 @@ export class InboxDO extends DurableObject<InboxEnv> {
     const env: InboxEnv = runtimeEnv(rawEnv);
     this.storage = ctx.storage;
     // 用量計量：包住 SQL，累加每次查詢的讀寫列數（架構第 3 節「用量與熔斷」）。
-    this.meter = new UsageMeter(ctx.storage.sql);
+    const meter = new UsageMeter(ctx.storage.sql, () => this.clock());
+    // 模型呼叫的 Neurons 與抽畫面次數累積在各自的 client：每次寫入用量前收進來。
+    meter.collect = () => this.governor.recordModelUsage();
+    this.meter = meter;
     this.sql = this.meter.sql;
     this.clock = () => Date.now() / 1000;
-    migrate(ctx.storage);
+    migrate({ sql: this.sql, transactionSync: (work) => ctx.storage.transactionSync(work) });
     this.baseEnv = env;
     this.settings = new Settings(this.sql, () => this.clock());
     this.taxonomy = new TaxonomyStore(this.sql, () => this.clock());
@@ -196,7 +211,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.taxonomySuggest = new TaxonomySuggest(this, this.taxonomy, this.taxonomyJobs,
       () => suggestThreshold((this.effectiveEnv() as unknown as Record<string, string | undefined>).GLEANER_SUGGEST_THRESHOLD));
     // Agent 的提案同意後照使用者自己修改的流程套用（Q48）。
-    this.agentAccess = new AgentAccess(this, this.taxonomy, this.taxonomyJobs, (edit, source) => this.taxonomyAction(edit, source),
+    this.agentAccess = new AgentAccess(this, this.taxonomy, this.taxonomyJobs, (edit, source) => this.editTree(edit, source),
       () => (this.env as InboxEnv & { OAUTH_KV?: KVNamespace }).OAUTH_KV);
     // 使用者看得到的時間（重置時間、媒體頁面的名稱）用這個時區；預設台灣時間（core/time.ts）。
     this.timeZone = timeZoneFromEnv(env);
@@ -245,6 +260,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     // /audit（#14）：有 Claude 金鑰、自動分類開著才請模型判斷；有卡片資料庫才能套用。
     this.auditor = auditorFromEnv(env, AUDIT_MODEL, AUDIT_SCHEMA);
     this.budgetUsd = budgetFromEnv(env);
+    this.officialEnabled = usageTokenSet(env);
     this.budgetResetDay = budgetResetDayFromEnv(env);
     // 自動整理（階段 (e) 第 4 步，ADR 0005）：GLEANER_AUTO_ORGANIZE=1、有 Claude 金鑰與卡片資料庫時才開。
     this.cardWriter = cardWriterFromEnv(env, ORGANIZE_SCHEMA);
@@ -261,6 +277,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.auditCards = env.NOTION_CARDS_DATA_SOURCE_ID
       ? (this.cards as NotionCards | null) ?? new NotionCards(env.NOTION_TOKEN, env.NOTION_CARDS_DATA_SOURCE_ID, { timeZone: this.timeZone })
       : null;
+    // 直接寫入（#308）：跟著「卡片完整副本」的開關。
+    this.cardWrites.use(Boolean(this.vault) && settingOn("GLEANER_CARD_STORE", values.GLEANER_CARD_STORE));
+    if (this.auditCards) (this.auditCards as NotionCards).onWrite = (card, op) => this.cardWrites.record(card, op);
     const laneCount = Math.min(Math.max(Number(env.GLEANER_LANES ?? 0) || 0, 0), LANE_COUNT);
     this.laneClients = env.LANE && laneCount
       ? Array.from({ length: laneCount }, (_, i) => env.LANE.get(env.LANE.idFromName(`lane-${i}`))) : null;
@@ -301,6 +320,9 @@ export class InboxDO extends DurableObject<InboxEnv> {
     if (key === "GLEANER_AUTO_AUDIT" && value === "1" && (!this.vault || !this.auditor || !this.classifier)) {
       return `自動稽核需要 Obsidian 同步（卡片向量）、自動分類與 ${needed(env.GLEANER_AUDIT_MODEL ?? "")}，這些要在部署設定開好；目前缺少，所以沒有開啟。`;
     }
+    if (key === "GLEANER_CARD_STORE" && value === "1" && !this.vault) {
+      return "卡片完整副本需要 Obsidian 同步，要在部署設定開好；目前沒有，所以沒有開啟。";
+    }
     if (key === "GLEANER_LANES" && value !== "0" && !this.baseEnv.LANE) return "這個部署沒有處理通道，同時處理數只能是 0。";
     return null;
   }
@@ -311,7 +333,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
       case "bool": return `「${def.label}」只能是開或關。`;
       case "model": return def.key === "GLEANER_VISION_MODEL" || def.key === "GLEANER_TERMS_MODEL"
         ? `「${def.label}」要是 ${GEMMA_ENTRY} 或 openai:<模型>。`
-        : `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-5），或 openai:<模型>。`;
+        : `「${def.label}」要是 Claude 模型的名稱（例如 claude-opus-5-6），或 openai:<模型>。`;
       case "models": return `「${def.label}」要用逗號分隔 1～5 個模型，每個是 anthropic:<Claude 模型>、openai:<模型> 或 workers-ai:@cf/<模型>，不能重複。`;
       default: return `「${def.label}」要是 ${def.min}～${def.max} 的${def.kind === "int" ? "整數" : "數字（最多兩位小數）"}。`;
     }
@@ -324,6 +346,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
 
   /** 管理畫面的分類樹（#133 第 2b 步）：目前的版本、清單與 Notion 選項用量。 */
   taxonomyView(): TaxonomyView {
+    return this.treeView();
+  }
+
+  private treeView(): TaxonomyView {
     return taxonomyView(this.taxonomy.current(), this.taxonomy.currentVersion());
   }
 
@@ -332,11 +358,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 只有擁有者能從管理畫面呼叫（Worker 驗證過 initData）；Agent 的修改要先經使用者同意（第 4 步）。
    */
   async taxonomyAction(edit: TaxonomyEdit, source: string): Promise<TaxonomyActionResult> {
+    return this.editTree(edit, source);
+  }
+
+  private async editTree(edit: TaxonomyEdit, source: string): Promise<TaxonomyActionResult> {
     if (!RELABEL_KINDS.has(edit.kind)) return editTaxonomy(this.taxonomy, { inbox: this.notion, cards: this.auditCards }, edit, source);
     // 改名、合併、刪除（#133 第 2c 步）：分類樹馬上換成新的，頁面在背景逐頁改，排 alarm 開始做。
     const result = await this.taxonomyJobs.start(edit, source);
     if (result.done) await this.schedule.scheduleAt(this.clock());
-    return { done: result.done, message: result.message, view: this.taxonomyView() };
+    return { done: result.done, message: result.message, view: this.treeView() };
   }
 
   /**
@@ -355,7 +385,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
     }
     const progress = this.taxonomyJobs.progress();
     return {
-      view: this.taxonomyView(),
+      view: this.treeView(),
       counts,
       progress: progress ? { ...progress, final: false } : null,
       recent: this.taxonomyJobs.recent().map(({ at, ...job }) => ({ ...job, when: formatLocal(at, this.timeZone) })),
@@ -377,14 +407,14 @@ export class InboxDO extends DurableObject<InboxEnv> {
     Promise<TaxonomyActionResult> {
     const result = this.taxonomySuggest.act(id, action, edits);
     if (result.done) await this.schedule.scheduleAt(this.clock());
-    return { ...result, view: this.taxonomyView() };
+    return { ...result, view: this.treeView() };
   }
 
   /** 管理畫面同意或拒絕 Agent 的提案（#133 第 4 步 Q48）。同意後在背景套用，排 alarm。 */
   async proposalAction(id: number, action: "approve" | "reject"): Promise<TaxonomyActionResult> {
     const result = this.agentAccess.act(id, action);
     if (result.done) await this.schedule.scheduleAt(this.clock());
-    return { ...result, view: this.taxonomyView() };
+    return { ...result, view: this.treeView() };
   }
 
   // ── 遠端 MCP（#133 第 4 步）：Worker 的 OAuth 登入頁與 MCP 工具呼叫這些 ──
@@ -483,7 +513,7 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async taxonomyUndo(job: number): Promise<TaxonomyActionResult> {
     const result = this.taxonomyJobs.claimUndo(job);
     if (result.done) await this.schedule.scheduleAt(this.clock());
-    return { ...result, view: this.taxonomyView() };
+    return { ...result, view: this.treeView() };
   }
 
   /**
@@ -492,48 +522,41 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 只有擁有者能呼叫（Worker 驗證過 initData）。
    */
   async settingAction(key: string, value: string | null, test = false): Promise<SettingActionResult> {
-    const started = Date.now();
-    this.meter.add("worker_requests", 1);
-    try {
-      const def = settingDef(key);
-      if (!def) return { done: false, message: "沒有這項設定。", editable: this.editableSettings() };
-      if (test) return await this.testSetting(def, value);
-      const previous = this.settings.stored([def.key]);
-      let message: string;
-      if (value === null) {
-        this.settings.reset(def.key);
-        this.applySettings();
-        const now = this.editableSettings().find((s) => s.key === def.key)!;
-        message = `已把「${def.label}」改回部署設定：${settingText(def.key, now.value)}。`;
-      } else {
-        const parsed = parseSetting(def.key, value);
-        if (!parsed) return { done: false, editable: this.editableSettings(), message: InboxDO.badValue(def) };
-        const problem = this.settingProblem(parsed.key, parsed.value);
-        if (problem) return { done: false, message: problem, editable: this.editableSettings() };
-        this.settings.set(parsed.key, parsed.value, this.baseEnv);
-        this.applySettings();
-        message = `已把「${def.label}」改成 ${settingText(parsed.key, parsed.value)}，立刻生效，不用重新部署。`;
-      }
-      if (VAULT_SETTING_KEYS.includes(def.key)) {
-        try {
-          await this.syncVaultSettings();
-        } catch (error) {
-          // VaultDO 沒回應：改回原本的紀錄，兩邊才不會不一致。
-          this.settings.restore(def.key, previous[def.key] ?? null);
-          this.applySettings();
-          log("WARN", "setting_vault_sync_failed", { key: def.key, state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
-          return { done: false, message: `Obsidian 同步那邊暫時沒有回應，「${def.label}」沒有改，請稍後再試。`,
-            editable: this.editableSettings() };
-        }
-      }
-      log("INFO", "setting_changed", { key: def.key, reset: value === null });
-      // 自動稽核、通道等跟著設定排的 alarm 重新計算。
-      await this.schedule.scheduleAt(this.clock());
-      return { done: true, message, editable: this.editableSettings() };
-    } finally {
-      this.meter.request(Date.now() - started);
-      this.meter.flush(this.clock());
+    const def = settingDef(key);
+    if (!def) return { done: false, message: "沒有這項設定。", editable: this.editableSettings() };
+    if (test) return await this.testSetting(def, value);
+    const previous = this.settings.stored([def.key]);
+    let message: string;
+    if (value === null) {
+      this.settings.reset(def.key);
+      this.applySettings();
+      const now = this.editableSettings().find((s) => s.key === def.key)!;
+      message = `已把「${def.label}」改回部署設定：${settingText(def.key, now.value)}。`;
+    } else {
+      const parsed = parseSetting(def.key, value);
+      if (!parsed) return { done: false, editable: this.editableSettings(), message: InboxDO.badValue(def) };
+      const problem = this.settingProblem(parsed.key, parsed.value);
+      if (problem) return { done: false, message: problem, editable: this.editableSettings() };
+      this.settings.set(parsed.key, parsed.value, this.baseEnv);
+      this.applySettings();
+      message = `已把「${def.label}」改成 ${settingText(parsed.key, parsed.value)}，立刻生效，不用重新部署。`;
     }
+    if (VAULT_SETTING_KEYS.includes(def.key)) {
+      try {
+        await this.syncVaultSettings();
+      } catch (error) {
+        // VaultDO 沒回應：改回原本的紀錄，兩邊才不會不一致。
+        this.settings.restore(def.key, previous[def.key] ?? null);
+        this.applySettings();
+        log("WARN", "setting_vault_sync_failed", { key: def.key, state: String((error as { name?: unknown })?.name ?? "error").slice(0, 60) });
+        return { done: false, message: `Obsidian 同步那邊暫時沒有回應，「${def.label}」沒有改，請稍後再試。`,
+          editable: this.editableSettings() };
+      }
+    }
+    log("INFO", "setting_changed", { key: def.key, reset: value === null });
+    // 自動稽核、通道等跟著設定排的 alarm 重新計算。
+    await this.schedule.scheduleAt(this.clock());
+    return { done: true, message, editable: this.editableSettings() };
   }
 
   /** 照輸入的值測試呼叫模型（不改設定）；花費記進本月預算。 */
@@ -572,11 +595,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 在單一交易內記錄 update_id、訊息、事件與回覆；回傳後資料已持久化（架構第 1 節 #1、#2、#6）。
    * share 是 parseUpdate 的結果；null 代表只記 update_id、不保留內容。receivedAt 是 ISO 時間。
    */
-  async ingest(updateId: number, share: ParsedShare | null, receivedAt: string): Promise<IngestResult> {
-    const started = Date.now();
+  async ingest(updateId: number, share: ParsedShare | null, receivedAt: string, notice: number | null = null): Promise<IngestResult> {
     // 每則 Telegram 更新：一次 Worker 請求（webhook）加一次 Durable Object 請求。
     this.meter.add("worker_requests", 1);
-    const result = this.intake.record(updateId, share, receivedAt);
+    const result = this.intake.record(updateId, share, receivedAt, notice);
     // 以下都在交易提交之後：出錯時標上「已存入」（quota-fallback.ts 的 INGEST_COMMITTED），webhook 就不會叫使用者重傳。
     try {
       // 重送的更新也排一次：上次交易已提交、但排 alarm 失敗時，靠 Telegram 重送補排（重算一次不會重複寫入）。
@@ -589,15 +611,17 @@ export class InboxDO extends DurableObject<InboxEnv> {
         this.background(this.replying.then(() => this.replies.replyAudit()));
       } else if (this.immediateWrite && result.status === "accepted" && share) {
         // 分享立刻寫進收件匣並回「已存入」，不等 alarm：alarm 可能正在等分類或整理的模型（#86 第二段）。
-        this.ctx.waitUntil(this.writeNow());
+        this.ctx.waitUntil(this.meter.track(() => this.writeNow()));
       }
-      this.meter.request(Date.now() - started);
-      // 收件也立刻寫進 usage 表（一兩列 upsert）：沒有 alarm 或實例被回收時用量不會遺失（#45）。
-      this.meter.flush(this.clock());
     } catch (error) {
       throw new Error(`${INGEST_COMMITTED}: ${error instanceof Error ? error.message : String(error)}`);
     }
     return result;
+  }
+
+  /** Worker 把 webhook 與排程以外的請求數交過來（worker-requests.ts）；webhook 與排程各自在 ingest、pressButton、VaultDO 記。 */
+  countWorkerRequests(n: number): void {
+    this.meter.add("worker_requests", n);
   }
 
   /** 收到分享時立刻寫入並送出回覆（背景執行）。失敗時留給 alarm 照常處理。 */
@@ -615,8 +639,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
       await this.replies.flushReplies();
     } catch (error) {
       log("WARN", "write_now_failed", { state: errorState(error) });
-    } finally {
-      this.meter.flush(this.clock());
     }
   }
 
@@ -624,15 +646,17 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async runJob(key: string, lane: number): Promise<void> {
     const started = Date.now();
     try {
-      try {
-        await this.lanes.run(key, lane);
-      } finally {
-        await this.repliesAfterJob();
-      }
+      await this.lanes.run(key, lane);
     } finally {
+      this.replies.touch(key);
+      await this.repliesAfterJob();
+      // 通道（LaneDO）沒有自己的用量表：它整段時間都在等這裡，由這裡代記它的兩次請求（start、alarm）與執行時間，
+      // 以及存、讀、刪那筆工作的讀寫與 setAlarm 的次數。
+      this.meter.request(0);
       this.meter.request(Date.now() - started);
-      this.governor.recordModelUsage();
-      this.meter.flush(this.clock());
+      this.meter.add("do_rows_read", LANE_ROWS_READ);
+      this.meter.add("do_rows_written", LANE_ROWS_WRITTEN);
+      this.meter.add(HISTORY_KEYS.alarms, 1);
     }
   }
 
@@ -645,13 +669,15 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.replies.refreshReplies();
       // 通道這一次的 subrequest 大多給了分類或整理：只送這個來源的回覆需要的幾則，其他留給 alarm。
       await this.replies.flushReplies({ limit: LANE_REPLY_LIMIT });
+      // 隊伍長時其他回覆晚一點才重算。同時在跑的 alarm 可能剛把 alarm 刪掉（上面說的情況），這裡自己排，才一定會更新。
+      const refresh = this.replies.refreshAt();
+      if (refresh !== null) await this.schedule.scheduleAt(refresh);
     } catch (error) {
       log("WARN", "lane_reply_failed", { state: errorState(error) });
     }
   }
 
   override async alarm(): Promise<void> {
-    const started = Date.now();
     try {
       // 剛收到的指令正在立刻回覆：先等它送完（只要幾秒），alarm 再接手其餘工作，順序才固定。
       if (this.replying) await this.replying;
@@ -710,11 +736,10 @@ export class InboxDO extends DurableObject<InboxEnv> {
       log("ERROR", "alarm_failed", { state: errorState(error) });
     } finally {
       // 中途丟出例外（例如超過平台額度）也要記用量、排下一次 alarm，否則重試用完後 alarm 就消失（#43）。
-      this.meter.request(Date.now() - started);
-      this.governor.recordModelUsage();
       try {
-        this.meter.flush(this.clock());
         await this.alerts.usageNotices();
+        await this.alerts.usageCheckNotice();
+        await this.alerts.cardNotice();
         // 已解決的問題計數降到目前的值；alarm 中途出錯、沒跑到 alert() 時也要做（拆分前由 scheduleNext 順便寫入）。
         this.alerts.forgetResolvedAlerts();
       } catch (error) {
@@ -731,6 +756,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 「復原」先詢問、按「確定復原」才做（#213）；復原後用按鈕提示告訴使用者結果，並排 alarm 編輯回覆（改成「已復原」、拿掉按鈕）。
    */
   async pressButton(callbackId: string, data: string): Promise<void> {
+    // 按按鈕也是一次 webhook。
+    this.meter.add("worker_requests", 1);
     // 指令回覆的按鈕（#117）：/usage 切換畫面、/export「確認刪除」、/backfill「確認補讀」。重算後立刻編輯同一則訊息。
     const command = parseCommandPress(data);
     // 遠端 MCP 的登入「允許」「拒絕」與 Agent 提案「同意」「拒絕」（#133 第 4 步）：按下的按鈕先變成「⏳ …中」、
@@ -739,7 +766,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
       const text = command.kind === "mcp" ? await this.agentAccess.pressLogin(command) : await this.agentAccess.pressProposal(command);
       await this.answerButton(callbackId, text);
       await this.schedule.scheduleAt(this.clock());
-      this.meter.flush(this.clock());
       return;
     }
     if (command) {
@@ -750,7 +776,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
       this.ctx.waitUntil(this.replying);
       this.background(this.replying.then(() => this.replies.replyAudit()));
       await this.schedule.scheduleAt(this.clock());
-      this.meter.flush(this.clock());
       return;
     }
     // /block 清單的「移除」（#115）：移出黑名單，清單訊息排入編輯。
@@ -806,7 +831,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
         }
       }
       await this.schedule.scheduleAt(this.clock());
-      this.meter.flush(this.clock());
       return;
     }
     if (id !== null && match?.[1] === "no") {
@@ -843,7 +867,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
       }
     }
     await this.schedule.scheduleAt(this.clock());
-    this.meter.flush(this.clock());
   }
 
   private async answerButton(callbackId: string, text: string): Promise<void> {
@@ -858,13 +881,17 @@ export class InboxDO extends DurableObject<InboxEnv> {
   async reportVaultPause(tag: string): Promise<void> {
     this.store.setMeta("vault_pause", String(tag));
     await this.schedule.scheduleAt(this.clock());
-    this.meter.flush(this.clock());
+  }
+
+  /** VaultDO 比對出和 Notion 不一樣的卡片（#308）：下一次 alarm 通知。 */
+  async reportCardDifferences(cards: CardDifference[]): Promise<void> {
+    this.alerts.addCardDifferences(cards);
+    await this.schedule.scheduleAt(this.clock());
   }
 
   /** VaultDO 在 /export 之後回報匯出進度（#86）：立刻更新進度回覆，不等下一次 alarm。 */
   async reportExportProgress(): Promise<void> {
     await this.replies.progressNow();
-    this.meter.flush(this.clock());
   }
 
   /** VaultDO 回報一張卡片更新好了（#266）：立刻把回覆改成「已整理成卡片」，不等下一次 alarm。 */
@@ -873,7 +900,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
     await this.repliesAfterJob();
     // 沒送完的（例如 Telegram 限流）留給 alarm。
     await this.schedule.scheduleAt(this.clock());
-    this.meter.flush(this.clock());
   }
 
   /**
@@ -885,7 +911,6 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.governor.noteStatus("openai", status, paid);
     // 失效時由 alarm 發通知。
     if (status) await this.schedule.scheduleAt(this.clock());
-    this.meter.flush(this.clock());
     return Boolean(this.classifier) && this.governor.paidAllowed({ provider: "openai", paid });
   }
 
@@ -959,6 +984,33 @@ export class InboxDO extends DurableObject<InboxEnv> {
     return result;
   }
 
+  /**
+   * 排程（每 15 分鐘）呼叫：收下 Cloudflare 官方用量（#332）。到了更高的門檻時馬上排 alarm 重算熔斷並通知。
+   * 回傳還沒核對的前一天（YYYY-MM-DD），由 Worker 查好再交給 checkOfficialUsage。
+   * notes 是 Worker 直接送過的通知，noted 是這裡今天通知到哪一級：兩邊互相交換，同一個門檻才只通知一次。
+   */
+  async recordOfficialUsage(day: string, totals: Partial<OfficialUsage>, notes: UsageNote[] = []):
+    Promise<{ checkDay: string | null; noted: Record<string, string> }> {
+    // 權杖失效只看資料庫類的查詢；Workers AI 讀得到不代表它也恢復。恢復時叫醒 alarm 忘掉通知過的狀態，再失效才會再通知。
+    const recovered = "do_rows_read" in totals && this.services.status("cloudflare") !== 0;
+    if (recovered) this.services.record("cloudflare", 0);
+    const past = this.alerts.mergeUsageNotes(notes);
+    const raised = this.governor.recordOfficial(day, totals);
+    if (raised || past || recovered) await this.schedule.scheduleAt(this.clock());
+    return { checkDay: this.usageCheck.due(), noted: this.alerts.usageNoteLevels(Object.keys(totals), this.governor.officialLevels()) };
+  }
+
+  /** 官方用量的權杖被拒（401／403）：由失敗通知送一次，恢復後忘掉。 */
+  async officialUsageDenied(status: number): Promise<void> {
+    if (this.services.status("cloudflare") !== status) await this.schedule.scheduleAt(this.clock());
+    this.services.record("cloudflare", status);
+  }
+
+  /** 每日核對（#332）：official 是 day 那天 Gleaner 自己部分的官方數字。 */
+  async checkOfficialUsage(day: string, official: OfficialUsage): Promise<void> {
+    await this.usageCheck.record(day, official);
+  }
+
   /** 排程（每 15 分鐘）呼叫：每天查一次 GitHub 上有沒有更新的正式版本，有就提醒擁有者（#54）。enabled 是 GLEANER_UPDATE_CHECK 不是 0。 */
   async checkUpdate(_enabled: boolean): Promise<UpdateResult> {
     // 開關以 InboxDO 生效的設定為準（管理畫面可以改，#52）；Worker 傳來的是部署設定的值，只為了相容保留參數。
@@ -983,41 +1035,20 @@ export class InboxDO extends DurableObject<InboxEnv> {
   }
 
   async dashboard(): Promise<DashboardData> {
-    const started = Date.now();
-    this.meter.add("worker_requests", 1);
-    try {
-      return await dashboardData(this, this.replies);
-    } finally {
-      this.meter.request(Date.now() - started);
-      this.meter.flush(this.clock());
-    }
+    return await dashboardData(this, this.replies);
   }
 
   /** 管理畫面第二版（#52）的名單動作；Worker 驗證過擁有者才呼叫。改到名單時排 alarm，讓 /block 清單訊息跟著更新。 */
   async domainAction(action: DomainAction, input: string): Promise<DomainActionResult> {
-    const started = Date.now();
-    this.meter.add("worker_requests", 1);
-    try {
-      const now = this.clock();
-      const result = this.domains.appAction(action, input, now);
-      if (result.done) await this.schedule.scheduleAt(now);
-      return { ...result, domains: dashboardDomains(this) };
-    } finally {
-      this.meter.request(Date.now() - started);
-      this.meter.flush(this.clock());
-    }
+    const now = this.clock();
+    const result = this.domains.appAction(action, input, now);
+    if (result.done) await this.schedule.scheduleAt(now);
+    return { ...result, domains: dashboardDomains(this) };
   }
 
-  /** 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill；Worker 驗證過擁有者才呼叫。 */
+  /** 管理畫面第三版（#52）的動作按鈕：/retry、/export、/backfill、/pause、/resume；Worker 驗證過擁有者才呼叫。 */
   async commandAction(action: CommandAction): Promise<CommandActionResult> {
-    const started = Date.now();
-    this.meter.add("worker_requests", 1);
-    try {
-      return await appCommand(this, action);
-    } finally {
-      this.meter.request(Date.now() - started);
-      this.meter.flush(this.clock());
-    }
+    return await appCommand(this, action);
   }
 
   /**
@@ -1025,28 +1056,14 @@ export class InboxDO extends DurableObject<InboxEnv> {
    * 並更新聊天室裡那批的訊息（同按下 /audit 的按鈕）。
    */
   async auditAction(action: AuditAction, batch: number, n: number | null): Promise<AuditActionResult> {
-    const started = Date.now();
-    this.meter.add("worker_requests", 1);
-    try {
-      const result = this.audit.appAction(batch, action, n);
-      if (result.done) this.background(this.replies.replyAudit());
-      return { ...result, audits: auditRuns(this) };
-    } finally {
-      this.meter.request(Date.now() - started);
-      this.meter.flush(this.clock());
-    }
+    const result = this.audit.appAction(batch, action, n);
+    if (result.done) this.background(this.replies.replyAudit());
+    return { ...result, audits: auditRuns(this) };
   }
 
   /** 管理畫面（#52）的匯出與補讀進度；畫面在有進行中的項目時定時呼叫，只讀進度，不檢查 Notion。 */
   async progress(): Promise<DashboardProgress> {
-    const started = Date.now();
-    this.meter.add("worker_requests", 1);
-    try {
-      return await appProgress(this);
-    } finally {
-      this.meter.request(Date.now() - started);
-      this.meter.flush(this.clock());
-    }
+    return await appProgress(this);
   }
 
   // 本機開發用的健康檢查：寫入一筆再讀回，確認 SQLite 儲存可讀寫。
@@ -1057,3 +1074,13 @@ export class InboxDO extends DurableObject<InboxEnv> {
     return { sqlite: row.value === now, lastPing: row.value };
   }
 }
+
+/** InboxDO 的對外進入點：Worker、VaultDO 與 LaneDO 呼叫的 RPC，加上 alarm。新增 RPC 時要列在這裡，用量才會算到。 */
+export const INBOX_ENTRIES = ["alarm", "ingest", "pressButton", "countWorkerRequests", "runJob",
+  "reportVaultPause", "reportCardDifferences", "reportExportProgress", "reportCardSync", "termsBudget",
+  "taxonomyView", "taxonomyAction", "taxonomyPage", "taxonomyJobList", "taxonomyUndo", "suggestionAction", "proposalAction",
+  "mcpStartLogin", "mcpLoginStatus", "mcpFinishLogin", "mcpGrantIssued", "mcpGrantRevoked",
+  "agentTaxonomy", "agentCards", "agentFind", "agentCard", "agentStatus", "agentPropose", "agentClearUndo", "agentProposal", "agentReread",
+  "recordOfficialUsage", "officialUsageDenied", "checkOfficialUsage", "announceVersion", "syncTaxonomy", "checkUpdate", "setupCheck",
+  "dashboard", "progress", "settingAction", "domainAction", "commandAction", "auditAction", "devSnapshot", "ping"] as const;
+meterEntries(InboxDO as unknown as { prototype: InboxDO & { meter: UsageMeter } }, INBOX_ENTRIES);

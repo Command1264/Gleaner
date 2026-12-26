@@ -658,6 +658,26 @@ describe("Claude 與模型順序", () => {
     expect(api.calls).toHaveLength(2); // SDK 不自己重試，失敗直接換模型
   });
 
+  it("Opus 5.6 與 Sonnet 5.6：可以選用，單價和 5.5 相同（2026-12-22 定價頁）", async () => {
+    const api = fakeAnthropic([{}, {}]);
+    const models = modelsFromSpec("anthropic:claude-opus-5-6,anthropic:claude-sonnet-5-6", KEY_ENV, { fetch: api.fetch });
+    expect(models.map((m) => m.name)).toEqual(["anthropic:claude-opus-5-6", "anthropic:claude-sonnet-5-6"]);
+    expect((await models[0]!.classify({ system: "s", user: "u" })).costUsd).toBeCloseTo((3000 * 4 + 600 * 20) / 1e6, 10);
+    expect((await models[1]!.classify({ system: "s", user: "u" })).costUsd).toBeCloseTo((3000 * 2 + 600 * 10) / 1e6, 10);
+  });
+
+  it("輸出不符合指定格式（schema_enforcement_failed）：丟掉內容、改用下一個模型，費用與快取用量照算", async () => {
+    // 內容看起來是完整的 JSON 也不能用：這個停止原因代表格式沒有保證。
+    const api = fakeAnthropic([{ stop_reason: "schema_enforcement_failed" }, { stop_reason: "schema_enforcement_failed" }]);
+    const spec = "anthropic:claude-sonnet-5-6,workers-ai:@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+    const [claude] = modelsFromSpec(spec, KEY_ENV, { fetch: api.fetch });
+    await expect(claude!.classify({ system: "s", user: "u" })).rejects.toMatchObject({ code: "model_schema_failed", status: 502 });
+    const out = await new ModelRouter(modelsFromSpec(spec, KEY_ENV, { fetch: api.fetch })).classify({ system: "s", user: "u" });
+    expect(out.name).toBe("workers-ai:meta/llama-3.3-70b-instruct-fp8-fast");
+    expect(out.costUsd).toBeCloseTo((3000 * 2 + 600 * 10) / 1e6, 10);
+    expect(out.failedCaches).toEqual([{ read: 0, write: 0, savedUsd: 0 }]);
+  });
+
   it("全部失敗：丟出 503（不當成限流），錯誤不帶內容", async () => {
     const api = fakeAnthropic([429]);
     const broken = fakeEnv({ ...KEY_ENV, AI: { run: async () => { throw new Error("提示詞原文"); } } });

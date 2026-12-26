@@ -2,7 +2,7 @@
 
 Gleaner 目前用 Notion 存兩種資料：Telegram 收件的**收件匣**（暫存）與整理好的**卡片**；卡片再由 Worker 匯出到 R2、同步到 Obsidian。
 使用者想**逐步**找 Notion 的替代品，不急著搬。這份是候選清單與之後怎麼驗證；方向記在
-[ADR 0011](../adr/0011-storage-direction.md)（提議中），第 1 步已實作（2026-12-19）。
+[ADR 0011](../adr/0011-storage-direction.md)，第 1 步已完成；自建儲存 2026-12-22 決定放在 VaultDO。
 
 ## 使用卡片的方式（2026-12-19 使用者說明）
 
@@ -88,12 +88,48 @@ AFFiNE、AppFlowy（沒有穩定的寫入 API，伺服器開源版已封存；20
 Craft（另一個有介面的筆記服務）、SiYuan（只有社群 MCP）、Xata（託管免費方案已取消，第三方資料）、
 PocketBase／PocketHost（免費方案說法矛盾、被 D1 支配）。Logseq 同步與 Omnivore 的後繼者沒有深入查證。
 
+### 2026-12-22 再查 Cloudflare 的儲存服務（表格只看官方頁面）
+
+使用者要求確認 Cloudflare 上有沒有比 VaultDO 更適合存卡片的服務。結論：沒有找到，放在 VaultDO。
+
+| 服務 | 免費方案與限制 | 判定 | 來源 |
+|---|---|---|---|
+| Durable Object 的 SQLite（VaultDO，現有） | 帳號共 5 GB；每日讀 500 萬列、寫 10 萬列。單一物件上限：常見問題寫免費方案 1 GB，限制表只寫 10 GB。可還原到 30 天內任一時間點；`cf durable-objects export` 匯出 `.sqlite`；Data Studio 可看與改資料。後三項能不能在免費方案用，**官方沒寫**；前兩項實測可用（見下面「免費方案實測」） | **採用** | <https://developers.cloudflare.com/durable-objects/platform/limits/>、<https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/>、<https://developers.cloudflare.com/durable-objects/observability/data-studio/> |
+| D1 | 每日額度和 DO 相同；單一資料庫 500 MB；還原 7 天；`wrangler d1 export` 匯出（有 FTS5 虛擬表時要先刪掉） | 可行，沒有比較好 | <https://developers.cloudflare.com/d1/platform/limits/>、<https://developers.cloudflare.com/d1/reference/time-travel/>、<https://developers.cloudflare.com/d1/best-practices/import-export-data/> |
+| AI Search（原 AutoRAG） | 每月語意與全文查詢各 1,000 次、儲存 10 GB-月；2026-12-01 起計費；內建儲存與混合搜尋，支援 bge-m3（輸入上限 512 token）。匯出方式**官方沒寫** | 不當主要儲存；之後想改進 `/find` 時可以用同一組查詢比較 | <https://developers.cloudflare.com/ai-search/platform/limits-pricing/>、<https://developers.cloudflare.com/ai-search/configuration/models/supported-models/> |
+| Artifacts | 每日 1,000 次操作、帳號共 100 MB；binding、REST 與 2026-12-17 的 SDK 都沒有寫入檔案的方法 | 不適合 | <https://developers.cloudflare.com/artifacts/api/workers-binding/>、<https://developers.cloudflare.com/artifacts/platform/limits/> |
+| Workers KV | 每日寫 1,000 次；改了之後其他地點可能要 60 秒以上才看得到；沒有交易 | 不適合 | <https://developers.cloudflare.com/kv/platform/limits/>、<https://developers.cloudflare.com/kv/concepts/how-kv-works/> |
+| Workers KV Instant | private beta；每個 namespace 1 MB、每秒寫 1 次 | 放不下 | <https://developers.cloudflare.com/kv/platform/limits/> |
+| Vectorize | 免費方案存 500 萬維度（bge-m3 約 4,800 筆） | 只存向量，不存卡片 | <https://developers.cloudflare.com/vectorize/platform/pricing/> |
+| Hyperdrive | 連到別家的 Postgres 或 MySQL，本身不存資料 | 不適合 | <https://developers.cloudflare.com/hyperdrive/> |
+
+限制：更新紀錄頁只讀得到 2026-12-17 以後的項目，9 月到 12 月中的新服務另外只看了部落格的 storage 標籤，可能有遺漏。
+
+### 2026-12-22 免費方案實測（VaultDO 的 SQLite）
+
+使用者同意後，在免費方案的測試帳戶部署一次性 Worker，用正式的 `VaultDO` 程式（develop `5996fe2`），測完即刪除。
+
+| 項目 | 結果 |
+|---|---|
+| 時間點還原 | 可用。清空副本後，用書籤（`getCurrentBookmark`）還原，張數與大小都和清空前相同；`onNextSessionRestoreBookmark` 回傳的書籤可以再反悔。用時間找書籤（`getBookmarkForTime`）只試一次，回到指定時間約 1 分鐘前的狀態，所以改資料前要先記下書籤 |
+| 匯出 | 可用（`cf` 1.2.0）。下載的 `.sqlite` 通過 `integrity_check`，張數與線上相同；也能指定書籤或時間 |
+| 匯出的延遲 | 匯出的是冷儲存裡的狀態。補存剛做完時匯出，檔案裡還沒有副本的資料表，過一會兒再匯出才有；剛產生的書籤回 409「Retry in a minute」。備份前要等一下，並核對張數 |
+| 補存（假資料 40 張） | 39 張約 25 秒存完，61 次 alarm 全部成功；CPU 中位數 2 ms、最大 27 ms，沒有被中止。另一張刻意做成約 1.9 MB，照設計算失敗，不影響其他張 |
+| 補存（Notion 測試卡片 4 張） | 4 張都存完。抽一張和 Notion 原頁比對，24 個區塊、12 個欄位都在，包含收合區塊底下的內容 |
+
+測試 Worker 沒有測到的逐字稿、圖片與 700 張的規模，同日在正式環境補存時確認（版本 `9db2d0d5`，用後台 Data Studio 只讀查詢，免費方案可用）：
+
+- 715 張約 41 分鐘補完，失敗 0；之後新增的卡片自動存進副本。副本共約 3.1 MB，最大一張約 83 KB。
+- 逐字稿 109 份（107 張卡片），收合區塊沒有空的；最長的一份約 3,000 字，和 Notion 原頁比對，段落數與結尾相同。
+- 圖片區塊 90 個（19 張卡片），和圖片匯出的紀錄逐一對上，沒有缺漏。圖片檔本身在 R2，不在副本裡。
+- 每日資料庫讀取從 11% 升到 40%（免費額度 500 萬列，約 145 萬列，含 Bot 平常的使用），比事前估計的約 100 萬列多。
+- 補存期間有 6 次排程不是正常結束，部署前一天也有 3 次；看了其中一筆，是 `canceled`、CPU 0 ms。原因沒有查，資料沒有缺漏。
+
 ## 建議的驗證順序（每一步都可以退回 Notion）
 
-1. 🔄 在 Worker 的遠端 MCP 加**唯讀**工具（2026-12-19，PR #257，下次發版後實測）：`find_cards`（同 `/find`）、`get_card`（讀匯出的卡片）、
+1. ✅ 在 Worker 的遠端 MCP 加**唯讀**工具（2026-12-19，PR #257，2026-12-21 驗收時在正式環境使用）：`find_cards`（同 `/find`）、`get_card`（讀匯出的卡片）、
    `get_status`（同 `/status`），讓 Claude 不經過 Notion 也能查資料。不改 Notion 流程。
-2. 抽出卡片儲存介面，同時寫 Notion 與自建儲存，觀察一個月。自建儲存放 VaultDO 的 SQLite（已經存著卡片欄位與內文）
-   還是 D1，見 ADR 0011 的待決定事項。
+2. 抽出卡片儲存介面，同時寫 Notion 與自建儲存，觀察一個月。自建儲存放 VaultDO 的 SQLite（2026-12-22 決定，見 ADR 0011）。
 3. 改成以自建儲存為準，Notion 變成選用的看板（使用者不需要編輯介面，可以完全關掉）。
 4. 視需要：把卡片原文另存到 GitHub 私有 repo（可攜、Obsidian 直接讀），取代或補充 R2 的加密匯出；
    要網頁或手機編輯介面時再實測 Fibery。

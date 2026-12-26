@@ -73,7 +73,8 @@
 | waitUntil() | response 送出（或 client 斷線）後最多再延長 30 秒 |
 | 記憶體 | 128 MB／isolate |
 | Workers 數量 | 100／帳號 |
-- 來源：https://developers.cloudflare.com/workers/platform/limits/
+- 來源：https://developers.cloudflare.com/workers/platform/limits/ （2026-12-23 再查：對外 50 次、內部服務 1,000 次分開列；
+  Durable Object 每次請求的 CPU 是 30 秒，見 https://developers.cloudflare.com/durable-objects/platform/limits/ ）
 - 設計含意：10 ms CPU 很緊；呼叫 LLM／Notion 為 I/O 等待不計 CPU，但 JSON 解析、圖片處理要注意。
 
 ### B2. Durable Objects
@@ -84,6 +85,49 @@
 - Alarm 重試：`alarm()` 丟出例外時自動重試，指數退避，從 2 秒開始，最多 6 次；只適用最近一次 `setAlarm()`。
   6 次用盡後，要再呼叫 `setAlarm()` 才會再執行；官方建議在 `alarm()` 內自行 catch 並重新排程。
   `alarmInfo` 提供 `retryCount` 與 `isRetry`。來源：https://developers.cloudflare.com/durable-objects/api/alarms/
+- 官方用量可以從 GraphQL Analytics（`https://api.cloudflare.com/client/v4/graphql`，權杖需要 Account Analytics Read）查（2026-12-23 用後台登入狀態實測）：
+  - `durableObjectsPeriodicGroups` 有每個物件每分鐘的 `rowsRead`、`rowsWritten`、`duration`、`activeTime`，沒有抽樣，延遲不到 15 分鐘；
+    `duration` 等於 `activeTime` × 0.128。
+  - 請求數（`durableObjectsInvocationsAdaptiveGroups`、`workersInvocationsAdaptive`）與 Workers AI（`aiInferenceAdaptiveGroups`）是抽樣資料集，
+    沒辦法保證千分之一的準確度。沒找到 Workers Logs 的資料集。官方說明這些資料集不是計費依據。
+  - 免費方案的限制（`settings` 節點，2026-12-24 用後台登入狀態查）：四種資料都是 `enabled`，一次最多查 32 天；
+    前三種可查 90 天內，`aiInferenceAdaptiveGroups` 32 天內。只有 Account Analytics Read 的權杖讀得到四種資料
+    （2026-12-24 使用者用 `scripts/check-usage-token.ts` 實測，#332）；同一個權杖讀不到 REST 的 Durable Object 清單（403）。
+  - 速度（2026-12-24 同一次實測）：四種合併查詢 11.9 秒；`aiInferenceAdaptiveGroups` 單獨查超過 20 秒逾時，用後台登入狀態查同一天
+    只要 1.5 秒。所以正式功能把它和其他三種分開查，逾時設 60 秒。最新資料晚 3 分鐘，另一次看到約 11 分鐘。
+  - 不加分組就是整個帳號的合計，四種資料可以一次查完（約 360 字元）。2026-12-23 整天的合計和下表官方數字相同，
+    只有 Worker 請求是 622 次：同一個帳號的其他 Worker 也算在內。
+  - `durableObjectsInvocationsAdaptiveGroups` 有 `scriptName` 與 `namespaceId`，可以由 Worker 名稱找出它的 Durable Object 代號；
+    兩種資料都有 `objectId`（64 個十六進位字元）與 `name`（例如 `inbox`），`durableObjectsPeriodicGroups` 沒有 `scriptName`。
+    Worker 用 `idFromName("inbox").toString()` 對 `objectId` 認出自己；這個對應要部署後才能確認（對不上時只記 log，不核對）。
+  - 排程（Cron Trigger）每次最多跑 15 分鐘、CPU 10 ms；`ctx.waitUntil` 的 30 秒限制官方只寫 HTTP 請求，排程沒有寫
+    （https://developers.cloudflare.com/workers/platform/limits/ 、https://developers.cloudflare.com/workers/runtime-apis/context/ ，2026-12-24），
+    所以官方用量在 `scheduled()` 裡直接等它做完。
+  - 未確認：`setAlarm` 有沒有算進 `rowsWritten`。2026-12-22 的 LaneDO 跑 64 個工作（每個寫入、刪除一筆並 `setAlarm` 一次）只有 128 列，
+    看起來沒有算，和定價頁不同。2026-12-24 起 Gleaner 不把 `setAlarm` 算進寫入，另外記次數（`usage` 表的 `do_alarms_set`，使用者同意），部署後用次數核對。
+  - 2026-12-23 UTC 整日核對（2026-12-24 查）。13:04 後是正式版本 `63608e67`；整天混了前面的版本。Gleaner 對官方：
+
+    | 項目 | 13:04 後 | 誤差 | 整天 | 誤差 |
+    |---|---|---|---|---|
+    | 讀取（列） | 464,950 對 465,003 | −0.011% | 1,366,778 對 1,368,907 | −0.16% |
+    | 寫入（列，含 `setAlarm`） | 7,061 對 6,584 | +7.2% | 16,809 對 15,792 | +6.4% |
+    | 執行時間（GB-s） | 620.3 對 625.0 | −0.75% | 816.1 對 1,047.2 | −22% |
+    | DO 請求 | 895 對 899 | −0.45% | 1,808 對 1,834 | −1.4% |
+    | Worker 請求 | 211 對 210 | +0.48% | 303 對 329 | −7.9% |
+    | Neurons | 164.4 對 168.7 | −2.6% | 320.5 對 313.1 | +2.4% |
+
+    寫入多的部分和「官方不含 `setAlarm`」相符：13:04 後 VaultDO 多 195 列，同時段 alarm 觸發 190 次；LaneDO 整天 86 個工作只有 172 列。
+    InboxDO 多 235 列、alarm 只觸發 85 次，推測是重排 alarm，當時沒有記次數，不能證實。
+  - 2026-12-23 UTC 00:06～01:04 實測對照（正式版本 `75ce1981`，Gleaner 自己的 `usage` 表對官方）：讀取 472,400 對 472,400 列，完全相同
+    （官方另有 00:05 換版那一分鐘的 613 列）。寫入 4,368 對 4,109 列，多 259 列，和「官方不含 `setAlarm`」相符，但沒有另外的次數可以證實。
+    還不準的：執行時間 93.2 對 155.9 GB-s（少 40%，對外請求的計時器沒取消，物件不能休眠，每次多約 20 秒，修正前的數字）；Workers AI 112.6 對 100.2 Neurons
+    （Gemma 4 相同，bge-m3 9.9 對 6.0，Whisper 46.6 對 38.2）；Worker 請求 17 對 34 次。這幾項都不到每日額度的 1.3%。
+  - 這些資料集包含同一個帳號的所有 Worker，對照時要用 `scriptName` 或 namespace 篩選；每日免費額度也是整個帳號共用，Gleaner 只算自己的。
+- 執行時間（2026-12-23 查證與實測）：能休眠的閒置物件不計費；有沒到期的 `setTimeout`、沒做完的 I/O 或沒關的連線時不能休眠，閒置時間照樣計費
+  （定價頁與 https://developers.cloudflare.com/durable-objects/concepts/durable-object-lifecycle/ ）。`AbortSignal.timeout()` 的計時器不能取消，
+  實測每次醒來都多計 20 秒（等於請求的期限），所以對外請求一律用 `src/http.ts` 的 `withDeadline`。
+- Workers AI 計費單位（同日實測）：Whisper 照實際秒數（49.0893125 秒 38.151 Neurons，沒有最低一分鐘）；bge-m3 照輸入 token，
+  當天卡片文字平均每個字元約 0.6 token，文件沒寫回應會附 token 數，Gleaner 只能估。
 
 ### B3. Queues
 - Free 方案可用（定價頁列出 Free 配額；頁面未用一句話明說「可用」，屬依頁面推論）。
@@ -440,6 +484,16 @@ Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleane
 - 對照：Haiku 4.5 $1／$5；Sonnet 5.5 $2／$10。
 - 2026-11-29 再查同頁（每百萬 tokens，input／output）：Opus 5.5 $4／$20、Sonnet 5.5 $2／$10、Haiku 5.5 $0.10／$0.50
   （提示 100,000 tokens 以內）。`src/llm.ts` 的單價表照此填寫。官方 TypeScript SDK 1.x 以 `Authorization: Bearer` 送 API key（套件原始碼）。
+- 2026-12-22 查 Opus 5.6 與 Sonnet 5.6（2026-12-21 推出）：單價和 5.5 相同（Opus $4／$20、快取命中 $0.20；Sonnet $2／$10、快取命中 $0.10）。
+  模型 ID 是固定版本，官方沒有會自動換新版的 latest 名稱。5.5 系列最早 2027-09 停用。Opus 5.6 要求保留資料 30 天，
+  零資料保留的帳號會收到 400；Sonnet 5.6 沒有這個要求。輸出一直不符合 JSON schema 時回 200，`stop_reason` 是 `schema_enforcement_failed`。
+  來源：https://platform.claude.com/docs/en/models/opus-5-6/overview 、https://platform.claude.com/docs/en/models/sonnet-5-6/overview 、
+  https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions 、https://platform.claude.com/docs/en/about-claude/model-deprecations 、
+  https://platform.claude.com/docs/en/models/opus-5-6/migration-guide 。
+- 2026-12-22 比較 5.5 與 5.6（Claude Code 訂閱額度、effort `low`、Gleaner 的提示與 schema，共 52 次呼叫；不是正式 API，沒測到
+  `schema_enforcement_failed`）：整理 12 筆（Opus）、分類 12 筆（Sonnet），格式、標籤與網址檢查兩版都通過，輸出 tokens 相差 5% 以內；
+  稽核 2 批共 40 張（Sonnet），兩版都沒有漏回、故意標錯的 12 張都抓到，5.6 的輸出 tokens 是 1.9 倍，換算費用約多三成。
+  使用者盲選看了 4、5 題，覺得差不多；決定整理預設改用 Opus 5.6，分類與稽核留在 Sonnet 5.5。
 - 4.7 以後的模型使用新 tokenizer，同樣文字約多 30% tokens。
 - 圖片輸入：定價頁提及圖片 token 計費（連到 vision 頁），未逐模型列支援表（Haiku 5.5 是否支援圖片，未確認）。影片輸入：未確認。
 - 免費層：新使用者有試用額度，無常駐免費 tier。

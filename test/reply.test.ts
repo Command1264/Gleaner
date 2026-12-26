@@ -402,7 +402,7 @@ describe("Telegram client", () => {
 
   it("只發送、編輯訊息、回應按鈕與下載附件（getFile）；不碰 webhook 或 getUpdates", async () => {
     const methods = Object.getOwnPropertyNames(Telegram.prototype).filter((m) => m !== "constructor");
-    expect(methods.sort()).toEqual(["answer", "call", "download", "edit", "getFile", "notify", "send"]);
+    expect(methods.sort()).toEqual(["answer", "call", "download", "edit", "getFile", "notify", "readFile", "send"]);
     const telegram = new Telegram("T", { wait: async () => {}, fetcher: async () => { throw new Error("不該送出"); } });
     for (const method of ["getUpdates", "setWebhook", "deleteWebhook"]) {
       await expect(telegram.call(method, {})).rejects.toThrow("unsupported_telegram_method");

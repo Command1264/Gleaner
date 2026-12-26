@@ -11,6 +11,7 @@ import { TITLE_MAX } from "../core/card-rules.ts";
 import { OTHER_TAG, cardSourceUrl, shareLine, validateCard } from "../core/cards.ts";
 import type { Card, CardShare, CardTranscript } from "../core/cards.ts";
 import { noteText } from "../core/classify.ts";
+import { canonicalize, landedUrl, sameSource } from "../core/urls.ts";
 import { failureKind } from "../core/failure.ts";
 import { MAX_RELATED, RECENT_CARDS, RECENT_CARD_SECONDS, SIMILAR_CARDS, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, sameTopicId,
   similarText } from "../core/organize.ts";
@@ -34,7 +35,8 @@ import { xStatusId } from "../platforms/x.ts";
 import { MEDIA_WAIT_REASON } from "../reader.ts";
 import { type FetchProblem, SITE_WAIT_REASON, problemText, siteWaitText } from "../core/fetch-problem.ts";
 import type { InboxHost } from "./host.ts";
-import { type AtRow, retryDelay } from "./store.ts";
+import { EVENT_DONE, type AtRow, retryDelay } from "./store.ts";
+import { QueueOrder } from "./queue-order.ts";
 
 export const ORGANIZE_MAX_ATTEMPTS = 5;
 /** 整理途中又有同一個來源的分享時，隔多久再整理一次（等它寫進收件匣、併進卡片，#134）。 */
@@ -78,7 +80,7 @@ const PRUNED_NOTE = "讀到的內容已過保留期清掉，無法自動重新�
 /** 一批分享裡某個來源的整理結果（回覆文字用）。 */
 export type OrganizeStatus =
   | { kind: "waiting"; ahead?: number }
-  | { kind: "queued"; ahead: number }
+  | { kind: "queued"; ahead?: number }
   | { kind: "media_wait"; resume: string }
   | { kind: "video_wait" }
   | { kind: "budget_wait"; resume: string }
@@ -104,8 +106,16 @@ export type OrganizeStatus =
  * 再分享、分類完成排入整理時（enqueue）清掉。 */
 export const REDO_GONE_REASON = "redo_gone";
 
+/** 第一次用到才算，之後沿用同一個結果。 */
+function once<T>(read: () => T): () => T {
+  let value: { is: T } | null = null;
+  return () => (value ??= { is: read() }).is;
+}
+
 /** 分類當下存下的整理素材（organize_input）；分享日期與多次分享在整理時從事件算。 */
-export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today">;
+export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today"> & {
+  /** 網址沒讀成功：url 可能停在登入頁之類的地方，不一定代表這個來源（landedUrl）。 */
+  unread?: boolean };
 
 /** organized.card 的內容：卡片摘要、寫卡片時用的網址，以及已經記進卡片的最後一個事件。 */
 interface OrganizedCard { title?: string; category?: string; tags?: string[]; keys?: string[]; urls?: string[]; lastSeq?: number;
@@ -200,8 +210,7 @@ export class Organize {
     const undone = host.sql.exec("SELECT 1 FROM organized WHERE source_key = ? AND undone_at IS NOT NULL LIMIT 1", key).toArray().length
       || host.sql.exec("SELECT 1 FROM sources WHERE key = ? AND organize_reason = 'undone'", key).toArray().length;
     if (!undone) return;
-    host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-      JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+    host.replies.reopen(key);
     host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
     host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL
       WHERE key = ? AND organize_reason = 'undone'`, key);
@@ -330,17 +339,27 @@ export class Organize {
         return true;
       }
       // 上一次在建立或讀回時失敗（或建立途中被中斷）：那張卡片是這裡建的、還沒記錄，先移到垃圾桶再重寫，不把它當成既有卡片併入。
+      let trashed: string | null = null;
       if (found.length === 1 && /^(create|verify):/u.test(row.organize_reason ?? "")) {
         step = "cleanup";
-        await cards.trashPage(found[0]);
+        trashed = found[0];
+        await cards.trashPage(trashed);
         found = [];
       }
       // 主題卡併入做到一半（ADR 0009）：接著做完，不重新起草（來源 Key 可能已經寫進那張卡片，不能當成同一個來源再分享）。
       const topic = this.topicProgress(row.key);
+      // 同一個來源的另一種網址（短網址、YouTube 的其他寫法）已經有卡片：和同一個網址再分享一樣併入。
+      const same = topic || found.length ? null : await this.sameSourceCards(row, seed, trashed);
+      if (same && same.cards.length > 1) {
+        finish("blocked", "duplicate_cards");
+        return true;
+      }
       if (topic && await this.topicMerge(row, topic.draft, topic.card, events, (s) => { step = s; })) {
         // 併入完成，接著刪收件匣頁面。
       } else if (found.length === 1) {
         await this.merge(row, found[0], events, (s) => { step = s; });
+      } else if (same?.cards.length) {
+        await this.merge(row, same.cards[0], events, (s) => { step = s; }, same.url);
       } else {
         if (!seed) {
           finish("skipped", "no_input");
@@ -669,7 +688,11 @@ export class Organize {
       at(`topic_${step}`);
       if (p.tried?.[step]) {
         const found = await cards.blocksAfter(cardId, afterId, blocks.length);
-        if (isInserted(found, blocks)) return found.map((b) => b.id);
+        if (isInserted(found, blocks)) {
+          const ids = found.map((b) => b.id);
+          cards.foundInserted?.(cardId, afterId, blocks, ids);
+          return ids;
+        }
       }
       p.tried = { ...p.tried, [step]: true };
       save();
@@ -684,7 +707,7 @@ export class Organize {
       save();
     }
     at("topic_summary");
-    await cards.setParagraph(old.summaryId, p.rewrite.summary);
+    await cards.setParagraph(old.summaryId, p.rewrite.summary, cardId);
     at("topic_props");
     const urls = p.draft.sources.map((s) => s.url).filter((u): u is string => Boolean(u));
     await cards.setTopicProps(cardId, { ...(p.rewrite.renamed ? { title: p.rewrite.title } : {}),
@@ -762,17 +785,44 @@ export class Organize {
     return { similar, recent };
   }
 
-  /** 同一個來源再分享：在原卡片來源底下加分享紀錄、更新日期，記錄加了哪些區塊（復原用）。 */
-  private async merge(row: SourceRow, cardId: string, events: EventRow[], at: (step: string) => void): Promise<void> {
+  /** 這個來源還沒復原的整理紀錄，由舊到新。 */
+  private previous(key: string): OrganizedCard[] {
+    return this.host.sql.exec<{ card: string }>("SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL ORDER BY id", key)
+      .toArray().map((r) => JSON.parse(r.card) as OrganizedCard);
+  }
+
+  /**
+   * 來源 Key 找不到卡片時，用網址找同一個來源的既有卡片：分類時展開的網址，以及以前併入時記下的網址
+   * （單純再分享不會重新讀網頁，沒有素材）。回傳卡片與對到的網址；trashed 是這次剛清掉的卡片，不算。
+   */
+  private async sameSourceCards(row: SourceRow, seed: OrganizeSeed | null, trashed: string | null): Promise<{ cards: string[]; url: string | null }> {
+    const landed = seed?.url ? landedUrl(row.canonical, seed.url, seed.unread === true) : null;
+    const earlier = this.previous(row.key).flatMap((c) => c.urls ?? []).reverse().map((u) => landedUrl(row.canonical, u, false));
+    const urls = [landed, ...earlier, row.canonical]
+      .filter((u): u is string => Boolean(u && canonicalize(u)));
+    const tried: string[] = [];
+    for (const url of urls) {
+      if (tried.some((t) => sameSource(t, url))) continue;
+      tried.push(url);
+      const cards = (await this.cards().findCardsByUrl(url)).filter((id) => id !== trashed);
+      if (cards.length) return { cards, url };
+    }
+    return { cards: [], url: null };
+  }
+
+  /**
+   * 同一個來源再分享：在原卡片來源底下加分享紀錄、更新日期，記錄加了哪些區塊（復原用）。
+   * sameUrl：這個來源是用另一種網址找到卡片的；記下來，下次再分享時不用重讀網頁也找得到。
+   */
+  private async merge(row: SourceRow, cardId: string, events: EventRow[], at: (step: string) => void, sameUrl: string | null = null): Promise<void> {
     const { host } = this;
     const cards = this.cards();
-    const previous = host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE source_key = ? AND undone_at IS NULL
-      ORDER BY id`, row.key).toArray().map((r) => JSON.parse(r.card) as OrganizedCard);
+    const previous = this.previous(row.key);
     const lastSeq = Math.max(-1, ...previous.map((c) => c.lastSeq ?? -1));
-    // 卡片由 Claude Code 寫的（沒有紀錄）時，只記最近這一次分享。
-    const fresh = lastSeq >= 0 ? events.filter((e) => e.seq > lastSeq) : events.slice(-1);
+    // 卡片由 Claude Code 寫的（沒有紀錄）時，只記最近這一次分享；用另一種網址第一次併入時，每一次分享都還沒記過。
+    const fresh = lastSeq >= 0 ? events.filter((e) => e.seq > lastSeq) : sameUrl ? events : events.slice(-1);
     // 卡片上的來源網址：#225 之後是清理後的網址，之前是分享的原始網址；兩種都拿去找卡片上的那一行來源。
-    const urls = [...new Set([...previous.flatMap((c) => c.urls ?? []), ...events.map((e) => e.original_url), row.canonical]
+    const urls = [...new Set([...previous.flatMap((c) => c.urls ?? []), ...events.map((e) => e.original_url), row.canonical, sameUrl ?? ""]
       .filter((u) => /^https?:\/\//u.test(u)).flatMap((u) => [u, cardSourceUrl(u)]))];
     const media = !urls.length;
     const added: string[] = [];
@@ -791,7 +841,7 @@ export class Organize {
     }
     at("touch");
     await cards.touchCard(cardId, this.today());
-    this.record(row, cardId, "merge", null, events, added, null);
+    this.record(row, cardId, "merge", null, events, added, sameUrl);
     host.store.setMeta(progressKey, "");
   }
 
@@ -800,7 +850,7 @@ export class Organize {
     const summary: OrganizedCard = card
       ? { title: card.title, category: card.category, tags: card.tags ?? [], keys: card.sources.map((s) => s.key),
         urls: url ? [url] : [], lastSeq: events.at(-1)!.seq, ...(uncertain ? { uncertain } : {}), ...(incomplete ? { incomplete } : {}) }
-      : { lastSeq: events.at(-1)!.seq };
+      : { lastSeq: events.at(-1)!.seq, ...(url ? { urls: [url] } : {}) };
     // 標了「其他」：通知使用者（2026-12-02 使用者要求，另發一則新訊息，回覆原本的分享）。
     const notice = card?.tags?.length === 1 && card.tags[0] === OTHER_TAG ? "pending" : null;
     this.insertRecord(row.key, cardId, row.notion_page_id, action, summary, added, notice);
@@ -913,8 +963,9 @@ export class Organize {
   /**
    * 一批分享（batch_id）裡每個來源的整理結果，依來源出現的順序。開關沒打開時回空陣列（回覆照舊）。
    * 每個來源看批次裡它最後一個事件：第一筆涵蓋這個事件（lastSeq ≥ 事件 seq）的整理紀錄就是這次的結果。
+   * queue 是排隊的順序：一次更新很多批時由呼叫的人傳同一個進來，隊伍只讀一次。
    */
-  batchStatus(batchId: string): OrganizeStatus[] {
+  batchStatus(batchId: string, queue = new QueueOrder(this.host)): OrganizeStatus[] {
     const { host } = this;
     if (!host.cardWriter) return this.offStatus(batchId);
     const now = host.clock();
@@ -928,7 +979,11 @@ export class Organize {
       max(e.seq) AS seq, s.organize_state, s.organize_reason, s.classify_state, s.classify_reason, s.classify_next_at,
       s.fetch_problem, s.fetch_retries, s.video_state
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
-      WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
+      WHERE m.batch_id = ? AND ${EVENT_DONE} GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray();
+    // 這幾項和來源無關：整批只讀一次。
+    const paused = once(() => host.governor.providerPaused(writer, now));
+    const overBudget = once(() => paid !== false && host.governor.monthSpend() >= host.budgetUsd);
+    const setupProblem = once(() => Boolean(host.cardsSetup.problem()));
     return sources.map((s): OrganizeStatus | null => {
       const row = host.sql.exec<{ id: number; action: string; card: string; card_page_id: string; inbox_page_id: string | null;
         at: number; undone_at: number | null; undo_asked_at: number | null }>(
@@ -966,23 +1021,23 @@ export class Organize {
       }
       // 本月 Claude 花費到了上限（#138）：說明換月後再整理，或用 Claude Code 整理；不寫「正在整理」。
       // Claude API 額度用完（#151）：說明暫停到什麼時候再試；儲值或額度入帳後就會繼續。
-      if (s.organize_state === "pending" && host.governor.providerPaused(writer, now)) {
+      if (s.organize_state === "pending" && paused()) {
         return { kind: "credit_wait", auth: host.governor.authOf(provider) !== 402, ...service,
           resume: formatLocal(host.governor.retryAt(provider), host.timeZone).slice(5).replace("-", "/") };
       }
-      if (s.organize_state === "pending" && paid !== false && host.governor.monthSpend() >= host.budgetUsd) {
+      if (s.organize_state === "pending" && overBudget()) {
         return { kind: "budget_wait", ...service, resume: formatLocal(host.governor.budgetResetAt(), host.timeZone).slice(5, 10).replace("-", "/") };
       }
       // 卡片資料庫沒連上、沒有權限或欄位不對（#224）：說明暫停，不寫「正在整理」。
       // 還在等分類、分類完會整理的也一樣：分類照常做，但先說明整理暫停（第一則回覆就不寫「排隊中」）。
-      if (host.cardsSetup.problem() && (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending" && host.organize.ready()))) {
+      if ((s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending")) && setupProblem()
+        && (s.organize_state === "pending" || host.organize.ready())) {
         return { kind: "setup_wait" };
       }
       if (s.organize_state === "pending" || (s.organize_state === null && s.classify_state === "pending")) {
         // 有通道時（#86 第二段）：正在通道裡跑的寫「正在整理」，其他寫「排隊中，前面還有 N 則」（N 只算還沒開始的）。
-        if (!host.laneClients?.length) return { kind: "waiting", ahead: this.waitingAhead(s.key) };
-        const running = host.lanes.runningKeys();
-        return running.has(s.key) ? { kind: "waiting" } : { kind: "queued", ahead: this.waitingAhead(s.key, running) };
+        if (!host.laneClients?.length) return { kind: "waiting", ahead: queue.ahead(s.key) };
+        return queue.running(s.key) ? { kind: "waiting" } : { kind: "queued", ahead: queue.ahead(s.key) };
       }
       if (s.organize_state === "skipped" && s.organize_reason === "needs_info") {
         // 網頁讀不到（#115）：說明原因，請使用者補充。
@@ -1006,27 +1061,12 @@ export class Organize {
     return host.sql.exec<{ url: string | null; organize_state: string | null; organize_reason: string | null; classify_state: string | null }>(
       `SELECT min(e.original_url) AS url, s.organize_state, s.organize_reason, s.classify_state
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
-      WHERE m.batch_id = ? AND e.state = 'done' GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray()
+      WHERE m.batch_id = ? AND ${EVENT_DONE} GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray()
       .map((s): OrganizeStatus | null => {
         if (s.organize_state === "skipped" && s.organize_reason === "incomplete") return { kind: "incomplete" };
         if (s.classify_state === "pending" && s.url && xStatusId(s.url)) return { kind: "reading" };
         return null;
       }).filter((status): status is OrganizeStatus => status !== null);
-  }
-
-  /**
-   * 排在這個來源前面、還在等整理的來源數（#86）：依第一次分享的順序（整理大致先分享先做）。
-   * 只看有分享事件的來源（補讀的舊頁不算）；兩個 sources 索引讓查詢只讀等待中的列。
-   */
-  waitingAhead(key: string, exclude: Set<string> = new Set()): number {
-    return this.host.sql.exec<{ n: number }>(`WITH waiting AS (
-        SELECT key FROM sources WHERE organize_state = 'pending'
-        UNION SELECT key FROM sources WHERE organize_state IS NULL AND classify_state = 'pending'
-          AND (classify_reason IS NULL OR classify_reason NOT IN ('${MEDIA_WAIT_REASON}', '${SITE_WAIT_REASON}'))),
-      first AS (SELECT w.key, (SELECT min(seq) FROM events WHERE source_key = w.key) AS seq FROM waiting w)
-      SELECT count(*) AS n FROM first
-      WHERE key != ? AND seq < (SELECT min(seq) FROM events WHERE source_key = ?)
-        AND key NOT IN (SELECT value FROM json_each(?))`, key, key, JSON.stringify([...exclude])).one().n;
   }
 
   /** 整理紀錄的卡片標題；併入的紀錄沒有標題時，找同一張卡片最早的紀錄。 */
@@ -1075,8 +1115,8 @@ export class Organize {
 
   /** 重新打開這次整理的來源的批次回覆，讓 refreshReplies 依目前的狀態編輯（文字與按鈕）。 */
   reopenReplies(organizedId: number): void {
-    this.host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-      JOIN messages m ON m.id = e.message_id WHERE e.source_key = (SELECT source_key FROM organized WHERE id = ?))`, organizedId);
+    const source = this.host.sql.exec<{ source_key: string }>("SELECT source_key FROM organized WHERE id = ?", organizedId).toArray()[0];
+    if (source) this.host.replies.reopen(source.source_key);
   }
 
   /**
@@ -1149,8 +1189,7 @@ export class Organize {
       }
       host.storage.transactionSync(() => {
         // 先重新打開回覆（之後刪掉紀錄，回覆改成正在整理，整理好再改成新的結果）。
-        host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-          JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+        host.replies.reopen(key);
         host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
         if (gone) {
           host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = ?, organize_input = NULL,
@@ -1215,8 +1254,7 @@ export class Organize {
       }
     }
     host.storage.transactionSync(() => {
-      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, key);
+      host.replies.reopen(key);
       host.sql.exec("DELETE FROM organized WHERE source_key = ? AND undone_at IS NOT NULL", key);
       if (kept) {
         host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL,
@@ -1245,7 +1283,7 @@ export class Organize {
     const all = [row, ...later];
     const cards = this.cards();
     if (row.action === "merge") {
-      for (const block of JSON.parse(row.added_blocks) as string[]) await cards.deleteBlock(block);
+      for (const block of JSON.parse(row.added_blocks) as string[]) await cards.deleteBlock(block, row.card_page_id);
       if (info.topic) await this.undoTopic(row, info);
     } else {
       await cards.trashPage(row.card_page_id);
@@ -1260,8 +1298,7 @@ export class Organize {
       host.sql.exec(`UPDATE sources SET organize_state = 'skipped', organize_reason = 'undone'
         WHERE key = ? AND notion_page_id = ?`, r.source_key, r.inbox_page_id);
       // 重新打開這個來源的批次回覆：文字改成「已復原」並拿掉按鈕（refreshReplies 會比對文字，沒變的不編輯）。
-      host.sql.exec(`UPDATE replies SET state = 'sent' WHERE state = 'done' AND message_id IN (SELECT m.batch_id FROM events e
-        JOIN messages m ON m.id = e.message_id WHERE e.source_key = ?)`, r.source_key);
+      host.replies.reopen(r.source_key);
     }
     // 搜尋、張數與 Claude 連線立刻跟著改（#266）：新卡片馬上搜尋不到；併入的重新匯出，好了才顯示「已復原」。
     host.cardSync.queue(row.id, row.card_page_id, row.action !== "merge");
@@ -1283,7 +1320,7 @@ export class Organize {
     if (!props) return;
     const later = host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE card_page_id = ? AND id > ? AND undone_at IS NULL`,
       row.card_page_id, row.id).toArray().some((r) => Boolean((JSON.parse(r.card) as OrganizedCard).topic));
-    if (!later) await cards.setParagraph(topic.summaryId, topic.summary);
+    if (!later) await cards.setParagraph(topic.summaryId, topic.summary, row.card_page_id);
     const added = new Set(info.urls ?? []);
     await cards.setTopicProps(row.card_page_id, { ...(!later && topic.renamed ? { title: topic.title } : {}),
       keys: props.keys.filter((k) => k !== row.source_key),

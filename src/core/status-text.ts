@@ -3,6 +3,9 @@ import { r2PausedLine } from "./usage.ts";
 import { EXPORT_CONFIRM_HINT } from "./command-buttons.ts";
 import { checkLine, type NotionCheck, problemText } from "./notion-check.ts";
 import { formatLocal } from "./time.ts";
+import { pageUrl } from "./cards.ts";
+import type { CardDifference } from "../card-check.ts";
+import type { CopyStats } from "../card-store.ts";
 
 /** Worker 的版本（Version metadata binding 的 ID 與建立時間）。 */
 export interface WorkerVersion { id: string; timestamp: string }
@@ -80,6 +83,8 @@ export interface VaultStatus {
   failed?: number;
   lastScanAt?: number | null;
   deleteBlocked?: number;
+  /** 卡片完整副本（#308）；沒打開時是 null。 */
+  copies?: CopyStats | null;
   usage?: { paused?: string | null } | null;
 }
 
@@ -95,7 +100,7 @@ export interface VaultStatus {
  */
 export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSeconds, oldestWaitingSeconds, classify = null,
   attachmentsSkipped = 0, vault = null, now = null, backfill = null, usageLine = null, blockedDomains = [], missingKeys = null,
-  cards = null, worker = null }: {
+  cards = null, worker = null, stash = null }: {
   events: Record<string, number>;
   repliesNeedingCheck: number;
   notion: { state: string; seconds?: number };
@@ -115,9 +120,11 @@ export function statusText({ events, repliesNeedingCheck, notion, lastWrittenSec
   missingKeys?: MissingKeys | null;
   /** Worker 的網址與版本（workerLine，#234）；沒有時不寫。 */
   worker?: string | null;
+  /** 額度用完時暫存、還沒存入的分享，與最近 7 天沒有存入的（overflow.ts）；都是 0 時不寫。 */
+  stash?: StashCounts | null;
 }): string {
   // 分段、段落之間空一行（2026-11-30 使用者要求：原本每行緊接，不好分辨）。
-  const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped })];
+  const sections: string[][] = [["Gleaner 狀態"], inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped, stash })];
   if (classify) sections.push(classifySection(classify, backfill));
   if (vault) sections.push(vaultSection(vault, now));
   if (blockedDomains.length) {
@@ -144,11 +151,14 @@ export function keyLines({ anthropic, youtube, autoOrganize, claudeFor, unusable
   return lines;
 }
 
-function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped }: {
+export interface StashCounts { waiting: number; failed: number }
+
+function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attachmentsSkipped, stash }: {
   events: Record<string, number>;
   lastWrittenSeconds: number | null;
   oldestWaitingSeconds: number | null;
   attachmentsSkipped: number;
+  stash: StashCounts | null;
 }): string[] {
   const n = (state: string) => events[state] ?? 0;
   const total = Object.values(events).reduce((sum, count) => sum + count, 0);
@@ -157,6 +167,8 @@ function inboxSection({ events, lastWrittenSeconds, oldestWaitingSeconds, attach
     : "還沒有收到網址。"];
   lines.push(lastWrittenSeconds === null ? "最後寫入：還沒有" : `最後寫入：${formatElapsed(lastWrittenSeconds)}前`);
   if (oldestWaitingSeconds !== null) lines.push(`最早一則等待中的分享：已等 ${formatElapsed(oldestWaitingSeconds)}`);
+  if (stash?.waiting) lines.push(`暫存中：${stash.waiting} 則還沒存入，會自動補存`);
+  if (stash?.failed) lines.push(`最近 7 天沒有存入：${stash.failed} 則，請把那幾則再傳一次`);
   if (attachmentsSkipped) lines.push(`附件：${attachmentsSkipped} 個超過 5 MiB，沒有存進 Notion`);
   return lines;
 }
@@ -187,6 +199,12 @@ function vaultSection(v: VaultStatus, now: number | null): string[] {
   const lines = ["匯出到 Obsidian",
     `已匯出 ${v.cards} 張・處理中 ${v.pending}・只在 Notion 的圖片 ${v.degraded}・失敗 ${v.failed}`,
     v.lastScanAt && now ? `上次掃描：${formatElapsed(now - v.lastScanAt)}前` : "上次掃描：還沒掃描過"];
+  if (v.copies) lines.push(`完整副本：已存 ${v.copies.cards} 張・等待中 ${v.copies.waiting}・失敗 ${v.copies.failed}`);
+  const checks = v.copies?.checks;
+  if (checks) {
+    lines.push(`和 Notion 比對：比過 ${checks.cards} 張・不一樣 ${checks.different}・原因不明 ${checks.unsure}・在 Notion 改過 ${checks.edited}`,
+      checks.last && now ? `上次比對：${formatElapsed(now - checks.last)}前` : "上次比對：還沒比對過");
+  }
   if (v.deleteBlocked) lines.push(blockedText(v.deleteBlocked));
   // R2 用量的數字搬到 /usage（2026-11-30）；暫停匯出時這裡仍寫原因。
   if (v.usage?.paused) lines.push(r2PausedLine(v.usage.paused));
@@ -328,4 +346,15 @@ export function exportExtra({ retriedImages = 0, deleteBlocked = 0, deleteConfir
   if (deleteConfirmed) lines.push(`已確認：會從 Obsidian 刪除 ${deleteConfirmed} 張已不在 Notion 的卡片。`);
   else if (deleteBlocked) lines.push(blockedText(deleteBlocked, true));
   return lines.join("\n");
+}
+
+/** 直接寫入的內容和 Notion 不一樣時的通知（#308）。 */
+export function cardDifferenceText(cards: readonly CardDifference[]): string {
+  const shown = cards.slice(0, 10);
+  return [`Gleaner 自己存的卡片有 ${cards.length} 張和 Notion 不一樣：`,
+    ...shown.map((c) => `・${c.title || "（沒有標題）"}：${c.parts.join("、")}\n${pageUrl(c.id)}`),
+    ...(cards.length > shown.length ? [`…還有 ${cards.length - shown.length} 張`] : []),
+    "",
+    "Notion 上的內容不受影響，Gleaner 也已改用 Notion 的版本。請在 Claude Code 說「查卡片比對的差異」找原因。",
+    ...(cards.some((c) => c.parts.some((p) => p === "分類" || p === "標籤")) ? ["如果妳剛在 Notion 改過分類或標籤的名稱，可以忽略。"] : [])].join("\n");
 }

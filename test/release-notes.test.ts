@@ -158,7 +158,7 @@ describe("要通知的段落", () => {
     expect(pendingSections(sections, "1.1.0", announced)).toEqual([]);
     const partly = pendingSections(sections, "1.1.0", { features: ["功能 C。"], fixes: [] });
     expect(partly).toEqual([{ version: null, notes: { features: ["開發中 A。"], fixes: [] } },
-      { version: "1.2.0", notes: { features: [], fixes: ["修正 C。"] } }]);
+      { version: "1.2.0", partial: true, notes: { features: [], fixes: ["修正 C。"] } }]);
   });
 });
 
@@ -505,13 +505,14 @@ describe("部署腳本通知 Worker（POST /deployed）", () => {
       if (fails) throw new Error("boom");
       calls.push({ ...(v as object), fromDeploy });
       return result;
-    } }) };
+    }, countWorkerRequests: async (n: number) => { counted.push(n); } }) };
+    const counted: number[] = [];
     const testEnv = { INBOX: inbox, CF_VERSION_METADATA: version, TELEGRAM_WEBHOOK_SECRET: secret } as unknown as Env;
     const post = (key: string | null, method = "POST", expected: string | null = null) =>
       worker.fetch(new Request("https://gleaner.example/deployed", { method, headers: {
         ...(key === null ? {} : { "X-Gleaner-Deploy-Secret": key }), ...(expected ? { "X-Gleaner-Expected-Version": expected } : {}) } }), testEnv,
-        {} as ExecutionContext);
-    return { calls, post };
+        { waitUntil: () => {} } as unknown as ExecutionContext);
+    return { calls, post, counted };
   };
 
   it("secret 正確：立刻比對版本（可以判斷回退），回傳版本 ID 與結果", async () => {
@@ -520,6 +521,8 @@ describe("部署腳本通知 Worker（POST /deployed）", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, version: "v-9", result: "sent" });
     expect(t.calls).toEqual([{ id: "v-9", timestamp: "2026-12-03T00:00:00.000Z", fromDeploy: true }]);
+    // 這次 Worker 請求有記進用量（可能連同之前累計、還沒交的）。
+    expect(t.counted).toHaveLength(1);
   });
 
   it("回應的是別的版本（舊版本還沒換掉）：409 帶自己的版本，不比對（#137）", async () => {
@@ -757,9 +760,18 @@ describe("部署通知只列重點（#80）", () => {
   it("開發中已通知過的項目發版時不再算；項目都通知過時只寫完整內容的連結", () => {
     const announced = { highlights: ["最重要的變更。"], features: ["功能 B。", "功能 C。"], fixes: ["修正 B。"] };
     const sections = pendingSections(changelogSections(WITH_HIGHLIGHTS), "1.0.0", announced).filter((s) => s.version !== null);
-    expect(sections).toEqual([{ version: "1.1.0", notes: { highlights: ["第二重要的變更。"], features: [], fixes: [] } }]);
+    expect(sections).toEqual([{ version: "1.1.0", partial: true, notes: { highlights: ["第二重要的變更。"], features: [], fixes: [] } }]);
     expect(deployNoticeText("new", current, sections, TZ, "1.1.0"))
       .toContain(`重點：\n・第二重要的變更。\n完整內容：${RELEASES_URL}/tag/v1.1.0`);
+  });
+
+  it("部分項目通知過時不寫數量，不讓剩下的數量看起來像這一版的全部（1.7.0 的通知寫「完整的 1 項新功能」）", () => {
+    const announced = { features: ["功能 B。"], fixes: [] };
+    const sections = pendingSections(changelogSections(WITH_HIGHLIGHTS), "1.0.0", announced).filter((s) => s.version !== null);
+    expect(sections).toEqual([{ version: "1.1.0", partial: true,
+      notes: { highlights: ["最重要的變更。", "第二重要的變更。"], features: ["功能 C。"], fixes: ["修正 B。"] } }]);
+    expect(deployNoticeText("new", current, sections, TZ, "1.1.0").split("\n").at(-1))
+      .toBe(`完整內容：${RELEASES_URL}/tag/v1.1.0`);
   });
 
   it("打包進 Worker 的 CHANGELOG：最新正式版本有重點，通知短到一眼看得完", () => {

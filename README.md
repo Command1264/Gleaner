@@ -28,7 +28,7 @@ classifies it, and can turn it into Notion cards that sync to Obsidian. It runs 
 - **Obsidian sync** (optional): cards are exported encrypted to Cloudflare R2, and Remotely Save syncs them
   to your computer and phone.
 - **Usage and budget**: `/usage` shows the Cloudflare free-plan usage and the Claude spend. Near a limit, Gleaner
-  switches to cheaper behavior. When the Cloudflare quota runs out, shares are stashed and saved after the quota resets.
+  switches to cheaper behavior; `/pause` stops background work by hand and `/resume` starts it again. When the Cloudflare quota runs out, shares are stashed and saved after the quota resets.
 - **Deploy notices**: after each deploy, the bot silently sends the new features and fixes. If you skip versions,
   the notice lists every version in between.
 

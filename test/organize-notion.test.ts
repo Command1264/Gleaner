@@ -73,6 +73,18 @@ describe("NotionCards 寫卡片", () => {
       body: { filter: { property: "來源Key", rich_text: { contains: "x:1" } } } });
   });
 
+  it("依來源網址找卡片：查影片 ID 或貼文代碼，逐行確認是同一個來源，不含垃圾桶", async () => {
+    const { client, calls } = fake(new NotionCards("t", "cards-ds", { wait: async () => {} }), () => ({ results: [
+      { id: "c1", properties: { 來源網址: { rich_text: rt("https://example.com/\nhttps://www.threads.com/@a/post/Code1?xmt=old") } } },
+      { id: "c2", properties: { 來源網址: { rich_text: rt("https://www.threads.com/@a/post/Code12") } } },
+      { id: "c3", in_trash: true, properties: { 來源網址: { rich_text: rt("https://www.threads.com/@a/post/Code1") } } },
+    ], has_more: false }));
+    expect(await client.findCardsByUrl("https://www.threads.com/@a/post/Code1")).toEqual(["c1"]);
+    expect(calls[0]).toMatchObject({ body: { filter: { property: "來源網址", rich_text: { contains: "Code1" } } } });
+    expect(await client.findCardsByUrl("telegram-file:x")).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
   it("讀回：欄位與內文段落都在才算通過；不符時列出哪裡不符", async () => {
     const c = card();
     const headings = [{ type: "heading_2", heading_2: { rich_text: rt("重點") } }, { type: "heading_2", heading_2: { rich_text: rt("來源") } }];
@@ -150,7 +162,7 @@ describe("第 2 段：併入與內容太少", () => {
     expect(await client.blocksAfter("card-1", "h", 2)).toEqual([{ id: "s1", type: "bulleted_list_item", text: "" },
       { id: "p", type: "paragraph", text: "摘要" }]);
     expect(await client.blocksAfter("card-1", "missing", 1)).toEqual([]);
-    await client.setParagraph("p", "新摘要");
+    await client.setParagraph("p", "新摘要", "card-1");
     expect(calls.at(-1)).toMatchObject({ path: "blocks/p", method: "PATCH",
       body: { paragraph: { rich_text: [{ text: { content: "新摘要" } }] } } });
     await client.setTopicProps("card-1", { title: "新標題", keys: ["k1", "k3"], urls: ["https://a.example", "https://b.example"],
