@@ -1,11 +1,22 @@
 // 用量計量（架構第 3 節「用量與熔斷」）：包住 Durable Object 的 SQL，累加每次查詢的讀寫列數，
-// 再加上請求、執行時間、Workers AI 與抽畫面的估算；累積在記憶體，alarm 結束時寫進 usage 表一次。
+// 再加上請求、執行時間、Workers AI 與抽畫面的估算；累積在記憶體，每個對外進入點（RPC、alarm）結束時寫進 usage 表。
 import { HISTORY_RETENTION_DAYS, SQL_READ_FLUSH, SQL_READ_PREFIX, USAGE_METRICS, periodId, sqlFingerprint } from "./core/usage.ts";
 import type { UsageHistoryRow, UsagePeriod } from "./core/usage.ts";
-import { takeLogCount } from "./log.ts";
+import { log, takeLogCount } from "./log.ts";
 
-// Durable Object 執行時間以 128 MB 計費（Cloudflare 定價頁，查證文件 B2）。
-const DO_MEMORY_GB = 0.125;
+// Durable Object 執行時間以 128 MB 計費；官方資料的 GB-s 是「秒數 × 0.128」（2026-12-22 對照，查證文件 B2）。
+const DO_MEMORY_GB = 0.128;
+// 還沒寫進 usage 表的讀寫列數到這個量就先寫一次：執行到一半被平台中止時，記憶體裡的部分會遺失。
+const CHECKPOINT_ROWS_READ = 2_000;
+const CHECKPOINT_ROWS_WRITTEN = 200;
+/** 寫入失敗（例如額度用完）後隔多久才再提前寫（毫秒）；進入點結束時照樣會試。 */
+const CHECKPOINT_RETRY_MS = 10_000;
+/** 更新 usage 表既有的一列，Cloudflare 算讀 1 列、寫 1 列。 */
+const UPSERT_ROWS = 1;
+const UPSERT = `INSERT INTO usage (period, metric, amount) VALUES (?, ?, ?)
+  ON CONFLICT(period, metric) DO UPDATE SET amount = amount + excluded.amount`;
+/** 資料庫讀寫列數：最後寫，才能把寫入本身算進去。 */
+const ROWS = ["do_rows_read", "do_rows_written"];
 const PERIOD: Record<string, UsagePeriod> = Object.fromEntries(USAGE_METRICS.map((m) => [m.key, m.period]));
 // 舊週期的列保留 400 天（用量歷史，2026-12-02 使用者同意；之前 62 天），以月為單位刪：更早的月份整個刪掉。
 const KEEP_SECONDS = HISTORY_RETENTION_DAYS * 86_400;
@@ -32,9 +43,20 @@ export class UsageMeter {
   snapshots: Map<string, number>;
   sql: Pick<SqlStorage, "exec">;
   declare prunedDay?: string;
+  /** 寫入前先收集其他地方累積的用量（例如模型的 Neurons）。 */
+  collect: (() => void) | null = null;
+  private readonly clock: () => number;
+  /** 進行中的進入點與背景工作；執行時間只算有工作在跑的時間，同時跑的不重複算。 */
+  private active = 0;
+  private activeSince = 0;
+  private queued = false;
+  /** 正在寫 usage 表：寫入本身的查詢不再觸發提前寫入。 */
+  private flushing = false;
+  private retryAt = 0;
 
-  /** @param raw ctx.storage.sql */
-  constructor(raw: SqlStorage) {
+  /** @param raw ctx.storage.sql  @param clock 現在的時間（秒） */
+  constructor(raw: SqlStorage, clock: () => number = () => Date.now() / 1000) {
+    this.clock = clock;
     this.raw = raw;
     this.cursors = [];
     this.sqlReads = new Map();
@@ -45,6 +67,14 @@ export class UsageMeter {
       exec: <T extends Record<string, SqlStorageValue>>(query: string, ...bindings: unknown[]): SqlStorageCursor<T> => {
         const c = raw.exec<T>(query, ...bindings);
         this.cursors.push({ cursor: c as unknown as SqlStorageCursor<Record<string, SqlStorageValue>>, query });
+        if (!this.queued && !this.flushing) {
+          this.queued = true;
+          // 同步的程式（含 transactionSync）跑完才檢查：交易復原時，寫好的用量不會跟著消失。
+          queueMicrotask(() => {
+            this.queued = false;
+            this.checkpoint();
+          });
+        }
         return c;
       },
     };
@@ -69,10 +99,69 @@ export class UsageMeter {
     return (this.pending.get("log_mb") ?? 0) + lines * LOG_EVENT_MB;
   }
 
-  /** 一次 Durable Object 請求（RPC 或 alarm），wallMs 是這次花的時間。 */
+  /** 代記別的 Durable Object 的一次請求（通道沒有自己的用量表），wallMs 是那次花的時間。 */
   request(wallMs: number): void {
     this.add("do_requests", 1);
     this.add("do_duration", (Math.max(0, wallMs) / 1000) * DO_MEMORY_GB);
+  }
+
+  /**
+   * 一個對外進入點（RPC 或 alarm）：算一次 Durable Object 請求與執行時間，結束（或失敗）時寫進 usage 表。
+   * work 是同步的就同步回傳。
+   */
+  entry<T>(work: () => T): T {
+    this.add("do_requests", 1);
+    return this.track(work);
+  }
+
+  /** 進入點回傳後還在背景跑的工作：只算執行時間，不算請求。 */
+  track<T>(work: () => T): T {
+    if (this.active++ === 0) this.activeSince = Date.now();
+    let result: T;
+    try {
+      result = work();
+    } catch (error) {
+      this.leave();
+      throw error;
+    }
+    if (result instanceof Promise) return result.finally(() => this.leave()) as T;
+    this.leave();
+    return result;
+  }
+
+  private leave(): void {
+    this.active--;
+    // 用量寫不進去（例如額度用完）不能蓋過進入點自己的結果；沒寫的留在記憶體，下次再寫。
+    try {
+      this.flush(this.clock());
+    } catch (error) {
+      this.failed(error);
+    }
+  }
+
+  /** 把到目前為止的執行時間記進去。 */
+  private addDuration(): void {
+    if (!this.activeSince) return;
+    const now = Date.now();
+    this.add("do_duration", (Math.max(0, now - this.activeSince) / 1000) * DO_MEMORY_GB);
+    this.activeSince = this.active ? now : 0;
+  }
+
+  private failed(error: unknown): void {
+    this.retryAt = Date.now() + CHECKPOINT_RETRY_MS;
+    log("WARN", "usage_flush_failed", { state: String((error as { name?: unknown } | null)?.name ?? "error").slice(0, 60) });
+  }
+
+  private checkpoint(): void {
+    this.settle();
+    if ((this.pending.get("do_rows_read") ?? 0) < CHECKPOINT_ROWS_READ
+      && (this.pending.get("do_rows_written") ?? 0) < CHECKPOINT_ROWS_WRITTEN) return;
+    if (Date.now() < this.retryAt) return;
+    try {
+      this.flush(this.clock());
+    } catch (error) {
+      this.failed(error);
+    }
   }
 
   /** 把已執行查詢的讀寫列數結算成數字（cursor 不再留在記憶體；熔斷判斷也看得到，#45）。 */
@@ -94,27 +183,47 @@ export class UsageMeter {
     this.cursors = [];
   }
 
-  /** 寫進 usage 表；寫入本身的列數算到下一次。 */
+  /** 寫進 usage 表。寫入本身的列數也算進去；中途失敗時，還沒寫的留在記憶體。 */
   flush(nowSeconds: number): void {
-    this.settle();
+    this.flushing = true;
+    try {
+      this.save(nowSeconds);
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private save(nowSeconds: number): void {
+    this.collect?.();
+    this.addDuration();
     this.add("log_mb", takeLogCount() * LOG_EVENT_MB);
-    for (const [metric, n] of this.pending) {
-      this.sql.exec(`INSERT INTO usage (period, metric, amount) VALUES (?, ?, ?)
-        ON CONFLICT(period, metric) DO UPDATE SET amount = amount + excluded.amount`,
-      periodId(PERIOD[metric] ?? "day", nowSeconds), metric, n);
-    }
-    this.pending.clear();
-    for (const [metric, n] of this.snapshots) {
-      this.sql.exec(`INSERT INTO usage (period, metric, amount) VALUES (?, ?, ?)
-        ON CONFLICT(period, metric) DO UPDATE SET amount = excluded.amount`, periodId("day", nowSeconds), metric, n);
-    }
-    this.snapshots.clear();
     // 每個實例每天最多清一次舊週期。
     const today = periodId("day", nowSeconds);
     if (this.prunedDay !== today) {
-      this.prunedDay = today;
       this.sql.exec("DELETE FROM usage WHERE period < ?", periodId("month", nowSeconds - KEEP_SECONDS));
+      this.prunedDay = today;
     }
+    for (const [metric, n] of [...this.snapshots]) {
+      this.sql.exec(`INSERT INTO usage (period, metric, amount) VALUES (?, ?, ?)
+        ON CONFLICT(period, metric) DO UPDATE SET amount = excluded.amount`, today, metric, n);
+      this.snapshots.delete(metric);
+    }
+    this.settle();
+    // 讀寫列數最後寫，才包含前面幾列的成本。
+    for (const metric of [...this.pending.keys()]) if (!ROWS.includes(metric)) this.write(metric, nowSeconds, 0);
+    this.settle();
+    if (!ROWS.some((metric) => this.pending.get(metric))) return;
+    // 這兩列自己的成本先照「更新既有的列」算進去；和實際不同時（當天第一次是新增），差額留到下一次。
+    for (const metric of ROWS) this.write(metric, nowSeconds, ROWS.length * UPSERT_ROWS);
+    this.settle();
+  }
+
+  /** 把一項寫進 usage 表；extra 是先算進去、之後才會結算到的量。 */
+  private write(metric: string, nowSeconds: number, extra: number): void {
+    const n = this.pending.get(metric) ?? 0;
+    this.sql.exec(UPSERT, periodId(PERIOD[metric] ?? "day", nowSeconds), metric, n + extra);
+    if (extra) this.pending.set(metric, -extra);
+    else this.pending.delete(metric);
   }
 
   /** 這個 Durable Object 目前週期的用量：{ metric: amount }（含還沒寫入的部分）。 */
@@ -153,6 +262,20 @@ export class UsageMeter {
       if (row) row.amount = n;
     }
     return rows;
+  }
+}
+
+/**
+ * 把類別的對外進入點（RPC 與 alarm）包上計量（UsageMeter.entry）。用清單列出，不靠每個方法自己記得算；
+ * 新增 RPC 沒列進清單時 test/usage-accuracy.test.ts 會失敗。這些方法不要從類別裡面呼叫，會多算一次請求。
+ */
+export function meterEntries<T extends { meter: UsageMeter }>(type: { prototype: T }, names: ReadonlyArray<keyof T & string>): void {
+  const proto = type.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const name of names) {
+    const method = proto[name];
+    Object.defineProperty(proto, name, { configurable: true, writable: true, value(this: T, ...args: unknown[]) {
+      return this.meter.entry(() => method.apply(this, args));
+    } });
   }
 }
 

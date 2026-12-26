@@ -34,3 +34,16 @@
   這幾個沒有官方說明能確認用途；2026-12-21 使用者實測去掉後打開的頁面相同，加入 `HOST_TRACKING`（只在這些網站去掉；GitHub 只限 `github.com`，API 的 `ref` 是分支）。
 - 2026-12-21 起 `/find` 與 `find_cards` 列網址時先用 `cardSourceUrl` 清理，既有卡片在 Telegram 上也不再顯示這些參數；
   Notion 與 Obsidian 裡的舊卡片內容沒有改。
+
+## 短網址（2026-12-22 查證）
+
+用 Gleaner 自己的 User-Agent、不登入、不自動跟跳轉，讀回應的 `Location`。既有來源與卡片裡的短網址逐一試探，58 個全部讀得到。
+
+| 短網址 | 指向 | 怎麼判斷同一個來源 |
+|---|---|---|
+| `threads.com/share/<代碼>` | `threads.com/@帳號/post/<代碼>`（302）；同一篇貼文的短網址可能不同 | 展開後比對 |
+| `share.google/<代碼>` | 經過 `google.com` 再到原文，多半是 Threads，其他是新聞網站與 X | 展開後比對 |
+| `facebook.com/share/r/`、`/share/v/` | `facebook.com/reel/<ID>`，帶 `rdid`、`share_url` | 展開並去掉追蹤參數後比對 |
+| `youtu.be/<ID>`、`youtube.com/shorts/<ID>` | 同一支影片的 `watch?v=<ID>` | 影片 ID 就在網址裡，不必連線 |
+
+判斷方式見 [架構](../ARCHITECTURE.md) 的「同一個來源的不同網址」。

@@ -4,7 +4,7 @@
 // - 費用：照部署設定的價格表算，不用服務回報的金額。
 // 錯誤內容可能含有提示詞：只讀代碼與比對關鍵字，不保留、不記 log。各家差異的來源見平台查證 I 節。
 import { OPENAI_PREFIX, type OpenAiConfig, type OpenAiPrice, openAiConfig, openAiModel } from "./core/openai-config.ts";
-import { ApiError } from "./http.ts";
+import { ApiError, withDeadline } from "./http.ts";
 
 export type ChatContent = string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
 export interface ChatMessage { role: "system" | "user"; content: ChatContent }
@@ -172,7 +172,11 @@ export class OpenAiChat {
     }
   }
 
-  private async send(format: Format, { messages, maxTokens, timeoutMs, schema }: ChatRequest): Promise<ChatBody> {
+  private send(format: Format, chat: ChatRequest): Promise<ChatBody> {
+    return withDeadline(chat.timeoutMs, (signal) => this.post(format, chat, signal));
+  }
+
+  private async post(format: Format, { messages, maxTokens, schema }: ChatRequest, signal: AbortSignal): Promise<ChatBody> {
     // JSON 模式只保證是 JSON：把結構寫進提示（DeepSeek 等服務也要求提示裡出現「JSON」）。
     const sent: ChatMessage[] = format.json === "json_object"
       ? [{ role: "system", content: `只輸出一個 JSON 物件，欄位與型別照這份 JSON Schema，每個必填欄位都要有：\n${JSON.stringify(schema)}` }, ...messages]
@@ -184,7 +188,7 @@ export class OpenAiChat {
         method: "POST",
         // 不跟隨轉址：金鑰與分享內容只送到設定的位址。
         redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.config.apiKey}` },
         body: JSON.stringify({
           model: this.model, messages: sent, [format.limit]: maxTokens,

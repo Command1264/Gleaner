@@ -10,7 +10,7 @@ import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 interface WhisperResult { text?: unknown; transcription_info?: { duration?: unknown } }
 /** 看圖模型的回應（只列會讀的欄位）。 */
 interface VisionResult {
-  usage?: { prompt_tokens?: number; completion_tokens?: number };
+  usage?: { prompt_tokens?: number; completion_tokens?: number; neurons?: number };
   choices?: Array<{ message?: { content?: unknown } }>;
   response?: unknown;
 }
@@ -130,12 +130,13 @@ export class MediaReader {
     }
     if (typeof result?.text !== "string") throw new ApiError("transcribe_empty_response", 502);
     const seconds = Number(result.transcription_info?.duration);
-    this.neurons += Math.max(0, ((Number.isFinite(seconds) ? seconds : 60) / 60 - 1)) * WHISPER_NEURONS_PER_MINUTE;
+    // 照實際秒數計費，沒有最低一分鐘（2026-12-23 官方數字：49.09 秒 38.15 Neurons）：扣掉呼叫前先估的那一分鐘。
+    if (Number.isFinite(seconds)) this.neurons += (seconds / 60 - 1) * WHISPER_NEURONS_PER_MINUTE;
     return { text: result.text.replace(/\s+/gu, " ").trim(), seconds: Number.isFinite(seconds) ? seconds : null };
   }
 
   whisper(bytes: Uint8Array): Promise<WhisperResult | null | undefined> {
-    // 失敗或逾時的呼叫也可能已經消耗 Neurons（逾時時還在背景跑）：先估一分鐘的量，成功時再依實際長度補。
+    // 失敗或逾時的呼叫也可能已經消耗 Neurons（逾時時還在背景跑）：先估一分鐘的量，成功時再改成實際長度。
     this.neurons += WHISPER_NEURONS_PER_MINUTE;
     return withTimeout(this.ai.run(TRANSCRIBE_MODEL, { audio: base64(bytes), initial_prompt: TRANSCRIBE_PROMPT, vad_filter: true }),
       this.timeouts.transcribe) as Promise<WhisperResult | null | undefined>;
@@ -187,7 +188,8 @@ export class MediaReader {
       throw new ApiError("vision_error", 503);
     }
     const u = result?.usage;
-    this.neurons += u ? (u.prompt_tokens ?? 0) * VISION_NEURONS.input + (u.completion_tokens ?? 0) * VISION_NEURONS.output
+    // 回應有實際的 Neurons 就照用（同 llm.ts），沒有時依 token 單價估。
+    this.neurons += typeof u?.neurons === "number" ? u.neurons : u ? (u.prompt_tokens ?? 0) * VISION_NEURONS.input + (u.completion_tokens ?? 0) * VISION_NEURONS.output
       : VISION_NEURONS.fallback;
     const text = result?.choices?.[0]?.message?.content ?? result?.response;
     if (typeof text !== "string" || !text.trim()) throw new ApiError("vision_empty_response", 502);

@@ -360,6 +360,13 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE find_results ADD COLUMN keyword_only INTEGER NOT NULL DEFAULT 0;`,
   // hide_notion：那次 /find 的設定「/find 顯示 Notion 網址」關著（#267）；跟著結果存，之後改設定，翻頁的寫法才一致。
   "ALTER TABLE find_results ADD COLUMN hide_notion INTEGER NOT NULL DEFAULT 0;",
+  // 直接寫入（#308）：已經寫進 Notion、還沒交給 VaultDO 的卡片修改（op 是 core/card-write.ts 的 CardOp）。
+  "CREATE TABLE card_writes (seq INTEGER PRIMARY KEY, card_page_id TEXT NOT NULL, op TEXT NOT NULL);",
+  // 例行檢查與更新回覆不再讀全部來源或整理紀錄（2026-12-23）：排隊看影片的來源、要送的通知（兩個都是部分索引，
+  // 大多數的列不在裡面，寫入幾乎不變），以及依卡片找整理紀錄（併入的標題、復原）。
+  `CREATE INDEX sources_video ON sources(video_next_at) WHERE video_state = 'pending';
+   CREATE INDEX organized_notice ON organized(notice_state) WHERE notice_state IS NOT NULL;
+   CREATE INDEX organized_card ON organized(card_page_id, id);`,
 ];
 
 /**
@@ -367,7 +374,7 @@ export const MIGRATIONS: readonly string[] = [
  * 資料庫比程式碼新（回退到舊版本，docs/runbooks/rollback.md）時只記警告、照常運作：
  * 所以每個 migration 都必須「只增不改」（新表、索引、可為 NULL 或有預設值的欄位），舊程式碼才讀寫得了。
  */
-export function migrate(storage: DurableObjectStorage): number {
+export function migrate(storage: { sql: Pick<SqlStorage, "exec">; transactionSync: (work: () => void) => void }): number {
   storage.sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
   const row = storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'schema_version'").toArray()[0];
   const current = row ? Number(row.value) : 0;

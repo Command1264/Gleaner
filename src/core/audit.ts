@@ -48,10 +48,12 @@ export const AUDIT_SCHEMA = {
           n: { type: "integer" },
           change: { type: "boolean" },
           category: { type: "string" },
-          tags: { type: "array", items: { type: "string" } },
+          // 短欄位放最後：Claude 5.6 遇到以長文字結尾的項目，可能只回清單的第一項
+          // （https://platform.claude.com/docs/en/build-with-claude/structured-outputs/later-models，2026-12-22 查證）。
           reason: { type: "string" },
+          tags: { type: "array", items: { type: "string" } },
         },
-        required: ["n", "change", "category", "tags", "reason"],
+        required: ["n", "change", "category", "reason", "tags"],
         additionalProperties: false,
       },
     },

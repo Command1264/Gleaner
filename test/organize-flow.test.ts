@@ -6,11 +6,17 @@ import { parseUpdate } from "../src/core/message.ts";
 import type { Card } from "../src/core/cards.ts";
 import { DEFAULT_TAXONOMY } from "../src/core/taxonomy.ts";
 import type { ClassifyPrompt } from "../src/llm.ts";
+import type { CardWrite } from "../src/card-store.ts";
+import type { CardCopy } from "../src/core/card-copy.ts";
+import { applyOp } from "../src/core/card-write.ts";
+import { sameSource } from "../src/core/urls.ts";
 import { ApiError } from "../src/http.ts";
+import { NotionCards } from "../src/notion-cards.ts";
 import type { NotionCheck } from "../src/core/notion-check.ts";
 import { usageRows } from "../src/core/usage.ts";
 import { ORGANIZE_MAX_ATTEMPTS } from "../src/inbox/organize.ts";
 import { deriveVaultKey, vaultCipher } from "../src/vault-crypt.ts";
+import { NotionServer, plain, readBack } from "./notion-server.ts";
 
 const OWNER = 42;
 const START = 1800000000; // 2027-01-15 08:00 UTC
@@ -106,6 +112,10 @@ class FakeCards {
   async findCardsByKey(key: string) {
     if (this.findFails) throw this.findFails;
     return [...this.cards.entries()].filter(([id, c]) => !c.trashed && (this.props.get(id)?.keys ?? []).includes(key)).map(([id]) => id);
+  }
+  async findCardsByUrl(url: string) {
+    return [...this.cards.entries()].filter(([id, c]) => !c.trashed && (this.props.get(id)?.urls ?? []).some((u) => sameSource(u, url)))
+      .map(([id]) => id);
   }
   // 主題卡併入（ADR 0009）：卡片的標題、來源 Key 與網址，主題摘要段落，以及插入的區塊。
   props = new Map<string, { title: string; keys: string[]; urls: string[] }>();
@@ -861,6 +871,136 @@ describe("卡片的來源網址去掉追蹤參數（#225）", () => {
   });
 });
 
+describe("同一個來源的不同網址：短網址展開後、YouTube 的幾種寫法", () => {
+  const POST = "https://www.threads.com/@someone/post/AbCdEfGhIjK";
+  const VIDEO = "AAAAAAAAAA1";
+
+  /** 用真的 NotionCards 接假的 Notion；網址依 landing 展開（沒列的停在原網址）。 */
+  async function linked(landing: Record<string, string | { url: string; skipped: string }> = {}) {
+    const t = await setup();
+    const server = new NotionServer();
+    await t.run((i) => {
+      const client = server.attach(new NotionCards("t", "ds", { wait: async () => {} }));
+      client.check = async () => ({ state: "ok" });
+      Object.assign(i, { cards: client, fetchMeta: async (url: string) => {
+        const to = landing[url] ?? url;
+        return { kind: "html", title: "標題", description: "簡介", body: "正文", author: "",
+          skipped: typeof to === "string" ? null : to.skipped, finalUrl: typeof to === "string" ? to : to.url };
+      } });
+    });
+    const go = async (url: string) => { t.advance(3600); await t.share(url); await t.drain(); };
+    const live = () => [...server.pages.values()].filter((p) => !p.trashed);
+    const lines = () => JSON.stringify(live().map((p) => p.children)).split(`"content":"分享時間：`).length - 1;
+    return { ...t, server, go, live, lines };
+  }
+  const states = (t: { sql: (q: string) => Promise<unknown> }) => t.sql("SELECT DISTINCT organize_state AS state, organize_reason AS reason FROM sources");
+
+  it("同一篇貼文的兩個短網址與完整網址：都併進第一張卡片，不呼叫寫卡片的模型；同一個短網址第二次再分享也找得到", async () => {
+    const t = await linked({ "https://www.threads.com/share/one": `${POST}?xmt=a`, "https://www.threads.com/share/two": `${POST}?xmt=b` });
+    await t.go("https://www.threads.com/share/one");
+    await t.go("https://www.threads.com/share/two");
+    await t.go(`${POST}?xmt=c`);
+    await t.go("https://www.threads.com/share/two");
+    expect(t.live()).toHaveLength(1);
+    expect(t.writer.calls).toHaveLength(1);
+    expect(t.lines()).toBe(4);
+    expect(await states(t)).toEqual([{ state: "done", reason: null }]);
+    expect(t.telegram.edits.at(-1)!.text).toContain("同一個來源再分享");
+  });
+
+  it("先分享完整網址，再分享短網址：併進同一張卡片", async () => {
+    const t = await linked({ "https://share.google/abc": POST });
+    await t.go(POST);
+    await t.go("https://share.google/abc");
+    expect(t.live()).toHaveLength(1);
+    expect(t.lines()).toBe(2);
+  });
+
+  it("YouTube 的 youtu.be、watch、shorts 是同一支影片；不同影片各自一張卡片", async () => {
+    const t = await linked();
+    await t.go(`https://youtu.be/${VIDEO}?si=x`);
+    await t.go(`https://www.youtube.com/watch?v=${VIDEO}&t=30`);
+    await t.go(`https://youtube.com/shorts/${VIDEO}`);
+    expect(t.live()).toHaveLength(1);
+    expect(t.lines()).toBe(3);
+    await t.go("https://youtu.be/AAAAAAAAAA2");
+    expect(t.live()).toHaveLength(2);
+  });
+
+  it("舊卡片已經把同一支影片列成兩個來源：再分享記在寫法相同的那一行；寫法都不同時記在第一行", async () => {
+    const t = await linked();
+    await t.go(`https://youtu.be/${VIDEO}`);
+    const [page] = t.live();
+    const at = page.children.findIndex((b) => JSON.stringify(b).includes(`youtu.be/${VIDEO}`));
+    const copy = JSON.parse(JSON.stringify(page.children[at]).replaceAll(`https://youtu.be/${VIDEO}`, `https://www.youtube.com/watch?v=${VIDEO}`));
+    page.children.splice(at + 1, 0, { ...copy, id: "second-row", children: [] });
+    await t.go(`https://www.youtube.com/watch?v=${VIDEO}`);
+    expect(page.children[at + 1].children).toHaveLength(1);
+    const before = page.children[at].children.length;
+    await t.go(`https://www.youtube.com/shorts/${VIDEO}`);
+    expect(page.children[at].children).toHaveLength(before + 1);
+    expect(await states(t)).toEqual([{ state: "done", reason: null }]);
+  });
+
+  it("兩個短網址都停在首頁、登入頁或沒讀成功的頁面：不當成同一個來源", async () => {
+    for (const to of ["https://example.com/", "https://example.com/zh-tw/", "https://example.com/login?next=x", { url: "https://example.com/wall", skipped: "http_403" }]) {
+      const t = await linked({ "https://s.example/1": to, "https://s.example/2": to });
+      await t.go("https://s.example/1");
+      await t.go("https://s.example/2");
+      expect(t.live()).toHaveLength(2);
+    }
+  });
+
+  it("停在登入頁的卡片刪掉後再分享：不會併進另一張也停在登入頁的卡片", async () => {
+    const to = "https://example.com/login";
+    const t = await linked({ "https://s.example/1": to, "https://s.example/2": to });
+    await t.go("https://s.example/1");
+    await t.go("https://s.example/2");
+    const [first, second] = t.live();
+    first.trashed = true;
+    const before = JSON.stringify(second.children);
+    await t.go("https://s.example/1");
+    expect(JSON.stringify(second.children)).toBe(before);
+  });
+
+  it("建立卡片失敗後重試：不會把找到的既有卡片當成自己建到一半的卡片刪掉", async () => {
+    const t = await linked({ "https://www.threads.com/share/two": POST });
+    await t.go(POST);
+    const [page] = t.live();
+    t.advance(3600);
+    await t.share("https://www.threads.com/share/two");
+    // 分類完、整理前，留下「上次讀回失敗」的紀錄。
+    for (let n = 0; n < 20 && !(await t.sql("SELECT 1 FROM sources WHERE organize_state = 'pending'")).length; n++) await t.run((i) => i.alarm());
+    await t.sql("UPDATE sources SET organize_reason = 'verify:remote' WHERE organize_state = 'pending'");
+    await t.drain();
+    expect(page.trashed).toBe(false);
+    expect(t.live()).toHaveLength(1);
+    expect(t.lines()).toBe(2);
+  });
+
+  it("按「復原」：只拿掉這次的分享紀錄，原卡片留著", async () => {
+    const t = await linked({ "https://www.threads.com/share/two": POST });
+    await t.go(POST);
+    await t.go("https://www.threads.com/share/two");
+    expect(t.lines()).toBe(2);
+    await t.run((i) => i.pressButton("cb", "undo:ok:2"));
+    await t.drain();
+    expect(t.live()).toHaveLength(1);
+    expect(t.lines()).toBe(1);
+  });
+
+  it("復原原卡片：用短網址併進來的那一次也一起復原，兩個收件匣頁面都還原並標「不自動整理」", async () => {
+    const t = await linked({ "https://www.threads.com/share/two": POST });
+    await t.go(POST);
+    await t.go("https://www.threads.com/share/two");
+    await t.run((i) => i.pressButton("cb", "undo:ok:1"));
+    await t.drain();
+    expect(t.live()).toHaveLength(0);
+    expect([...t.notion.pages.values()].map((p) => [p.trashed, p.status])).toEqual([[false, "不自動整理"], [false, "不自動整理"]]);
+    expect(await t.sql("SELECT count(*) AS n FROM organized WHERE undone_at IS NULL")).toEqual([{ n: 0 }]);
+  });
+});
+
 describe("自動整理：整理途中再分享（#134）", () => {
   it("寫卡片時同一個網址又帶備註分享：備註併進卡片後才刪收件匣頁面，不會跟著頁面進垃圾桶", async () => {
     const t = await setup();
@@ -1373,6 +1513,65 @@ describe("自動整理：主題卡併入（ADR 0009，Q68～Q73）", () => {
     expect(t2.cards.cards.size).toBe(1);
     expect(t2.cards.props.get("card-1")!.keys).toHaveLength(2);
     expect(t2.notion.pages.get("page-2")!.trashed).toBe(true);
+  });
+
+  it("直接寫入（#308）：建立、再分享、併入（含插入結果不明的重試）與復原，每一步的結果都和 Notion 上的一樣", async () => {
+    const t = await setup();
+    const server = new NotionServer();
+    const copies = new Map<string, CardCopy | null>();
+    const kinds: string[] = [];
+    await t.run((i) => {
+      const client = server.attach(new NotionCards("t", "ds", { wait: async () => {} }));
+      client.onWrite = (id, op) => i.cardWrites.record(id, op);
+      client.check = async () => ({ state: "ok" });
+      Object.assign(i, { cards: client });
+      Object.assign(i.vault!, { writeCards: async (writes: CardWrite[]) => {
+        for (const { card, op } of writes) { kinds.push(op.kind); copies.set(card, op.kind === "trash" ? null : applyOp(copies.get(card) ?? null, op)); }
+        return { ready: true };
+      } });
+      i.cardWrites.use(true);
+    });
+    const reader = server.attach(new NotionCards("t", "ds"));
+    const same = async (id: string) => {
+      expect(await t.sql("SELECT * FROM card_writes")).toEqual([]);
+      expect(plain(copies.get(id)!)).toEqual(plain(await readBack(reader, id)));
+    };
+    await t.share("https://example.com/tool");
+    await t.drain();
+    const [id] = [...server.pages.keys()];
+    await same(id);
+    const first = plain(copies.get(id)!);
+    t.advance(60);
+    await t.share("再看一次 https://example.com/tool");
+    await t.drain();
+    expect(plain(copies.get(id)!)).not.toEqual(first);
+    await same(id);
+    t.advance(60);
+    t.similar.cards = [{ id, title: "好用的 MCP server", category: "自動化與MCP", tags: ["MCP"], score: 0.9 }];
+    t.writer.drafts.push(draft({ title: "進階用法", summary: "進階用法。", same_topic: "C1" }), { title: "Notion MCP server", summary: "主題摘要。" });
+    // 第一次插入其實寫進去了，但回應遺失。
+    let lost = false;
+    server.fail = (method, path) => {
+      if (lost || method !== "PATCH" || path !== `blocks/${id}/children`) return null;
+      lost = true;
+      return { error: new ApiError("remote_error", 500), after: true };
+    };
+    await t.share("https://example.com/advanced");
+    for (let n = 0; n < 5; n++) { await t.drain(); t.advance(3600); }
+    expect(lost).toBe(true);
+    expect(await t.sql("SELECT action FROM organized")).toHaveLength(3);
+    expect(JSON.stringify(copies.get(id))).toContain("https://example.com/advanced");
+    await same(id);
+    for (const undo of [3, 2]) {
+      await t.run((i) => i.pressButton("cb", `undo:ok:${undo}`));
+      await t.drain();
+      await same(id);
+    }
+    expect(plain(copies.get(id)!).blocks).toEqual(first.blocks);
+    await t.run((i) => i.pressButton("cb", "undo:ok:1"));
+    await t.drain();
+    expect(kinds.at(-1)).toBe("trash");
+    expect(server.pages.get(id)!.trashed).toBe(true);
   });
 
   it("插入其實成功、卻回報失敗：重試時讀卡片查證，沿用已插入的來源，不再插一次", async () => {
@@ -2403,6 +2602,7 @@ describe("沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53）",
   it("3.8 Flash 一直出錯（不是額度）：重試 3 次，最後一次加上 3.5、3.1 Flash Lite", async () => {
     const t = await setup();
     const g = scripted([fail(503), fail(0), fail(503), fail(503), fail(0), fail(503), fail(503), { ...notes(), model: M.lite31 }]);
+    const spy = vi.spyOn(console, "log");
     await t.run((i) => { i.fetchMeta = youtube; i.gemini = g.gemini; });
     await t.share("https://youtu.be/bp5VQw9FAGw");
     await t.drain();
@@ -2413,6 +2613,12 @@ describe("沒有字幕的 YouTube 影片請 Gemini 看影片（ADR 0009 Q53）",
     await t.drain();
     expect(g.asked).toEqual([M.flash, M.hydrogen, M.flash, M.hydrogen, M.flash, M.hydrogen, M.lite35, M.lite31]);
     expect(t.cards.cards.size).toBe(1);
+    // 紀錄要看得出兩個模型各回什麼狀態碼（0 是逾時或連不上）、最後用哪個模型；不記影片網址。
+    const lines = spy.mock.calls.map((c) => String(c[0]));
+    spy.mockRestore();
+    expect(lines.filter((l) => /video_(retry|read)/u.test(l)).map((l) => l.replace(/^.*\[INFO\] /u, ""))).toEqual([
+      "video_retry attempt=1 primary=503 backup=0", "video_retry attempt=2 primary=503 backup=503", `video_read model=${M.lite31}`]);
+    expect(lines.join("\n")).not.toContain("bp5VQw9FAGw");
     expect(t.writer.calls[0].page).toContain("影片重點");
   });
 
@@ -2628,7 +2834,7 @@ describe("重讀只讀到開頭的 X 長文與文章（#169，2026-12-13 使用�
         const r = results.length > 1 ? results.shift()! : results[0];
         return { kind: "x_post", title: "", description: typeof r === "string" ? r : "長文的開頭", author: "P @p",
           ...(r === null ? { incomplete: "X 長文只讀到開頭" } : {}), ...(r && typeof r === "object" ? r : {}),
-          skipped: null, finalUrl: X_URL } as unknown as Meta;
+          skipped: null, finalUrl: url } as unknown as Meta;
       };
     });
     return { ...t, reads };

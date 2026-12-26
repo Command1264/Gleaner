@@ -271,6 +271,22 @@ function App() {
     }
   };
 
+  // 手動暫停與恢復（/pause、/resume）：做成時「背景工作」那一列的文字與按鈕就是結果，其他數字在背景重新整理；沒做成用對話框說明。
+  const togglePause = async (action: "pause" | "resume"): Promise<void> => {
+    setCommanding(true);
+    setPending(`command:${action}`);
+    const res = await sendCommand(action);
+    setCommanding(false);
+    setPending(null);
+    if ("error" in res) {
+      setNotice({ text: res.error });
+      return;
+    }
+    const { pause } = res.result;
+    if (pause) setData((d) => (d ? { ...d, usage: { ...d.usage, pause } } : d));
+    void refresh();
+  };
+
   // 稽核動作：成功時只換掉稽核紀錄（每筆的結果就在紀錄上），再讀一次進度（套用中就開始自動更新，套用完重新整理）；
   // 沒做成時用對話框說明原因。
   const auditAct = async (action: AuditAction, batch: number, n: number | null): Promise<void> => {
@@ -511,7 +527,7 @@ function App() {
       <div class="content" role="tabpanel">
         {tab === "status" ? <StatusView data={data} command={command} commanding={commanding} pending={pending} message={commandMessage}
           progress={progress} watch={watch} pollStopped={pollStopped} /> : null}
-        {tab === "usage" ? <UsageView data={data} /> : null}
+        {tab === "usage" ? <UsageView data={data} togglePause={togglePause} commanding={commanding} pending={pending} /> : null}
         {tab === "settings" ? <SettingsView data={data} change={changeSetting} changing={changing} pending={pending}
           agents={agents} revokeAgent={revokeAgent} renameAgent={renameAgent} setVaultPassword={setVaultPassword} /> : null}
         {tab === "lists" ? <ListsView data={data} act={act} acting={acting} pending={pending} auditAct={auditAct}

@@ -385,6 +385,27 @@ Know before you switch:
 - A Worker deployed with the Deploy to Cloudflare button does not ask for these settings; use `npm run deploy` instead.
 - Models on your own computer (for example Ollama) are not supported yet.
 
+### Read Cloudflare's own usage numbers (optional)
+
+Gleaner estimates how much of the free quota it has used and pauses background work at 95%. With this setting it also reads Cloudflare's own
+numbers, which include other Workers in the same account. Background work pauses when either number reaches 95%. Gleaner also compares the two
+every day and tells you in Telegram when they differ too much. Gleaner works without this setting.
+
+1. In Cloudflare, go to **My Profile** → **API Tokens** and create a custom token. Give it only **Account**, **Account Analytics**, **Read**,
+   and select only the account where Gleaner is deployed.
+2. Add two lines to the credentials file: `GLEANER_USAGE_TOKEN=` (the new token) and `GLEANER_USAGE_ACCOUNT_ID=` (the 32-character account ID,
+   shown in the dashboard address after `dash.cloudflare.com/`).
+3. Check that the token works:
+
+   ```sh
+   node scripts/check-usage-token.ts
+   ```
+
+4. Deploy (step 6). 「Cloudflare 官方用量」 (Cloudflare usage) in the 「設定」 (Settings) tab of the management screen then shows 「已設定」 (set).
+
+Cloudflare's numbers arrive some minutes late, so a pause can take up to about 30 minutes to start. If you deployed with the Deploy to
+Cloudflare button, add two secrets with the same names under **Settings** → **Variables and Secrets** of the Worker.
+
 ## 6. Sign in to Cloudflare and deploy
 
 ```sh

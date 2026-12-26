@@ -10,6 +10,7 @@ import type { Domains } from "./domains.ts";
 import type { ClassifyResult } from "../core/classify.ts";
 import type { VaultStatus } from "../core/status-text.ts";
 import type { ReadItem } from "../core/understand.ts";
+import type { OfficialSnapshot } from "../core/official-usage.ts";
 import type { R2Usage, UsageHistoryRow, VectorStats } from "../core/usage.ts";
 import type { CardImages } from "../core/card-blocks.ts";
 import type { Card } from "../core/cards.ts";
@@ -38,6 +39,8 @@ import type { Governor } from "./governor.ts";
 import type { Intake } from "./ingest.ts";
 import type { Organize } from "./organize.ts";
 import type { CardSync } from "./card-sync.ts";
+import type { CardWrites } from "./card-writes.ts";
+import type { CardWrite } from "../card-store.ts";
 import type { CardsSetup } from "./cards-setup.ts";
 import type { NotionCheck } from "../core/notion-check.ts";
 import type { Reading } from "./reading.ts";
@@ -57,6 +60,7 @@ export interface Meter {
   add(metric: string, n: number): void;
   request(wallMs: number): void;
   flush(nowSeconds: number): void;
+  track<T>(work: () => T): T;
   totals(nowSeconds: number): Record<string, number>;
   history(from: string, to: string, nowSeconds: number): UsageHistoryRow[];
 }
@@ -91,19 +95,23 @@ export interface NotionClient extends TaxonomyDb {
 export interface CardsClient {
   createCard(card: Card, images?: CardImages): Promise<string>;
   findCardsByKey(key: string): Promise<string[]>;
+  /** 「來源網址」有同一個來源的卡片（短網址展開後、YouTube 的幾種寫法）。 */
+  findCardsByUrl(url: string): Promise<string[]>;
   verifyCard(id: string, card: Card, options?: { images?: number }): Promise<string[]>;
   appendShare(cardId: string, urls: string[] | null, line: string): Promise<string>;
   appendSupplement(cardId: string, text: string, heading?: string): Promise<string[]>;
   touchCard(cardId: string, date: string): Promise<void>;
   trashPage(page: string): Promise<void>;
   columns(): Promise<{ related: boolean; confidence: boolean }>;
-  deleteBlock(id: string): Promise<void>;
+  deleteBlock(id: string, cardId: string): Promise<void>;
   /** 主題卡併入與復原（ADR 0009）。 */
   topicLayout(cardId: string): Promise<TopicLayout | null>;
   topicProps(cardId: string): Promise<{ title: string; keys: string[]; urls: string[] } | null>;
   insertAfter(cardId: string, afterId: string, blocks: NotionBlock[]): Promise<string[]>;
   blocksAfter(cardId: string, afterId: string, n: number): Promise<PlacedBlock[]>;
-  setParagraph(blockId: string, text: string): Promise<void>;
+  setParagraph(blockId: string, text: string, cardId: string): Promise<void>;
+  /** 查證後發現已經插入的區塊：補記給直接寫入（#308）。測試用的假 client 可以沒有。 */
+  foundInserted?(cardId: string, afterId: string, blocks: NotionBlock[], ids: string[]): void;
   setTopicProps(cardId: string, props: { title?: string; keys: string[]; urls: string[]; updated?: string }): Promise<void>;
   /** 設定檢查（#224）：讀欄位，不寫入。 */
   check?(): Promise<NotionCheck>;
@@ -219,12 +227,14 @@ export type VaultStats = VaultStatus & { usage?: R2Usage | null; vectors?: Vecto
 
 /** VaultDO 的 RPC（卡片匯出到 R2，ADR 0004）。 */
 export interface VaultClient {
-  exchangeUsage(totals: Record<string, number>): Promise<Record<string, number>>;
+  exchangeUsage(totals: Record<string, number>, official?: OfficialSnapshot | null): Promise<Record<string, number>>;
   usageHistory(from: string, to: string): Promise<UsageHistoryRow[]>;
   setUsageBreak(until: number): Promise<unknown>;
   exportProgress(since: number): Promise<ExportProgress | null>;
   exportNow(options: { confirmDelete: boolean }): Promise<ExportResult>;
   stats(): Promise<VaultStats>;
+  /** 額度用完時暫存在 R2 的分享計數（/status）；沒有 R2 時為 null。測試用的假 client 可以沒有。 */
+  overflowCounts?(): Promise<{ waiting: number; failed: number } | null>;
   /** /audit 的分段排名（#14、#30 之後）：一直呼叫到 finished；job 為 null 時開始新的排名。 */
   auditRank(job: string | null): Promise<{ job: string; finished: false } | { job: string; finished: true; stale?: boolean;
     stats?: { cards: number; vectors: number; judged: number; total: number } }>;
@@ -238,6 +248,8 @@ export interface VaultClient {
     Promise<{ cards: SimilarCard[]; keywordOnly?: boolean } | null>;
   /** 卡片剛寫進 Notion 或改過（#266）：立刻更新副本與 R2；有 seq 的做完回報。測試用的假 client 可以沒有。 */
   syncCards?(items: Array<{ id: string; seq?: number; gone?: boolean }>): Promise<{ ready: boolean; paused: boolean }>;
+  /** 直接寫入（#308）：依序套用卡片的修改；ready 是 false 表示沒有開，不用再送。測試用的假 client 可以沒有。 */
+  writeCards?(writes: CardWrite[]): Promise<{ ready: boolean }>;
   /** 每個分類與標籤用了幾張卡片（#133 第 3 步）。測試用的假 client 可以沒有。 */
   labelCounts?(): Promise<LabelCounts>;
   /** 某個分類或標籤的卡片（#133 第 4 步，遠端 MCP）。測試用的假 client 可以沒有。 */
@@ -322,6 +334,8 @@ export interface InboxHost {
   owner: number | null;
   classifier: Classifier | null;
   budgetUsd: number;
+  /** 有沒有設定讀官方用量的權杖與帳號（#332）。 */
+  officialEnabled: boolean;
   /** 有沒有設定好 OpenAI 相容服務（#21）：決定用量畫面要不要列它。 */
   openai?: boolean;
   /** 每月 Claude 預算的換月日（1～28，#151）。 */
@@ -364,6 +378,7 @@ export interface InboxHost {
   /** 卡片資料庫的設定狀態（#224）。 */
   readonly cardsSetup: CardsSetup;
   readonly cardSync: CardSync;
+  readonly cardWrites: CardWrites;
   readonly backfill: Backfill;
   readonly replies: Replies;
   readonly governor: Governor;

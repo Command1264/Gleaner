@@ -341,6 +341,23 @@ R2 上放 Obsidian 卡片的資料夾名稱，也是電腦與手機的 Remotely 
 - 用 Deploy to Cloudflare 按鈕部署的頁面不會問這些設定，請改用 `npm run deploy`。
 - 自己電腦上的模型（例如 Ollama）目前不支援。
 
+### 讀 Cloudflare 官方用量（選用）
+
+Gleaner 會自己估算用了多少免費額度，到 95% 就暫停背景工作。加上這個設定後，也會看 Cloudflare 官方的數字（包含同帳號的其他 Worker），
+任一邊到 95% 就暫停，並且每天核對兩邊的數字，差太多時在 Telegram 通知妳。不設定也能正常使用。
+
+1. 在 Cloudflare 的 **My Profile** → **API Tokens** 建立自訂權杖，權限只選 **Account**、**Account Analytics**、**Read**，帳號只選部署 Gleaner 的那一個。
+2. 在憑證檔加兩行：`GLEANER_USAGE_TOKEN=`（剛建立的權杖）與 `GLEANER_USAGE_ACCOUNT_ID=`（帳號 ID，32 個字元，在後台網址 `dash.cloudflare.com/` 後面）。
+3. 檢查權杖能不能用：
+
+   ```sh
+   node scripts/check-usage-token.ts
+   ```
+
+4. 部署（第 6 步）。管理畫面「設定」分頁的「Cloudflare 官方用量」會顯示「已設定」。
+
+官方數字會晚十幾分鐘，所以最慢約 30 分鐘才會暫停。用 Deploy to Cloudflare 按鈕部署的話，在 Worker 的 **設定** → **變數和秘密** 加同名的兩個秘密。
+
 ## 6. 登入 Cloudflare 並部署
 
 ```sh

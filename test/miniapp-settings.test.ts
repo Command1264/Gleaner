@@ -63,7 +63,7 @@ describe("設定值的檢查", () => {
     expect(parseSetting("GLEANER_CLASSIFY_MODELS", "anthropic:claude-haiku-5-5,anthropic:claude-haiku-5-5")).toBeNull();
     expect(parseSetting("GLEANER_CLASSIFY_MODELS", " , ")).toBeNull();
     expect(parseSetting("GLEANER_CLASSIFY_MODELS", Array.from({ length: 6 }, (_, i) => `workers-ai:@cf/m${i}`).join(","))).toBeNull();
-    expect(normalSetting("GLEANER_ORGANIZE_MODEL", "")).toBe("claude-opus-5-5");
+    expect(normalSetting("GLEANER_ORGANIZE_MODEL", "")).toBe("claude-opus-5-6");
     expect(normalSetting("GLEANER_CLASSIFY_MODELS", "")).toContain("anthropic:claude-sonnet-5-5");
   });
 
@@ -74,6 +74,8 @@ describe("設定值的檢查", () => {
       expect([normalSetting(key, ""), normalSetting(key, "0")]).toEqual(["1", "0"]);
     }
     expect(normalSetting("GLEANER_AUTO_AUDIT", "")).toBe("0");
+    // 卡片完整副本（#308）：沒設定是關。
+    expect([normalSetting("GLEANER_CARD_STORE", ""), normalSetting("GLEANER_CARD_STORE", "1")]).toEqual(["0", "1"]);
     expect(normalSetting("GLEANER_BUDGET_RESET_DAY", "")).toBe("1");
     expect(normalSetting("GLEANER_LANES", "")).toBe("0");
   });

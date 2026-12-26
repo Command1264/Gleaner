@@ -8,6 +8,7 @@ import { blocksToMarkdown } from "../src/core/notion-markdown.ts";
 import type { MarkdownBlock } from "../src/core/notion-markdown.ts";
 import { cardFromProperties } from "../src/core/vault-card.ts";
 import type { CardPageProperties } from "../src/core/vault-card.ts";
+import { AUDIT_SCHEMA } from "../src/core/audit.ts";
 import { ORGANIZE_SCHEMA, buildOrganizePrompt, draftToCard, parseDraft, relatedIds, similarText } from "../src/core/organize.ts";
 import type { CardSummary, OrganizeInput } from "../src/core/organize.ts";
 
@@ -313,6 +314,11 @@ describe("ADR 0009：來源連結在最上面、摘要用減法、長內容另�
     if (!none.ok) throw new Error("parse failed");
     expect(none.draft.details).toEqual([]);
     expect(ORGANIZE_SCHEMA.required).toContain("details");
+  });
+
+  it("清單的每一項不以長文字欄位結尾：Claude 5.6 可能因此只回第一項（官方文件，2026-12-22）", () => {
+    expect(Object.keys(ORGANIZE_SCHEMA.properties.resources.items.properties).at(-1)).toBe("name");
+    expect(Object.keys(AUDIT_SCHEMA.properties.items.items.properties).at(-1)).toBe("tags");
   });
 
   it("寫法：摘要最多 10 句、用減法；細節保留具體的數字、版本與過程", () => {
