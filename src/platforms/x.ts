@@ -1,4 +1,6 @@
 // X：syndication 讀全文與影片（#53 從 metadata.ts 拆出）；長文與文章的全文向 fxtwitter 補讀（#169），syndication 讀不到時整則改問它。
+import type { PostThread } from "../core/classify.ts";
+import { withDeadline } from "../http.ts";
 import { log } from "../log.ts";
 import { MAX_ARTICLE_TEXT } from "./html.ts";
 import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_TITLE, MAX_X_TEXT, type FetchOptions, type Fetcher, clean, readText } from "./text.ts";
@@ -101,6 +103,9 @@ interface FxJson {
   } | null;
 }
 
+/** fxtwitter 整串裡的一則（只列會讀的欄位）；已刪除的佔位沒有 author。 */
+interface FxThreadPost { id?: string; text?: string; author?: { id?: string } | null }
+
 /** fxtwitter 補讀到的全文：長文的 text，或文章的標題與正文。 */
 export interface XFullText { text?: string; title?: string; body?: string }
 
@@ -180,6 +185,72 @@ async function fetchFx(id: string, fetcher: Fetcher, options: FetchOptions): Pro
   } catch {
     return null;
   }
+}
+
+/** 整串最多接幾則（不含分享的那則）；字數合計的上限是 MAX_ARTICLE_TEXT。 */
+export const MAX_THREAD_POSTS = 25;
+/** 整串是額外補充：最多等這麼久，不讓整個讀取逾時、連單則都沒有。 */
+const THREAD_TIMEOUT_MS = 4000;
+
+/**
+ * 解析 fxtwitter 的整串（`/2/thread/<ID>`，2026-12-27 實測）：只取緊接在分享那則前後、同一位作者的貼文。
+ * 往前可能有別人的貼文（作者在回覆別人），遇到別人的貼文或已刪除的佔位就停。沒有其他則或格式不對時回 null。
+ * 超過上限時先留離分享那則近的，先後文再前文交替。
+ */
+export function parseFxThread(raw: unknown, id: string): PostThread | null {
+  const { status, thread } = (raw ?? {}) as { status?: FxThreadPost | null; thread?: unknown };
+  const author = status?.author?.id;
+  if (!author || !Array.isArray(thread)) return null;
+  const posts = thread as Array<FxThreadPost | null>;
+  const at = posts.findIndex((p) => p?.id === id);
+  if (at < 0) return null;
+  const run = (step: 1 | -1): string[] => {
+    const out: string[] = [];
+    for (let i = at + step; i >= 0 && i < posts.length && posts[i]?.author?.id === author; i += step) {
+      const text = clean(posts[i]?.text ?? "", MAX_ARTICLE_TEXT);
+      if (text) out.push(text);
+    }
+    return out;
+  };
+  const sides = [{ from: run(1), kept: 0, open: true }, { from: run(-1), kept: 0, open: true }];
+  const [after, before] = sides;
+  const total = after.from.length + before.from.length;
+  if (!total) return null;
+  let room = MAX_ARTICLE_TEXT;
+  while (sides.some((s) => s.open)) {
+    for (const side of sides) {
+      const next = side.from[side.kept];
+      // 這一側放不下就停，不跳過中間的貼文。
+      side.open &&= next !== undefined && next.length <= room && after.kept + before.kept < MAX_THREAD_POSTS;
+      if (!side.open || next === undefined) continue;
+      room -= next.length;
+      side.kept++;
+    }
+  }
+  return { before: before.from.slice(0, before.kept).reverse(), after: after.from.slice(0, after.kept),
+    omitted: total - after.kept - before.kept };
+}
+
+/**
+ * 讀同一串的其他貼文（2026-12-27 使用者同意的端點，平台查證 G8，#336）：每則貼文問一次，失敗不重試。
+ * 讀不到（連不上、逾時、非 200、對方拿不到整串）時回 null，照原本只用單則。
+ */
+export async function fetchXThread(id: string, fetcher: Fetcher, options: FetchOptions): Promise<PostThread | null> {
+  let status = 0;
+  try {
+    return await withDeadline(THREAD_TIMEOUT_MS, async (limit) => {
+      const response = await fetcher(`https://api.fxtwitter.com/2/thread/${id}`,
+        { ...options, redirect: "follow", signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit });
+      status = response.status;
+      if (response.ok) return parseFxThread(JSON.parse(await readText(response, MAX_HTML_BYTES)), id);
+      await response.body?.cancel();
+      throw new Error("x_thread_failed");
+    });
+  } catch {
+    // 下面統一記錄。
+  }
+  log("WARN", "x_thread_failed", { status });
+  return null;
 }
 
 /** 讀一則貼文的 syndication；失敗或沒有內容時 post 是 null，status 是 HTTP 狀態碼（連不上是 0）。 */

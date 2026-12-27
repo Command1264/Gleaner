@@ -42,6 +42,8 @@ export interface LinkMeta {
    * 讀到的不是全文時的原因（例如「X 長文只讀到開頭」）：卡片照建、收件匣頁面保留並標「待人工補充」（2026-12-06 使用者決定，只針對 X）。
    */
   incomplete?: string;
+  /** 同一位作者接在這則前後的貼文（#336，目前只有 X）；沒有後續或讀不到時沒有這個欄位。 */
+  thread?: PostThread;
   /** YouTube 影片向 Exa 補讀到的字幕（2026-12-07 使用者同意，查證文件 G13）；沒有字幕或沒補讀時沒有這個欄位。 */
   transcript?: string;
   /** Threads 貼文內容是向 Exa 補讀到的全文，不是 og 標籤的開頭（2026-12-07）。 */
@@ -52,6 +54,9 @@ export interface LinkMeta {
    */
   videoNotes?: string;
 }
+
+/** 同一串的其他貼文，依發文順序；omitted：超過上限沒有附上的則數。 */
+export interface PostThread { before: string[]; after: string[]; omitted: number }
 
 /** 驗證後的分類結果。 */
 export interface ClassifyResult {
@@ -157,6 +162,10 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
       threads: meta.fullText ? "Threads 貼文全文與作者" : "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
       facebook: "Facebook 影片標題、說明與發佈者" };
     parts.push(scopes[meta.kind ?? ""] ?? html);
+    if (meta.thread) {
+      const { before, after, omitted } = meta.thread;
+      parts.push(`同一串的其他 ${before.length + after.length} 則${omitted ? `（太長，另有 ${omitted} 則沒讀）` : ""}`);
+    }
     // YouTube Data API 失敗改用 oEmbed 時，字幕另外列出。
     if (meta.transcript) parts.push("YouTube 字幕");
     if (meta.videoNotes) parts.push("Gemini 看影片整理的重點");
@@ -262,6 +271,11 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
     lines.push(`${label}：${meta.description}`);
   }
   if (meta.incomplete) lines.push(`原文不完整：${meta.incomplete}`);
+  if (meta.thread) {
+    const { before, after, omitted } = meta.thread;
+    lines.push([`同一串的其他貼文（同作者，經 fxtwitter 取得；上面的貼文內容是第 ${before.length + 1} 則${omitted ? `，另有 ${omitted} 則太長沒有附上` : ""}）：`,
+      ...before.map((text, i) => `第 ${i + 1} 則：${text}`), ...after.map((text, i) => `第 ${before.length + 2 + i} 則：${text}`)].join("\n"));
+  }
   if (meta.quoted) lines.push(`引用的貼文：${meta.quoted}`);
   if (meta.chapters?.length) lines.push(`章節：${meta.chapters.join("；")}`);
   if (meta.comments?.length) lines.push(`熱門留言：${meta.comments.map((c) => `「${c}」`).join("、")}`);
