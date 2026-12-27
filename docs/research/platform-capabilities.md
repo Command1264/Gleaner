@@ -754,6 +754,13 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | SocialData、TwitterAPI.io、Apify | 貼文、回覆 | SocialData $0.20／1,000 筆；其他價格未確認 | 第三方代抓 | — |
 | yt-dlp、gallery-dl | 影片、圖、文字 | 常要 cookie；Worker 不能跑 | **違反** | — |
 
+- 2026-12-27 實測（本機，Gleaner 的 User-Agent）：
+  - syndication 全部回 403 `{"error":"Forbidden."}`（20 次以上，含 `jack/status/20`）。外部也有回報，開始時間說法不一（12/18 20:00 或 12/25 21:00 UTC）：
+    https://github.com/huggingface/paperswithcode/pull/1419 、https://github.com/ofri-peretz/eslint/pull/2213 。沒有找到 X 的官方說明；
+    加上嵌入元件的 Origin 標頭可以繞過，但那是冒用其他服務的身分，不採用。正式環境是否相同，由 log `x_syndication_failed` 確認。
+  - oEmbed 只認貼文本身的網址：`/<帳號>/status/<ID>`、`/i/status/<ID>` 回 200，加上 `?s=35` 也是 200；
+    `/status/<ID>/video/1`、`/status/<ID>/photo/1`、`/i/web/status/<ID>` 都回 404。
+  - fxtwitter `/status/<ID>`：同一批貼文都回 200；影片在 `media.videos[].formats`（mp4 各畫質與 m3u8），引用在 `quote`，文章與長文見 G9a。不存在的貼文回 404。
 - X Articles：官方 Articles API 只有建立與發布兩個端點；資料字典寫貼文的 `article` 欄位可取得文字（官方 API 未實測）。
   syndication 的 `article` 只有標題與約 38 字的開頭，沒有正文（2026-12-06 實測，見 G9a）。
 - 回覆：只有官方 API 的 `conversation_id` 可靠；Spaces 未查。
@@ -973,7 +980,7 @@ Bilibili 使用者偶爾會看，但只有非官方端點；2026-11-29 使用者
 
 AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner 自己的 User-Agent、低頻、有快取，失敗就退回官方端點：
 
-- X：`cdn.syndication.twimg.com/tweet-result`（貼文文字、影片 mp4、引用）；失敗時可用 `api.fxtwitter.com`。
+- X：`cdn.syndication.twimg.com/tweet-result`（貼文文字、影片 mp4、引用）；失敗時可用 `api.fxtwitter.com`（2026-12-27 起程式照做：整則改問 `/status/<ID>`）。
   syndication 讀到長文或 X 文章（只有開頭）時，也向 `api.fxtwitter.com/status/<ID>` 補讀全文與文章正文（2026-12-13 使用者同意，#169，實測見 G9a）。
   標「待人工補充」的 X 頁面再分享時重讀一次；部署後補齊既有頁面時每則間隔 60 秒（2026-12-13 使用者決定，#169）。
   2026-12-13 本機用正式程式試抓收件匣 20 則「待人工補充」的 X 貼文：20 則都讀到全文（長文與 fxtwitter 全文長度差 0.4～2.6%，文章正文最長 8,184 字）。

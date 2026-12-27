@@ -125,7 +125,7 @@ YouTube 先用 Data API（使用者自己建立 API key）。同日再決定：I
 | 來源 | 計畫取得的內容 | 限制 |
 |---|---|---|
 | 網頁文章 | 正文擷取（靜態 HTML，最多 3,000 字） | 付費牆與只有 JS 的動態頁讀不到正文；不用 Browser Rendering |
-| X | syndication：全文、作者、影片（讀不到退回 oEmbed） | 灰色端點（使用者已同意，G8）；官方讀取 API 是付費制 |
+| X | syndication：全文、作者、影片（讀不到改問 fxtwitter，再退回 oEmbed） | 灰色端點（使用者已同意，G8）；官方讀取 API 是付費制 |
 | YouTube | Data API：標題、說明、章節、熱門留言、長度（沒有 key 時 oEmbed） | 他人影片字幕無法經官方 API 下載；聲音內容需另評估 |
 | Threads | 公開頁 og 標籤：作者與貼文開頭 | 貼文開頭可能被截斷；不解析內嵌 JSON |
 | Instagram | 公開頁 og 標籤：caption 與作者；嵌入頁：Reels 影片（下載後轉逐字稿或看畫面） | oEmbed 禁止用於分析，不用；嵌入頁是灰色端點（使用者同意，G8）；讀不到時只當書籤 |

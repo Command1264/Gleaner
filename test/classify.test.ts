@@ -20,7 +20,7 @@ import { ModelRouter, WORKERS_AI_MAX_USER, WorkersAiModel, classifierFromEnv, mo
 import { MAX_READ_TEXT } from "../src/core/classify.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
-import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxTwitter } from "../src/platforms/x.ts";
+import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxPost, parseFxTwitter } from "../src/platforms/x.ts";
 import { CLASSIFY_FIELDS, Notion } from "../src/notion.ts";
 
 const OWNER = 42;
@@ -214,11 +214,12 @@ describe("網頁標題與簡介", () => {
     };
     expect(await fetchMeta("https://youtu.be/abc", { fetcher }))
       .toEqual({ kind: "oembed", title: "影片", author: "作者", description: "內文", skipped: null, finalUrl: "https://youtu.be/abc" });
-    // X 貼文先試 syndication；回應裡沒有貼文時退回 oEmbed。
+    // X 貼文先試 syndication，再試 fxtwitter；回應裡都沒有貼文時退回 oEmbed。
     expect((await fetchMeta("https://x.com/a/status/1", { fetcher }))?.kind).toBe("oembed");
     expect(urls[0]).toMatch(/^https:\/\/www\.youtube\.com\/oembed\?/u);
     expect(urls[1]).toBe(`https://cdn.syndication.twimg.com/tweet-result?id=1&token=${xSyndicationToken("1")}`);
-    expect(urls[2]).toMatch(/^https:\/\/publish\.twitter\.com\/oembed\?/u);
+    expect(urls[2]).toBe("https://api.fxtwitter.com/status/1");
+    expect(urls[3]).toMatch(/^https:\/\/publish\.twitter\.com\/oembed\?/u);
   });
 
   it("讀一般網頁送瀏覽器常見的 Accept，不混 application/json（techapple.com 對 text/html,application/json 回 502，2026-12-06 實測）", async () => {
@@ -399,6 +400,61 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
     const down: typeof fetch = async (url) => String(url).startsWith("https://api.fxtwitter.com/") ? new Response("busy", { status: 503 }) : new Response(synd);
     expect(await fetchMeta("https://x.com/r/status/2124586834072330269", { fetcher: down }))
       .toMatchObject({ kind: "x_post", incomplete: X_ARTICLE_INCOMPLETE });
+  });
+
+  // 2026-12-27 實測：syndication 全部回 403；fxtwitter 的影片在 media.videos，各畫質在 formats。
+  const FX_VIDEO_POST = { code: 200, tweet: { text: "貼文 <b> 全文", is_note_tweet: false, author: { name: "作者", screen_name: "a" },
+    quote: { text: "被引用的貼文" }, media: { videos: [{ type: "video", duration: 37.433, url: "https://video.twimg.com/a/big.mp4", formats: [
+      { container: "m3u8", url: "https://video.twimg.com/a/x.m3u8" },
+      { container: "mp4", bitrate: 950000, url: "https://video.twimg.com/a/mid.mp4" },
+      { container: "mp4", bitrate: 632000, url: "https://video.twimg.com/a/small.mp4" },
+      { container: "mp4", bitrate: 1, url: "https://evil.example/x.mp4" }] }] } } };
+
+  it("解析 fxtwitter 的整則貼文：作者、文字、引用與最小的 mp4；GIF、長文與文章；沒有內容回 null", () => {
+    expect(parseFxPost(FX_VIDEO_POST)).toEqual({ text: "貼文 全文", author: "作者 @a", quoted: "被引用的貼文",
+      video: { url: "https://video.twimg.com/a/small.mp4", seconds: 37.433, gif: false } });
+    expect(parseFxPost({ tweet: { text: "", media: { videos: [{ type: "gif", duration: 0, url: "https://video.twimg.com/g.mp4", formats: [] }] } } }))
+      .toMatchObject({ text: "", video: { url: "https://video.twimg.com/g.mp4", seconds: null, gif: true } });
+    expect(parseFxPost({ tweet: { text: "x", media: { videos: [{ type: "video", url: "https://evil.example/x.mp4" }] } } })?.video).toBeNull();
+    const long = "長".repeat(3000);
+    expect(parseFxPost({ tweet: { text: long, is_note_tweet: true } })?.text).toBe(long);
+    expect(parseFxPost({ tweet: { text: "https://x.com/i/article/1", article: { title: "文章標題", preview_text: "開頭",
+      content: { blocks: [{ type: "unstyled", text: "正文" }] } } } })).toMatchObject({ title: "文章標題", text: "開頭", body: "正文" });
+    // 文章沒有正文時照樣標不完整，不當成讀完。
+    expect(parseFxPost({ tweet: { article: { title: "文章標題", preview_text: "開頭" } } }))
+      .toMatchObject({ title: "文章標題", text: "開頭", incomplete: X_ARTICLE_INCOMPLETE });
+    expect(parseFxPost({ code: 404, tweet: null })).toBeNull();
+    expect(parseFxPost({ tweet: { text: "" } })).toBeNull();
+    expect(parseFxPost(null)).toBeNull();
+  });
+
+  it("fetchMeta：syndication 被擋或連不上時改問 fxtwitter，影片也讀得到，不問 oEmbed", async () => {
+    for (const blocked of [() => new Response('{"error":"Forbidden."}', { status: 403 }), () => { throw new TypeError("network"); }]) {
+      const urls: string[] = [];
+      const fetcher: typeof fetch = async (url) => {
+        urls.push(String(url));
+        return String(url).includes("syndication") ? blocked() : new Response(JSON.stringify(FX_VIDEO_POST));
+      };
+      expect(await fetchMeta("https://x.com/a/status/20/video/1?s=35", { fetcher })).toMatchObject({ kind: "x_post", author: "作者 @a",
+        description: "貼文 全文", quoted: "被引用的貼文", video: { url: "https://video.twimg.com/a/small.mp4" }, skipped: null });
+      expect(urls).toHaveLength(2);
+      expect(urls[1]).toBe("https://api.fxtwitter.com/status/20");
+    }
+  });
+
+  it("fetchMeta：退回 oEmbed 時只送貼文本身的網址（/video/1、/photo/1、/i/web/status 會回 404，2026-12-27 實測）", async () => {
+    for (const url of ["https://x.com/a/status/20/video/1?WB=x&s=35", "https://twitter.com/a/status/20/photo/2", "https://x.com/i/web/status/20"]) {
+      const asked: Array<string | null> = [];
+      const fetcher: typeof fetch = async (input) => {
+        const target = new URL(String(input));
+        if (target.hostname !== "publish.twitter.com") return new Response("busy", { status: 503 });
+        asked.push(target.searchParams.get("url"));
+        return new Response(JSON.stringify({ author_name: "作者", html: "<p>內文</p>" }));
+      };
+      // finalUrl 維持使用者分享的網址。
+      expect(await fetchMeta(url, { fetcher })).toMatchObject({ kind: "oembed", description: "內文", finalUrl: url });
+      expect(asked).toEqual(["https://x.com/i/status/20"]);
+    }
   });
 
   it("fetchMeta：讀到貼文時寫成 X 貼文全文，提示詞標成貼文內容", async () => {
