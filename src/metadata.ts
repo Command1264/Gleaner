@@ -1,6 +1,6 @@
 // 分類前抓網頁公開的標題與簡介（階段 (b)，架構第 3 節「自動分類」）。
 // 只讀公開資料：一般網頁的 og:title／og:description／<title>，YouTube 與 X 的 oEmbed。
-// X 貼文先讀 syndication 取全文與影片（階段 (c) 第 3 步，使用者已同意的端點，查證文件 G8），讀不到才用 oEmbed。
+// X 貼文先讀 syndication 取全文與影片（階段 (c) 第 3 步，使用者已同意的端點，查證文件 G8），讀不到改問 fxtwitter，再不行才用 oEmbed。
 // 階段 (c)（架構第 3 節「平台內容」）：
 // - Threads、Instagram 讀公開頁的 og 標籤（使用者已同意，查證文件 G8），不解析頁面內嵌的 JSON。
 // - 一般網頁另外擷取正文（最多 MAX_ARTICLE_TEXT 字）。

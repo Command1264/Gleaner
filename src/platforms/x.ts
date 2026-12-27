@@ -1,4 +1,5 @@
-// X：syndication 讀全文與影片（#53 從 metadata.ts 拆出）；長文與文章的全文向 fxtwitter 補讀（#169）。
+// X：syndication 讀全文與影片（#53 從 metadata.ts 拆出）；長文與文章的全文向 fxtwitter 補讀（#169），syndication 讀不到時整則改問它。
+import { log } from "../log.ts";
 import { MAX_ARTICLE_TEXT } from "./html.ts";
 import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_TITLE, MAX_X_TEXT, type FetchOptions, type Fetcher, clean, readText } from "./text.ts";
 import { type VideoRef, X_VIDEO_HOST } from "./video.ts";
@@ -89,10 +90,15 @@ export function xSyndicationToken(id: string | number): string {
   return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/gu, "");
 }
 
-/** fxtwitter 的貼文 JSON（只列會讀的欄位，2026-12-13 實測）。 */
+/** fxtwitter 的貼文 JSON（只列會讀的欄位，2026-12-13、12-27 實測；GIF 的格式依官方規格）。 */
 interface FxBlock { type?: string; text?: string }
+interface FxVideo { type?: string; url?: string; duration?: unknown; formats?: Array<{ container?: string; url?: string; bitrate?: number } | null> }
 interface FxJson {
-  tweet?: { text?: string; is_note_tweet?: boolean; article?: { title?: string; content?: { blocks?: Array<FxBlock | null> } } | null };
+  tweet?: {
+    text?: string; is_note_tweet?: boolean; author?: { name?: string; screen_name?: string } | null; quote?: { text?: string } | null;
+    media?: { videos?: Array<FxVideo | null> } | null;
+    article?: { title?: string; preview_text?: string; content?: { blocks?: Array<FxBlock | null> } } | null;
+  } | null;
 }
 
 /** fxtwitter 補讀到的全文：長文的 text，或文章的標題與正文。 */
@@ -129,42 +135,81 @@ export function parseFxTwitter(raw: unknown): XFullText | null {
   return text ? { text } : null;
 }
 
+/** fxtwitter 的第一支影片：和 parseXPost 一樣取位元率最低的 mp4，只接受 X 的影片主機。 */
+function fxVideo(videos: Array<FxVideo | null> | undefined): VideoRef | null {
+  const media = (videos ?? []).find((v) => v?.type === "video" || v?.type === "gif");
+  if (!media) return null;
+  const own = (url: unknown): url is string => typeof url === "string" && URL.canParse(url)
+    && new URL(url).hostname === X_VIDEO_HOST && new URL(url).protocol === "https:" && new URL(url).pathname.endsWith(".mp4");
+  const smallest = (media.formats ?? []).filter((f) => f?.container === "mp4" && own(f.url))
+    .sort((a, b) => (a?.bitrate ?? 0) - (b?.bitrate ?? 0))[0]?.url;
+  const url = smallest ?? media.url;
+  const seconds = Number(media.duration);
+  return own(url) ? { url, seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null, gif: media.type === "gif" } : null;
+}
+
+/** 把 fxtwitter 的回應解析成整則貼文（syndication 讀不到時用）。沒有文字、標題也沒有影片時回 null。 */
+export function parseFxPost(raw: unknown): XPost | null {
+  const tweet = (raw as FxJson | null | undefined)?.tweet;
+  if (!tweet || typeof tweet !== "object") return null;
+  const article = tweet.article && typeof tweet.article === "object" ? tweet.article : null;
+  const full = parseFxTwitter(raw);
+  const title = article ? clean(article.title ?? "", MAX_TITLE) : "";
+  // 文章的 text 是文章網址或開頭，改用 preview_text（和 parseXPost 相同）。
+  const text = full?.text ?? clean(article ? article.preview_text ?? "" : tweet.text ?? "", MAX_X_TEXT);
+  const video = fxVideo(tweet.media?.videos);
+  if (!text && !video && !title) return null;
+  const author = [tweet.author?.name, tweet.author?.screen_name ? `@${tweet.author.screen_name}` : ""].filter(Boolean).join(" ");
+  return { text, author: clean(author, MAX_TITLE), video, quoted: clean(tweet.quote?.text ?? "", MAX_DESCRIPTION),
+    ...(title ? { title } : {}), ...(full?.body ? { body: full.body } : article ? { incomplete: X_ARTICLE_INCOMPLETE } : {}) };
+}
+
 /**
- * 向 fxtwitter 補讀長文全文或文章正文（2026-12-13 使用者同意，平台查證 G8、G9a，#169）。
- * 第三方轉抓的公開端點：用呼叫端的 User-Agent，只在 syndication 讀到長文或文章時問一次，失敗不重試。
+ * 向 fxtwitter 讀一則貼文（使用者同意的端點，平台查證 G8、G9a）；失敗時回 null。
+ * 第三方轉抓的公開端點：用呼叫端的 User-Agent，只在 syndication 讀不到（2026-11-28 同意）、或只讀到長文或文章的開頭時
+ * （2026-12-13 同意，#169）問一次，失敗不重試。
  */
-export async function fetchXFullText(id: string, fetcher: Fetcher, options: FetchOptions): Promise<XFullText | null> {
+async function fetchFx(id: string, fetcher: Fetcher, options: FetchOptions): Promise<unknown> {
   const response = await fetcher(`https://api.fxtwitter.com/status/${id}`, { ...options, redirect: "follow" });
   if (!response.ok) {
     await response.body?.cancel();
     return null;
   }
   try {
-    return parseFxTwitter(JSON.parse(await readText(response, MAX_HTML_BYTES)));
+    return JSON.parse(await readText(response, MAX_HTML_BYTES));
   } catch {
     return null;
   }
 }
 
+/** 讀一則貼文的 syndication；失敗或沒有內容時 post 是 null，status 是 HTTP 狀態碼（連不上是 0）。 */
+async function fetchSyndication(id: string, fetcher: Fetcher, options: FetchOptions): Promise<{ post: XPost | null; status: number }> {
+  let status = 0;
+  try {
+    const response = await fetcher(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${xSyndicationToken(id)}`,
+      { ...options, redirect: "follow" });
+    status = response.status;
+    if (response.ok) return { post: parseXPost(JSON.parse(await readText(response, MAX_HTML_BYTES))), status };
+    await response.body?.cancel();
+  } catch {
+    // 連不上或內容讀不懂：和讀不到一樣，改問下一個管道。
+  }
+  return { post: null, status };
+}
+
 /**
- * 讀一則 X 貼文的 syndication；失敗或沒有內容時回 null（呼叫端改用 oEmbed）。
- * 長文或文章只讀到開頭時，向 fxtwitter 補讀全文；補讀到就拿掉「只讀到開頭」，失敗就照原本處理。
+ * 讀一則 X 貼文：先問 syndication，讀不到時整則改問 fxtwitter（2026-12-27 查到 syndication 全部回 403）；都讀不到時回 null（呼叫端改用 oEmbed）。
+ * syndication 只讀到長文或文章的開頭時，也向 fxtwitter 補讀全文；補讀到就拿掉「只讀到開頭」，失敗就照原本處理。
  */
 export async function fetchXPost(id: string, fetcher: Fetcher, options: FetchOptions): Promise<XPost | null> {
-  const response = await fetcher(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${xSyndicationToken(id)}`,
-    { ...options, redirect: "follow" });
-  if (!response.ok) {
-    await response.body?.cancel();
-    return null;
+  const { post, status } = await fetchSyndication(id, fetcher, options);
+  if (!post) {
+    const found = parseFxPost(await fetchFx(id, fetcher, options).catch(() => null));
+    log("WARN", "x_syndication_failed", { status, state: found ? "fxtwitter" : "oembed" });
+    return found;
   }
-  let post: XPost | null;
-  try {
-    post = parseXPost(JSON.parse(await readText(response, MAX_HTML_BYTES)));
-  } catch {
-    return null;
-  }
-  if (!post?.incomplete) return post;
-  const full = await fetchXFullText(id, fetcher, options).catch(() => null);
+  if (!post.incomplete) return post;
+  const full = parseFxTwitter(await fetchFx(id, fetcher, options).catch(() => null));
   const { incomplete, ...rest } = post;
   if (full?.body) return { ...rest, title: full.title || post.title, body: full.body };
   if (full?.text && post.incomplete === X_LONG_INCOMPLETE) return { ...rest, text: full.text };

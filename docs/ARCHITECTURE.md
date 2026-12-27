@@ -290,7 +290,10 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
 - **X 貼文**（2026-11-29，階段 (c) 第 3 步）：`x.com`／`twitter.com` 的 `/<帳號>/status/<ID>` 先讀 syndication
   `cdn.syndication.twimg.com/tweet-result?id=<ID>&token=<由 ID 計算>`（使用者已同意的端點，查證文件 G8），取作者、全文
   （去掉結尾的媒體短網址，t.co 換回原網址；有 `note_tweet` 時用長文全文，最多 2,000 字）、引用的貼文與第一支影片。
-  閱讀範圍寫「X 貼文全文與作者」。讀不到（非 200、回空物件、沒有文字、標題也沒有影片）就退回 oEmbed。
+  閱讀範圍寫「X 貼文全文與作者」。讀不到（非 200、連不上、回空物件、沒有文字、標題也沒有影片）時
+  整則改問 `api.fxtwitter.com/status/<ID>`（2026-12-27，syndication 當時全部回 403；同一個已同意的端點，影片、引用、長文與文章都讀得到），再不行才退回 oEmbed，
+  並記 `x_syndication_failed`（狀態碼與改用哪個管道）。問 oEmbed 一律送 `https://x.com/i/status/<ID>`：帶 `/video/1`、`/photo/1` 或 `/i/web/status` 的網址會回 404，
+  之前因此把正常的貼文標成讀不到。
   影片見下面「讀取附件內容」。
   - **原文不完整**（2026-12-06 實測與使用者決定，查證文件 G9a）：syndication 的長貼文 `note_tweet` 只有 `id`、沒有全文，
     X 文章只有 `article` 的標題與約 38 字的開頭。長貼文保留 `text` 給的那段（套用 `display_text_range`、t.co 還原），
@@ -505,7 +508,7 @@ Notion 不能用時自動恢復、`/retry`、編輯訊息與讀不到舊頁（20
   逐字稿少於 30 字視為沒有旁白，改用 Media Transformations（`MEDIA` binding）在 1/4、1/2、3/4 處抽 3 張畫面看圖。
   切成句子後至少 4 句、不重複的句子不到一半時，也視為沒有旁白（Whisper 對只有環境聲的影片會生出重複句子，2026-11-29 實測）。
   GIF 直接抽畫面。
-- **網址分享的影片**（X 貼文 2026-11-29；IG Reels 同日，查證文件 G12）：X 取 syndication 位元率最低的 mp4
+- **網址分享的影片**（X 貼文 2026-11-29；IG Reels 同日，查證文件 G12）：X 取 syndication（或 fxtwitter）位元率最低的 mp4
   （各畫質音訊相同、檔案最小）；IG 取嵌入頁的 `video_url`。只接受平台自己的影片主機（`video.twimg.com`、`*.fbcdn.net`、
   `*.cdninstagram.com`）的 https 網址，用 Gleaner 的 User-Agent 下載，最多 20 MB、60 秒逾時；平台給的長度超過
   10 分鐘就不下載。Whisper 讀不了 mp4 的音訊（錯誤 3030，IG Reels 實測）時，先用 Media Transformations 抽 m4a 再讀；
