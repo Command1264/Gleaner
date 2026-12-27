@@ -2931,6 +2931,46 @@ describe("重讀只讀到開頭的 X 長文與文章（#169，2026-12-13 使用�
     expect([...t.notion.pages.values()].every((p) => p.trashed)).toBe(true);
     expect(await t.run((i) => i.organize.sweepIncomplete())).toBe(0);
   });
+
+  it("部署後補讀一次：因 404 轉人工的 X 貼文重新讀取並整理成卡片；其他網站、頁面已不在的不動；只做一次", async () => {
+    const t = await setup();
+    const gone = (host: string) => ({ kind: null, title: "", description: "", author: "", skipped: "oEmbed 回應 404",
+      problem: { kind: "gone", status: 404, item: true, host } }) as unknown as Meta;
+    await t.run((i) => { i.fetchMeta = async (url) => gone(new URL(url).hostname); });
+    const urls = ["https://x.com/a/status/2136199710880993294/video/1", "https://x.com/b/status/2116576229319233597/photo/1",
+      "https://x.com/c/status/2131383369913274398", "https://www.youtube.com/watch?v=gone"];
+    for (const url of urls) { await t.share(url); await t.drain(); }
+    expect((await organizeState(t)).map((r) => r.reason)).toEqual(Array(4).fill("needs_info"));
+    expect(t.cards.cards.size).toBe(0);
+    // 第三則使用者已經自己處理掉（收件匣頁面在垃圾桶）。
+    t.notion.pages.get("page-3")!.trashed = true;
+    const read: string[] = [];
+    await t.run((i) => { i.fetchMeta = async (url) => {
+      read.push(url);
+      return { kind: "x_post", title: "", description: "貼文全文", author: "作者 @a", skipped: null } as unknown as Meta;
+    }; });
+    const classify = vi.spyOn(t.model, "classify");
+    await t.sql("DELETE FROM meta WHERE key = 'x_gone_reread_sweep'");
+    expect(await t.run(async (i) => {
+      const n = i.organize.sweepGoneX();
+      await i.schedule.scheduleAt(i.clock());
+      return n;
+    })).toBe(3);
+    const due = await t.sql("SELECT classify_next_at AS at FROM sources WHERE classify_state = 'pending' ORDER BY classify_next_at");
+    expect(due.map((r) => Number(r.at) - Number(due[0].at))).toEqual([0, 60, 120]);
+    for (let i = 0; i < 4; i++) { await t.drain(); t.advance(61); }
+    expect(read.sort()).toEqual(urls.slice(0, 2).sort());
+    // 讀到內容的兩則才呼叫模型；頁面不在的那則不呼叫。
+    expect(classify).toHaveBeenCalledTimes(2);
+    expect(t.cards.cards.size).toBe(2);
+    expect(["page-1", "page-2"].every((p) => t.notion.pages.get(p)!.trashed)).toBe(true);
+    // YouTube 那則照舊等人工補充；頁面不在的那則不再處理。
+    expect(await t.sql("SELECT organize_reason AS r FROM sources WHERE canonical LIKE '%youtube%'")).toEqual([{ r: "needs_info" }]);
+    expect(await t.sql("SELECT classify_reason AS r FROM sources WHERE notion_page_id = 'page-3'")).toEqual([{ r: "inbox_page_gone" }]);
+    // 原本的回覆改成整理結果，不再說讀不到。
+    expect(texts(t).filter((text) => text.includes("已整理成卡片")).length).toBeGreaterThanOrEqual(2);
+    expect(await t.run((i) => i.organize.sweepGoneX())).toBe(0);
+  });
 });
 
 describe("分類樹（#133 第 2 步）：整理卡片用 InboxDO 存的分類樹", () => {

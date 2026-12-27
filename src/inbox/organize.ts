@@ -47,6 +47,8 @@ export const FULL_TEXT_HEADING = "全文";
 /** 部署後補齊重讀（#169）做過的紀錄（meta）與每則的間隔（秒）。 */
 export const REREAD_SWEEP_KEY = "organize_reread_sweep";
 export const REREAD_SWEEP_SPACING = 60;
+/** 部署後補讀因 404 轉人工的 X 貼文（sweepGoneX）做過的紀錄（meta）。 */
+export const X_GONE_SWEEP_KEY = "x_gone_reread_sweep";
 /**
  * 建立卡片的結果不明、又查不到卡片時，等多久再查一次（Notion 的查詢可能晚幾秒才看得到新頁面，#138）。
  * 等過這段時間仍查不到才重建。
@@ -247,6 +249,28 @@ export class Organize {
       organize_reason = NULL WHERE key = ?`, now + i * REREAD_SWEEP_SPACING, key));
     host.store.setMeta(REREAD_SWEEP_KEY, now);
     log("INFO", "organize_reread_sweep", { count: keys.length });
+    return keys.length;
+  }
+
+  /**
+   * 部署後補讀一次（2026-12-27 使用者決定）：X 貼文因為網址帶 /video/1、/photo/1 等被當成 404 而轉人工的，重新讀取、分類，
+   * 讀到就整理成卡片，原本的回覆也改成新的結果；還是讀不到就照樣標「待人工補充」。
+   * 間隔與只做一次的規則同 sweepIncomplete。收件匣頁面已經不在的，分類那一步會略過。回傳排入幾則。
+   */
+  sweepGoneX(): number {
+    const { host } = this;
+    if (!host.cardWriter || !host.classifier || host.store.metaText(X_GONE_SWEEP_KEY)) return 0;
+    const now = host.clock();
+    const keys = host.sql.exec<{ key: string }>(`SELECT key FROM sources WHERE organize_state = 'skipped' AND organize_reason = 'needs_info'
+      AND classify_state = 'done' AND notion_page_id IS NOT NULL AND json_extract(fetch_problem, '$.kind') = 'gone'
+      AND json_extract(fetch_problem, '$.host') IN ('x.com', 'twitter.com', 'mobile.twitter.com') ORDER BY key`).toArray();
+    keys.forEach(({ key }, i) => {
+      host.replies.reopen(key);
+      host.sql.exec(`UPDATE sources SET organize_state = NULL, organize_reason = NULL, organize_input = NULL, classify_state = 'pending',
+        classify_attempts = 0, classify_next_at = ?, classify_reason = 'reread' WHERE key = ?`, now + i * REREAD_SWEEP_SPACING, key);
+    });
+    host.store.setMeta(X_GONE_SWEEP_KEY, now);
+    log("INFO", "x_gone_reread_sweep", { count: keys.length });
     return keys.length;
   }
 

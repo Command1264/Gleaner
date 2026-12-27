@@ -139,6 +139,8 @@ export class Classify {
       }
       step = "notion_page";
       const current = await host.notion.pageFields(source.notion_page_id);
+      // 收件匣頁面已經不在（使用者自己處理掉）：寫不回去，不讀網頁也不呼叫模型。
+      if (current.gone) return finish("skipped", "inbox_page_gone");
       if (!source.classify_force && !current.model && (current.category || current.adoption)) {
         return finish("skipped", "human_classified");
       }
