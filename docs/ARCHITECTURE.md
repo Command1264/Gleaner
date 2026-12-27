@@ -1150,6 +1150,9 @@ InboxDO 呼叫 VaultDO 一律經過 `src/vault-client.ts`（每個 RPC 最多等
        剛建好的卡片不重讀（分類時才讀過）；重讀只在卡片是這次之前建的時候做（再分享，或下面的部署後補齊）。
        部署後補齊一次（`sweepIncomplete`，InboxDO 建立時呼叫，做過記在 meta `organize_reread_sweep`）：把 `skipped／incomplete`
        的來源排回整理，每則間隔 60 秒（不在短時間內連續問 fxtwitter），整理時走上面的重讀；自動整理關閉時不做、也不記。
+       同樣只做一次的還有 `sweepGoneX`（2026-12-27 使用者決定，meta `x_gone_reread_sweep`）：因 404 標「待人工補充」的 X 貼文
+       （當時送給 oEmbed 的網址帶 `/video/1` 等尾巴，貼文其實還在）排回分類，重新讀取並整理成卡片，原本的回覆改成新的結果；
+       還是讀不到就照樣標「待人工補充」。收件匣頁面已經不在的，分類那一步略過（`inbox_page_gone`），不讀網頁也不呼叫模型。
     自動整理關閉時：不建卡片，分類寫回時同一次 PATCH 把 `Status` 標「待人工補充」，`sources` 同樣記 `skipped／incomplete`；
     X 貼文還在分類時回覆先不收尾，分類後只讀到開頭就加一行提醒貼上原文。
   - 新卡片：Opus 5.6 起草 → `validateCard`（標題太長請模型縮短一次）→ 建立 → 讀回 → 記錄 `organized` → 刪除收件匣頁面。

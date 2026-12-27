@@ -237,8 +237,8 @@ export class InboxDO extends DurableObject<InboxEnv> {
     this.inboxId = ctx.id.toString();
     this.applySettings();
     this.recoverInterrupted();
-    // 部署後補齊一次：等人工補充的 X 長文或文章重讀全文（#169）。排入了就排 alarm（第一則現在到期）。
-    if (this.organize.sweepIncomplete()) void ctx.blockConcurrencyWhile(() => this.schedule.scheduleAt(this.clock()));
+    // 部署後補齊一次：等人工補充的 X 長文或文章重讀全文（#169），因 404 轉人工的 X 貼文重新讀取。排入了就排 alarm（第一則現在到期）。
+    if (this.organize.sweepIncomplete() + this.organize.sweepGoneX()) void ctx.blockConcurrencyWhile(() => this.schedule.scheduleAt(this.clock()));
   }
 
   /**
