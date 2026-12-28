@@ -5,6 +5,7 @@
 import { MAX_CARD_TAGS, OTHER_TAG, TITLE_MAX } from "./card-rules.ts";
 import { ADOPTIONS, UNKNOWN_CATEGORY } from "./classify.ts";
 import { DEFAULT_TAXONOMY, type Taxonomy, cardCategoryNames, cardTagNames } from "./taxonomy.ts";
+import { UNFINISHED_POST } from "./unfinished.ts";
 import { canonicalize, displayUrl } from "./urls.ts";
 
 /** 同一個來源的一次分享（重新分享併入時每次一筆）。 */
@@ -451,6 +452,9 @@ export function needsInfo(page: Record<string, unknown>): string | null {
   const supplement = String(page[SUPPLEMENT] ?? page.人工補充 ?? "").trim();
   // 寫了人工補充就算補好了，不必再改回「待整理」（2026-11-30）。
   if (page.Status === "待人工補充" && !supplement) {
+    if (String(page.閱讀範圍 ?? "").includes(UNFINISHED_POST)) {
+      return "貼文看起來沒講完：請在「人工補充」貼上後續內容，之後會併進同一個來源的卡片；不用補的話刪掉這一頁";
+    }
     // X 長文或文章只讀到開頭（2026-12-06）：Worker 可能已用讀得到的部分建了卡片；補了原文後依來源 Key 併進那張卡片。
     return /X (長文|文章)只讀到/u.test(String(page.閱讀範圍 ?? ""))
       ? "X 長文／文章只讀到開頭：請在「人工補充」貼上原文，之後會併進同一個來源的卡片"

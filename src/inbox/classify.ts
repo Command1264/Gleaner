@@ -2,6 +2,7 @@
 // 抓網頁標題與簡介、讀附件 → 模型分類 → 寫回 Notion；失敗時退避重試，用完 CLASSIFY_MAX_ATTEMPTS 次轉 blocked。
 import { UNKNOWN_CATEGORY, buildPrompt, metaLines, noteText, parseResult, readingScope, splitTags } from "../core/classify.ts";
 import { failureKind } from "../core/failure.ts";
+import { UNFINISHED_POST, looksUnfinished } from "../core/unfinished.ts";
 import { type FetchProblem, SITE_RETRY_DELAYS, SITE_WAIT_REASON, domainHost, problemText } from "../core/fetch-problem.ts";
 import { resetAt } from "../core/usage.ts";
 import { MEDIA_PAUSED, MEDIA_WAIT_REASON } from "../reader.ts";
@@ -245,6 +246,8 @@ export class Classify {
           if (link) items.push(link);
         }
       }
+      // 貼文看起來沒講完、又接不到後續（#336，2026-12-27 使用者決定）：和 X 長文只讀到開頭走同一套流程；已經補了內容就不算。
+      if (meta && !supplement && looksUnfinished(meta)) meta = { ...meta, incomplete: UNFINISHED_POST };
       step = "notion_reading";
       await reading.writeReadings(source.notion_page_id, items);
       await reading.writeLinkReading(source.notion_page_id, source.key, meta);
@@ -277,7 +280,7 @@ export class Classify {
         }
         if (unread) scope += `（${unread}）`;
       }
-      // X 長文或文章只讀到開頭、還沒有人工補充（2026-12-06 使用者決定）：自動整理照建卡片、收件匣頁面保留並標「待人工補充」；
+      // X 長文或文章只讀到開頭、貼文看起來沒講完（#336），還沒有人工補充（2026-12-06 使用者決定）：自動整理照建卡片、收件匣頁面保留並標「待人工補充」；
       // 自動整理關閉時不建卡片，分類這一步就標「待人工補充」，回覆提醒貼上原文。
       const incomplete = meta?.incomplete && !supplement ? meta.incomplete : null;
       step = "notion_write";

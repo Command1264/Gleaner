@@ -7,6 +7,8 @@
 // 任何一步失敗都退避重試，用完 ORGANIZE_MAX_ATTEMPTS 次轉 blocked，收件匣頁面留給 Claude Code 的 /gleaner-organize。
 import type { CardSyncGap } from "../core/card-sync-gap.ts";
 import { UNKNOWN_CATEGORY } from "../core/classify.ts";
+import { UNFINISHED_POST } from "../core/unfinished.ts";
+import type { IncompleteKind } from "../core/reply-text.ts";
 import { TITLE_MAX } from "../core/card-rules.ts";
 import { OTHER_TAG, cardSourceUrl, shareLine, validateCard } from "../core/cards.ts";
 import type { Card, CardShare, CardTranscript } from "../core/cards.ts";
@@ -29,6 +31,7 @@ import { ApiError } from "../http.ts";
 import { PROVIDER_LABEL } from "../core/openai-config.ts";
 import { type DraftOutput, chargedCaches, chargedCost } from "../llm.ts";
 import { log } from "../log.ts";
+import { isPostUrl } from "../metadata.ts";
 import { released } from "../rpc.ts";
 import { STATUS_OPT_OUT } from "../notion.ts";
 import { xStatusId } from "../platforms/x.ts";
@@ -88,7 +91,7 @@ export type OrganizeStatus =
   | { kind: "budget_wait"; resume: string }
   | { kind: "credit_wait"; resume: string; auth?: boolean }
   | { kind: "setup_wait" }
-  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
+  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: IncompleteKind;
     /** 併入的是同主題的另一張卡片（ADR 0009），不是同一個來源再分享。 */
     topic?: boolean;
     /** 使用者按了「復原」、正在等「確定復原」或「取消」（#213）。 */
@@ -99,7 +102,7 @@ export type OrganizeStatus =
     gaps?: CardSyncGap[] }
   | { kind: "site_wait"; text: string }
   | { kind: "needs_info"; reason?: string }
-  | { kind: "incomplete" }
+  | { kind: "incomplete"; incomplete: IncompleteKind | "either" }
   | { kind: "reading" }
   | { kind: "fallback" }
   | { kind: "redo_gone" };
@@ -123,8 +126,8 @@ export type OrganizeSeed = Omit<OrganizeInput, "sharedAt" | "shares" | "today"> 
 interface OrganizedCard { title?: string; category?: string; tags?: string[]; keys?: string[]; urls?: string[]; lastSeq?: number;
   /** 分類沒把握（#107）：回覆說明可以到 Notion 確認。 */
   uncertain?: boolean;
-  /** X 長文或文章只讀到開頭：卡片建好了、收件匣頁面留著等使用者貼上原文（2026-12-06）。 */
-  incomplete?: boolean;
+  /** 卡片建好了、收件匣頁面留著等使用者補充：true 是 X 長文或文章只讀到開頭（2026-12-06），"unfinished" 是貼文看起來沒講完（#336）。 */
+  incomplete?: IncompleteKind;
   /** 使用者貼的原文（人工補充）已經加進卡片。 */
   supplemented?: boolean;
   /** 加進卡片的不是人工補充，是重讀到的全文（#169）。 */
@@ -317,7 +320,7 @@ export class Organize {
         return true;
       }
       // X 長文或文章：卡片建好了、收件匣頁面留著等使用者貼原文（2026-12-06），不直接刪頁面。
-      const kept = done ? this.awaitingSupplement(row.key, page) : false;
+      const kept = done ? this.awaitingSupplement(row.key, page) : null;
       if (done && !newer?.done && !kept) {
         step = "trash";
         await host.notion.trashPage(page);
@@ -478,11 +481,11 @@ export class Organize {
       .map((r) => (JSON.parse(r.card) as OrganizedCard).lastSeq ?? -1));
   }
 
-  /** 這一頁建過只讀到開頭的卡片（X 長文或文章），使用者貼的原文還沒加進卡片（2026-12-06）。 */
-  private awaitingSupplement(key: string, page: string | null): boolean {
+  /** 這一頁建過內容不完整的卡片（X 長文只讀到開頭，或貼文看起來沒講完），使用者補的內容還沒加進卡片；不是時回 null。 */
+  private awaitingSupplement(key: string, page: string | null): IncompleteKind | null {
     const cards = this.host.sql.exec<{ card: string }>(`SELECT card FROM organized WHERE source_key = ? AND inbox_page_id = ?
       AND undone_at IS NULL`, key, page).toArray().map((r) => JSON.parse(r.card) as OrganizedCard);
-    return cards.some((c) => c.incomplete) && !cards.some((c) => c.supplemented);
+    return cards.some((c) => c.supplemented) ? null : cards.find((c) => c.incomplete)?.incomplete ?? null;
   }
 
   /**
@@ -504,7 +507,7 @@ export class Organize {
     let full = !text && saved?.card === latest.card_page_id && Boolean(saved.full);
     if (!text && !full && reread) {
       at("reread");
-      text = await this.rereadFullText(row);
+      text = await this.rereadFullText(row, this.awaitingSupplement(row.key, page) === "unfinished");
       full = Boolean(text);
     }
     if (!text && !full) {
@@ -536,18 +539,21 @@ export class Organize {
   /**
    * 重讀只讀到開頭的 X 長文或文章（#169）：和收件時同一條路（syndication，不完整時向 fxtwitter 補讀）。
    * 讀到全文時回傳全文（文章用正文、長文用貼文全文），讀不到或還是不完整時回空字串。失敗不重試，照舊保留頁面。
+   * unfinished（貼文看起來沒講完，#336）：只有 X 接得到後續，接到時回傳整串；其他平台再讀一次也一樣，不重讀。
    */
-  private async rereadFullText(row: SourceRow): Promise<string> {
+  private async rereadFullText(row: SourceRow, unfinished: boolean): Promise<string> {
     const { host } = this;
     const url = host.sql.exec<{ original_url: string }>(`SELECT original_url FROM events WHERE source_key = ? AND original_url != ''
       ORDER BY seq DESC LIMIT 1`, row.key).toArray()[0]?.original_url || row.canonical;
+    if (unfinished && !xStatusId(url)) return "";
     let meta: Awaited<ReturnType<InboxHost["fetchMeta"]>> = null;
     try {
       meta = await host.fetchMeta(url);
     } catch {
       meta = null;
     }
-    const text = meta?.kind === "x_post" && !meta.incomplete ? (meta.body || meta.description || "").trim() : "";
+    let text = meta?.kind === "x_post" && !meta.incomplete ? (meta.body || meta.description || "").trim() : "";
+    if (unfinished) text = text && meta?.thread?.after.length ? [...meta.thread.before, text, ...meta.thread.after].join("\n\n") : "";
     log("INFO", "organize_reread", { state: text ? "full" : meta?.incomplete ? "incomplete" : "unread" });
     return text;
   }
@@ -647,7 +653,8 @@ export class Organize {
       await cards.trashPage(cardId);
       throw new ApiError("verify_failed", 502);
     }
-    this.record(row, cardId, "new", card, events, [], seed.url, seed.uncertain === true, Boolean(seed.incomplete));
+    this.record(row, cardId, "new", card, events, [], seed.url, seed.uncertain === true,
+      seed.incomplete === UNFINISHED_POST ? "unfinished" : Boolean(seed.incomplete));
     // 模型建議新增的標籤（#133 第 5 步）：卡片建好、讀回確認之後才記，累積到門檻時通知。
     if (parsed.draft.suggest) {
       host.taxonomySuggest.record("tag", parsed.draft.suggest, { page: cardId, sourceKey: row.key, title: card.title, from: card.category });
@@ -870,7 +877,7 @@ export class Organize {
   }
 
   private record(row: SourceRow, cardId: string, action: "new" | "merge", card: Card | null, events: EventRow[],
-    added: string[], url: string | null, uncertain = false, incomplete = false): void {
+    added: string[], url: string | null, uncertain = false, incomplete: IncompleteKind | false = false): void {
     const summary: OrganizedCard = card
       ? { title: card.title, category: card.category, tags: card.tags ?? [], keys: card.sources.map((s) => s.key),
         urls: url ? [url] : [], lastSeq: events.at(-1)!.seq, ...(uncertain ? { uncertain } : {}), ...(incomplete ? { incomplete } : {}) }
@@ -1021,6 +1028,7 @@ export class Organize {
           ...((JSON.parse(row.card) as OrganizedCard).topic ? { topic: true } : {}) };
       }
       if (row) {
+        const kept = row.undone_at === null ? this.awaitingSupplement(s.key, row.inbox_page_id) : null;
         return { ...(Array.isArray(sync) && sync.length ? { gaps: sync } : {}), kind: row.action === "merge" ? "merge" : "new", id: row.id, title: this.titleOf(row), undone: row.undone_at !== null,
           undoable: row.undone_at === null && now - row.at < UNDO_SECONDS,
           ...((JSON.parse(row.card) as OrganizedCard).uncertain ? { uncertain: true } : {}),
@@ -1029,8 +1037,8 @@ export class Organize {
           ...(row.undone_at === null && this.undoing.has(row.id) ? { busy: true } : {}),
           ...(row.undone_at !== null && this.redoing.has(row.id) ? { redoing: true }
             : row.undone_at !== null && [null, NOTION_PAUSED].includes(this.redoCheck(row.id)) ? { redoable: true } : {}),
-          // X 長文或文章：收件匣頁面留著等原文（2026-12-06），回覆提醒貼上原文。
-          ...(row.undone_at === null && this.awaitingSupplement(s.key, row.inbox_page_id) ? { incomplete: true } : {}) };
+          // 收件匣頁面留著等使用者補充（2026-12-06、#336），回覆提醒補上內容。
+          ...(kept ? { incomplete: kept } : {}) };
       }
       // 等抽畫面額度重置（#58）：說明要等到哪一天，不算進排隊。
       if (s.classify_state === "pending" && s.classify_reason === MEDIA_WAIT_REASON) {
@@ -1076,7 +1084,7 @@ export class Organize {
   }
 
   /**
-   * 自動整理關閉時的回覆（2026-12-06）：X 貼文還在分類時先不收尾（不加文字），分類後只讀到開頭的提醒貼上原文。
+   * 自動整理關閉時的回覆（2026-12-06、#336）：貼文還在分類時先不收尾（不加文字），分類後內容不完整的提醒補上。
    * 沒有分類（沒開自動分類）時回空陣列，回覆照舊。
    */
   private offStatus(batchId: string): OrganizeStatus[] {
@@ -1087,8 +1095,11 @@ export class Organize {
       FROM events e JOIN messages m ON m.id = e.message_id JOIN sources s ON s.key = e.source_key
       WHERE m.batch_id = ? AND ${EVENT_DONE} GROUP BY e.source_key ORDER BY min(e.seq)`, batchId).toArray()
       .map((s): OrganizeStatus | null => {
-        if (s.organize_state === "skipped" && s.organize_reason === "incomplete") return { kind: "incomplete" };
-        if (s.classify_state === "pending" && s.url && xStatusId(s.url)) return { kind: "reading" };
+        if (s.organize_state === "skipped" && s.organize_reason === "incomplete") {
+          // 沒有整理紀錄可以查原因：X 兩種都可能，其他平台只會是沒講完。
+          return { kind: "incomplete", incomplete: s.url && xStatusId(s.url) ? "either" : "unfinished" };
+        }
+        if (s.classify_state === "pending" && s.url && isPostUrl(s.url)) return { kind: "reading" };
         return null;
       }).filter((status): status is OrganizeStatus => status !== null);
   }

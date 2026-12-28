@@ -53,9 +53,9 @@ approved. Facts checked on 2026-12-06 unless another date is given. Details, sou
 | Bluesky | Author, full text, link card | Threads, images, quoted posts | — |
 | Web pages | Title, description, main text (up to 3,000 characters) | Content that needs JavaScript, paywalled or login-only pages | When a site blocks Gleaner, it can ask Exa for the page: US$0.001 per page, free plan US$10 per month (checked 2026-12-03) |
 
-**Incomplete source text** (X long posts and X Articles only): Gleaner keeps what it can read, writes the card as usual,
+**Incomplete source text** (X long posts and X Articles cut off at the beginning, or a social post that looks unfinished, such as one ending in 👇 or saying "link in the comments"): Gleaner keeps what it can read, writes the card as usual,
 but does not delete the inbox page. It sets the page `Status` to "待人工補充" (needs info), and the bot reply asks you to paste
-the original text into the "人工補充" (supplement) field. After you paste it, either run `/gleaner-organize` in Claude Code,
+the original text or the rest of the post into the "人工補充" (supplement) field. If you do not want to add anything to an unfinished post, delete that inbox page. After you paste it, either run `/gleaner-organize` in Claude Code,
 or share the same link again: the text is merged into the same card (same source key), and then the inbox page is deleted.
 With automatic organizing off, no card is written; the page is marked and the reply asks for the text in the same way.
 

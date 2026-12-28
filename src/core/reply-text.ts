@@ -130,6 +130,9 @@ function gapNote(gaps: readonly CardSyncGap[] = []): string {
   return `${search}${gaps.includes("obsidian") ? "Obsidian 匯出暫停中，恢復後會自動補上。" : ""}`;
 }
 
+/** 內容不完整的種類：true 是 X 長文或文章只讀到開頭（2026-12-06），"unfinished" 是貼文看起來沒講完（#336）。 */
+export type IncompleteKind = true | "unfinished";
+
 /** 自動整理的結果（src/inbox/organize.ts 的 batchStatus）。 */
 export type OrganizeLine =
   /** ahead：排在這個來源前面、還在等整理的來源數（#86）。 */
@@ -147,9 +150,9 @@ export type OrganizeLine =
   /** Claude API 額度用完（#151）；resume 是下一次再試的時間「MM/DD HH:mm」。 */
   /** service：不是用 Claude 整理時的服務名稱（#21）。 */
   | { kind: "credit_wait"; resume: string; auth?: boolean; service?: string }
-  /** incomplete：X 長文或文章只讀到開頭，卡片建好了、收件匣頁面留著等原文（2026-12-06）。 */
+  /** incomplete：內容不完整，卡片建好了、收件匣頁面留著等使用者補充。 */
   /** confirming：使用者按了「復原」，回覆換成「確定復原」「取消」（#213）。 */
-  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: boolean;
+  | { kind: "new" | "merge"; id: number; title: string; undone: boolean; undoable: boolean; uncertain?: boolean; incomplete?: IncompleteKind;
     topic?: boolean; confirming?: boolean;
     /** 卡片寫好了，但搜尋或匯出還沒更新的部分（#266）：寫在後面，之後自動補上。 */
     gaps?: CardSyncGap[];
@@ -161,8 +164,8 @@ export type OrganizeLine =
   | { kind: "site_wait"; text: string }
   /** reason：網頁讀不到的原因（#115）；沒有時是一般的內容太少。 */
   | { kind: "needs_info"; reason?: string }
-  /** 自動整理關閉、X 長文或文章只讀到開頭：收件匣標了「待人工補充」（2026-12-06）。 */
-  | { kind: "incomplete" }
+  /** 自動整理關閉、內容不完整：收件匣標了「待人工補充」（2026-12-06）。either：分不出是哪一種。 */
+  | { kind: "incomplete"; incomplete: IncompleteKind | "either" }
   /** 自動整理關閉、X 貼文還在分類：不加文字，回覆先不收尾，等分類完看要不要提醒（2026-12-06）。 */
   | { kind: "reading" }
   | { kind: "fallback" }
@@ -177,6 +180,17 @@ export const REDO_GONE_NOTE = "收件匣頁面已經不在了，沒有重新整�
 const BUTTON_TITLE = 12;
 /** X 長文或文章只讀到開頭時的提醒（2026-12-06 使用者決定）。 */
 export const INCOMPLETE_NOTE = "X 長文／文章只讀到開頭";
+/** 貼文看起來沒講完、接不到後續時的提醒（#336，2026-12-27 使用者決定）。 */
+export const UNFINISHED_NOTE = "這則貼文看起來還沒講完，後續可能在下一則或留言";
+
+/** 內容不完整的說明，以及請使用者怎麼補；kept 是收件匣頁面現在的狀態。 */
+function incompleteText(kind: IncompleteKind | "either", kept: string): string {
+  const [note, what] = kind === true ? [INCOMPLETE_NOTE, "原文"]
+    : kind === "unfinished" ? [UNFINISHED_NOTE, "後續內容"]
+      : [`${INCOMPLETE_NOTE}，或貼文還沒講完`, "原文或後續內容"];
+  return `${note}：${kept}，請在「人工補充」貼上${what}，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片`
+    + (kind === true ? "" : "；不用補的話，刪掉收件匣那一頁就好");
+}
 
 /**
  * 在收件回覆後面加上自動整理的結果（ADR 0005，ROADMAP 階段 (e) 第 5 步），並列出「復原」按鈕（30 天內有效）；
@@ -218,7 +232,7 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
         : "內容太少，沒有整理成卡片：已在收件匣標「待人工補充」。"}`);
     }
     else if (line.kind === "incomplete") {
-      out.push(`${many ? "・" : ""}${INCOMPLETE_NOTE}：已在收件匣標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片。`);
+      out.push(`${many ? "・" : ""}${incompleteText(line.incomplete, "已在收件匣標「待人工補充」")}。`);
     }
     else if (line.kind === "reading") continue;
     else if (line.kind === "fallback") out.push(`${many ? "・" : ""}自動整理沒有完成，留在收件匣，之後由 Claude Code 整理。`);
@@ -240,7 +254,7 @@ export function withOrganize(reply: Reply, lines: OrganizeLine[], undoPrefix: st
           : line.kind === "merge" ? `已併入原本的卡片${title}（同一個來源再分享）`
           : `已整理成卡片${title}${line.uncertain ? "（分類沒有把握，可以到 Notion 確認）" : ""}`;
         out.push(`${many ? "・" : ""}${head}${line.incomplete
-          ? `，但 ${INCOMPLETE_NOTE}：收件匣先保留並標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片` : ""}。${gapNote(line.gaps)}`);
+          ? `，但${line.incomplete === true ? " " : ""}${incompleteText(line.incomplete, "收件匣先保留並標「待人工補充」")}` : ""}。${gapNote(line.gaps)}`);
         if (line.undoable) {
           if (line.confirming || line.busy) {
             // 「復原」是破壞性的：按下去先問，確定了才動 Notion（#213，2026-12-16 使用者誤觸後要求）。

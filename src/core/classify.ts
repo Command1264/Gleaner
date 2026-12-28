@@ -39,7 +39,8 @@ export interface LinkMeta {
   /** 讀網頁失敗的種類與狀態碼（#115）；讀成功、或讀到了但沒有內容時沒有這個欄位。 */
   problem?: { kind: ProblemKind; status: number | null; challenge?: true; item?: true };
   /**
-   * 讀到的不是全文時的原因（例如「X 長文只讀到開頭」）：卡片照建、收件匣頁面保留並標「待人工補充」（2026-12-06 使用者決定，只針對 X）。
+   * 讀到的不是全文時的原因：卡片照建、收件匣頁面保留並標「待人工補充」。X 長文與文章只讀到開頭（2026-12-06 使用者決定），
+   * 或各平台的貼文看起來沒講完（UNFINISHED_POST，#336，2026-12-27 使用者決定；分類時才判斷）。
    */
   incomplete?: string;
   /** 同一位作者接在這則前後的貼文（#336，目前只有 X）；沒有後續或讀不到時沒有這個欄位。 */
@@ -162,6 +163,7 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
       threads: meta.fullText ? "Threads 貼文全文與作者" : "Threads 貼文開頭與作者", instagram: "IG 貼文說明與作者", bluesky: "Bluesky 貼文全文與作者",
       facebook: "Facebook 影片標題、說明與發佈者" };
     parts.push(scopes[meta.kind ?? ""] ?? html);
+    if (meta.incomplete && meta.kind !== "x_post") parts[parts.length - 1] += `（${meta.incomplete}）`;
     if (meta.thread) {
       const { before, after, omitted } = meta.thread;
       parts.push(`同一串的其他 ${before.length + after.length} 則${omitted ? `（太長，另有 ${omitted} 則沒讀）` : ""}`);
