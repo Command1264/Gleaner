@@ -28,7 +28,7 @@
     "wrangler": "4.176.0"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.22.0",
+    "@anthropic-ai/sdk": "1.25.0",
     "@cloudflare/workers-oauth-provider": "1.5.0",
     "@fyears/rclone-crypt": "0.0.7",
     "preact": "11.3.0"
