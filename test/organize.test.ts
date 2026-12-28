@@ -6,7 +6,8 @@ import {
   validateCard,
 } from "../src/core/cards.ts";
 import type { Card, CardShare } from "../src/core/cards.ts";
-import { CATEGORIES, UNKNOWN_CATEGORY } from "../src/core/classify.ts";
+import { CATEGORIES, UNKNOWN_CATEGORY, readingScope } from "../src/core/classify.ts";
+import { UNFINISHED_POST } from "../src/core/unfinished.ts";
 import { topicSourceBlocks } from "../src/core/card-blocks.ts";
 
 const card = (over: Partial<Card> = {}) => ({
@@ -234,6 +235,12 @@ describe("needsInfo", () => {
     expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope }))).toMatch(/只讀到開頭.*貼上原文/u);
     expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: "網址＋X 貼文與作者（X 文章只讀到標題與開頭）" }))).toMatch(/貼上原文/u);
     expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope, "人工補充（工具／Skill）": "原文全文" }))).toBeNull();
+  });
+  it("貼文看起來沒講完、已標待人工補充：請使用者貼上後續；補了就可以整理（#336）", () => {
+    const scope = readingScope({ note: null, meta: { kind: "threads", description: "內文", fullText: true, incomplete: UNFINISHED_POST } });
+    expect(scope).toBe(`網址＋Threads 貼文全文與作者（${UNFINISHED_POST}）`);
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope }))).toMatch(/沒講完.*貼上後續內容/u);
+    expect(needsInfo(page({ Status: "待人工補充", 閱讀範圍: scope, "人工補充（工具／Skill）": "後續" }))).toBeNull();
   });
   it("待補資料依閱讀範圍說明缺什麼", () => {
     expect(needsInfo(page({ 分類: UNKNOWN_CATEGORY, 閱讀範圍: "網址（Instagram 不抓）" }))).toMatch(/轉傳影片檔或截圖/);

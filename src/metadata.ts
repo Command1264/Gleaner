@@ -40,6 +40,13 @@ export function mayHaveLinkVideo(url: string): boolean {
   return Boolean(xStatusId(url) || instagramShortcode(url));
 }
 
+/** 網址是社群貼文（X、Threads、IG、Facebook、Bluesky）：分類後才知道有沒有講完（#336）。短網址不展開，不算。 */
+export function isPostUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const host = new URL(url).hostname.toLowerCase();
+  return Boolean(xStatusId(url) || blueskyPost(url)) || [THREADS_HOST, INSTAGRAM_HOST, FACEBOOK_HOST].some((h) => h.test(host));
+}
+
 /**
  * fetchMeta 的結果。finalUrl 是最後停下的網址；沒有跳轉時等於原網址。
  * 任何失敗都不丟錯，kind 為 null 並在 skipped 寫原因。

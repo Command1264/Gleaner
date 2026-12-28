@@ -2806,7 +2806,7 @@ describe("X 長文與文章只讀到開頭（2026-12-06 使用者決定）", () 
     await t.share(X_URL);
     await t.drain();
     expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
-    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\nX 長文／文章只讀到開頭：已在收件匣標「待人工補充」，請在「人工補充」貼上原文，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片。");
+    expect(texts(t).at(-1)).toBe("已存入 Notion 收件匣。\nX 長文／文章只讀到開頭，或貼文還沒講完：已在收件匣標「待人工補充」，請在「人工補充」貼上原文或後續內容，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片；不用補的話，刪掉收件匣那一頁就好。");
     expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
   });
 
@@ -2817,6 +2817,116 @@ describe("X 長文與文章只讀到開頭（2026-12-06 使用者決定）", () 
     expect(t.telegram.sent.map((s) => s.text)).toEqual(["已存入 Notion 收件匣。"]);
     expect(t.telegram.edits).toEqual([]);
     expect(t.notion.pages.get("page-1")!.status).toBe("待整理");
+  });
+});
+
+describe("貼文看起來沒講完、接不到後續（#336，2026-12-27 使用者決定）", () => {
+  type Meta = Awaited<ReturnType<import("../src/inbox-do.ts").InboxDO["fetchMeta"]>>;
+  const THREADS = "https://www.threads.com/@someone/post/DExample1";
+  const X_URL = "https://x.com/poteto/status/2116576229319233596";
+  const NOTE = "這則貼文看起來還沒講完，後續可能在下一則或留言：";
+  const HOW = "請在「人工補充」貼上後續內容，貼好後把連結再傳一次給我（或執行 /gleaner-organize），就會併進卡片；不用補的話，刪掉收件匣那一頁就好。";
+  const texts = (t: Awaited<ReturnType<typeof setup>>) => [...t.telegram.sent.map((s) => s.text), ...t.telegram.edits.map((e) => e.text)];
+  const postSetup = async (results: Array<Record<string, unknown>>, options: { organize?: boolean } = {}) => {
+    const t = await setup(options);
+    const reads: string[] = [];
+    await t.run((i) => {
+      i.fetchMeta = async (url) => {
+        reads.push(url);
+        return { kind: "threads", title: "", author: "S @someone", description: "這篇整理入門方式👇", skipped: null, finalUrl: url,
+          ...(results.length > 1 ? results.shift()! : results[0]) } as unknown as Meta;
+      };
+    });
+    return { ...t, reads };
+  };
+
+  it("照常建立卡片，收件匣頁面留著標「待人工補充」，回覆說明怎麼補或不補", async () => {
+    const t = await postSetup([{}]);
+    await t.share(THREADS);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect(t.writer.calls[0].page).toContain("原文不完整：貼文看起來沒講完");
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect(t.telegram.edits.at(-1)).toMatchObject({
+      text: `已存入 Notion 收件匣。\n已整理成卡片〈好用的 MCP server〉，但${NOTE}收件匣先保留並標「待人工補充」，${HOW}`, buttons: [{ text: "復原" }] });
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+  });
+
+  it("補了後續再分享：併進同一張卡片、刪收件匣頁面，不重讀、不再提醒", async () => {
+    const t = await postSetup([{}]);
+    await t.share(THREADS);
+    await t.drain();
+    t.notion.pages.get("page-1")!.supplement = "第二則的內容";
+    t.advance(86400);
+    await t.share(THREADS);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect([...t.cards.cards.values()][0]).toMatchObject({ supplements: ["第二則的內容"], supplementHeadings: ["人工補充"] });
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect(t.reads).toHaveLength(1);
+    expect(texts(t).at(-1)).not.toContain("還沒講完");
+  });
+
+  it("沒補就再分享：不把同一段文字當成後續加進卡片，也不重讀，頁面照舊保留", async () => {
+    const t = await postSetup([{}]);
+    await t.share(THREADS);
+    await t.drain();
+    t.advance(86400);
+    await t.share(THREADS);
+    await t.drain();
+    expect(t.reads).toHaveLength(1);
+    expect([...t.cards.cards.values()][0].supplements).toBeUndefined();
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+  });
+
+  it("使用者刪掉收件匣頁面（不補）再分享：併進原本的卡片，不再提醒", async () => {
+    const t = await postSetup([{}]);
+    await t.share(THREADS);
+    await t.drain();
+    t.notion.pages.get("page-1")!.trashed = true;
+    t.advance(86400);
+    await t.share(THREADS);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect([...t.notion.pages.values()].every((p) => p.trashed)).toBe(true);
+    expect(texts(t).at(-1)).not.toContain("還沒講完");
+  });
+
+  it("X 收件時沒接到整串、再分享時接到了：整串加進卡片；還是沒接到就照舊保留", async () => {
+    const x = { kind: "x_post" };
+    const t = await postSetup([x, x, { ...x, thread: { before: ["第一則"], after: ["第三則"], omitted: 0 } }]);
+    await t.share(X_URL);
+    await t.drain();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect([...t.cards.cards.values()][0].supplements).toBeUndefined();
+    t.advance(86400);
+    await t.share(X_URL);
+    await t.drain();
+    expect([...t.cards.cards.values()][0].supplements).toEqual(["第一則\n\n這篇整理入門方式👇\n\n第三則"]);
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+  });
+
+  it("講完的貼文照一般流程，不提醒", async () => {
+    const t = await postSetup([{ description: "一般貼文，講完了。" }]);
+    await t.share(THREADS);
+    await t.drain();
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect(texts(t).join("\n")).not.toContain("還沒講完");
+  });
+
+  it("自動整理關閉：不建卡片，標「待人工補充」並提醒；講完的貼文回覆照舊", async () => {
+    const t = await postSetup([{}], { organize: false });
+    await t.share(THREADS);
+    await t.drain();
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect(texts(t).at(-1)).toBe(`已存入 Notion 收件匣。\n${NOTE}已在收件匣標「待人工補充」，${HOW}`);
+    expect(await t.sql("SELECT state FROM replies")).toEqual([{ state: "done" }]);
+    const done = await postSetup([{ description: "講完了。" }], { organize: false });
+    await done.share(THREADS);
+    await done.drain();
+    expect(texts(done)).toEqual(["已存入 Notion 收件匣。"]);
   });
 });
 
