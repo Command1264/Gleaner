@@ -50,7 +50,7 @@ approved. Facts checked on 2026-12-06 unless another date is given. Details, sou
 | Instagram | Caption, author, Reels video (transcript, or 3 frames when there is no speech; up to 10 minutes and 20 MB) | Carousel images, comments | No official way to read more. Forward the images or the video file to the bot |
 | Facebook | Nothing from Cloudflare: the official oEmbed returns only an empty embed box (tested 2026-11-30), so links are saved as bookmarks | Post and video text | No official way. Forward a screenshot, or write in the supplement field |
 | YouTube | Title, channel, description, chapters, 5 top comments, length (with a YouTube API key; without it, title and author only); with an Exa key, captions when Exa has them (up to 3,000 characters; 2 of 8 videos in a test) | Speech and frames of videos without captions | Captions through the official API need edit permission on the video, so this is not possible for other people's videos |
-| Bluesky | Author, full text, link card | Threads, images, quoted posts | — |
+| Bluesky | Author, full text, link card, the author's own follow-up posts in the thread (up to 25) | Images, quoted posts, other people's replies | — |
 | Web pages | Title, description, main text (up to 3,000 characters) | Content that needs JavaScript, paywalled or login-only pages | When a site blocks Gleaner, it can ask Exa for the page: US$0.001 per page, free plan US$10 per month (checked 2026-12-03) |
 
 **Incomplete source text** (X long posts and X Articles cut off at the beginning, or a social post that looks unfinished, such as one ending in 👇 or saying "link in the comments"): Gleaner keeps what it can read, writes the card as usual,

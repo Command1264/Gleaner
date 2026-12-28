@@ -274,6 +274,48 @@ describe("Bluesky、Vimeo、Reddit（官方免 token 端點）", () => {
       .toMatchObject({ kind: null, skipped: "Bluesky 讀不到貼文" });
   });
 
+  describe("Bluesky：同一位作者的整串（#336）", () => {
+    const node = (text: string, did = "did:plc:me", createdAt = "2026-01-01T00:00:00Z", over: Record<string, unknown> = {}) =>
+      ({ post: { author: { did, handle: "me" }, record: { text, createdAt } }, ...over });
+    const URL_ = "https://bsky.app/profile/did:plc:me/post/3abc";
+    const read = (thread: () => Response) => {
+      const urls: string[] = [];
+      const fetcher = fakeFetch(async (url) => {
+        urls.push(url);
+        return url.includes("getPostThread") ? thread() : new Response(JSON.stringify({ posts: [node("第二則").post] }));
+      });
+      return fetchMeta(URL_, { fetcher }).then((meta) => ({ meta, urls }));
+    };
+
+    it("前後都接同一位作者的連續貼文，別人的留言不混進來；岔開時取最早的那則", async () => {
+      const other = "did:plc:other";
+      const { meta, urls } = await read(() => new Response(JSON.stringify({ thread: node("第二則", undefined, undefined, {
+        parent: node("第一則", undefined, undefined, { parent: node("別人的貼文", other, undefined, { parent: node("更早的不接") }) }),
+        replies: [node("別人的留言", other, "2025-01-01T00:00:00Z", { replies: [node("回別人的話")] }), node("後來的補充", undefined, "2026-01-02T00:00:00Z"),
+          { $type: "app.bsky.feed.defs#notFoundPost" }, null,
+          node("第三則", undefined, "2026-01-01T00:01:00Z", { replies: [node("第四則", undefined, undefined, { replies: [node("謝謝", other)] })] })],
+      }) })));
+      expect(meta).toMatchObject({ kind: "bluesky", description: "第二則", thread: { before: ["第一則"], after: ["第三則", "第四則"], omitted: 0 } });
+      expect(urls.at(-1)).toBe(`https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri=${
+        encodeURIComponent("at://did:plc:me/app.bsky.feed.post/3abc")}&depth=25&parentHeight=25`);
+      expect(readingScope({ note: "", meta })).toBe("網址＋Bluesky 貼文全文與作者＋同一串的其他 3 則");
+      expect(buildPrompt({ url: URL_, notes: "", meta, tags: [] }).user)
+        .toContain("同一串的其他貼文（同作者；上面的貼文內容是第 2 則）：\n第 1 則：第一則\n第 3 則：第三則\n第 4 則：第四則");
+    });
+
+    it.each([
+      ["沒有後續", () => new Response(JSON.stringify({ thread: node("第二則", undefined, undefined, { replies: [node("別人", "did:plc:other")] }) }))],
+      ["格式不對", () => new Response(JSON.stringify({ thread: { replies: "x" } }))],
+      ["不是 JSON", () => new Response("壞掉")],
+      ["回應錯誤", () => new Response("", { status: 500 })],
+      ["連不上", () => { throw new TypeError("network"); }],
+    ])("%s：照原本只用單則", async (_name, thread) => {
+      const { meta } = await read(thread);
+      expect(meta).toMatchObject({ kind: "bluesky", description: "第二則", skipped: null });
+      expect(meta).not.toHaveProperty("thread");
+    });
+  });
+
   it("Vimeo oEmbed 帶說明與長度；Reddit 貼文走 oEmbed，其他 Reddit 頁面照一般網頁", async () => {
     const urls: string[] = [];
     const fetcher = fakeFetch(async (url) => {

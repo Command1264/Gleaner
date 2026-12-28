@@ -1,9 +1,9 @@
 // X：syndication 讀全文與影片（#53 從 metadata.ts 拆出）；長文與文章的全文向 fxtwitter 補讀（#169），syndication 讀不到時整則改問它。
 import type { PostThread } from "../core/classify.ts";
-import { withDeadline } from "../http.ts";
 import { log } from "../log.ts";
 import { MAX_ARTICLE_TEXT } from "./html.ts";
 import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_TITLE, MAX_X_TEXT, type FetchOptions, type Fetcher, clean, readText } from "./text.ts";
+import { pickThread, threadDeadline } from "./thread.ts";
 import { type VideoRef, X_VIDEO_HOST } from "./video.ts";
 
 /** X syndication 的貼文 JSON（只列會讀的欄位）。 */
@@ -187,15 +187,9 @@ async function fetchFx(id: string, fetcher: Fetcher, options: FetchOptions): Pro
   }
 }
 
-/** 整串最多接幾則（不含分享的那則）；字數合計的上限是 MAX_ARTICLE_TEXT。 */
-export const MAX_THREAD_POSTS = 25;
-/** 整串是額外補充：最多等這麼久，不讓整個讀取逾時、連單則都沒有。 */
-const THREAD_TIMEOUT_MS = 4000;
-
 /**
  * 解析 fxtwitter 的整串（`/2/thread/<ID>`，2026-12-27 實測）：只取緊接在分享那則前後、同一位作者的貼文。
  * 往前可能有別人的貼文（作者在回覆別人），遇到別人的貼文或已刪除的佔位就停。沒有其他則或格式不對時回 null。
- * 超過上限時先留離分享那則近的，先後文再前文交替。
  */
 export function parseFxThread(raw: unknown, id: string): PostThread | null {
   const { status, thread } = (raw ?? {}) as { status?: FxThreadPost | null; thread?: unknown };
@@ -212,23 +206,7 @@ export function parseFxThread(raw: unknown, id: string): PostThread | null {
     }
     return out;
   };
-  const sides = [{ from: run(1), kept: 0, open: true }, { from: run(-1), kept: 0, open: true }];
-  const [after, before] = sides;
-  const total = after.from.length + before.from.length;
-  if (!total) return null;
-  let room = MAX_ARTICLE_TEXT;
-  while (sides.some((s) => s.open)) {
-    for (const side of sides) {
-      const next = side.from[side.kept];
-      // 這一側放不下就停，不跳過中間的貼文。
-      side.open &&= next !== undefined && next.length <= room && after.kept + before.kept < MAX_THREAD_POSTS;
-      if (!side.open || next === undefined) continue;
-      room -= next.length;
-      side.kept++;
-    }
-  }
-  return { before: before.from.slice(0, before.kept).reverse(), after: after.from.slice(0, after.kept),
-    omitted: total - after.kept - before.kept };
+  return pickThread(run(1), run(-1));
 }
 
 /**
@@ -238,9 +216,9 @@ export function parseFxThread(raw: unknown, id: string): PostThread | null {
 export async function fetchXThread(id: string, fetcher: Fetcher, options: FetchOptions): Promise<PostThread | null> {
   let status = 0;
   try {
-    return await withDeadline(THREAD_TIMEOUT_MS, async (limit) => {
+    return await threadDeadline(options.signal, async (signal) => {
       const response = await fetcher(`https://api.fxtwitter.com/2/thread/${id}`,
-        { ...options, redirect: "follow", signal: options.signal ? AbortSignal.any([options.signal, limit]) : limit });
+        { ...options, redirect: "follow", signal });
       status = response.status;
       if (response.ok) return parseFxThread(JSON.parse(await readText(response, MAX_HTML_BYTES)), id);
       await response.body?.cancel();

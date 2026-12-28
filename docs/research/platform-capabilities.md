@@ -790,6 +790,12 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 
 - 修正 D3：Threads changelog（2026-03-03）寫明 oEmbed 可不帶 access token，實測確認。
 - og:description 是否截斷、串文是否只給第一則、影片貼文有沒有 og:video：未確認。
+- 串文與留言（2026-12-29 查證，#336；**尚未採用，要使用者同意**）：公開頁內嵌 JSON 帶著留言，作者自己接續的貼文另外放在
+  `text_post_app_info.self_thread.posts`。用 GleanerBot 的 User-Agent、不登入查 8 則存過的貼文，5 則看得到作者回覆自己的內容（2～3 則），
+  其中 2 則是「看起來沒講完」的貼文。資料在頁面的 750～1,240 KB 處，要讀完整頁（約 0.9～1.3 MB，現在只讀前 512 KB），格式沒有文件、隨時可能改。
+  robots.txt 對沒列名的程式是 `Disallow: /`，並寫明未經許可禁止自動收集；現在讀 og 標籤也在同一個限制內（G8 已同意的部分）。
+  官方 API 沒有依網址查別人貼文的方法：要先有 media ID，讀別人的公開貼文要 `threads_basic` advanced access（App Review），
+  文件也沒寫 `/replies`、`/conversation` 能不能用在別人的貼文；oEmbed 只有嵌入框，條款禁止擷取內容。
 - 網址只有 shortcode，換成 API 用的 media-id 的方法未確認。
 - 來源：https://developers.facebook.com/documentation/threads/changelog 、https://developers.facebook.com/docs/threads/threads-media/ 、
   https://developers.facebook.com/docs/threads/get-started 、https://www.threads.com/robots.txt 、https://www.facebook.com/legal/automated_data_collection_terms
@@ -925,7 +931,7 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 | TikTok | `tiktok.com/oembed` | 實測只有 iframe，沒有標題與作者；官方寫即將棄用（[文件](https://developers.tiktok.com/doc/embed-videos)） | 讀不到內容，只當書籤 |
 | Vimeo | `vimeo.com/api/oembed.json` | 標題、作者、說明、長度、縮圖 | ✅ 已支援 |
 | Reddit | `reddit.com/oembed` | 標題、作者 | ✅ 已支援（貼文）；資料使用條款原文未能讀取 |
-| Bluesky | `public.api.bsky.app`（[API 目錄](https://bsky.network/docs/advanced-guides/api-directory)） | 作者、全文、連結卡片 | ✅ 已支援 |
+| Bluesky | `public.api.bsky.app`（[API 目錄](https://bsky.network/docs/advanced-guides/api-directory)） | 作者、全文、連結卡片；整串用同一組 API 的 `app.bsky.feed.getPostThread`（免 token，2026-12-29 實測：198 則直接回覆的熱門貼文約 2.1 MB、1.9 秒，一般 15～72 KB） | ✅ 已支援 |
 | Mastodon | 各實例的 `/api/oembed`、`/api/v1/statuses/:id` | 標題、作者或全文；實例開 authorized-fetch 時回 401 | 未支援：網域不固定，要先判斷哪些網址是 Mastodon |
 | Twitch、Tumblr | Helix API（app access token）、API v2（`api_key`） | 標題、作者等 | 未支援：要另外註冊 app 取得憑證 |
 | LinkedIn、Pinterest、小紅書、抖音 | 沒有免登入的官方讀取方式 | — | 只當書籤 |

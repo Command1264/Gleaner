@@ -31,7 +31,7 @@ import { ApiError } from "../http.ts";
 import { PROVIDER_LABEL } from "../core/openai-config.ts";
 import { type DraftOutput, chargedCaches, chargedCost } from "../llm.ts";
 import { log } from "../log.ts";
-import { isPostUrl } from "../metadata.ts";
+import { blueskyPost, isPostUrl } from "../metadata.ts";
 import { released } from "../rpc.ts";
 import { STATUS_OPT_OUT } from "../notion.ts";
 import { xStatusId } from "../platforms/x.ts";
@@ -539,21 +539,22 @@ export class Organize {
   /**
    * 重讀只讀到開頭的 X 長文或文章（#169）：和收件時同一條路（syndication，不完整時向 fxtwitter 補讀）。
    * 讀到全文時回傳全文（文章用正文、長文用貼文全文），讀不到或還是不完整時回空字串。失敗不重試，照舊保留頁面。
-   * unfinished（貼文看起來沒講完，#336）：只有 X 接得到後續，接到時回傳整串；其他平台再讀一次也一樣，不重讀。
+   * unfinished（貼文看起來沒講完，#336）：只有 X 與 Bluesky 接得到後續，接到時回傳整串；其他平台再讀一次也一樣，不重讀。
    */
   private async rereadFullText(row: SourceRow, unfinished: boolean): Promise<string> {
     const { host } = this;
     const url = host.sql.exec<{ original_url: string }>(`SELECT original_url FROM events WHERE source_key = ? AND original_url != ''
       ORDER BY seq DESC LIMIT 1`, row.key).toArray()[0]?.original_url || row.canonical;
-    if (unfinished && !xStatusId(url)) return "";
+    if (unfinished && !xStatusId(url) && !blueskyPost(url)) return "";
     let meta: Awaited<ReturnType<InboxHost["fetchMeta"]>> = null;
     try {
       meta = await host.fetchMeta(url);
     } catch {
       meta = null;
     }
-    let text = meta?.kind === "x_post" && !meta.incomplete ? (meta.body || meta.description || "").trim() : "";
-    if (unfinished) text = text && meta?.thread?.after.length ? [...meta.thread.before, text, ...meta.thread.after].join("\n\n") : "";
+    const full = meta?.kind === "x_post" && !meta.incomplete ? (meta.body || meta.description || "").trim() : "";
+    const text = !unfinished ? full : meta?.thread?.after.length
+      ? [...meta.thread.before, meta.description ?? "", ...meta.thread.after].join("\n\n") : "";
     log("INFO", "organize_reread", { state: text ? "full" : meta?.incomplete ? "incomplete" : "unread" });
     return text;
   }
