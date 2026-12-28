@@ -20,7 +20,8 @@ import { ModelRouter, WORKERS_AI_MAX_USER, WorkersAiModel, classifierFromEnv, mo
 import { MAX_READ_TEXT } from "../src/core/classify.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
-import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxPost, parseFxTwitter } from "../src/platforms/x.ts";
+import { MAX_ARTICLE_TEXT } from "../src/platforms/html.ts";
+import { MAX_THREAD_POSTS, X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxPost, parseFxThread, parseFxTwitter } from "../src/platforms/x.ts";
 import { CLASSIFY_FIELDS, Notion } from "../src/notion.ts";
 
 const OWNER = 42;
@@ -437,7 +438,8 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
       };
       expect(await fetchMeta("https://x.com/a/status/20/video/1?s=35", { fetcher })).toMatchObject({ kind: "x_post", author: "作者 @a",
         description: "貼文 全文", quoted: "被引用的貼文", video: { url: "https://video.twimg.com/a/small.mp4" }, skipped: null });
-      expect(urls).toHaveLength(2);
+      // 第三次是問同一串的其他貼文（#336），不是 oEmbed。
+      expect(urls.slice(2)).toEqual(["https://api.fxtwitter.com/2/thread/20"]);
       expect(urls[1]).toBe("https://api.fxtwitter.com/status/20");
     }
   });
@@ -457,6 +459,51 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
     }
   });
 
+  // 形狀照 2026-12-27 實際的 /2/thread 回應（欄位節錄）。
+  const status = (id: string, text: string, author = "1") => ({ type: "status", id, text, author: { id: author } });
+  const threadOf = (id: string, thread: unknown) => ({ code: 200, status: status(id, "第二則"), thread });
+
+  it("整串（#336）：只接緊鄰的同作者貼文；其他人的、佔位與隔開的不接；只有一則、拿不到或格式不對回 null", () => {
+    const posts = [status("1", "隔著別人的前文"), status("2", "別人的貼文", "9"), status("3", "第一則"), status("4", "第二則"),
+      status("5", "第三則 &amp; 結尾"), { type: "tombstone" }, status("7", "隔著佔位的後文")];
+    expect(parseFxThread(threadOf("4", posts), "4")).toEqual({ before: ["第一則"], after: ["第三則 & 結尾"], omitted: 0 });
+    expect(parseFxThread(threadOf("4", [status("4", "第二則")]), "4")).toBeNull();
+    for (const bad of [threadOf("4", null), threadOf("4", [status("8", "沒有分享的那則")]), { code: 404 }, null, "x"]) {
+      expect(parseFxThread(bad, "4")).toBeNull();
+    }
+    expect(parseFxThread({ status: { id: "4", text: "x" }, thread: [{ id: "4", text: "x" }, { id: "5", text: "y" }] }, "4")).toBeNull();
+  });
+
+  it("整串有上限：太多則或太多字時從離分享那則近的開始留，並記下少了幾則", () => {
+    const many = Array.from({ length: 60 }, (_, i) => status(String(i), `第${i}則`));
+    const cut = parseFxThread(threadOf("30", many), "30")!;
+    expect(cut.before.length + cut.after.length).toBe(MAX_THREAD_POSTS);
+    expect(cut.omitted).toBe(59 - MAX_THREAD_POSTS);
+    expect(cut.before.at(-1)).toBe("第29則");
+    expect(cut.after[0]).toBe("第31則");
+    const long = parseFxThread(threadOf("0", Array.from({ length: 6 }, (_, i) => status(String(i), "長".repeat(3000)))), "0")!;
+    expect(long.after.join("").length).toBeLessThanOrEqual(MAX_ARTICLE_TEXT);
+    expect(long.omitted).toBeGreaterThan(0);
+  });
+
+  it("fetchMeta：整串一起交給模型並寫進閱讀範圍；整串讀不到或太慢時照原本只讀單則", async () => {
+    const answer = (thread: () => Response | Promise<Response>): typeof fetch => async (url) => {
+      const at = String(url);
+      return at.includes("/2/thread/") ? thread() : at.includes("syndication") ? new Response("no", { status: 403 }) : new Response(JSON.stringify(FX_VIDEO_POST));
+    };
+    const ok = answer(() => new Response(JSON.stringify(threadOf("20", [status("19", "前一則"), status("20", "貼文"), status("21", "後一則")]))));
+    const meta = await fetchMeta("https://x.com/a/status/20", { fetcher: ok });
+    expect(meta.thread).toEqual({ before: ["前一則"], after: ["後一則"], omitted: 0 });
+    expect(readingScope({ meta })).toBe("網址＋X 貼文全文與作者＋同一串的其他 2 則");
+    const { user } = buildPrompt({ url: "https://x.com/a/status/20", notes: "", meta, tags: [] });
+    expect(user).toContain("同一串的其他貼文（同作者，經 fxtwitter 取得；上面的貼文內容是第 2 則）：\n第 1 則：前一則\n第 3 則：後一則");
+    for (const bad of [() => new Response("busy", { status: 503 }), () => { throw new TypeError("network"); }, () => new Response("not json")]) {
+      const single = await fetchMeta("https://x.com/a/status/20", { fetcher: answer(bad) });
+      expect(single).toMatchObject({ kind: "x_post", description: "貼文 全文", skipped: null });
+      expect(single.thread).toBeUndefined();
+    }
+  });
+
   it("fetchMeta：讀到貼文時寫成 X 貼文全文，提示詞標成貼文內容", async () => {
     const urls: { url: string; ua: string }[] = [];
     const fetcher: typeof fetch = async (url, options) => { urls.push({ url: String(url), ua: (options?.headers as Record<string, string>)["User-Agent"] });
@@ -466,6 +513,7 @@ describe("X 貼文（階段 (c) 第 3 步）", () => {
       video: { seconds: 9.301 } });
     expect(xSyndicationToken("1585341984679469056")).toBe("3uchycv2wqc"); // 2026-11-29 實測可用的值
     expect(urls).toEqual([{ url: "https://cdn.syndication.twimg.com/tweet-result?id=1585341984679469056&token=3uchycv2wqc",
+      ua: "Mozilla/5.0 (compatible; GleanerBot/1.0)" }, { url: "https://api.fxtwitter.com/2/thread/1585341984679469056",
       ua: "Mozilla/5.0 (compatible; GleanerBot/1.0)" }]);
     expect(readingScope({ note: "", meta })).toBe("網址＋X 貼文全文與作者");
     expect(buildPrompt({ url: "https://x.com/a/status/1", notes: "", meta: { ...meta, quoted: "被引用" }, tags: [] }).user)
