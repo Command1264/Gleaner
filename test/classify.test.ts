@@ -21,7 +21,8 @@ import { MAX_READ_TEXT } from "../src/core/classify.ts";
 import { blueskyPost, downloadLinkVideo, extractArticle, fetchMeta, INSTAGRAM_UNREAD, isoDurationSeconds, parseHtmlMeta,
   parseInstagramOg, parseThreadsOg, parseXPost, xStatusId, xSyndicationToken, youtubeChapters, youtubeVideoId } from "../src/metadata.ts";
 import { MAX_ARTICLE_TEXT } from "../src/platforms/html.ts";
-import { MAX_THREAD_POSTS, X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxPost, parseFxThread, parseFxTwitter } from "../src/platforms/x.ts";
+import { MAX_THREAD_POSTS } from "../src/platforms/thread.ts";
+import { X_ARTICLE_INCOMPLETE, X_LONG_INCOMPLETE, articleText, parseFxPost, parseFxThread, parseFxTwitter } from "../src/platforms/x.ts";
 import { CLASSIFY_FIELDS, Notion } from "../src/notion.ts";
 
 const OWNER = 42;

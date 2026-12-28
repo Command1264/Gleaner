@@ -20,7 +20,7 @@ import { extractArticle, extractArticleLinks, parseHtmlMeta } from "./platforms/
 import { THREADS_HOST, parseThreadsOg, threadsUrlText } from "./platforms/threads.ts";
 import { INSTAGRAM_HOST, INSTAGRAM_UNREAD, fetchInstagram, instagramShortcode, parseInstagramOg } from "./platforms/instagram.ts";
 import { FACEBOOK_HOST, fetchFacebook } from "./platforms/facebook.ts";
-import { blueskyPost, fetchBluesky } from "./platforms/bluesky.ts";
+import { blueskyPost, fetchBluesky, fetchBlueskyThread } from "./platforms/bluesky.ts";
 import { YOUTUBE_POST_UNREAD, fetchYouTube, youtubePostId, youtubeVideoId } from "./platforms/youtube.ts";
 import { fetchXPost, fetchXThread, xStatusId } from "./platforms/x.ts";
 import { oembedEndpoint } from "./platforms/oembed.ts";
@@ -165,8 +165,10 @@ async function readMeta(url: string, fetcher: Fetcher, youtubeKey: string, signa
       const sky = blueskyPost(current);
       if (sky) {
         const post = await fetchBluesky(sky, fetcher, options).catch(() => null);
-        return post ? { kind: "bluesky", title: "", author: post.author, description: post.text, skipped: null, finalUrl: current }
-          : empty("Bluesky 讀不到貼文");
+        if (!post) return empty("Bluesky 讀不到貼文");
+        const thread = await fetchBlueskyThread(post.uri, fetcher, options);
+        return { kind: "bluesky", title: "", author: post.author, description: post.text, ...(thread ? { thread } : {}),
+          skipped: null, finalUrl: current };
       }
       const oembed = oembedEndpoint(host, current);
       if (oembed) {

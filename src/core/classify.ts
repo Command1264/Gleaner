@@ -43,7 +43,7 @@ export interface LinkMeta {
    * 或各平台的貼文看起來沒講完（UNFINISHED_POST，#336，2026-12-27 使用者決定；分類時才判斷）。
    */
   incomplete?: string;
-  /** 同一位作者接在這則前後的貼文（#336，目前只有 X）；沒有後續或讀不到時沒有這個欄位。 */
+  /** 同一位作者接在這則前後的貼文（#336，X 與 Bluesky）；沒有後續或讀不到時沒有這個欄位。 */
   thread?: PostThread;
   /** YouTube 影片向 Exa 補讀到的字幕（2026-12-07 使用者同意，查證文件 G13）；沒有字幕或沒補讀時沒有這個欄位。 */
   transcript?: string;
@@ -275,7 +275,7 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
   if (meta.incomplete) lines.push(`原文不完整：${meta.incomplete}`);
   if (meta.thread) {
     const { before, after, omitted } = meta.thread;
-    lines.push([`同一串的其他貼文（同作者，經 fxtwitter 取得；上面的貼文內容是第 ${before.length + 1} 則${omitted ? `，另有 ${omitted} 則太長沒有附上` : ""}）：`,
+    lines.push([`同一串的其他貼文（同作者${meta.kind === "x_post" ? "，經 fxtwitter 取得" : ""}；上面的貼文內容是第 ${before.length + 1} 則${omitted ? `，另有 ${omitted} 則太長沒有附上` : ""}）：`,
       ...before.map((text, i) => `第 ${i + 1} 則：${text}`), ...after.map((text, i) => `第 ${before.length + 2 + i} 則：${text}`)].join("\n"));
   }
   if (meta.quoted) lines.push(`引用的貼文：${meta.quoted}`);

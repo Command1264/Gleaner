@@ -2892,17 +2892,18 @@ describe("貼文看起來沒講完、接不到後續（#336，2026-12-27 使用�
     expect(texts(t).at(-1)).not.toContain("還沒講完");
   });
 
-  it("X 收件時沒接到整串、再分享時接到了：整串加進卡片；還是沒接到就照舊保留", async () => {
-    const x = { kind: "x_post" };
+  it.each([["X", "x_post", X_URL], ["Bluesky", "bluesky", "https://bsky.app/profile/someone.bsky.social/post/3n3fbpqxoj227"]])(
+    "%s 收件時沒接到整串、再分享時接到了：整串加進卡片；還是沒接到就照舊保留", async (_name, kind, link) => {
+    const x = { kind };
     const t = await postSetup([x, x, { ...x, thread: { before: ["第一則"], after: ["第三則"], omitted: 0 } }]);
-    await t.share(X_URL);
+    await t.share(link);
     await t.drain();
     t.advance(86400);
-    await t.share(X_URL);
+    await t.share(link);
     await t.drain();
     expect([...t.cards.cards.values()][0].supplements).toBeUndefined();
     t.advance(86400);
-    await t.share(X_URL);
+    await t.share(link);
     await t.drain();
     expect([...t.cards.cards.values()][0].supplements).toEqual(["第一則\n\n這篇整理入門方式👇\n\n第三則"]);
     expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
