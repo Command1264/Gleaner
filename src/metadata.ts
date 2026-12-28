@@ -22,7 +22,7 @@ import { INSTAGRAM_HOST, INSTAGRAM_UNREAD, fetchInstagram, instagramShortcode, p
 import { FACEBOOK_HOST, fetchFacebook } from "./platforms/facebook.ts";
 import { blueskyPost, fetchBluesky } from "./platforms/bluesky.ts";
 import { YOUTUBE_POST_UNREAD, fetchYouTube, youtubePostId, youtubeVideoId } from "./platforms/youtube.ts";
-import { fetchXPost, xStatusId } from "./platforms/x.ts";
+import { fetchXPost, fetchXThread, xStatusId } from "./platforms/x.ts";
 import { oembedEndpoint } from "./platforms/oembed.ts";
 
 // 各平台的解析與抓取在 src/platforms/（#53）；呼叫端與測試照舊從這裡匯入。
@@ -138,8 +138,10 @@ async function readMeta(url: string, fetcher: Fetcher, youtubeKey: string, signa
       if (tweet) {
         const post = await fetchXPost(tweet, fetcher, options).catch(() => null);
         if (post) {
+          const thread = await fetchXThread(tweet, fetcher, options);
           return { kind: "x_post", title: post.title ?? "", author: post.author, description: post.text, quoted: post.quoted,
             video: post.video, ...(post.body ? { body: post.body } : {}), ...(post.incomplete ? { incomplete: post.incomplete } : {}),
+            ...(thread ? { thread } : {}),
             skipped: null, finalUrl: current };
         }
       }
