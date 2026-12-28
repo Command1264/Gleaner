@@ -1,5 +1,7 @@
 // 對外 API 呼叫的共用錯誤與請求函式。移植自 prototype/node-inbox/src/api.mjs 的 ApiError／request。
 // 錯誤只保留代碼、HTTP 狀態與 Retry-After；不保留回應內容或請求網址（Telegram 網址含 token）。
+import { log } from "./log.ts";
+
 export class ApiError extends Error {
   // 欄位由建構子的 Object.assign 設定；declare 只宣告型別，不產生執行期的欄位定義。
   declare readonly code: string;
@@ -120,13 +122,22 @@ export function backoff(exponent: number, { base = 1, max = 3600, jitter = false
  * 否則呼叫 onTooLarge() 取得要丟出的錯誤。讀取本身的錯誤原樣往外丟，由呼叫端決定怎麼分類。
  */
 export async function readCapped(response: Response, maxBytes: number,
-  { truncate = false, onTooLarge }: { truncate?: boolean; onTooLarge?: () => Error } = {}): Promise<Uint8Array> {
+  { truncate = false, partial = false, onTooLarge }: { truncate?: boolean; partial?: boolean; onTooLarge?: () => Error } = {}): Promise<Uint8Array> {
   if (!response.body) return new Uint8Array(0);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    let step;
+    try {
+      step = await reader.read();
+    } catch (error) {
+      // partial：讀到一半逾時或斷線時，用已經讀到的部分。
+      if (!partial || !size) throw error;
+      log("WARN", "response_read_partial", { count: size });
+      break;
+    }
+    const { done, value } = step;
     if (done) break;
     if (truncate) {
       chunks.push(value);

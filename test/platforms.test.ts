@@ -316,6 +316,60 @@ describe("Bluesky、Vimeo、Reddit（官方免 token 端點）", () => {
     });
   });
 
+  describe("Threads：同一位作者的整串（#336）", () => {
+    const node = (text: string | null, pk = "1", link: unknown = null) =>
+      ({ user: { pk }, caption: text === null ? null : { text }, text_post_app_info: { link_preview_attachment: link } });
+    const posts = (...nodes: unknown[]) => ({ posts: { edges: nodes.map((n) => ({ node: n })) } });
+    const block = (media: unknown) => `<script type="application/json" nonce="x" data-sjs>${
+      JSON.stringify({ require: [["a", [{ __bbox: { result: { data: { media } } } }]]] }).replace(/</gu, "\\u003C")}</script>`;
+    const up = (...nodes: unknown[]) => block({ user: { pk: "1" }, text_post_app_info: { containing_thread: posts(...nodes) } });
+    const down = (...nodes: unknown[]) => block({ text_post_app_info: { self_thread: posts(...nodes),
+      direct_replies: { edges: [{ node: posts(node("別人的留言", "9"), node("作者回留言")) }] } } });
+    const og = `<meta property="og:title" content="A (&#064;a) on Threads" /><meta property="og:description" content="第二則" />`;
+    const read = (body: string) => fetchMeta("https://www.threads.com/@a/post/B", {
+      fetcher: fakeFetch(async () => new Response(`<html>${og}${body}</html>`, { headers: { "content-type": "text/html" } })) });
+
+    it("前後都接同一位作者的貼文，附連結卡片；別人的留言、推薦貼文不讀；資料在 512 KB 之後也讀得到", async () => {
+      const link = { title: "專案首頁", raw_url: "https://example.com/p" };
+      const meta = await read(`${"<i></i>".repeat(100_000)}${up(node("更早的不接"), node("別人的貼文", "9"), node("第一則"))}${
+        block({ thread_items: [{ post: node("推薦貼文") }] })}${down(node("第三則 a<b"), node(null), node("連結", "1", link), node("https://example.com/p", "1", link))}`);
+      expect(meta).toMatchObject({ kind: "threads", description: "第二則", thread: { before: ["第一則"], omitted: 0,
+        after: ["第三則 a<b", "連結 連結卡片：專案首頁 https://example.com/p", "https://example.com/p 連結卡片：專案首頁"] } });
+      expect(readingScope({ note: "", meta })).toBe("網址＋Threads 貼文開頭與作者＋同一串的其他 4 則");
+      expect(buildPrompt({ url: "https://www.threads.com/@a/post/B", notes: "", meta, tags: [] }).user)
+        .toContain("同一串的其他貼文（同作者；上面的貼文內容是第 2 則）：");
+    });
+
+    it("讀到一半逾時或斷線：用已經讀到的開頭；一開始就斷線時當成讀不到", async () => {
+      const broken = (first: string) => {
+        let sent = false;
+        return fetchMeta("https://www.threads.com/@a/post/B", { fetcher: fakeFetch(async () => new Response(new ReadableStream({
+          pull(controller) {
+            if (sent || !first) return controller.error(new DOMException("The operation timed out", "TimeoutError"));
+            sent = true;
+            controller.enqueue(new TextEncoder().encode(first));
+          },
+        }), { headers: { "content-type": "text/html" } })) });
+      };
+      const meta = await broken(`<html>${og}<script type="application/json">{"self_thread":`);
+      expect(meta).toMatchObject({ kind: "threads", description: "第二則", skipped: null });
+      expect(meta).not.toHaveProperty("thread");
+      expect(await broken("")).toMatchObject({ kind: null });
+    });
+
+    it.each([
+      ["沒有後續", up() + down()],
+      ["格式改了", block({ something: 1 })],
+      ["欄位不是預期的形狀", block({ user: null, text_post_app_info: { self_thread: { posts: { edges: "x" } }, containing_thread: {} } })],
+      ["不是 JSON", `<script type="application/json">{"self_thread": 壞掉</script>`],
+      ["不知道本則作者時，不接前面的", block({ text_post_app_info: { containing_thread: posts(node("可能是別人的", "9")) } })],
+    ])("%s：照原本只用單則", async (_name, body) => {
+      const meta = await read(body);
+      expect(meta).toMatchObject({ kind: "threads", description: "第二則", skipped: null });
+      expect(meta).not.toHaveProperty("thread");
+    });
+  });
+
   it("Vimeo oEmbed 帶說明與長度；Reddit 貼文走 oEmbed，其他 Reddit 頁面照一般網頁", async () => {
     const urls: string[] = [];
     const fetcher = fakeFetch(async (url) => {

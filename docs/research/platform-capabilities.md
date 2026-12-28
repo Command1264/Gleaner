@@ -790,10 +790,10 @@ https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-m
 
 - 修正 D3：Threads changelog（2026-03-03）寫明 oEmbed 可不帶 access token，實測確認。
 - og:description 是否截斷、串文是否只給第一則、影片貼文有沒有 og:video：未確認。
-- 串文與留言（2026-12-29 查證，#336；**尚未採用，要使用者同意**）：公開頁內嵌 JSON 帶著留言，作者自己接續的貼文另外放在
+- 串文與留言（2026-12-29 查證，#336；只採用作者自己接續的貼文，2026-12-29 使用者同意，見 G8）：公開頁內嵌 JSON 帶著留言，作者自己接續的貼文另外放在
   `text_post_app_info.self_thread.posts`。用 GleanerBot 的 User-Agent、不登入查 8 則存過的貼文，5 則看得到作者回覆自己的內容（2～3 則），
-  其中 2 則是「看起來沒講完」的貼文。資料在頁面的 750～1,240 KB 處，要讀完整頁（約 0.9～1.3 MB，現在只讀前 512 KB），格式沒有文件、隨時可能改。
-  robots.txt 對沒列名的程式是 `Disallow: /`，並寫明未經許可禁止自動收集；現在讀 og 標籤也在同一個限制內（G8 已同意的部分）。
+  其中 2 則是「看起來沒講完」的貼文。資料在頁面的 750～1,240 KB 處，要讀完整頁（約 0.9～1.3 MB，原本只讀前 512 KB），格式沒有文件、隨時可能改。
+  robots.txt 對沒列名的程式是 `Disallow: /`，並寫明未經許可禁止自動收集；讀 og 標籤也在同一個限制內。
   官方 API 沒有依網址查別人貼文的方法：要先有 media ID，讀別人的公開貼文要 `threads_basic` advanced access（App Review），
   文件也沒寫 `/replies`、`/conversation` 能不能用在別人的貼文；oEmbed 只有嵌入框，條款禁止擷取內容。
 - 網址只有 shortcode，換成 API 用的 media-id 的方法未確認。
@@ -1001,7 +1001,8 @@ AGENTS.md「不爬取登入後內容」只允許下列項目。一律用 Gleaner
   2026-12-27 本機用 Gleaner 的 User-Agent 抽查存過的 40 則：40 則都回 200，16 則有同作者的後續（2～6 則），重問 5 則結果相同；中位數 1.2 秒，最慢 2.9 秒，回應最大 93 KB。
   往前接的部分依官方原始碼可能包含別人的貼文，這 40 則沒有遇到；拿不到整串時 `thread` 會是 `null`（官方規格，沒有遇到）。
   2026-12-13 本機用正式程式試抓收件匣 20 則「待人工補充」的 X 貼文：20 則都讀到全文（長文與 fxtwitter 全文長度差 0.4～2.6%，文章正文最長 8,184 字）。
-- Threads：貼文公開頁的 og 標籤（作者與開頭文字、縮圖）；不解析頁面內嵌的 JSON。
+- Threads：貼文公開頁的 og 標籤（作者與開頭文字、縮圖）；2026-12-29 起也解析同一頁內嵌的 JSON，只取同一位作者接在前後的貼文
+  （使用者知道 robots.txt 與 Meta 條款禁止未經許可的自動收集後同意，#336）。只讀使用者分享的那一頁，不增加請求，不讀別人的留言。
 - Instagram：貼文公開頁的 og 標籤（caption、作者、縮圖）。
 - Instagram 嵌入頁 `/embed/captioned/` 的 `video_url`、`video_duration` 與 caption（2026-11-29 使用者同意，原本列在「不同意」）：
   只用 Gleaner 自己的 User-Agent，不冒用其他服務的身分；影片只從 Meta 的影片主機（`fbcdn.net`、`cdninstagram.com`）下載。實測見 G12。

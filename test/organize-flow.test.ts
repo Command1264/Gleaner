@@ -2867,14 +2867,15 @@ describe("貼文看起來沒講完、接不到後續（#336，2026-12-27 使用�
     expect(texts(t).at(-1)).not.toContain("還沒講完");
   });
 
-  it("沒補就再分享：不把同一段文字當成後續加進卡片，也不重讀，頁面照舊保留", async () => {
-    const t = await postSetup([{}]);
-    await t.share(THREADS);
+  it.each([["Threads 重讀還是沒有後續", "threads", THREADS, 2], ["IG 不重讀", "instagram", "https://www.instagram.com/p/DExample1/", 1]])(
+    "沒補就再分享（%s）：不把同一段文字當成後續加進卡片，頁面照舊保留", async (_name, kind, link, reads) => {
+    const t = await postSetup([{ kind }]);
+    await t.share(link);
     await t.drain();
     t.advance(86400);
-    await t.share(THREADS);
+    await t.share(link);
     await t.drain();
-    expect(t.reads).toHaveLength(1);
+    expect(t.reads).toHaveLength(reads);
     expect([...t.cards.cards.values()][0].supplements).toBeUndefined();
     expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
   });
@@ -2892,7 +2893,8 @@ describe("貼文看起來沒講完、接不到後續（#336，2026-12-27 使用�
     expect(texts(t).at(-1)).not.toContain("還沒講完");
   });
 
-  it.each([["X", "x_post", X_URL], ["Bluesky", "bluesky", "https://bsky.app/profile/someone.bsky.social/post/3n3fbpqxoj227"]])(
+  it.each([["X", "x_post", X_URL], ["Bluesky", "bluesky", "https://bsky.app/profile/someone.bsky.social/post/3n3fbpqxoj227"],
+    ["Threads", "threads", THREADS]])(
     "%s 收件時沒接到整串、再分享時接到了：整串加進卡片；還是沒接到就照舊保留", async (_name, kind, link) => {
     const x = { kind };
     const t = await postSetup([x, x, { ...x, thread: { before: ["第一則"], after: ["第三則"], omitted: 0 } }]);
