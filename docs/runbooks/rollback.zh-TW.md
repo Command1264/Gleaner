@@ -44,6 +44,7 @@
 
 | 版本 ID | 部署日（UTC） | 內容 | 回退到更早版本時注意 |
 |---|---|---|---|
+| `c2ff5e8d-d1dc-416d-877d-b52252ad2065` | 2026-12-28 | 開發版（develop `473a00e`，版本號仍是 1.8.0）。從影片或圖片畫面分享的 X 貼文不再 404，syndication 被擋時改問 fxtwitter（PR #342）；部署後把先前因 404 轉人工的 X 貼文自動重讀一次（PR #343） | 可以直接回到 `5dc60cda`：沒有 schema migration，已重讀成的卡片不會因回退而消失。舊版會忽略「已重讀過」的紀錄（meta `x_gone_reread_sweep`），X 貼文會變回可能 404 |
 | `5dc60cda-8abb-4f35-ac50-4cc0dfd189ef` | 2026-12-26 | 1.8.0（develop `3f4cf9e`，tag `v1.8.0`）。程式和 `e96cb574` 相同，只有版本號、CHANGELOG、文件與測試環境部署腳本不同 | 先回到 `d4504517-6a0f-45fe-a5cc-339f2169a945`（2026-12-25 使用者在後台更新金鑰後的版本，程式是 `e96cb574`）。**再往前的版本先不要直接用**：2026-12-25 換過 9 個金鑰，Cloudflare 文件沒有寫明回退時 secret 用哪一份，Wrangler 遇到 secret 改過也會要求確認；一定要回去時，回退後立刻檢查 `/status`，連不上就重新設定 secret |
 | `e96cb574-46c2-49c7-83bb-d2a96099cf21` | 2026-12-24 | 開發版（develop `9c31f49`，版本號仍是 1.7.0）。PR #335：讀 Cloudflare 官方用量，自己算的或官方的任一邊到 95% 就暫停，每日核對前一天；管理畫面的每日額度把兩邊並排在同一條進度條 | 可以直接回到 `0fdc83d1`：沒有 schema migration，舊版忽略 `official_*` 與 `usage` 表的 `official:` 項目。因官方數字觸發的暫停，回退後只剩 Gleaner 自己的數字判斷 |
 | `0fdc83d1-ce27-47dc-ab1d-f2e4187e13f9` | 2026-12-24 | 開發版（develop `2ccb894`，版本號仍是 1.7.0）。PR #333：手動暫停背景工作（`/pause`、`/resume` 與管理畫面「用量」分頁的按鈕），收件與回覆照常，下次每日重置自動恢復 | 沒有 schema migration。舊版不認得手動暫停的紀錄（meta `manual_pause_until`），回退後暫停不再生效；VaultDO 正在暫停時，舊版的下一次 alarm 會解除 |
