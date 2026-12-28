@@ -12,6 +12,22 @@ const item = (fields: Partial<ReadItem>): ReadItem => ({ id: "x", visual_images:
 // 假的 Media binding 與 env 只實作測試用到的方法，所以轉成完整型別。
 const asMedia = (m: object): MediaBinding => m as unknown as MediaBinding;
 const asEnv = (e: object): Partial<Env> => e as unknown as Partial<Env>;
+/**
+ * 假的 Media binding，每一步都回傳要釋放的 stub（同正式環境的 env.MEDIA）。open 是還沒釋放的步驟：
+ * 剩下任何一個，Durable Object 就不能休眠（#332）。
+ */
+function trackedMedia(respond: () => Promise<Response>): { media: MediaBinding; opened: string[]; open: Set<object> } {
+  const opened: string[] = [];
+  const open = new Set<object>();
+  const stub = <T extends object>(name: string, value: T): T => {
+    opened.push(name);
+    open.add(value);
+    return Object.assign(value, { [Symbol.dispose]: () => { open.delete(value); } });
+  };
+  const output = () => stub("output", { response: () => stub("response", respond()) });
+  const media = { input: () => stub("input", { output, transform: () => stub("transform", { output }) }) };
+  return { media: asMedia(media), opened, open };
+}
 /** 記下模型呼叫與輸出設定的假 binding 資料。 */
 interface Call { model: string; input: Record<string, unknown> }
 type Toggle = { rich_text: Array<{ text: { content: string } }>; children: Array<{ paragraph: { rich_text: Array<{ text: { content: string } }> } }> };
@@ -142,6 +158,30 @@ describe("讀取附件：模型呼叫", () => {
     expect(frames).toHaveLength(3);
     expect(outputs.map((o) => o["time"])).toEqual(["10s", "20s", "30s"]);
     expect(outputs[0]).toMatchObject({ mode: "frame", format: "jpg" });
+  });
+
+  it("Media 的每一步用完都釋放：成功、失敗、逾時都一樣，否則 Durable Object 不能休眠（#332）", async () => {
+    const steps = ["input", "transform", "output", "response"];
+    const undecodable = { run: async () => { throw new Error("3030: Failed to decode audio file."); } };
+    const ok = trackedMedia(async () => new Response(new Uint8Array([9])));
+    await new MediaReader(undecodable, ok.media).frames(new Uint8Array([1]), 40);
+    expect(ok.opened).toEqual([...steps, ...steps, ...steps]);
+    expect(ok.open.size).toBe(0);
+
+    const audio = trackedMedia(async () => new Response(new Uint8Array([9])));
+    await expect(new MediaReader(undecodable, audio.media).transcribe(new Uint8Array([1]))).rejects.toMatchObject({ code: "transcribe_error" });
+    expect(audio.opened).toEqual(["input", "output", "response"]);
+    expect(audio.open.size).toBe(0);
+
+    const broken = trackedMedia(async () => { throw new Error("boom"); });
+    await expect(new MediaReader(undecodable, broken.media).frames(new Uint8Array([1]), 40)).rejects.toMatchObject({ code: "frame_error" });
+    expect(broken.opened).toEqual(steps);
+    expect(broken.open.size).toBe(0);
+
+    const stuck = trackedMedia(() => new Promise(() => {}));
+    await expect(new MediaReader(undecodable, stuck.media, { timeoutMs: 20 }).frames(new Uint8Array([1]), 40)).rejects.toMatchObject({ code: "frame_error" });
+    expect(stuck.opened).toEqual(steps);
+    expect(stuck.open.size).toBe(0);
   });
 
   it("分類沒開時不讀附件", () => {

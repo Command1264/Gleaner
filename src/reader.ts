@@ -5,6 +5,7 @@ import { FRAME_COUNT, frameTimes } from "./core/understand.ts";
 import { type AiBinding, authStatusOf, chargedCost, gemmaOrOpenAi } from "./llm.ts";
 import { log } from "./log.ts";
 import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
+import { disposeAll } from "./rpc.ts";
 
 /** Whisper 的回應（只列會讀的欄位）。 */
 interface WhisperResult { text?: unknown; transcription_info?: { duration?: unknown } }
@@ -116,9 +117,7 @@ export class MediaReader {
       if (!this.media || !undecodable) throw new ApiError("transcribe_error", 503);
       let audio: Uint8Array;
       try {
-        this.mediaOps++;
-        const output = this.media.input(streamOf(bytes)).output({ mode: "audio", format: "m4a" });
-        audio = await withTimeout((async () => new Uint8Array(await (await output.response()).arrayBuffer()))(), this.timeouts.media);
+        audio = await this.extract(this.media, bytes, { mode: "audio", format: "m4a" });
       } catch {
         return { text: "", seconds: null };
       }
@@ -142,17 +141,35 @@ export class MediaReader {
       this.timeouts.transcribe) as Promise<WhisperResult | null | undefined>;
   }
 
+  /**
+   * 用 Media Transformations 轉出一個檔案。env.MEDIA 是遠端 RPC，每一步都回傳一個 stub；做完、失敗或逾時都要全部釋放，
+   * 否則 Durable Object 不能休眠，之後每次閒置都照樣計費（#332）。逾時的呼叫釋放後仍在等對方回應，要等它結束才能休眠。
+   */
+  private async extract(media: MediaBinding, bytes: Uint8Array, options: MediaTransformationOutputOptions,
+    transform?: MediaTransformationInputOptions): Promise<Uint8Array> {
+    this.mediaOps++;
+    const stubs: unknown[] = [];
+    const keep = <T>(stub: T): T => {
+      stubs.unshift(stub); // 後拿到的先釋放
+      return stub;
+    };
+    try {
+      const input = keep(media.input(streamOf(bytes)));
+      const output = keep(transform ? keep(input.transform(transform)).output(options) : input.output(options));
+      const response = keep(output.response());
+      return await withTimeout((async () => new Uint8Array(await (await response).arrayBuffer()))(), this.timeouts.media);
+    } finally {
+      disposeAll(stubs);
+    }
+  }
+
   /** 從影片抽 3 張 JPEG。 */
   async frames(bytes: Uint8Array, seconds: number | null | undefined): Promise<Uint8Array[]> {
     if (!this.media) return [];
     const images: Uint8Array[] = [];
     try {
       for (const time of frameTimes(seconds).slice(0, FRAME_COUNT)) {
-        const frame = this.media.input(streamOf(bytes)).transform({ width: 640 })
-          .output({ mode: "frame", time, format: "jpg" });
-        this.mediaOps++;
-        images.push(await withTimeout((async () => new Uint8Array(await (await frame.response()).arrayBuffer()))(),
-          this.timeouts.media));
+        images.push(await this.extract(this.media, bytes, { mode: "frame", time, format: "jpg" }, { width: 640 }));
       }
     } catch {
       throw new ApiError("frame_error", 503);
