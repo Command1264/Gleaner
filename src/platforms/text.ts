@@ -9,6 +9,8 @@ export type Fetcher = typeof fetch;
 export interface PostText { author: string; text: string }
 
 export const MAX_HTML_BYTES = 512 * 1024;
+/** Threads 貼文頁：同作者的後續放在 750～1,240 KB 處（2026-12-29 實測，整頁最大約 1.3 MB），要多讀一些。 */
+export const MAX_THREADS_BYTES = 3 * 1024 * 1024;
 export const MAX_TITLE = 200;
 export const MAX_DESCRIPTION = 500;
 // X 貼文全文（長文也可能超過 280 字）；給分類模型與「閱讀範圍」用。Threads、IG 的貼文文字同一上限。
@@ -44,6 +46,7 @@ export function htmlMetas(html: string): Record<string, string | undefined> {
   return metas;
 }
 
-export async function readText(response: Response, limit: number): Promise<string> {
-  return new TextDecoder("utf-8").decode(await readCapped(response, limit, { truncate: true }));
+/** @param partial 讀到一半逾時或斷線時，回傳已經讀到的部分 */
+export async function readText(response: Response, limit: number, partial = false): Promise<string> {
+  return new TextDecoder("utf-8").decode(await readCapped(response, limit, { truncate: true, partial }));
 }

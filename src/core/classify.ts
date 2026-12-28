@@ -43,7 +43,7 @@ export interface LinkMeta {
    * 或各平台的貼文看起來沒講完（UNFINISHED_POST，#336，2026-12-27 使用者決定；分類時才判斷）。
    */
   incomplete?: string;
-  /** 同一位作者接在這則前後的貼文（#336，X 與 Bluesky）；沒有後續或讀不到時沒有這個欄位。 */
+  /** 同一位作者接在這則前後的貼文（#336，X、Bluesky 與 Threads）；沒有後續或讀不到時沒有這個欄位。 */
   thread?: PostThread;
   /** YouTube 影片向 Exa 補讀到的字幕（2026-12-07 使用者同意，查證文件 G13）；沒有字幕或沒補讀時沒有這個欄位。 */
   transcript?: string;

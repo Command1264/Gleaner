@@ -2,7 +2,7 @@
 // 只讀公開資料：一般網頁的 og:title／og:description／<title>，YouTube 與 X 的 oEmbed。
 // X 貼文先讀 syndication 取全文與影片（階段 (c) 第 3 步，使用者已同意的端點，查證文件 G8），讀不到改問 fxtwitter，再不行才用 oEmbed。
 // 階段 (c)（架構第 3 節「平台內容」）：
-// - Threads、Instagram 讀公開頁的 og 標籤（使用者已同意，查證文件 G8），不解析頁面內嵌的 JSON。
+// - Threads、Instagram 讀公開頁的 og 標籤（使用者已同意，查證文件 G8）；Threads 另外從頁面內嵌的 JSON 讀同作者的後續（2026-12-29 同意）。
 // - 一般網頁另外擷取正文（最多 MAX_ARTICLE_TEXT 字）。
 // - YouTube 有 API key 時讀 Data API（標題、說明、章節、熱門留言），沒有時用 oEmbed。
 // - Facebook 讀官方 oEmbed（免 token；影片有標題與說明，一般貼文只有嵌入框）。使用者 2026-11-29 決定用（查證文件 G11）。
@@ -14,10 +14,10 @@
 import { USER_AGENT, withDeadline } from "./http.ts";
 import { problemOf } from "./core/fetch-problem.ts";
 import type { LinkMeta } from "./core/classify.ts";
-import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_TITLE, type FetchOptions, type Fetcher, clean, readText } from "./platforms/text.ts";
+import { MAX_DESCRIPTION, MAX_HTML_BYTES, MAX_THREADS_BYTES, MAX_TITLE, type FetchOptions, type Fetcher, clean, readText } from "./platforms/text.ts";
 import type { VideoRef } from "./platforms/video.ts";
 import { extractArticle, extractArticleLinks, parseHtmlMeta } from "./platforms/html.ts";
-import { THREADS_HOST, parseThreadsOg, threadsUrlText } from "./platforms/threads.ts";
+import { THREADS_HOST, parseThreadsOg, parseThreadsThread, threadsUrlText } from "./platforms/threads.ts";
 import { INSTAGRAM_HOST, INSTAGRAM_UNREAD, fetchInstagram, instagramShortcode, parseInstagramOg } from "./platforms/instagram.ts";
 import { FACEBOOK_HOST, fetchFacebook } from "./platforms/facebook.ts";
 import { blueskyPost, fetchBluesky, fetchBlueskyThread } from "./platforms/bluesky.ts";
@@ -38,6 +38,11 @@ export { parseXPost, xStatusId, xSyndicationToken } from "./platforms/x.ts";
 /** 網址分享可能帶影片（X 貼文、IG 貼文與 Reels）：分類前要等影片讀完（InboxDO 只用這個判斷，#53）。 */
 export function mayHaveLinkVideo(url: string): boolean {
   return Boolean(xStatusId(url) || instagramShortcode(url));
+}
+
+/** 這個平台接得到同一位作者的整串（#336）。 */
+export function hasThread(url: string): boolean {
+  return URL.canParse(url) && Boolean(xStatusId(url) || blueskyPost(url) || THREADS_HOST.test(new URL(url).hostname.toLowerCase()));
 }
 
 /** 網址是社群貼文（X、Threads、IG、Facebook、Bluesky）：分類後才知道有沒有講完（#336）。短網址不展開，不算。 */
@@ -203,11 +208,14 @@ async function readMeta(url: string, fetcher: Fetcher, youtubeKey: string, signa
         return failed(unread(`網頁回應 ${response.status}`), response);
       }
       if (!/html/iu.test(response.headers.get("content-type") ?? "")) return unread("不是 HTML 網頁");
-      const html = await readText(response, MAX_HTML_BYTES);
+      // Threads 要讀到整頁後段才有同作者的後續；來不及讀完時，前段的 og 標籤照用。
+      const html = THREADS_HOST.test(host) ? await readText(response, MAX_THREADS_BYTES, true) : await readText(response, MAX_HTML_BYTES);
       if (THREADS_HOST.test(host)) {
         const post = parseThreadsOg(html);
-        return post ? { kind: "threads", title: "", author: post.author, description: post.text, skipped: null, finalUrl: current }
-          : unread("Threads 讀不到內容");
+        if (!post) return unread("Threads 讀不到內容");
+        const thread = parseThreadsThread(html);
+        return { kind: "threads", title: "", author: post.author, description: post.text, ...(thread ? { thread } : {}),
+          skipped: null, finalUrl: current };
       }
       if (INSTAGRAM_HOST.test(host)) {
         const post = parseInstagramOg(html);
