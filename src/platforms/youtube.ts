@@ -1,18 +1,27 @@
-// YouTube：Data API（標題、說明、章節、熱門留言）（#53 從 metadata.ts 拆出）。
+// YouTube：Data API（標題、說明、章節、作者留言、熱門留言）（#53 從 metadata.ts 拆出）。
 import { MAX_HTML_BYTES, MAX_TITLE, type FetchOptions, type Fetcher, clean, readText } from "./text.ts";
 import { ApiError } from "../http.ts";
 
-// YouTube 說明、熱門留言給分類模型的上限。
-export const MAX_YOUTUBE_DESCRIPTION = 1500;
+// YouTube 說明、留言給分類模型的上限。說明是 YouTube 自己的上限（官方文件，2026-12-31 查證），不會截掉後段（#336）。
+export const MAX_YOUTUBE_DESCRIPTION = 5000;
 export const MAX_YOUTUBE_COMMENTS = 5;
 export const MAX_COMMENT = 200;
+/** 作者自己的留言常放連結或步驟（#336）：另外列出，留得比觀眾留言長。 */
+const MAX_AUTHOR_COMMENTS = 3;
+const MAX_AUTHOR_COMMENT = 1500;
+/** 一次問的留言數（API 的上限）：作者的留言不一定排在前幾則。 */
+const COMMENT_PAGE = 100;
+const MAX_COMMENT_BYTES = 3 * 1024 * 1024;
 export const MAX_CHAPTERS = 30;
 
 /** YouTube Data API 的影片項目（只列會讀的欄位）。 */
 export interface YouTubeItem {
-  snippet?: { title?: string; channelTitle?: string; description?: string };
+  snippet?: { title?: string; channelTitle?: string; channelId?: string; description?: string };
   contentDetails?: { duration?: string };
 }
+
+/** 留言（只列會讀的欄位）。 */
+interface YouTubeComment { textDisplay?: string; authorChannelId?: { value?: string } }
 
 /** fetchYouTube 的結果。 */
 export interface YouTubeData {
@@ -21,6 +30,8 @@ export interface YouTubeData {
   description: string;
   chapters: string[];
   comments: string[];
+  /** 頻道主自己的留言；沒有時沒有這個欄位。 */
+  authorComments?: string[];
   seconds: number | null;
 }
 
@@ -66,21 +77,26 @@ export async function fetchYouTube(id: string, key: string, fetcher: Fetcher, op
   }
   const item = (JSON.parse(await readText(video, MAX_HTML_BYTES)) as { items?: YouTubeItem[] } | null)?.items?.[0];
   if (!item?.snippet) return null;
-  const { title, channelTitle, description } = item.snippet;
+  const { title, channelTitle, channelId, description } = item.snippet;
   let comments: string[] = [];
+  let authorComments: string[] = [];
   try {
     const response = await fetcher(`${base}/commentThreads?part=snippet&videoId=${id}&order=relevance&textFormat=plainText`
-      + `&maxResults=${MAX_YOUTUBE_COMMENTS}&key=${encodeURIComponent(key)}`, { ...options, redirect: "follow" });
+      + `&maxResults=${COMMENT_PAGE}&key=${encodeURIComponent(key)}`, { ...options, redirect: "follow" });
     if (response.ok) {
-      const data = JSON.parse(await readText(response, MAX_HTML_BYTES)) as
-        { items?: Array<{ snippet?: { topLevelComment?: { snippet?: { textDisplay?: string } } } } | null> } | null;
-      comments = (data?.items ?? []).map((t) => clean(t?.snippet?.topLevelComment?.snippet?.textDisplay ?? "", MAX_COMMENT))
-        .filter(Boolean).slice(0, MAX_YOUTUBE_COMMENTS);
+      const data = JSON.parse(await readText(response, MAX_COMMENT_BYTES)) as
+        { items?: Array<{ snippet?: { topLevelComment?: { snippet?: YouTubeComment } } } | null> } | null;
+      const all = (data?.items ?? []).map((t) => t?.snippet?.topLevelComment?.snippet);
+      const own = (c: YouTubeComment | undefined): boolean => Boolean(channelId) && c?.authorChannelId?.value === channelId;
+      const texts = (list: typeof all, max: number, count: number): string[] =>
+        list.map((c) => clean(c?.textDisplay ?? "", max)).filter(Boolean).slice(0, count);
+      authorComments = texts(all.filter(own), MAX_AUTHOR_COMMENT, MAX_AUTHOR_COMMENTS);
+      comments = texts(all.filter((c) => !own(c)), MAX_COMMENT, MAX_YOUTUBE_COMMENTS);
     } else {
       await response.body?.cancel();
     }
   } catch {
-    comments = [];
+    // 留言是額外補充：讀不到時照樣用影片資料。
   }
   return {
     title: clean(title ?? "", MAX_TITLE),
@@ -88,6 +104,7 @@ export async function fetchYouTube(id: string, key: string, fetcher: Fetcher, op
     description: clean(description ?? "", MAX_YOUTUBE_DESCRIPTION),
     chapters: youtubeChapters(description),
     comments,
+    ...(authorComments.length ? { authorComments } : {}),
     seconds: isoDurationSeconds(item.contentDetails?.duration),
   };
 }

@@ -35,6 +35,24 @@ describe("看起來沒講完的貼文（#336）", () => {
     "用了 12 個月的心得 1. 快 2. 穩 3. 便宜",
   ])("不算：%s", (text) => expect(post(text)).toBe(false));
 
+  it.each(["x_post", "threads", "instagram", "facebook", "bluesky"])("%s：沒講完的算，已經講完的不算", (kind) => {
+    expect(post("這篇整理入門方式👇", { kind })).toBe(true);
+    expect(post("下載連結在留言", { kind })).toBe(true);
+    expect(post("一般貼文，講完了。", { kind })).toBe(false);
+    expect(post("留言「技能包」我私訊給你 👇", { kind })).toBe(false);
+  });
+
+  it("Facebook 的文字可能只在標題（說明和標題相同時也只留標題）：看標題；有說明時看說明", () => {
+    expect(post("", { kind: "facebook", title: "這篇整理入門方式👇" })).toBe(true);
+    expect(post("", { kind: "facebook", title: "一般貼文，講完了。" })).toBe(false);
+    expect(post("講完了。", { kind: "facebook", title: "這篇整理入門方式👇" })).toBe(false);
+  });
+
+  it("YouTube 影片不走這套提醒：說明與作者留言直接讀", () => {
+    expect(post("教學連結在留言", { kind: "youtube" })).toBe(false);
+    expect(post("講完了。", { kind: "youtube" })).toBe(false);
+  });
+
   it("只看貼文；已標不完整、X 已接到後續、附影片的 👇 都不算", () => {
     const text = "這篇整理入門方式👇";
     expect(post(text, { kind: "html" })).toBe(false);
