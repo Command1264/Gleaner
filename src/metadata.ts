@@ -4,7 +4,7 @@
 // 階段 (c)（架構第 3 節「平台內容」）：
 // - Threads、Instagram 讀公開頁的 og 標籤（使用者已同意，查證文件 G8）；Threads 另外從頁面內嵌的 JSON 讀同作者的後續（2026-12-29 同意）。
 // - 一般網頁另外擷取正文（最多 MAX_ARTICLE_TEXT 字）。
-// - YouTube 有 API key 時讀 Data API（標題、說明、章節、熱門留言），沒有時用 oEmbed。
+// - YouTube 有 API key 時讀 Data API（標題、說明、章節、作者與熱門留言），沒有時用 oEmbed。
 // - Facebook 讀官方 oEmbed（免 token；影片有標題與說明，一般貼文只有嵌入框）。使用者 2026-11-29 決定用（查證文件 G11）。
 //   2026-11-30 實測：從 Cloudflare 呼叫時影片也只回空的嵌入框，正式環境暫時當書籤（暫時解法，見 ROADMAP 階段 (c) 第 7 步）。
 // 不登入、不帶 cookie。

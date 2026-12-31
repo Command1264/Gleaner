@@ -60,8 +60,10 @@ function listStopsEarly(text: string): boolean {
  */
 export function looksUnfinished(meta: LinkMeta | null | undefined): boolean {
   if (!meta?.kind || !POST_KINDS.has(meta.kind) || meta.incomplete || meta.body || meta.thread?.after.length) return false;
+  // Facebook 影片的說明和標題相同（或沒有說明）時只留標題。
+  const read = meta.description || (meta.kind === "facebook" ? meta.title : "") || "";
   // 結尾的主題標籤不算內文。
-  const text = (meta.description ?? "").replace(/(?:\s*[#＃][^\s#＃]+)+\s*$/u, "").trim();
+  const text = read.replace(/(?:\s*[#＃][^\s#＃]+)+\s*$/u, "").trim();
   if (!text) return false;
   const video = Boolean((meta as { video?: unknown }).video);
   return (!video && pointsDown(text)) || numbered(text) || /🧵$/u.test(text) || ELSEWHERE.some((r) => r.test(text)) || listStopsEarly(text);

@@ -2867,6 +2867,28 @@ describe("貼文看起來沒講完、接不到後續（#336，2026-12-27 使用�
     expect(texts(t).at(-1)).not.toContain("還沒講完");
   });
 
+  it.each([["IG", "https://www.instagram.com/p/DExample1/", { kind: "instagram" }],
+    ["Facebook（文字只在標題）", "https://www.facebook.com/someone/videos/1/", { kind: "facebook", title: "這篇整理入門方式👇", description: "" }]])(
+    "%s：沒講完時提醒，補上後併進同一張卡片；已經講完的不提醒", async (_name, link, meta) => {
+    const t = await postSetup([meta]);
+    await t.share(link);
+    await t.drain();
+    expect(t.notion.pages.get("page-1")).toMatchObject({ trashed: false, status: "待人工補充" });
+    expect(texts(t).at(-1)).toContain(NOTE);
+    t.notion.pages.get("page-1")!.supplement = "後續內容";
+    t.advance(86400);
+    await t.share(link);
+    await t.drain();
+    expect(t.cards.cards.size).toBe(1);
+    expect([...t.cards.cards.values()][0].supplements).toEqual(["後續內容"]);
+    expect(t.notion.pages.get("page-1")!.trashed).toBe(true);
+    const done = await postSetup([{ ...meta, title: "", description: "一般貼文，講完了。" }]);
+    await done.share(link);
+    await done.drain();
+    expect(done.notion.pages.get("page-1")!.trashed).toBe(true);
+    expect(texts(done).join("\n")).not.toContain("還沒講完");
+  });
+
   it.each([["Threads 重讀還是沒有後續", "threads", THREADS, 2], ["IG 不重讀", "instagram", "https://www.instagram.com/p/DExample1/", 1]])(
     "沒補就再分享（%s）：不把同一段文字當成後續加進卡片，頁面照舊保留", async (_name, kind, link, reads) => {
     const t = await postSetup([{ kind }]);

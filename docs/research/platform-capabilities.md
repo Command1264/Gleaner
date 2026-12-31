@@ -420,6 +420,10 @@ Gleaner 能不能改用 Notion MCP 連線：使用者按「同意」後，Gleane
 - oEmbed：Google 官方文件中未查到專屬頁面（未確認）。
 - Data API v3 `videos.list`：每次呼叫 1 單位；`part` 可含 `snippet`（channelId、title、description、tags、categoryId 等）、`contentDetails`、`statistics`、`status`、`topicDetails` 等；`fileDetails`／`processingDetails`／`suggestions` 僅限影片擁有者。
   公開 part 是否只需 API key：頁面未明說（未確認）。來源：https://developers.google.com/youtube/v3/docs/videos/list
+- 影片說明最多 5,000 字；`commentThreads.list` 的 `maxResults` 是 1～100；留言者的頻道在 `snippet.authorChannelId.value`。
+  留言（comments）的文件沒有列出看得出置頂的欄位（2026-12-31 查證，#336）。
+  來源：https://developers.google.com/youtube/v3/docs/videos 、https://developers.google.com/youtube/v3/docs/commentThreads/list 、
+  https://developers.google.com/youtube/v3/docs/comments
 - 預設每日配額 10,000 單位（search.list、videos.insert 另計）；captions.list 50 單位。
   來源：https://developers.google.com/youtube/v3/determine_quota_cost
 - captions.download：需 scope `youtube.force-ssl` 或 `youtubepartner`，且「使用者必須有編輯該影片的權限」；200 單位。→ 第三方不能下載他人影片的字幕。

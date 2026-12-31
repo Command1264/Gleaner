@@ -127,6 +127,61 @@ describe("YouTube（第 5 步）", () => {
   });
 });
 
+describe("YouTube 的後續放在說明後段或作者留言（#336）", () => {
+  const AUTHOR = "UCauthor";
+  const comment = (textDisplay: string, channel?: string) =>
+    ({ snippet: { topLevelComment: { snippet: { textDisplay, ...(channel ? { authorChannelId: { value: channel } } : {}) } } } });
+  const read = async (description: string, items: unknown[], channelId: string | undefined = AUTHOR) => {
+    const urls: string[] = [];
+    const fetcher = fakeFetch(async (url) => {
+      urls.push(url);
+      return new Response(JSON.stringify(url.includes("/videos?")
+        ? { items: [{ snippet: { title: "影片", channelTitle: "頻道", channelId, description }, contentDetails: { duration: "PT1M" } }] } : { items }));
+    });
+    return { meta: await fetchMeta("https://youtu.be/dQw4w9WgXcQ", { fetcher, youtubeKey: "k" }), urls };
+  };
+
+  it("說明讀到 YouTube 的上限 5,000 字，後段不截掉", async () => {
+    const description = `${"說".repeat(4990)}結尾的下載連結`;
+    expect((await read(description, [])).meta.description).toBe(description);
+  });
+
+  it("作者的留言排在很後面也讀得到，和觀眾留言分開；觀眾留言照舊最多 5 則", async () => {
+    const viewers = Array.from({ length: 60 }, (_, i) => comment(`觀眾${i}`, `UCviewer${i}`));
+    const long = `完整步驟：${"步".repeat(600)}`;
+    const { meta, urls } = await read("教學連結在留言", [...viewers, comment(long, AUTHOR)]);
+    expect(meta).toMatchObject({ authorComments: [long], comments: ["觀眾0", "觀眾1", "觀眾2", "觀眾3", "觀眾4"] });
+    expect(new URL(urls[1]).searchParams.get("maxResults")).toBe("100");
+    expect(urls).toHaveLength(2);
+    expect(readingScope({ note: "", meta })).toBe("網址＋YouTube 標題、說明、作者留言與熱門留言");
+    const { user } = buildPrompt({ url: "https://youtu.be/dQw4w9WgXcQ", notes: "", meta, tags: [] });
+    expect(user).toContain(`作者自己的留言：「${long}」`);
+    expect(user).toContain("熱門留言：「觀眾0」");
+  });
+
+  it("作者留言有則數與字數上限", async () => {
+    const { meta } = await read("說明", Array.from({ length: 9 }, () => comment("長".repeat(9000), AUTHOR)));
+    expect(meta.authorComments).toHaveLength(3);
+    expect(meta.authorComments!.every((c) => c.length <= 1500)).toBe(true);
+    expect(meta.comments).toEqual([]);
+  });
+
+  it("一百則很長的留言也讀得完", async () => {
+    const { meta } = await read("說明", [...Array.from({ length: 99 }, () => comment("長".repeat(3000), "UCviewer")), comment("補充", AUTHOR)]);
+    expect(meta).toMatchObject({ authorComments: ["補充"] });
+    expect(meta.comments).toHaveLength(5);
+  });
+
+  it("沒有作者留言、或認不出作者：照原本只有熱門留言", async () => {
+    for (const { meta } of [await read("講完了。", [comment("很實用", "UCviewer")]), await read("講完了。", [comment("很實用")]),
+      await read("講完了。", [comment("很實用")], "")]) {
+      expect(meta).toMatchObject({ comments: ["很實用"] });
+      expect(meta).not.toHaveProperty("authorComments");
+      expect(readingScope({ note: "", meta })).toBe("網址＋YouTube 標題、說明與熱門留言");
+    }
+  });
+});
+
 describe("YouTube 貼文（#226）", () => {
   const POST = "https://www.youtube.com/post/Ugkx1LonSRBBUqASv-J8j9_FesxwlMAhT3_e";
 

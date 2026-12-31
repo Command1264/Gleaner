@@ -33,6 +33,8 @@ export interface LinkMeta {
   quoted?: string;
   chapters?: string[];
   comments?: string[];
+  /** YouTube 頻道主自己的留言（#336）；沒有時沒有這個欄位。 */
+  authorComments?: string[];
   seconds?: number | null;
   skipped?: string | null;
   finalUrl?: string | null;
@@ -152,7 +154,7 @@ export function readingScope({ note, meta }: { note?: string | null; meta?: Link
   if (note) parts.push("分享備註");
   if (meta?.kind === "youtube") {
     const read = ["標題", meta.description ? "說明" : null, meta.chapters?.length ? "章節" : null,
-      meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null,
+      meta.authorComments?.length ? "作者留言" : null, meta.comments?.length ? "熱門留言" : null, meta.transcript ? "字幕" : null,
       meta.videoNotes ? "Gemini 看影片整理的重點" : null].filter(Boolean);
     parts.push(`YouTube ${read.length > 1 ? `${read.slice(0, -1).join("、")}與${read.at(-1)}` : read[0]}`);
   } else if (meta?.title || meta?.description || meta?.body) {
@@ -280,6 +282,7 @@ export function metaLines(meta: LinkMeta | null | undefined): string[] {
   }
   if (meta.quoted) lines.push(`引用的貼文：${meta.quoted}`);
   if (meta.chapters?.length) lines.push(`章節：${meta.chapters.join("；")}`);
+  if (meta.authorComments?.length) lines.push(`作者自己的留言：${meta.authorComments.map((c) => `「${c}」`).join("、")}`);
   if (meta.comments?.length) lines.push(`熱門留言：${meta.comments.map((c) => `「${c}」`).join("、")}`);
   if (meta.body) lines.push(`${meta.kind === "x_post" ? "X 文章正文（節錄，經 fxtwitter 取得）" : "網頁正文（節錄，自動擷取）"}：${meta.body}`);
   if (meta.transcript) lines.push(`影片字幕（節錄，經 Exa 取得）：${meta.transcript}`);
