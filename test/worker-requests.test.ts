@@ -84,4 +84,11 @@ describe("Workers AI", () => {
     await reader.transcribe(new Uint8Array([1]));
     expect(reader.takeUsage().neurons).toBeCloseTo(38.151, 2);
   });
+
+  it("看圖失敗時估 10 Neurons，接近 3 張畫面實測的 9.6（#332）", async () => {
+    const run = vi.fn(async () => { throw new Error("timeout"); });
+    const reader = new MediaReader({ run } as unknown as ConstructorParameters<typeof MediaReader>[0]);
+    await expect(reader.describe([new Uint8Array([1])])).rejects.toThrow();
+    expect(reader.takeUsage().neurons).toBe(10);
+  });
 });

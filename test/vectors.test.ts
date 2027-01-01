@@ -84,13 +84,13 @@ describe("向量的儲存與估算", () => {
     expect([...normalize([0, 0])]).toEqual([0, 0]);
   });
 
-  it("Neurons 估算：一個字元算一個 token，bge-m3 每百萬 token 1,075 Neurons", () => {
+  it("Neurons 估算：依字元估 token，bge-m3 每百萬 token 1,075 Neurons", () => {
     expect(tokenNeurons(1_000_000)).toBeCloseTo(1075);
-    expect(embedNeurons(["一二三", "ab"])).toBeCloseTo(tokenNeurons(3 * 0.65 + 2 * 0.3 + 4), 8);
-    // 官方數字（2026-12-23）：卡片文字平均每個字元約 0.6 token。
+    expect(embedNeurons(["一二三", "ab"])).toBeCloseTo(tokenNeurons(3 * 0.75 + 2 * 0.35 + 4), 8);
+    // 卡片文字（中文夾英文名稱）平均每個字元約 0.6～0.7 token（官方數字，2026-12-23、12-30、12-31）。
     const text = "用 Claude Code 自動整理收件匣，把分享的連結變成卡片，並同步到筆記軟體。".repeat(10);
     expect(embedNeurons([text]) / tokenNeurons(text.length)).toBeGreaterThan(0.5);
-    expect(embedNeurons([text]) / tokenNeurons(text.length)).toBeLessThan(0.7);
+    expect(embedNeurons([text]) / tokenNeurons(text.length)).toBeLessThan(0.75);
   });
 });
 

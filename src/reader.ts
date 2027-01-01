@@ -2,7 +2,7 @@
 // Gemma 4 看圖。實測紀錄見查證文件 G7。錯誤一律轉成暫時性的 ApiError，不保留內容（可能含分享的檔案資訊）。
 import { ApiError, withTimeout } from "./http.ts";
 import { FRAME_COUNT, frameTimes } from "./core/understand.ts";
-import { type AiBinding, authStatusOf, chargedCost, gemmaOrOpenAi } from "./llm.ts";
+import { type AiBinding, GEMMA_NEURONS, authStatusOf, chargedCost, gemmaOrOpenAi } from "./llm.ts";
 import { log } from "./log.ts";
 import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 import { disposeAll } from "./rpc.ts";
@@ -37,9 +37,9 @@ function base64(bytes: Uint8Array): string {
 const shortName = (model: string): string => model.replace(/^@cf\/[^/]+\//u, "");
 
 // Workers AI 的 Neurons 估算（定價頁，查證文件 B6，2026-11-30）：Whisper 每分鐘音訊 46.63；
-// Gemma 4 26B 每百萬輸入 9,091、輸出 27,273。回應沒有 usage 時每次看圖估 30。
+// Gemma 4 的單價在 llm.ts。失敗或回應沒有 usage 時每次看圖估 10（實測 3 張畫面約 9.6，查證文件 G7）。
 const WHISPER_NEURONS_PER_MINUTE = 46.63;
-const VISION_NEURONS = { input: 9_091 / 1e6, output: 27_273 / 1e6, fallback: 30 };
+const VISION_NEURONS = { ...GEMMA_NEURONS, fallback: 10 };
 
 /** 看圖用 OpenAI 相容服務時（#21）：呼叫前問能不能用（每月上限、暫停中），呼叫後記花費與金鑰狀態。Governor 提供。 */
 export interface VisionGate {
