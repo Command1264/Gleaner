@@ -38,15 +38,18 @@ export function embedText(title: string, body: string): string {
 export const tokenNeurons = (tokens: number): number => tokens * NEURONS_PER_MILLION_TOKENS / 1e6;
 
 /**
- * 估算這批文字用掉的 Neurons。模型不回傳 token 數，只能依字元估：中日韓文字每個約 0.65 token、其他字元約 0.3 token，
- * 每段另加頭尾 2 個。2026-12-23 官方數字平均每個字元 0.6 token（卡片文字，中文夾英文名稱）。
+ * 依字元估 token 數：中日韓文字每個約 0.75、其他字元約 0.35，每段另加頭尾 2 個。
+ * 2026-12-30、12-31 整日的官方數字比原本的 0.65／0.3 多約 16%，所以調高（#332）。
  */
-export function embedNeurons(texts: readonly string[]): number {
-  return tokenNeurons(texts.reduce((n, t) => {
+export function estimateTokens(texts: readonly string[]): number {
+  return texts.reduce((n, t) => {
     const wide = t.match(/[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/gu)?.length ?? 0;
-    return n + wide * 0.65 + (t.length - wide) * 0.3 + 2;
-  }, 0));
+    return n + wide * 0.75 + (t.length - wide) * 0.35 + 2;
+  }, 0);
 }
+
+/** 估算這批文字用掉的 Neurons：模型不回傳 token 數，只能依字元估。 */
+export const embedNeurons = (texts: readonly string[]): number => tokenNeurons(estimateTokens(texts));
 
 /** 向量存成 Float32 的位元組（SQLite BLOB）。 */
 export function encodeVector(values: ArrayLike<number>): Uint8Array {

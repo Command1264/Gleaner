@@ -4,6 +4,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { ApiError, withTimeout } from "./http.ts";
 import { RESULT_SCHEMA } from "./core/classify.ts";
 import { type Provider, openAiModel } from "./core/openai-config.ts";
+import { estimateTokens } from "./core/vectors.ts";
 import { log } from "./log.ts";
 import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 
@@ -12,6 +13,18 @@ import { type OpenAiChat, openAiChatFromEnv } from "./openai.ts";
 // Qwen3.8 16／19，但中位數 22 秒、1 次超過 2 分鐘、約 300 Neurons／次；Llama 3.3 是 14／20。
 export const DEFAULT_WORKERS_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 export const BACKUP_WORKERS_AI_MODEL = "@cf/qwen/qwen3.8-27b";
+/** Gemma 4 26B 每個 token 的 Neurons（定價頁，查證文件 B9）。 */
+export const GEMMA_NEURONS = { input: 9_091 / 1e6, output: 27_273 / 1e6 };
+/** 沒有回應可看時假設的輸出 token 數：分類實測約 140。 */
+const ASSUMED_OUTPUT_TOKENS = 140;
+
+/**
+ * 呼叫失敗、逾時或沒回用量時估的 Neurons。Gemma 4 依提示詞長度估；原本固定記 150（照 Llama 3.3 70B 估），
+ * 聯想詞逾時一次就讓整天的 Workers AI 用量多出四成（2026-12-29，#332）。其他模型維持 150。
+ */
+const unknownNeurons = (model: string, prompt: readonly string[]): number => (/gemma-4/u.test(model)
+  ? estimateTokens(prompt) * GEMMA_NEURONS.input + ASSUMED_OUTPUT_TOKENS * GEMMA_NEURONS.output : 150);
+
 // 預設順序：先用 Claude Sonnet 5.5（2026-12-01 由 Opus 改），失敗時由免費的 Workers AI 頂上（2026-11-29 使用者決定）。
 export const DEFAULT_CLASSIFY_MODELS =
   `anthropic:claude-sonnet-5-5,workers-ai:${DEFAULT_WORKERS_AI_MODEL},workers-ai:${BACKUP_WORKERS_AI_MODEL}`;
@@ -139,10 +152,11 @@ export class WorkersAiModel implements ClassifierModel {
 
   async classify({ system, user, schema = RESULT_SCHEMA }: ClassifyPrompt): Promise<ClassifyOutput> {
     let result: AiTextResult | null | undefined;
+    const content = workersAiUser(user, this.model);
     try {
       // 一直不回應時逾時（#42），和其他錯誤一樣當成暫時性錯誤。
       result = await withTimeout(this.binding.run(this.model, {
-        messages: [{ role: "system", content: system }, { role: "user", content: workersAiUser(user, this.model) }],
+        messages: [{ role: "system", content: system }, { role: "user", content }],
         response_format: { type: "json_schema", json_schema: schema },
         ...workersAiOptions(this.model),
         temperature: 0.2,
@@ -150,14 +164,14 @@ export class WorkersAiModel implements ClassifierModel {
     } catch {
       // 不保留錯誤內容：可能含有提示詞（分享原文）。額度用完、模型暫時不可用都當成暫時性錯誤。
       // 失敗或逾時也可能已經消耗 Neurons，照估計值算。
-      this.neurons += 150;
+      this.neurons += unknownNeurons(this.model, [system, content]);
       throw new ApiError("model_error", 503);
     }
     // 回應有 usage.neurons 就照用（Gemma 4、Qwen3.8 會給）；沒有時照 Llama 3.3 70B 的單價估：
-    // 每百萬輸入 26,668、輸出 204,805 Neurons（定價頁，查證文件 B6）；連 usage 都沒有時估 150。
+    // 每百萬輸入 26,668、輸出 204,805 Neurons（定價頁，查證文件 B6）；連 usage 都沒有時和失敗一樣估。
     const u = result?.usage;
     this.neurons += typeof u?.neurons === "number" ? u.neurons
-      : u ? (u.prompt_tokens ?? 0) * 0.026668 + (u.completion_tokens ?? 0) * 0.204805 : 150;
+      : u ? (u.prompt_tokens ?? 0) * 0.026668 + (u.completion_tokens ?? 0) * 0.204805 : unknownNeurons(this.model, [system, content]);
     const raw = result?.choices?.[0]?.message?.content ?? result?.response;
     if (raw === undefined || raw === null) throw new ApiError("model_empty_response", 502);
     // Workers AI 每日免費額度內不計費；Workers Free 方案超過額度要升級 Paid 才能繼續用（查證文件 B6），所以記 0。

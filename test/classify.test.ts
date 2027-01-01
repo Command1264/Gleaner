@@ -668,6 +668,24 @@ describe("模型介面", () => {
     expect(calls[1]!.input).not.toHaveProperty("max_tokens");
   });
 
+  it("Gemma 4 失敗或沒回用量時，依提示詞長度估 Neurons，不固定記 150（#332）", async () => {
+    const fail = async () => { throw new Error("timeout"); };
+    const neurons = async (run: () => Promise<unknown>, user: string, name?: string) => {
+      const model = new WorkersAiModel({ run }, name);
+      await model.classify({ system: "s", user }).catch(() => {});
+      return model.takeNeurons();
+    };
+    // 聯想詞這種短提示詞，官方一次約 5～6 Neurons；失敗時不能比實際多太多。
+    const short = await neurons(fail, "卡片文字".repeat(100));
+    expect(short).toBeGreaterThan(3);
+    expect(short).toBeLessThan(12);
+    // 長文照長度增加，不會少記。
+    expect(await neurons(fail, "長".repeat(MAX_READ_TEXT))).toBeGreaterThan(short * 5);
+    expect(await neurons(async () => ({ choices: [{ message: { content: good() } }] }), "卡片文字".repeat(100))).toBe(short);
+    // 其他模型沒有實測的估法，維持 150。
+    expect(await neurons(fail, "短", "@cf/qwen/qwen3.8-27b")).toBe(150);
+  });
+
   it("沒有開啟分類或沒有 binding：不建立模型", () => {
     expect(classifierFromEnv(fakeEnv({ AI: { run() {} } }))).toBeNull();
     expect(classifierFromEnv({ GLEANER_CLASSIFY: "1" })).toBeNull();
